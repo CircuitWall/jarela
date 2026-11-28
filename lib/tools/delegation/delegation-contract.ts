@@ -814,7 +814,7 @@ export function rankDelegationCadence(input: DelegationCadenceInput): Delegation
   const decisions: DelegationDecision[] = [];
 
   for (const record of input.records) {
-    const attempts = record.attempts ?? 0;
+    const attempts = record.attempts;
     if (record.status === "blocked") {
       decisions.push(decision(record, "delegation_blocked", "P1",
         `Delegation ${record.id} is blocked`,
@@ -828,13 +828,22 @@ export function rankDelegationCadence(input: DelegationCadenceInput): Delegation
         "Decide whether to restart it, narrow it, or finish the work directly.",
         "escalate"));
     } else if (record.status === "error") {
-      const retryable = attempts < maxAttempts;
-      decisions.push(decision(record, retryable ? "delegation_failed_retryable" : "delegation_retry_exhausted",
-        retryable ? "P2" : "P1",
-        `Delegation ${record.id} failed`,
-        `Attempts: ${attempts} of ${maxAttempts}.`,
-        retryable ? "Retry with the failure detail in the brief." : "Change the target, mode, or scope, or finish the work directly.",
-        retryable ? "retry" : "escalate"));
+      const failureDetail = record.blocked_reason ? ` Failure: ${record.blocked_reason}` : "";
+      if (attempts === undefined) {
+        decisions.push(decision(record, "delegation_failed_unbudgeted", "P1",
+          `Delegation ${record.id} failed`,
+          `Attempts: not recorded.${failureDetail}`,
+          "Record the attempt count before retrying, or decide whether another attempt is warranted.",
+          "escalate"));
+      } else {
+        const retryable = attempts < maxAttempts;
+        decisions.push(decision(record, retryable ? "delegation_failed_retryable" : "delegation_retry_exhausted",
+          retryable ? "P2" : "P1",
+          `Delegation ${record.id} failed`,
+          `Attempts: ${attempts} of ${maxAttempts}.${failureDetail}`,
+          retryable ? "Retry with the failure detail in the brief." : "Change the target, mode, or scope, or finish the work directly.",
+          retryable ? "retry" : "escalate"));
+      }
     } else if (record.status === "running") {
       const age = ageMinutes(record, now);
       if (age === null || age >= staleAfter) {

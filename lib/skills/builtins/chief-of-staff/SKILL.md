@@ -50,10 +50,11 @@ accepted on faith.
 - `delegation_cadence` — rank open work. By default it merges the live
   background delegate jobs visible to this thread (`claude_delegate`,
   `codex_delegate`, `copilot_delegate`) with any `records` you supply, and
-  reports
-  `live_records` and `provided_records`. A supplied record wins on id, so
-  pass the review verdict you recorded — `verified: true`, attempts, or a
-  blocker — to keep it. Blocked, cancelled, failed, stalled, and
+  reports `live_records`, `provided_records`, and `live_jobs` (up to 20,
+  newest first). For the same id the live store keeps its status and
+  timestamps; supplied `verified`, attempts, and blocker fields merge over
+  it, so pass the review verdict you recorded and a stale supplied status
+  cannot hide a finished job. Blocked, cancelled, failed, stalled, and
   finished-but-unverified work become ranked decisions, each with an
   `adaptation` (`review`, `retry`, `stop_retry`, `escalate`); clean work
   returns an explicit `no_change`. Set `include_live: false` only for a
@@ -68,7 +69,9 @@ The three delegation tools are read-only: no model or network calls, and
 they never dispatch, stop a job, or write durable state.
 `delegation_cadence` reads the current thread's live delegate job store, so
 its output depends on the jobs running now; with `include_live: false` it
-depends only on the records you pass.
+depends only on the records you pass. That store is process-local and keeps
+finished jobs for six hours; supply a record for a job from a previous
+process.
 
 ## Procedure
 
@@ -121,12 +124,13 @@ depends only on the records you pass.
    delegate jobs by default, so a fresh context does not have to reconstruct
    them; pass `records` only for open work the store does not hold — a
    `delegate_to_agent` handoff, a job from a previous process, or the
-   verdicts you already recorded. A supplied record wins on id; keep
-   reviewed records in `workflow_progress` so a finished job does not rank
-   as unverified on every tick. Treat `no_change: true` as "no decision is
-   due": it can coexist with `live_records > 0` when a running job is inside
-   the stale window, so check `live_records` and the matching status tool
-   before saying nothing is running. Use `include_live: false` only to
+   verdicts you already recorded. Supplied review fields merge over the live
+   record, which keeps its status and timestamps; keep reviewed records in
+   `workflow_progress` so a finished job does not rank as unverified on every
+   tick. Treat `no_change: true` as "no decision is due": it can coexist with
+   `live_records > 0` when a running job is inside the stale window, so check
+   `live_jobs` and the matching status tool before saying nothing is running.
+   Use `include_live: false` only to
    replay a fixed record set deterministically, never to hide live work. A
    tick must end in a decision, a doctrine update, or a recorded no-change.
 

@@ -103,6 +103,7 @@ describe("ADR parsing", () => {
     expect(isLikelyRepoPath("6/2.5/1.5")).toBe(false);
     expect(isLikelyRepoPath("60/25/15")).toBe(false);
     expect(isLikelyRepoPath("2026/11/28")).toBe(false);
+    expect(isLikelyRepoPath("2026/11/28/")).toBe(true);
     expect(isLikelyRepoPath("lib/tools/legacy.ts")).toBe(true);
     expect(extractAdrPathReferences(
       "Any positive numbers work — `60/25/15` and `6/2.5/1.5` produce the same split.",

@@ -95,6 +95,7 @@ function collectCodexOutput(
   timeoutMs: number,
   onProgress: (step: string) => void,
   onThreadStarted?: (threadId: string) => void,
+  onActivity?: () => void,
 ): Promise<{ result: string; threadId?: string; steps: string[] }> {
   return new Promise((resolve, reject) => {
     let output = "";
@@ -113,6 +114,7 @@ function collectCodexOutput(
 
     child.stdout?.on("data", (buffer: Buffer) => {
       rearm();
+      onActivity?.();
       output += buffer.toString();
       const lines = output.split(/\r?\n/);
       output = lines.pop() ?? "";
@@ -250,7 +252,7 @@ export const codexDelegateTool = withStreamDefault(tool(
       void collectCodexOutput(child, (timeout_seconds ?? codex.timeoutSeconds) * 1000, (step) => {
         jobs.appendStep(jobId, step);
         reportToolProgress(config, "codex_delegate", step);
-      }, (threadId) => jobs.setJobSession(jobId, threadId))
+      }, (threadId) => jobs.setJobSession(jobId, threadId), () => jobs.touchJob(jobId))
         .then((completed) => finish(completed, true, jobId))
         .then((result) => jobs.completeJob(jobId, result))
         .catch((error) => jobs.failJob(jobId, (error as Error).message));

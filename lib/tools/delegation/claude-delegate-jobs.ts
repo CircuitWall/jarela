@@ -121,6 +121,12 @@ export function appendStep(jobId: string, step: string): void {
   job.updatedAt = Date.now();
 }
 
+/** Record raw activity (for example a stdout chunk) without adding a step. */
+export function touchJob(jobId: string): void {
+  const job = registry().get(jobId);
+  if (job && job.status === "running") job.updatedAt = Date.now();
+}
+
 export function setJobSession(jobId: string, sessionId: string): void {
   const job = registry().get(jobId);
   if (!job || job.status !== "running") return;
@@ -212,7 +218,9 @@ export function listJobs(opts: { threadId?: string; provider?: JobProvider } = {
       provider: job.provider,
       status: job.status,
       startedAt: job.startedAt,
-      updatedAt: job.updatedAt,
+      // The registry is pinned across module re-evaluation, so a job created by
+      // an older build may predate updatedAt. Treat its start as its last update.
+      updatedAt: Number.isFinite(job.updatedAt) ? job.updatedAt : job.startedAt,
       finishedAt: job.finishedAt,
       steps: job.steps.length,
       error: job.error,

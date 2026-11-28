@@ -288,8 +288,10 @@ export function isLikelyRepoPath(token) {
   if (!REPO_PATH_TOKEN.test(token)) return false;
   // A proportion such as `6/2.5/1.5` is arithmetic, not a path: every segment
   // is a bare number. Require at least one named segment so ratios in ADR
-  // prose are not reported as missing repository paths.
-  if (token.split("/").filter(Boolean).every((segment) => NUMERIC_SEGMENT.test(segment))) {
+  // prose are not reported as missing repository paths. A numeric directory
+  // path that ends in `/` is still a path.
+  if (!token.endsWith("/")
+    && token.split("/").filter(Boolean).every((segment) => NUMERIC_SEGMENT.test(segment))) {
     return false;
   }
   return PATH_EXTENSION.test(token) || token.endsWith("/");

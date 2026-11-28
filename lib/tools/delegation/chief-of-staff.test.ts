@@ -12,8 +12,8 @@ const baseBrief = {
   permission_mode: "bypassPermissions",
 };
 
-async function run(toolInstance: typeof delegationBriefTool, input: unknown): Promise<Record<string, unknown>> {
-  return JSON.parse(String(await toolInstance.invoke(input as never))) as Record<string, unknown>;
+async function run(toolInstance: typeof delegationBriefTool, input: unknown, config?: unknown): Promise<Record<string, unknown>> {
+  return JSON.parse(String(await toolInstance.invoke(input as never, config as never))) as Record<string, unknown>;
 }
 
 describe("chief-of-staff tools", () => {
@@ -157,6 +157,9 @@ describe("delegation_cadence live store", () => {
       const result = await run(delegationCadenceTool, { now: "2099-01-01T00:00:00.000Z" });
       expect(result.live_records).toBe(1);
       expect(result.no_change).toBe(false);
+      expect(result.live_jobs).toEqual([
+        expect.objectContaining({ id: "live-running", target: "claude", status: "running" }),
+      ]);
       expect(result.decisions).toEqual([
         expect.objectContaining({ code: "delegation_stalled", delegation_id: "live-running", target: "claude" }),
       ]);
@@ -182,18 +185,50 @@ describe("delegation_cadence live store", () => {
     }
   });
 
-  it("lets a supplied record override the live record for the same job", async () => {
+  it("merges a supplied verdict without letting a stale supplied status hide the live status", async () => {
     _resetDelegateJobs();
     try {
       createJob("live-reviewed", job("live-reviewed"));
       completeJob("live-reviewed", { ok: true });
-      const result = await run(delegationCadenceTool, {
+      const reviewed = await run(delegationCadenceTool, {
         now: "2099-01-01T00:00:00.000Z",
         records: [{ id: "live-reviewed", target: "claude", status: "done", verified: true }],
       });
-      expect(result.provided_records).toBe(1);
-      expect(result.no_change).toBe(true);
-      expect(result.decisions).toEqual([]);
+      expect(reviewed.provided_records).toBe(1);
+      expect(reviewed.no_change).toBe(true);
+      expect(reviewed.decisions).toEqual([]);
+
+      const stale = await run(delegationCadenceTool, {
+        now: "2099-01-01T00:00:00.000Z",
+        records: [{ id: "live-reviewed", target: "claude", status: "running" }],
+      });
+      expect(stale.decisions).toEqual([
+        expect.objectContaining({ code: "delegation_unverified", delegation_id: "live-reviewed" }),
+      ]);
+    } finally {
+      _resetDelegateJobs();
+    }
+  });
+
+  it("scopes live jobs to the invoking thread", async () => {
+    _resetDelegateJobs();
+    try {
+      createJob("owned", job("owned"), { configurable: { thread_id: "t1" } });
+      const same = await run(
+        delegationCadenceTool,
+        { now: "2099-01-01T00:00:00.000Z" },
+        { configurable: { thread_id: "t1" } },
+      );
+      expect(same.live_records).toBe(1);
+      const other = await run(
+        delegationCadenceTool,
+        { now: "2099-01-01T00:00:00.000Z" },
+        { configurable: { thread_id: "t2" } },
+      );
+      expect(other.live_records).toBe(0);
+      expect(other.no_change).toBe(true);
+      const unbound = await run(delegationCadenceTool, { now: "2099-01-01T00:00:00.000Z" });
+      expect(unbound.live_records).toBe(0);
     } finally {
       _resetDelegateJobs();
     }
