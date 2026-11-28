@@ -47,18 +47,28 @@ accepted on faith.
   command, actual exit code, output), `permission_denials`, and `actions`.
   It returns `accept` | `retry` | `escalate` | `pending`, field findings,
   the user decision an escalation requires, and an `adaptation` plan.
-- `delegation_cadence` — rank open delegation records. Blocked, cancelled,
-  failed, stalled, and finished-but-unverified work become ranked
-  decisions, each with an `adaptation` (`review`, `retry`, `stop_retry`,
-  `escalate`); clean work returns an explicit `no_change`.
+- `delegation_cadence` — rank open work. By default it merges the live
+  background delegate jobs visible to this thread (`claude_delegate`,
+  `codex_delegate`, `copilot_delegate`) with any `records` you supply, and
+  reports
+  `live_records` and `provided_records`. A supplied record wins on id, so
+  pass the review verdict you recorded — `verified: true`, attempts, or a
+  blocker — to keep it. Blocked, cancelled, failed, stalled, and
+  finished-but-unverified work become ranked decisions, each with an
+  `adaptation` (`review`, `retry`, `stop_retry`, `escalate`); clean work
+  returns an explicit `no_change`. Set `include_live: false` only for a
+  deterministic replay of the supplied records.
 - Existing execution tools: `claude_delegate`, `codex_delegate`,
   `copilot_delegate`, `delegate_to_agent` (and their status tools).
 - `workflow_progress` — the durable ledger for the handoff. Use one stable
   workflow id per task with items for brief, dispatch, verification, and
   decision. `done` requires observed `validation_evidence`.
 
-The three delegation tools are read-only and deterministic. They make no
-model or network calls and never dispatch anything.
+The three delegation tools are read-only: no model or network calls, and
+they never dispatch, stop a job, or write durable state.
+`delegation_cadence` reads the current thread's live delegate job store, so
+its output depends on the jobs running now; with `include_live: false` it
+depends only on the records you pass.
 
 ## Procedure
 
@@ -107,9 +117,18 @@ model or network calls and never dispatch anything.
      built-in skill. If neither target is available, propose the change and
      report the blocker. Record the doctrine change in `workflow_progress`.
 7. **Cadence.** When several delegations are open, or on a scheduled
-   review, call `delegation_cadence` with the open records. Treat a clean
-   result as a recorded `no_change`; surface only decisions. A tick must
-   end in a decision, a doctrine update, or a recorded no-change.
+   review, call `delegation_cadence`. It reads this thread's live background
+   delegate jobs by default, so a fresh context does not have to reconstruct
+   them; pass `records` only for open work the store does not hold — a
+   `delegate_to_agent` handoff, a job from a previous process, or the
+   verdicts you already recorded. A supplied record wins on id; keep
+   reviewed records in `workflow_progress` so a finished job does not rank
+   as unverified on every tick. Treat `no_change: true` as "no decision is
+   due": it can coexist with `live_records > 0` when a running job is inside
+   the stale window, so check `live_records` and the matching status tool
+   before saying nothing is running. Use `include_live: false` only to
+   replay a fixed record set deterministically, never to hide live work. A
+   tick must end in a decision, a doctrine update, or a recorded no-change.
 
 ## Self-adaptation
 
@@ -148,6 +167,8 @@ must not take.
 
 - Report only tool output you observed. Do not invent exit codes, file
   lists, verdicts, or ids.
+- A live job in the delegate store proves work is open, not that it
+  succeeded; close a delegation only with reviewed evidence.
 - A structural review pass is evidence for the checks it names, not proof
   that the delegate followed the brief or that the user's task is done.
 - Keep secrets and private data out of briefs, checklist fields, and
