@@ -54,7 +54,9 @@ Delegation fails in predictable ways that ordinary completion reporting misses:
   delegated.
 - **The handoff is forgotten.** Background jobs finish, fail, or sit stalled in
   a queue while the conversation moves on, because nothing reviews open work on
-  a cadence.
+  a cadence. The reference cadence operation reads the current thread's live
+  background job store, so a fresh context still sees work it no longer
+  remembers starting.
 
 The pattern makes each of those a deterministic checkpoint instead of a prose
 judgement.
@@ -73,8 +75,10 @@ Brief → dispatch → supervise → verify → adapt → record.
 - **Verify:** `delegation_review` checks observed evidence, not prose.
 - **Adapt:** apply the review's `adaptation`; policy, scope, target, and
   irreversible decisions go to the user.
-- **Record:** `delegation_cadence` ranks open work; clean work is an explicit
-  `no_change`; recurring lessons are persisted.
+- **Record:** `delegation_cadence` ranks open work, including the current
+  thread's live background delegate jobs, so a fresh context does not depend on
+  remembering every id; clean work is an explicit `no_change`; recurring
+  lessons are persisted.
 
 ## Operations
 
@@ -86,7 +90,9 @@ input/output shapes and finding codes live in the tool schemas and
 [delegation-contract.ts](../lib/tools/delegation/delegation-contract.ts).
 Other hosts may expose the same operations as commands or functions; the
 shapes and verdict semantics are what must match. All three are read-only and
-make no model or network calls.
+make no model or network calls. The cadence operation also reads the host's
+live background delegate jobs for the current thread; that store is ephemeral,
+and the tool does not create or persist a register.
 
 ## Self-adaptation
 
@@ -119,7 +125,34 @@ Every review tick terminates in one of three outcomes:
 2. **A doctrine change** — the brief, scope, or target changes and the diff is
    visible in the workflow ledger.
 3. **A recorded no-change** — `delegation_cadence` returns `no_change: true` and
-   names why the open work is healthy.
+   names why the open work is healthy; `live_records` reports how many live
+   jobs it saw.
+
+`delegation_cadence` merges two sources before ranking: the live background
+jobs (`claude_delegate`, `codex_delegate`, `copilot_delegate`) visible to the
+current thread, and any `records` the coordinator supplies. It reports
+`live_records` and `provided_records`. A supplied record wins when both name
+the same id, so a verdict the coordinator already recorded — `verified: true`,
+the attempt count, or a blocker — is not overwritten by the store.
+
+Live discovery is on by default (`include_live`); `records` is optional. That
+is what keeps a compacted or restarted conversation from reporting a clean
+tick while its delegates are still open. Two consequences follow:
+
+- A finished live job carries no verdict, so it ranks as
+  finished-but-unverified until the coordinator records the review as a
+  supplied record on a later tick. Keep reviewed records in
+  `workflow_progress`; the tool does not persist them.
+- A running live job inside the stale window yields no decision.
+  `no_change: true` then means no decision is due, not that nothing is
+  running: check `live_records` and the delegate status tools before telling
+  the user the queue is empty.
+
+Use `include_live: false` only to replay a fixed record set deterministically —
+conformance fixtures, or an audit of records that did not come from this
+process. It is not a way to hide live work. Live visibility is thread-scoped:
+a job owned by another thread is excluded, matching the delegate status tools;
+a job created without a thread binding stays shared.
 
 A tick that reports green without checking the evidence is worse than no tick.
 A failed review is not a fourth outcome; it is a failure and must surface as
@@ -133,7 +166,8 @@ one.
 - It does not claim that a structural pass proves the delegate followed the
   brief or that the work is correct.
 - It does not persist a new register; the workflow ledger remains
-  `workflow_progress` and the delegate tools' own session/job stores.
+  `workflow_progress` and the delegate tools' own session/job stores. The
+  cadence operation reads that job store; it does not add one.
 
 ## Bootstrapping and distribution
 
@@ -154,7 +188,12 @@ lesson — use a writable skill repo or the agent's instruction.
 ## Validation
 
 - Unit tests cover the preflight findings, every review verdict, scope and
-  forbidden-action checks, and the cadence ranking.
+  forbidden-action checks, the cadence ranking, and the live-store merge (an
+  open live job, a finished-unverified live job, and supplied-record precedence
+  over the live record).
+- Cadence job visibility uses the same owner-thread rule as the delegate status
+  tools; a job owned by another thread is never ranked, and one created without
+  a thread binding stays shared.
 - The tools return field issues for malformed briefs and observations rather
   than throwing.
 - A `proceed: true` preflight means the declared blockers are absent, not that
