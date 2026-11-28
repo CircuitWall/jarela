@@ -98,4 +98,4 @@ Chosen: **(C) console patch + SSE feed**.
 
 ## Cross-references
 
-ADR-0009 (proxy story — same `X-Accel-Buffering: no` header pattern). The chat run-stream SSE in `app/api/v1/threads/[thread_id]/run/route.ts` (same heartbeat / cancel cleanup pattern). The dispatch log in `lib/tools/dispatch.ts` and the validator log in `lib/agents/output-validator/telemetry.ts` (both write to console; both now visible in the panel via the patch).
+ADR-0009 (proxy story — same `X-Accel-Buffering: no` header pattern). The chat run-stream SSE in `app/api/v1/threads/[thread_id]/run/route.ts` (same heartbeat / cancel cleanup pattern). The dispatch log (then lib/tools/dispatch.ts) and the validator log (then lib/agents/output-validator/telemetry.ts) both wrote to console and became visible in the panel via the patch; both modules were dropped in 0fec7499d and have no replacement.

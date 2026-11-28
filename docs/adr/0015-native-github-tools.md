@@ -23,7 +23,7 @@ ADR-0010 (agent-led setup) and the existing Atlassian native tool ([the Atlassia
 
 ## Considered Options
 
-* **Native REST tools** — ship `lib/tools/github.ts` with a small set of issue/PR tools modeled on `atlassian.ts`. Auth: PAT from env or the built-in integrations section under Connections.
+* **Native REST tools** — ship `packages/github-langchain/src/index.ts` (originally lib/tools/github.ts; extracted in 80ccd6425) with a small set of issue/PR tools modeled on `packages/atlassian-langchain/src/index.ts` (originally lib/tools/atlassian.ts). Auth: PAT from env or the built-in integrations section under Connections.
 * **MCP-only** — rely on the user installing the GitHub MCP server through the picker (ADR-0014).
 * **Shell out to `gh` CLI** — provide a thin wrapper around `gh issue list`, `gh pr view`, etc.
 
@@ -37,7 +37,7 @@ Initial surface (7 tools): `github_search_issues`, `github_get_issue`, `github_c
 
 * **Good** — Works on corp networks where MCP installs fail. No new runtime dependencies. Reuses the existing proxy + CA bundle plumbing (ADR-0009, ADR-0012).
 * **Good** — The gear-menu Connections tab handles credential entry + a real `GET /user` smoke test, matching the UX pattern users already know from Atlassian/Gmail/Outlook.
-* **Good** — The tool descriptions explicitly steer the agent away from `local_exec`-ing `gh`, mirroring the "PREFER THIS over shell-exec'ing the jira CLI" pattern from `atlassian.ts`.
+* **Good** — The tool descriptions explicitly steer the agent away from `local_exec`-ing `gh`, mirroring the "PREFER THIS over shell-exec'ing the jira CLI" pattern from `packages/atlassian-langchain/src/index.ts`.
 * **Bad** — We own a small piece of API translation; if GitHub renames a field on `/issues` or `/pulls`, we ship a fix. Acceptable: the v3 REST surface has been stable for years, and the response shapes we project are conservative.
 * **Bad** — Two GitHub paths now exist (native + MCP). Users picking the MCP server still works; the native tools quietly become the primary path.
 

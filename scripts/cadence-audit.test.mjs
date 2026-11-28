@@ -96,6 +96,18 @@ describe("ADR parsing", () => {
     expect(isLikelyRepoPath("docs/adr/0019-old.md")).toBe(true);
     expect(isLikelyRepoPath("node_modules/pkg/index.js")).toBe(false);
   });
+
+  it("does not treat a numeric proportion as a repository path", () => {
+    // ADR-0043 writes the same tier split as `60/25/15` and `6/2.5/1.5`;
+    // the decimal ratio used to surface as a missing-path finding.
+    expect(isLikelyRepoPath("6/2.5/1.5")).toBe(false);
+    expect(isLikelyRepoPath("60/25/15")).toBe(false);
+    expect(isLikelyRepoPath("2026/11/28")).toBe(false);
+    expect(isLikelyRepoPath("lib/tools/legacy.ts")).toBe(true);
+    expect(extractAdrPathReferences(
+      "Any positive numbers work — `60/25/15` and `6/2.5/1.5` produce the same split.",
+    )).toEqual([]);
+  });
 });
 
 describe("ADR rot", () => {

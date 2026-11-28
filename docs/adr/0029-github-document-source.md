@@ -143,7 +143,8 @@ flow; the description gets one extra example for GitHub.
 ### HTTP & ingress
 
 The existing GitHub auth resolver (`_resolveGithubAuth` in
-`lib/tools/github.ts`) is the single ingress for credentials. We
+`packages/github-langchain/src/index.ts`, then lib/tools/github.ts) is
+the single ingress for credentials. We
 export a thin `_ghFetch(auth, path, init?)` so the document indexer
 can reuse the same `Authorization` + `User-Agent` + version-pin
 plumbing without copy-pasting it. Same pattern as
@@ -164,8 +165,8 @@ plumbing without copy-pasting it. Same pattern as
 ## Consequences
 
 * `lib/documents/remote/github.ts` is a new module. No other module
-  learns about GitHub REST shapes — `lib/tools/github.ts` remains the
-  single ingress.
+  learns about GitHub REST shapes — `packages/github-langchain/src/index.ts`
+  remains the single ingress (then lib/tools/github.ts).
 * The Documents panel grows two more `<select>` options + a small form
   for `{owner, repo, …}`. UX is parallel to the existing Jira/Confluence
   forms.

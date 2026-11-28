@@ -38,8 +38,9 @@ retrievals?
 
 ## Considered Options
 
-* **A. New parallel `lib/rag/` module + tools (`rag_*`).** Self-contained:
-  own schema, own chunker (FTS5 + cosine + RRF), own indexer, own auto-inject.
+* **A. New parallel lib/rag/ module + tools (`rag_*`).** Never shipped.
+  Self-contained: own schema, own chunker (FTS5 + cosine + RRF), own
+  indexer, own auto-inject.
   Pros: independent tuning. Cons: two RAG stacks, two stores, two tool
   vocabularies — directly contradicts CLAUDE.md ("avoid one-off features;
   if it doesn't fit, fix the structure").
@@ -196,8 +197,9 @@ token budget, and that decision will apply to **all** document sources
   back-compatible (`kind` defaults to `local_folder`, `config` and
   `last_cursor` are nullable).
 * `lib/documents/remote/` is a new sub-module; no other module learns
-  about Atlassian REST shapes — the `_atlassianFetch` accessor in
-  `lib/tools/atlassian.ts` is the single ingress.
+  about Atlassian REST shapes — the `atlassianFetch` accessor in
+  `packages/atlassian-langchain/src/shared.ts` (then `_atlassianFetch` in
+  lib/tools/atlassian.ts) is the single ingress.
 * The scheduler sweep already runs `indexAllSources` every ~10 min; no
   scheduler changes. Remote sources just appear in that loop.
 * The Documents panel UI continues to work for local sources without

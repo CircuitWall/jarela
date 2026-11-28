@@ -305,7 +305,8 @@ before reopening the question.
   * Build-time generator that walks `lib/integrations/*/manifest.ts`
     and writes a section into `README.md` and a single page in
     `ARCHITECTURE.md`. Replaces hand-maintained integration lists.
-  * `lib/integrations/_template/` skeleton + `npm run new:integration`
+  * An integration-template skeleton (proposed at
+    lib/integrations/_template/; never shipped) + `npm run new:integration`
     scaffolding so the manifest is filled in by default.
   * Manifest schema versioning. v1 is unversioned; once external
     contributors land integrations we'll add a `manifestVersion`

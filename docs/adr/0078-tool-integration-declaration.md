@@ -20,7 +20,8 @@ than an unfinished setup.
 
 Two half-mechanisms already existed:
 
-* `lib/tools/langchain-packages.ts` skips loading a package whose
+* `lib/tools/packages/langchain-packages.ts` (moved from
+  lib/tools/langchain-packages.ts in 9b7f022a7) skips loading a package whose
   `requiredEnv` is unset, so those tools never enter the catalogue. This is
   the behaviour we want, but it only covers manifest-loaded packages.
 * `credentials_required` on drop-in and MCP tools was pure metadata. It drove

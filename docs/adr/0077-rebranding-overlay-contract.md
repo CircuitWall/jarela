@@ -21,7 +21,8 @@ need one."
 That mechanism covers only three strings. Everything else a rebrand needs was
 hardcoded:
 
-* `public/manifest.json` — PWA `name` / `short_name` / `description`.
+* The static PWA manifest (public/manifest.json, replaced by
+  `app/manifest.ts` in 47cfa2f62) — `name` / `short_name` / `description`.
 * `components/ui/Logo.tsx`, `app/layout.tsx` icons, notification icons.
 * Accent color, only changeable by editing `app/globals.css`.
 * The entire browser extension: MV3 `manifest.json`, ~150 `Jarela` strings
@@ -78,7 +79,7 @@ Two consequences follow from Next's build-time inlining:
    expression. Next substitutes textually, so a computed lookup
    (`process.env[key]`) survives into the browser bundle as `undefined`. The
    module carries a comment saying so.
-2. `public/manifest.json` becomes `app/manifest.ts` (logic in
+2. The static public manifest becomes `app/manifest.ts` (logic in
    `lib/env/app-manifest.ts` so it's unit-testable), served at
    `/manifest.webmanifest`.
 
@@ -108,8 +109,8 @@ The extension gets `browser-extension/lib/brand.mjs` as the single runtime
 source of truth for product strings, and `scripts/build-extension.mjs`
 (`npm run build:extension`) which reads an optional `brand.json` and emits a
 branded copy to `dist/browser-extension/`: templated `manifest.json`,
-regenerated `lib/brand.mjs`, and icons rebuilt from the brand logo via a now-
-parameterized `generate-icons.mjs`.
+regenerated `browser-extension/lib/brand.mjs`, and icons rebuilt from the brand
+logo via a now-parameterized `generate-icons.mjs`.
 
 With no `brand.json` the output is semantically identical to the in-tree
 extension; a test asserts that so the two cannot drift.
@@ -133,9 +134,9 @@ the upstream build itself.
 
 This is distinct from `getAppIssueUrl()` (`NEXT_PUBLIC_APP_ISSUE_URL`), which
 *is* overridable and points at the **fork's own** tracker. Upstream-facing
-machinery — `lib/lifecycle/update-check.ts`, `lib/tools/tool-telemetry-issue.ts`,
-`components/tools/ToolCatalog.tsx` — keeps its hardcoded `CircuitWall/jarela`
-target unchanged.
+machinery — `lib/lifecycle/update-check.ts`,
+`lib/tools/system/tool-telemetry-issue.ts`, `components/tools/ToolCatalog.tsx`
+— keeps its hardcoded `CircuitWall/jarela` target unchanged.
 
 Internal identifiers stay `jarela*` in both surfaces: DOM ids
 (`#__jarela-overlay`), `chrome.storage` keys (`jarelaConfig`), CSS class and

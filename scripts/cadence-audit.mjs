@@ -41,6 +41,7 @@ const CLASS_LABELS = {
 
 const ROOT_FILE = /^(?:AGENTS|CLAUDE|CHANGELOG|CONTRIBUTING|LICENSE|README)\.(?:md|txt)$|^(?:package|package-lock|tsconfig)\.json$|^(?:next\.config|proxy|instrumentation|instrumentation-node)\.ts$/;
 const REPO_PATH_TOKEN = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\/?$/;
+const NUMERIC_SEGMENT = /^\d+(?:\.\d+)?$/;
 const PATH_EXTENSION = /\.[A-Za-z0-9]+$/;
 const GENERATED_PATH = /(?:^|\/)(?:node_modules|\.next|\.git|\.jarela-assets|coverage|dist|build)(?:\/|$)/;
 const GENERATED_FILES = new Set(["docs/CHANGELOG.md", "docs/assets/project-history.html"]);
@@ -285,6 +286,12 @@ export function isLikelyRepoPath(token) {
   if (GENERATED_FILES.has(token) || GENERATED_PATH.test(token)) return false;
   if (!token.includes("/")) return ROOT_FILE.test(token);
   if (!REPO_PATH_TOKEN.test(token)) return false;
+  // A proportion such as `6/2.5/1.5` is arithmetic, not a path: every segment
+  // is a bare number. Require at least one named segment so ratios in ADR
+  // prose are not reported as missing repository paths.
+  if (token.split("/").filter(Boolean).every((segment) => NUMERIC_SEGMENT.test(segment))) {
+    return false;
+  }
   return PATH_EXTENSION.test(token) || token.endsWith("/");
 }
 

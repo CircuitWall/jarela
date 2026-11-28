@@ -131,8 +131,10 @@ messages, params): { stream } }`. Optional: `invoke`, `streamInvoke`, `embed`.
 
 ## More Information
 
-* Loader code: `lib/providers/external.ts`, `lib/tools/external.ts`
+* Loader code: `lib/providers/external.ts`, `lib/tools/runtime/external.ts`
+  (moved from lib/tools/external.ts in fba438a76)
 * Templates: `lib/providers/template-external.cjs.example`,
-  `lib/tools/template-external.cjs.example`
-* UI surface: `components/extensions/ExtensionsPanel.tsx`,
-  `app/api/v1/extensions/route.ts`
+  `lib/tools/runtime/template-external.cjs.example` (moved from
+  lib/tools/template-external.cjs.example in fba438a76)
+* UI surface: `components/tools/PackagesPanel.tsx` (the ExtensionsPanel
+  was removed in 7645a5948), `app/api/v1/extensions/route.ts`

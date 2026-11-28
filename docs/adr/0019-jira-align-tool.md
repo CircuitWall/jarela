@@ -20,8 +20,9 @@ informed:
 Users on enterprise teams want to read and manipulate portfolio-level
 work items (epics, capabilities, features, OKRs) directly from Jarela
 agents. Jira Align is the Atlassian product that owns this layer — it
-is **not** the same surface as Jira Cloud (which `lib/tools/atlassian.ts`
-already covers). It has a separate hostname (`<instance>.jiraalign.com`),
+is **not** the same surface as Jira Cloud (which
+`packages/atlassian-langchain/src/index.ts` already covers). It has a
+separate hostname (`<instance>.jiraalign.com`),
 a separate auth model (Bearer token, not email + Cloud API token), a
 separate REST surface (`/rest/align/api/2/...`), and a separate set of
 work-item types and hierarchy semantics.
@@ -157,7 +158,8 @@ Delete is opt-in because Jira Align deletes are not undoable.
 
 ## More Information
 
-* Tool: `lib/tools/jira-align.ts`.
+* Tool: `packages/jira-align-langchain/src/index.ts` (originally
+  lib/tools/jira-align.ts; extracted in 80ccd6425).
 * Registration: `lib/tools/index.ts` (`JiraAlign` category, `Work` group).
 * Integration credentials: `lib/stores/integrations.ts` (`jira_align`).
 * Sibling reference: the historical note in [[atlassian.ts]] explaining
