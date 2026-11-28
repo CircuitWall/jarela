@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { registeredCapability, registeredCategory } from "../runtime/registry";
 import { delegationBriefTool, delegationCadenceTool, delegationReviewTool } from "./chief-of-staff";
+import { _resetDelegateJobs, completeJob, createJob } from "./claude-delegate-jobs";
 
 const baseBrief = {
   objective: "Add the cadence review",
@@ -143,5 +144,58 @@ describe("chief-of-staff tools", () => {
     expect(result.decisions).toEqual([
       expect.objectContaining({ code: "delegation_stalled", severity: "P1", delegation_id: "stalled" }),
     ]);
+  });
+});
+
+describe("delegation_cadence live store", () => {
+  const job = (id: string) => ({ provider: "claude" as const, projectKey: "p", sessionId: "s", parentMessage: "m", resumed: false });
+
+  it("reports an open live job instead of a false no-change", async () => {
+    _resetDelegateJobs();
+    try {
+      createJob("live-running", job("live-running"));
+      const result = await run(delegationCadenceTool, { now: "2099-01-01T00:00:00.000Z" });
+      expect(result.live_records).toBe(1);
+      expect(result.no_change).toBe(false);
+      expect(result.decisions).toEqual([
+        expect.objectContaining({ code: "delegation_stalled", delegation_id: "live-running", target: "claude" }),
+      ]);
+    } finally {
+      _resetDelegateJobs();
+    }
+  });
+
+  it("flags a finished live job as unverified and honours include_live=false", async () => {
+    _resetDelegateJobs();
+    try {
+      createJob("live-finished", job("live-finished"));
+      completeJob("live-finished", { ok: true });
+      const live = await run(delegationCadenceTool, { now: "2099-01-01T00:00:00.000Z" });
+      expect(live.decisions).toEqual([
+        expect.objectContaining({ code: "delegation_unverified", delegation_id: "live-finished" }),
+      ]);
+      const replay = await run(delegationCadenceTool, { now: "2099-01-01T00:00:00.000Z", include_live: false });
+      expect(replay.live_records).toBe(0);
+      expect(replay.no_change).toBe(true);
+    } finally {
+      _resetDelegateJobs();
+    }
+  });
+
+  it("lets a supplied record override the live record for the same job", async () => {
+    _resetDelegateJobs();
+    try {
+      createJob("live-reviewed", job("live-reviewed"));
+      completeJob("live-reviewed", { ok: true });
+      const result = await run(delegationCadenceTool, {
+        now: "2099-01-01T00:00:00.000Z",
+        records: [{ id: "live-reviewed", target: "claude", status: "done", verified: true }],
+      });
+      expect(result.provided_records).toBe(1);
+      expect(result.no_change).toBe(true);
+      expect(result.decisions).toEqual([]);
+    } finally {
+      _resetDelegateJobs();
+    }
   });
 });
