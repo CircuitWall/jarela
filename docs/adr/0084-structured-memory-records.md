@@ -47,5 +47,5 @@ the existing SQLite primary key.
 ## More Information
 
 * `lib/memory/record.ts`
-* `lib/tools/memory.ts`
+* `lib/tools/general/memory.ts` (moved from lib/tools/memory.ts in fba438a76)
 * `lib/agents/run-thread.ts`

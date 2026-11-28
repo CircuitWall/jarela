@@ -58,8 +58,8 @@ machinery rather than introducing a parallel secret store?
   in the README and update the LaunchAgent plist template to include
   `EnvironmentVariables`.
 * **B. Shell wrapper that re-exports `scutil --proxy` at launch.**
-  A `scripts/jarela-with-proxy.sh` reads system proxy and `exec`s Node.
-  Plist points at the wrapper.
+  A shell wrapper script (proposed at scripts/jarela-with-proxy.sh; never
+  shipped) reads system proxy and `exec`s Node. Plist points at the wrapper.
 * **C. In-app proxy config persisted to encrypted DB + global undici
   dispatcher.** New `lib/stores/proxy-config.ts`. Settings UI under the
   existing Integrations tab. App boot wires

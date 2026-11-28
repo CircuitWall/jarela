@@ -31,8 +31,8 @@ with code-level enforcement without adding a heavyweight middleware layer?
 
 ## Decision Drivers
 
-* Prose rules in `harness/presets.ts` are unenforceable from inside the
-  prompt — only post-hoc inspection can verify them.
+* Prose rules in `lib/agents/harness/presets.ts` are unenforceable from
+  inside the prompt — only post-hoc inspection can verify them.
 * The runtime already has a precedent (`stallRetryStream`) for exactly this
   pattern: hold the terminal `done` chunk, inspect text + tool count,
   decide to retry with a synthetic nudge. New behaviour should plug into
@@ -175,8 +175,9 @@ citations. Patch the loop to also push `chunk.data.tool_name` into a
 
 ### Eval set
 
-`scripts/live-test-hallucination.mjs` — a fixed set of synthetic
-agent-output transcripts (text + tool log) fed directly to
+`lib/agents/output-validator/eval.test.ts` (the planned
+scripts/live-test-hallucination.mjs never shipped) — a fixed set of
+synthetic agent-output transcripts (text + tool log) fed directly to
 `validateAssistantOutput`. Each scenario asserts the validator's verdict.
 Runs in CI (no LLM cost). Acts as a regression harness: every real
 hallucination observed in production is added to the set verbatim.
@@ -222,8 +223,8 @@ synthetic eval is sufficient to gate prompt and validator changes.
   tools were called this turn, (b) treating `(via foo)` as proof a citation
   was attempted and only failing on missing/unregistered names, (c)
   retry-with-nudge as the first response, footer as the fallback.
-* Neutral — the validator is in code, not in `harness/presets.ts`. That
-  means custom harnesses can't disable it (yet). Acceptable for v1 since
+* Neutral — the validator is in code, not in `lib/agents/harness/presets.ts`.
+  That means custom harnesses can't disable it (yet). Acceptable for v1 since
   the prose rules it backs are themselves harness-section bodies that
   *can* be disabled — a user who turns off `citation` is signaling they
   don't want this gate, and a follow-up can read that as a feature flag.

@@ -52,7 +52,7 @@ The schema is the registry every other piece reads from:
 - `lib/env/config.ts` — typed `getConfig()` snapshot, parses int/bool/enum from `process.env` against schema defaults
 - `lib/env/overrides.ts` — read/write `~/.jarela/env-overrides.json`, validates against the schema before persisting
 - `app/api/v1/env/route.ts` — REST surface returns each entry with current value + override flag + tier
-- `lib/tools/system_config.ts` — `set_env_var` agent tool checks the per-var `agentWritable` flag
+- `lib/tools/system/system_config.ts` — `set_env_var` agent tool checks the per-var `agentWritable` flag (moved from lib/tools/system_config.ts in 9b7f022a7)
 - `components/env/EnvVarsPanel.tsx` — renders the list grouped by category, with a "show advanced" toggle for tier B/C
 
 ### 2. Persistent overrides (`lib/env/overrides.ts`)
@@ -85,7 +85,7 @@ A few captures the value at module init (run-registry's `MAX_BUFFERED`, shutdown
 
 `POST /api/v1/system/restart` schedules `process.exit(0)` 250 ms after responding. The supervisor (launchd / systemd / Task Scheduler / `installed-launcher.ps1`) relaunches the process. When run directly via `npm start`, the user sees the process exit and restarts manually — that's correct UX for a foreground shell.
 
-### 5. Agent tools (`lib/tools/system_config.ts`)
+### 5. Agent tools (`lib/tools/system/system_config.ts`)
 
 - `set_env_var({name, value, reason?})` — Writes the override, mutates `process.env`, drops the cache. Returns `{requiresRestart, hint}` so the agent knows whether to call `restart_server` next. Refuses with `code: "forbidden"` for non-`agentWritable` keys.
 - `restart_server({reason})` — Hits the same `/api/v1/system/restart` endpoint via fetch (so the response flushes back to the agent before the process tears down).

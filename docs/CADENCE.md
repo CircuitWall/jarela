@@ -169,7 +169,9 @@ Options:
   contradicted by a newer supersession, default 30.
 
 The four classes are doctrine drift on idle modules, ADR rot, dependency
-staleness, and milestone slippage. Milestone data is not machine-readable today:
+staleness, and milestone slippage. ADR rot resolves inline-code and link targets
+as repository paths; a numeric proportion such as `6/2.5/1.5` is arithmetic, not
+a path, and is not reported. Milestone data is not machine-readable today:
 the audit emits one `needs_manual_review` item naming
 [POST_3_DIRECTION.md](POST_3_DIRECTION.md) instead of inventing a parser. Missing
 directories, unavailable Git history, and a failed npm audit produce `skipped`

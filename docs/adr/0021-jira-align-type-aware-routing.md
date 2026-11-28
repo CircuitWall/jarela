@@ -156,7 +156,8 @@ multi-instance, webhook subscription). Plus:
 
 ## More Information
 
-* Tool: `lib/tools/jira-align.ts`.
+* Tool: `packages/jira-align-langchain/src/index.ts` (originally
+  lib/tools/jira-align.ts; extracted in 80ccd6425).
 * Registration: `lib/tools/index.ts` (`JiraAlign` category, `Work` group).
 * Integration test endpoint: unchanged at
   `app/api/v1/integrations/[name]/test/route.ts` (probes `/programs`).

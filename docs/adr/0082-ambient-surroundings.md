@@ -10,7 +10,7 @@ informed: Jarela contributors
 
 ## Context and Problem Statement
 
-When the user talks to Jarela through the extension side panel, they are looking at a page. Today the agent has no idea which one. "Summarise this", "is this the plan we discussed?", "add this to my notes" all fail or force the user to paste a URL, even though the extension already tracks the foreground tab in `chrome.storage.local` (`lib/foreground-tab.mjs`) for command targeting.
+When the user talks to Jarela through the extension side panel, they are looking at a page. Today the agent has no idea which one. "Summarise this", "is this the plan we discussed?", "add this to my notes" all fail or force the user to paste a URL, even though the extension already tracks the foreground tab in `chrome.storage.local` (`browser-extension/lib/foreground-tab.mjs`) for command targeting.
 
 The same blind spot applies to memory. Recall runs on the user's message alone, so notes the agent previously wrote about a site never resurface when the user returns to it.
 

@@ -36,7 +36,7 @@ The allowlist was deliberately narrow (ADR-0034: "Don't expand the trust surface
 Chosen: **S2 + F1**.
 
 * `lib/env/discover.ts` gains `discoverAllShellEnv()` — a full, unfiltered probe (`env -0` on macOS/Linux inside `$SHELL -ic`, full `[Environment]::GetEnvironmentVariables('User')` enumeration on Windows), replacing the allowlist-scoped `discoverEnvVars()` this ADR removes as dead code.
-* `lib/tools/subprocess-env.ts` gains a module-level cache (`setFullShellEnv`/`getFullShellEnv`), merged into `resolveSubprocessEnv()`'s existing precedence chain, below `getInjectedSubprocessEnv()` and any caller-supplied `options.env` — the encrypted store and explicit overrides still win.
+* `lib/tools/security/subprocess-env.ts` gains a module-level cache (`setFullShellEnv`/`getFullShellEnv`), merged into `resolveSubprocessEnv()`'s existing precedence chain, below `getInjectedSubprocessEnv()` and any caller-supplied `options.env` — the encrypted store and explicit overrides still win (moved from lib/tools/subprocess-env.ts in fba438a76).
 * `lib/mcp/client.ts`'s `buildSubprocessEnv` merges the same cache in at the equivalent layer, still respecting `SCRUBBED_VARS`.
 * `lib/env/sync.ts`'s `runSync(apply=true)` — used by both the boot-time fire-and-forget sync and the manual "Sync from environment" button — probes the full env once and calls `setFullShellEnv()`, in addition to its existing allowlist-scoped DB-write flow (which is unchanged; the full probe is a superset, so the existing candidate-evaluation logic just indexes into it). `previewEnvSync()` (non-mutating) does not touch the cache.
 
