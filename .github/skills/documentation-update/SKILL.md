@@ -134,7 +134,7 @@ choosing checks because their path filters and review contract can change:
     filters. Do not promise that every Markdown-only PR skips app checks.
   - For site content, navigation, or configuration changes, run
     `npm run docs:build`, the same Zensical build used by site deployment.
-    Dependencies come from `requirements-docs.txt`; report unavailable tooling
+    Dependencies come from `docs/requirements-docs.txt`; report unavailable tooling
     rather than claiming a successful build.
   - The site deploys on main pushes or manual dispatch, not as a PR CI job.
     Local checks do not prove that Pages deployment or remote CI succeeded.

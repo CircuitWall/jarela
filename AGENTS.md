@@ -118,13 +118,13 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 
 Workflow: load the owning guide → follow its patterns and avoid its anti-patterns → run `npm run review:module -- --staged`, `npm run check:impact -- --staged`, and `npm run lint`; update the guide when the change moves a canonical file, invariant, or test. When code and guide disagree, decide which is authoritative — code for behavior, guide for policy — and fix both in the same change.
 
-Guide structure, pattern lifecycle, drift audits, and the full update workflow are documented in [AGENT_MD_SYSTEM.md](./AGENT_MD_SYSTEM.md).
+Guide structure, pattern lifecycle, drift audits, and the full update workflow are documented in [AGENT_MD_SYSTEM.md](./docs/AGENT_MD_SYSTEM.md).
 
 ## Documentation Validation
 
 `npm run lint` enforces the documentation contract; the full list of gates and
 what stays a reviewer judgement is in
-[AGENT_MD_SYSTEM.md](./AGENT_MD_SYSTEM.md#documentation-validation).
+[AGENT_MD_SYSTEM.md](./docs/AGENT_MD_SYSTEM.md#documentation-validation).
 
 - Every module guide has loader frontmatter (`description` starting with `Use when:`, `tools`, `reasoning-effort`), resolvable links and inline paths, a Testing or Validation section, and a `## Review checks` list.
 - Every `Agent.md` under a module root is declared in [scripts/check-agent-docs.mjs](./scripts/check-agent-docs.mjs) and linked from this file.

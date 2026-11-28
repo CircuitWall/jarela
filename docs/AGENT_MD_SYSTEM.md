@@ -11,12 +11,12 @@
 Each guided module owns an `Agent.md` that documents how to implement
 features in that module — its patterns, anti-patterns, canonical files, and
 testing requirements. It is the canonical reference for that module. The
-module index lives in [AGENTS.md](./AGENTS.md#module-guidance).
+module index lives in [AGENTS.md](../AGENTS.md#module-guidance).
 
 The guide loads from the directory being edited:
 
-- `lib/agents/file.ts` → `AGENTS.md` + [lib/agents/Agent.md](./lib/agents/Agent.md)
-- `lib/db/file.ts` → `AGENTS.md` + [lib/db/Agent.md](./lib/db/Agent.md)
+- `lib/agents/file.ts` → `AGENTS.md` + [lib/agents/Agent.md](../lib/agents/Agent.md)
+- `lib/db/file.ts` → `AGENTS.md` + [lib/db/Agent.md](../lib/db/Agent.md)
 
 ---
 
@@ -140,7 +140,7 @@ governs. Some drift is caught mechanically; the rest requires an explicit audit.
   Review checks and runs the mechanical module invariants. It does not verify
   the manual checklist items.
 - Module boundaries are declared in `GUIDES` in
-  [`scripts/check-agent-docs.mjs`](./scripts/check-agent-docs.mjs) and in each
+  [`scripts/check-agent-docs.mjs`](../scripts/check-agent-docs.mjs) and in each
   guide. Intentional architecture changes update both in the same PR (plus an
   ADR when a boundary moves). Review checks are extracted from the guide, so the
   gate does not encode a second architecture.
@@ -203,10 +203,10 @@ Input: one guide and its scope, for example `lib/tools/Agent.md` and `lib/tools/
 > ones labeled as such, using: severity, guide claim, evidence, authority
 > decision. If nothing drifted, list the claims checked and commands run.
 
-For change-scoped review, [docs/MODULE_REVIEW.md](./docs/MODULE_REVIEW.md)
+For change-scoped review, [MODULE_REVIEW.md](./MODULE_REVIEW.md)
 generates this procedure as a portable brief for each touched module. For
 features spanning three or more modules,
-[docs/FEATURE_CONTRACT.md](./docs/FEATURE_CONTRACT.md) freezes interfaces and
+[FEATURE_CONTRACT.md](./FEATURE_CONTRACT.md) freezes interfaces and
 emits per-module implementation packets for any coding agent.
 
 ### Limits
@@ -248,14 +248,14 @@ evidence-backed. `npm run lint` runs `node scripts/check-agent-docs.mjs`, which 
 
 Other documentation gates in `npm run lint`:
 
-- `node scripts/check-architecture-patterns.mjs` verifies every canonical and validation source in [`docs/architecture-patterns.json`](./docs/architecture-patterns.json) exists.
-- `node scripts/check-api-docs.mjs` verifies every `@public` and `@public-internal` route is documented in [`docs/api.md`](./docs/api.md), every documented endpoint has a public marker, and no public route is also listed as out-of-scope.
+- `node scripts/check-architecture-patterns.mjs` verifies every canonical and validation source in [`architecture-patterns.json`](./architecture-patterns.json) exists.
+- `node scripts/check-api-docs.mjs` verifies every `@public` and `@public-internal` route is documented in [`api.md`](./api.md), every documented endpoint has a public marker, and no public route is also listed as out-of-scope.
 - `node scripts/check-adr-registry.mjs` verifies ADR numbers are unique, every `ADR-NNNN` citation resolves, and ADR-relative links exist.
-- `node scripts/check-ui-data-access.mjs` ratchets direct `fetch` / `localStorage` use in `components/`, `hooks/`, and `contexts/` against [`scripts/ui-data-access-baseline.json`](./scripts/ui-data-access-baseline.json); move an endpoint into [`api/client.ts`](./api/client.ts) (or browser state into [`lib/ui/browser-store.ts`](./lib/ui/browser-store.ts)) instead of raising the count.
+- `node scripts/check-ui-data-access.mjs` ratchets direct `fetch` / `localStorage` use in `components/`, `hooks/`, and `contexts/` against [`scripts/ui-data-access-baseline.json`](../scripts/ui-data-access-baseline.json); move an endpoint into [`api/client.ts`](../api/client.ts) (or browser state into [`lib/ui/browser-store.ts`](../lib/ui/browser-store.ts)) instead of raising the count.
 - `node scripts/check-change-impact.mjs --staged` maps changed module files to follow-up checks, including updating the owning guide.
 
 Change-scoped rather than part of `npm run lint`:
-[`scripts/check-module-review.mjs`](./scripts/check-module-review.mjs) maps
+[`scripts/check-module-review.mjs`](../scripts/check-module-review.mjs) maps
 touched files to the owning guide, prints its Review checks, and runs mechanical
 module invariants (UI boundaries, route SQL/UI imports, tool and provider
 registration, DB pragmas, manual store transactions, script `shell: true`).
@@ -266,7 +266,7 @@ These checks are necessary but not sufficient. Reviewers still verify:
 - Code examples compile against the current codebase.
 - Patterns reflect actual implementations, not aspirational designs.
 - Anti-patterns match observed failure modes.
-- No contradictions between patterns or with [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
+- No contradictions between patterns or with [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 - Test requirements are achievable and named tests exist.
 - Performance claims are supported by evidence.
 
