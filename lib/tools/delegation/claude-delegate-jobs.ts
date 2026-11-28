@@ -29,6 +29,8 @@ export interface DelegateJob {
   provider: JobProvider;
   status: JobStatus;
   startedAt: number;
+  /** Last observed activity; a running job with no update for the stale window is stalled. */
+  updatedAt: number;
   finishedAt: number | null;
   steps: string[];
   result: unknown | null;
@@ -83,6 +85,7 @@ export function createJob(jobId: string, opts: { provider: JobProvider; projectK
     provider: opts.provider,
     status: "running",
     startedAt: Date.now(),
+    updatedAt: Date.now(),
     finishedAt: null,
     steps: [],
     result: null,
@@ -113,12 +116,16 @@ export function getJobForTool(jobId: string, provider: JobProvider, threadId?: s
 
 export function appendStep(jobId: string, step: string): void {
   const job = registry().get(jobId);
-  if (job && job.status === "running") job.steps.push(step);
+  if (!job || job.status !== "running") return;
+  job.steps.push(step);
+  job.updatedAt = Date.now();
 }
 
 export function setJobSession(jobId: string, sessionId: string): void {
   const job = registry().get(jobId);
-  if (job && job.status === "running") job.sessionId = sessionId;
+  if (!job || job.status !== "running") return;
+  job.sessionId = sessionId;
+  job.updatedAt = Date.now();
 }
 
 // completeJob/failJob only transition a job that's still "running" — a
@@ -134,6 +141,7 @@ export function completeJob(jobId: string, result: unknown): void {
   }
   job.status = "done";
   job.finishedAt = Date.now();
+  job.updatedAt = job.finishedAt;
   job.result = result;
   job._child = null;
 }
@@ -147,6 +155,7 @@ export function failJob(jobId: string, errorMessage: string): void {
   }
   job.status = "error";
   job.finishedAt = Date.now();
+  job.updatedAt = job.finishedAt;
   job.error = errorMessage;
   job._child = null;
 }
@@ -168,8 +177,49 @@ export function cancelJob(jobId: string, provider: JobProvider): boolean {
     requestSystemSignalDispatch();
   }
   job.finishedAt = Date.now();
+  job.updatedAt = job.finishedAt;
   job._child = null;
   return true;
+}
+
+/** A job as a cadence review sees it: enough to rank the work, no payload. */
+export interface DelegateJobSnapshot {
+  id: string;
+  provider: JobProvider;
+  status: JobStatus;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  steps: number;
+  error: string | null;
+  projectKey: string;
+}
+
+// Read-only snapshot for a cadence review. A job that records an owner thread is
+// visible only to that thread, so one conversation's review can neither report on
+// nor leak another conversation's delegates; unowned jobs stay shared, matching
+// `getJobForTool`. Without this the cadence loop only ever sees the records the
+// caller remembered to pass, and a fresh context reports a false no-change while
+// work is still open.
+export function listJobs(opts: { threadId?: string; provider?: JobProvider } = {}): DelegateJobSnapshot[] {
+  pruneFinishedJobs();
+  const visible: DelegateJobSnapshot[] = [];
+  for (const [id, job] of registry()) {
+    if (opts.provider && job.provider !== opts.provider) continue;
+    if (job.ownerThreadId && job.ownerThreadId !== opts.threadId) continue;
+    visible.push({
+      id,
+      provider: job.provider,
+      status: job.status,
+      startedAt: job.startedAt,
+      updatedAt: job.updatedAt,
+      finishedAt: job.finishedAt,
+      steps: job.steps.length,
+      error: job.error,
+      projectKey: job.projectKey,
+    });
+  }
+  return visible.sort((left, right) => right.updatedAt - left.updatedAt);
 }
 
 // Test-only: wipe the registry between test files/runs.

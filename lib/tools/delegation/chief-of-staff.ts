@@ -10,6 +10,7 @@ import { registerLangChainPackage } from "../packages/langchain-package";
 import { resolveSafetyMode } from "../security/safety";
 import { probeGit } from "../support/git-probe";
 import { getClaudeCodeConfig } from "./claude-code-config";
+import { listJobs, type DelegateJobSnapshot } from "./claude-delegate-jobs";
 import {
   briefId,
   DelegationBriefObject,
@@ -20,6 +21,7 @@ import {
   rankDelegationCadence,
   renderDelegationPrompt,
   reviewDelegation,
+  type DelegationRecord,
   type DelegationTarget,
 } from "./delegation-contract";
 
@@ -29,6 +31,36 @@ const DELEGATE_TOOL: Record<DelegationTarget, string> = {
   copilot: "copilot_delegate",
   agent: "delegate_to_agent",
 };
+
+const CADENCE_TARGET: Record<DelegateJobSnapshot["provider"], DelegationTarget> = {
+  claude: "claude",
+  codex: "codex",
+  copilot: "copilot",
+};
+
+function threadIdOf(config: unknown): string | undefined {
+  const threadId = (config as { configurable?: { thread_id?: unknown } } | undefined)?.configurable?.thread_id;
+  return typeof threadId === "string" ? threadId : undefined;
+}
+
+function liveCadenceRecords(threadId?: string): DelegationRecord[] {
+  return listJobs({ threadId }).map((job) => ({
+    id: job.id,
+    target: CADENCE_TARGET[job.provider],
+    status: job.status,
+    started_at: new Date(job.startedAt).toISOString(),
+    updated_at: new Date(job.updatedAt).toISOString(),
+    blocked_reason: job.error ?? undefined,
+  }));
+}
+
+// A caller-supplied record wins on id: the coordinator may already have reviewed
+// that job and recorded a verdict the store does not hold.
+function mergeCadenceRecords(provided: DelegationRecord[], live: DelegationRecord[]): DelegationRecord[] {
+  const merged = new Map(live.map((record) => [record.id, record]));
+  for (const record of provided) merged.set(record.id, record);
+  return [...merged.values()];
+}
 
 function issues(error: z.ZodError): string {
   return JSON.stringify({
@@ -118,8 +150,10 @@ export const delegationReviewTool = tool(
 );
 
 const cadenceInputSchema = z.object({
-  records: z.array(DelegationRecordSchema).max(200)
-    .describe("Open delegations: id, target, status, timestamps, attempts, verified, and any blocker."),
+  records: z.array(DelegationRecordSchema).max(200).optional()
+    .describe("Open delegations the coordinator is already tracking: id, target, status, timestamps, attempts, verified, and any blocker. Merged with the live delegate store; a record supplied here wins when both name the same id."),
+  include_live: z.boolean().optional()
+    .describe("Merge this thread's live delegate jobs (claude/codex/copilot background delegates) before ranking. Default true; false replays only the supplied records."),
   now: z.string().trim().max(40).optional().describe("ISO timestamp for a reproducible review; defaults to now."),
   stale_after_minutes: z.number().int().min(1).max(10_080).optional()
     .describe("A running delegation with no update for this long is stalled. Default 30."),
@@ -127,19 +161,26 @@ const cadenceInputSchema = z.object({
 }).strict();
 
 export const delegationCadenceTool = tool(
-  (input) => JSON.stringify({
-    ok: true,
-    ...rankDelegationCadence({
-      records: input.records,
-      now: input.now,
-      staleAfterMinutes: input.stale_after_minutes,
-      maxAttempts: input.max_attempts,
-    }),
-  }),
+  (input, config) => {
+    const provided = input.records ?? [];
+    const live = (input.include_live ?? true) ? liveCadenceRecords(threadIdOf(config)) : [];
+    return JSON.stringify({
+      ok: true,
+      live_records: live.length,
+      provided_records: provided.length,
+      ...rankDelegationCadence({
+        records: mergeCadenceRecords(provided, live),
+        now: input.now,
+        staleAfterMinutes: input.stale_after_minutes,
+        maxAttempts: input.max_attempts,
+      }),
+    });
+  },
   {
     name: "delegation_cadence",
     description:
       "Rank open delegations for a chief-of-staff review: blocked, cancelled, failed, stalled, or finished-but-unverified work becomes a P0/P1/P2 decision with an owner and action; clean work yields an explicit no_change record. Read-only; no model or network calls. " +
+      "Reads this thread's live delegate jobs (claude/codex/copilot background delegates) and merges any records you supply, reported as live_records/provided_records with a supplied record winning on id, so a fresh context cannot report no_change while work is still open. " +
       "Call on a cadence (or when several delegations are open) so finished-but-unverified and stalled handoffs do not disappear.",
     schema: cadenceInputSchema,
   },
