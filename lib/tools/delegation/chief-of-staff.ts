@@ -43,22 +43,61 @@ function threadIdOf(config: unknown): string | undefined {
   return typeof threadId === "string" ? threadId : undefined;
 }
 
-function liveCadenceRecords(threadId?: string): DelegationRecord[] {
-  return listJobs({ threadId }).map((job) => ({
-    id: job.id,
-    target: CADENCE_TARGET[job.provider],
-    status: job.status,
-    started_at: new Date(job.startedAt).toISOString(),
-    updated_at: new Date(job.updatedAt).toISOString(),
-    blocked_reason: job.error ?? undefined,
-  }));
+const LIVE_JOB_SUMMARY_LIMIT = 20;
+
+type LiveJobSummary = {
+  id: string;
+  target: DelegationTarget;
+  status: string;
+  updated_at: string;
+};
+
+type LiveCadence = {
+  records: DelegationRecord[];
+  jobs: LiveJobSummary[];
+  truncated: boolean;
+};
+
+function readLiveCadence(threadId?: string): LiveCadence {
+  const snapshots = listJobs({ threadId });
+  return {
+    records: snapshots.map((job) => ({
+      id: job.id,
+      target: CADENCE_TARGET[job.provider],
+      status: job.status,
+      started_at: new Date(job.startedAt).toISOString(),
+      updated_at: new Date(job.updatedAt).toISOString(),
+      blocked_reason: job.error ?? undefined,
+    })),
+    jobs: snapshots.slice(0, LIVE_JOB_SUMMARY_LIMIT).map((job) => ({
+      id: job.id,
+      target: CADENCE_TARGET[job.provider],
+      status: job.status,
+      updated_at: new Date(job.updatedAt).toISOString(),
+    })),
+    truncated: snapshots.length > LIVE_JOB_SUMMARY_LIMIT,
+  };
 }
 
-// A caller-supplied record wins on id: the coordinator may already have reviewed
-// that job and recorded a verdict the store does not hold.
+// The live store owns status and timestamps: it observed whether the job is
+// still running. A supplied record contributes the coordinator's review fields
+// for the same id — the verdict, attempt count, or blocker — without letting a
+// stale supplied status hide a finished job.
 function mergeCadenceRecords(provided: DelegationRecord[], live: DelegationRecord[]): DelegationRecord[] {
   const merged = new Map(live.map((record) => [record.id, record]));
-  for (const record of provided) merged.set(record.id, record);
+  for (const record of provided) {
+    const current = merged.get(record.id);
+    if (!current) {
+      merged.set(record.id, record);
+      continue;
+    }
+    merged.set(record.id, {
+      ...current,
+      verified: record.verified ?? current.verified,
+      attempts: record.attempts ?? current.attempts,
+      blocked_reason: record.blocked_reason ?? current.blocked_reason,
+    });
+  }
   return [...merged.values()];
 }
 
@@ -151,10 +190,11 @@ export const delegationReviewTool = tool(
 
 const cadenceInputSchema = z.object({
   records: z.array(DelegationRecordSchema).max(200).optional()
-    .describe("Open delegations the coordinator is already tracking: id, target, status, timestamps, attempts, verified, and any blocker. Merged with the live delegate store; a record supplied here wins when both name the same id."),
+    .describe("Open delegations the coordinator is already tracking: id, target, status, timestamps, attempts, verified, and any blocker. Merged with the live delegate store; for the same id, verified/attempts/blocked_reason come from this record while the live status and timestamps stay authoritative."),
   include_live: z.boolean().optional()
     .describe("Merge this thread's live delegate jobs (claude/codex/copilot background delegates) before ranking. Default true; false replays only the supplied records."),
-  now: z.string().trim().max(40).optional().describe("ISO timestamp for a reproducible review; defaults to now."),
+  now: z.string().trim().max(40).optional()
+    .describe("ISO timestamp for a reproducible review; defaults to now. With include_live, the result still depends on the current store; use include_live=false for a fixed replay."),
   stale_after_minutes: z.number().int().min(1).max(10_080).optional()
     .describe("A running delegation with no update for this long is stalled. Default 30."),
   max_attempts: z.number().int().min(1).max(10).optional().describe("Retry budget used for failed records. Default 3."),
@@ -163,13 +203,17 @@ const cadenceInputSchema = z.object({
 export const delegationCadenceTool = tool(
   (input, config) => {
     const provided = input.records ?? [];
-    const live = (input.include_live ?? true) ? liveCadenceRecords(threadIdOf(config)) : [];
+    const live = (input.include_live ?? true)
+      ? readLiveCadence(threadIdOf(config))
+      : { records: [], jobs: [], truncated: false };
     return JSON.stringify({
       ok: true,
-      live_records: live.length,
+      live_records: live.records.length,
       provided_records: provided.length,
+      live_jobs: live.jobs,
+      live_jobs_truncated: live.truncated,
       ...rankDelegationCadence({
-        records: mergeCadenceRecords(provided, live),
+        records: mergeCadenceRecords(provided, live.records),
         now: input.now,
         staleAfterMinutes: input.stale_after_minutes,
         maxAttempts: input.max_attempts,
@@ -180,7 +224,8 @@ export const delegationCadenceTool = tool(
     name: "delegation_cadence",
     description:
       "Rank open delegations for a chief-of-staff review: blocked, cancelled, failed, stalled, or finished-but-unverified work becomes a P0/P1/P2 decision with an owner and action; clean work yields an explicit no_change record. Read-only; no model or network calls. " +
-      "Reads this thread's live delegate jobs (claude/codex/copilot background delegates) and merges any records you supply, reported as live_records/provided_records with a supplied record winning on id, so a fresh context cannot report no_change while work is still open. " +
+      "Reads this thread's live delegate jobs (claude/codex/copilot background delegates) and merges any records you supply, reported as live_records/provided_records and live_jobs (up to 20, newest first). For the same id, a supplied record contributes verified/attempts/blocked_reason while the live status and timestamps stay authoritative. " +
+      "no_change: true means no decision is due, not that nothing is running: check live_jobs and the matching status tool. " +
       "Call on a cadence (or when several delegations are open) so finished-but-unverified and stalled handoffs do not disappear.",
     schema: cadenceInputSchema,
   },

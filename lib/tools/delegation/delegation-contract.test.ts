@@ -354,4 +354,15 @@ describe("delegation cadence", () => {
     const result = rankDelegationCadence({ now, records: [{ id: "unknown", target: "codex", status: "running" }] });
     expect(result.decisions).toContainEqual(expect.objectContaining({ code: "delegation_stalled", severity: "P1" }));
   });
+
+  it("does not invent an attempt count or drop the failure detail", () => {
+    const result = rankDelegationCadence({
+      now,
+      records: [{ id: "live-error", target: "claude", status: "error", blocked_reason: "claude CLI not found" }],
+    });
+    const failed = result.decisions.find((item) => item.code === "delegation_failed_unbudgeted");
+    expect(failed?.detail).toContain("Attempts: not recorded.");
+    expect(failed?.detail).toContain("claude CLI not found");
+    expect(failed?.adaptation).toBe("escalate");
+  });
 });

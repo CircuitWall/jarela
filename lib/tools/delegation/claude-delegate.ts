@@ -270,6 +270,8 @@ interface SpawnClaudeOpts {
   timeoutMs: number;
   spawnImpl?: SpawnImpl;
   onStep: (step: string) => void;
+  /** Raw stdout activity, even when it does not parse into a visible step. */
+  onActivity?: () => void;
   onDone: (result: RawClaudeResult) => void;
   onError: (err: Error) => void;
 }
@@ -316,6 +318,7 @@ function spawnClaude(opts: SpawnClaudeOpts): ChildProcess | null {
 
   child.stdout?.on("data", (buf: Buffer) => {
     armTimer();
+    opts.onActivity?.();
     const chunk = buf.toString();
     stdoutFallback += chunk;
     lineBuffer += chunk;
@@ -587,6 +590,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
       const child = spawnClaude({
         args: spawnArgs, cwd, env, timeoutMs,
         onStep: (s) => { jobs.appendStep(jobId, s); reportToolProgress(config, "claude_delegate", s); },
+        onActivity: () => jobs.touchJob(jobId),
         async onDone(raw) {
           try {
             const shaped = await finalizeRun(raw, {

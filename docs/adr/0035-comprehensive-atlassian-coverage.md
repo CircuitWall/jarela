@@ -175,10 +175,12 @@ Confluence v2 audit run live on 2026-05-28
   narrows from `lib/tools/**` to per-file: the Atlassian and Jira Align
   tools (then lib/tools/atlassian.ts and lib/tools/jira-align.ts; now
   `packages/atlassian-langchain/src/index.ts` and
-  `packages/jira-align-langchain/src/index.ts`) are included in the gate;
-  sibling files that hit live-network/SDK boundaries (e.g.
-  `lib/tools/web/fetch.ts`, moved from lib/tools/fetch.ts in 9b7f022a7)
-  stay excluded with a one-line comment.
+  `packages/jira-align-langchain/src/index.ts`) are exercised by their
+  package vitest suites and `npm run packages:test`; the app coverage gate
+  (`lib/**`, `api/**`) excludes `lib/tools/**` and does not measure the
+  extracted packages. Sibling files that hit live-network/SDK boundaries
+  (e.g. `lib/tools/web/fetch.ts`, moved from lib/tools/fetch.ts in
+  9b7f022a7) stay excluded with a one-line comment.
 - The 80%/80%/80%/80% thresholds remain unchanged. Branch coverage
   is the tightest constraint; tests cover every conditional in new
   code.
