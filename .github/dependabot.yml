@@ -16,9 +16,9 @@ updates:
       prefix: ci
       include: scope
 
-  # Documentation site toolchain pinned in requirements-docs.txt.
+  # Documentation site toolchain pinned in docs/requirements-docs.txt.
   - package-ecosystem: pip
-    directory: /
+    directory: /docs
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

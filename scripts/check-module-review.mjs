@@ -514,7 +514,7 @@ export function reviewChanges({
         "error",
         "checks-missing",
         `${group.guide} has no ## Review checks list`,
-        "Add review checks; see AGENT_MD_SYSTEM.md.",
+        "Add review checks; see docs/AGENT_MD_SYSTEM.md.",
       );
     }
 

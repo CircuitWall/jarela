@@ -6,7 +6,7 @@
   "adr": null,
   "shared": [
     "AGENTS.md",
-    "AGENT_MD_SYSTEM.md",
+    "docs/AGENT_MD_SYSTEM.md",
     "docs/index.md",
     "docs/MODULE_REVIEW.md",
     "docs/FEATURE_CONTRACT.md",

@@ -6,7 +6,7 @@ deterministic gate remains the merge authority; reviewers add judgment that
 scripts cannot verify.
 
 Follow the shared rules in [AGENTS.md](../AGENTS.md) and the guide contract in
-[AGENT_MD_SYSTEM.md](../AGENT_MD_SYSTEM.md).
+[AGENT_MD_SYSTEM.md](AGENT_MD_SYSTEM.md).
 
 ## Tiers
 
@@ -141,7 +141,7 @@ brief says so; naming the guide is part of the brief.
 ## Related
 
 - [Feature contracts](./FEATURE_CONTRACT.md) for multi-module features.
-- [AGENT_MD_SYSTEM.md](../AGENT_MD_SYSTEM.md) for the guide contract and the
+- [AGENT_MD_SYSTEM.md](AGENT_MD_SYSTEM.md) for the guide contract and the
   single-guide audit procedure.
 - [scripts/check-module-review.mjs](../scripts/check-module-review.mjs) for the
   deterministic mapping and brief generation.
