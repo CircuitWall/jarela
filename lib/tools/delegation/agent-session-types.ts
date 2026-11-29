@@ -56,6 +56,14 @@ export interface AgentSessionAdapter {
   start(): Promise<AgentSessionTurnResult>;
   /** Run a follow-up turn in the same provider session. */
   send(prompt: string): Promise<AgentSessionTurnResult>;
+  /**
+   * Deliver a message to the turn that is currently running. Providers with
+   * native in-flight input inject it directly; providers without one stop the
+   * in-flight provider turn and continue the same session with the message.
+   */
+  steer(message: string): Promise<void>;
+  /** Stop the running turn. The provider session stays usable afterwards. */
+  stop(): Promise<void>;
   /** Release the provider session. Safe to call more than once. */
   close(): Promise<void>;
 }

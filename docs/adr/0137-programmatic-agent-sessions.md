@@ -34,9 +34,18 @@ or PTY is not required for any of them; the TUI is not an automation surface.
 
 ## Decision
 
-1. **One `agent_session` tool.** It exposes `start`, `send`, `status`, `close`,
-   and `list` actions over a provider-neutral session record. The Jarela agent
-   keeps one session id and talks to the selected provider turn by turn.
+1. **One `agent_session` tool.** It exposes `start`, `send`, `status`, `stop`,
+   `close`, and `list` actions over a provider-neutral session record. The
+   Jarela agent keeps one session id and talks to the selected provider turn by
+   turn. `start` and `send` return as soon as the turn is running; `status`
+   polls the record, and `stop` ends the running turn while leaving the session
+   usable. A `send` while a turn is running steers that turn instead of failing
+   busy. Claude injects the message into the live streaming input; Codex and
+   Copilot, which expose no in-flight input channel, abort the current provider
+   turn and continue the same thread/session with the steered message. Steer
+   and stop wait for the detached turn's adapter to register its active state,
+   so calls dispatched together (one assistant message, `Promise.all`) cannot
+   land before the run begins.
 2. **Native SDKs, loaded on demand.** Each provider adapter resolves its
    official SDK through `requireRuntimePackage` (ADR-0122). Missing packages
    return a structured `DEPENDENCY_MISSING` result naming the
@@ -82,20 +91,40 @@ or PTY is not required for any of them; the TUI is not an automation surface.
 - Claude and Copilot expose per-request permission callbacks; Codex's SDK
   exposes sandbox/approval configuration rather than a live callback, so the
   session record reports the configured mode instead of inventing approvals.
+- Steering reuses the session's existing permission flow. Providers without
+  native in-flight input redirect by aborting the current provider turn; the
+  turn returns its partial text and the steered message runs in the same
+  provider session. A steer that arrives after the turn has ended fails with
+  `STEER_FAILED` rather than being acknowledged and dropped.
+- Detached turns report progress through the `agent_session` record and the
+  call's streamed progress. The wall-clock guard does not promote a call that
+  already settled, so a turn that outlives the tool call cannot create a second
+  background operation record.
 - The tool is agent-facing only: the human user interacts with the Jarela
   agent, not with Claude/Codex/Copilot TUIs.
 
 ## Verification
 
-- `lib/tools/delegation/agent-session.test.ts`: start/send/status/close/list,
+- `lib/tools/delegation/agent-session.test.ts`: start/send/status/stop/close/list,
   thread ownership, max sessions, safe-mode refusal, missing-package result,
-  and turn serialization.
+  turn serialization, detached turns, same-message send+steer and send+stop,
+  and stop-time provider failures.
 - `lib/tools/delegation/claude-agent-session.test.ts`: fake SDK query stream,
-  event mapping, `canUseTool` approval, and resume on the second turn.
+  event mapping, `canUseTool` approval, resume on the second turn, in-flight
+  steering through the input stream, interrupt, and rejection of a steer after
+  the stream ends.
 - `lib/tools/delegation/codex-agent-session.test.ts`: fake thread/runStreamed
-  events, resumed thread, and final text.
+  events, resumed thread, final text, steer-by-abort, stop, and dropping a
+  steer that arrives after stop cleared the queue.
 - `lib/tools/delegation/copilot-agent-session.test.ts`: fake Copilot runtime
-  session, turn, permission approval, and disconnect.
+  session, turn, permission approval, steer-by-abort, stop, and a late abort
+  that must not cancel the continuation turn.
+- `lib/tools/support/wallclock.test.ts`: late progress from a detached child
+  does not promote an already-settled call.
+- `lib/tools/delegation/claude-agent-session.live.test.ts` (opt-in:
+  `JARELA_LIVE_AGENT_SESSION=1` plus the real SDK through
+  `JARELA_PACKAGES_DIR`): start, in-flight steer, interrupt, and a stopped
+  second turn against the real provider.
 - `lib/dependencies/optional-catalog.test.ts`: the new entries, categories and
   install targets.
 - `npx tsc --noEmit`, `npm run lint`, and `npm run review:module -- --staged`.

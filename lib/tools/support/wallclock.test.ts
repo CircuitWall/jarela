@@ -117,6 +117,30 @@ describe("wrapWithWallclock", () => {
     expect(JSON.parse(out as string)).toEqual({ ok: true, value: "hi" });
   });
 
+  it("does not promote a settled call whose detached child keeps reporting", async () => {
+    const before = signalMocks.begin.mock.calls.length;
+    let lateWriter: ((chunk: unknown) => void) | undefined;
+    const inner = tool(
+      async ({ value }: { value: string }, config?: unknown) => {
+        lateWriter = (config as { writer?: (c: unknown) => void } | undefined)?.writer;
+        return JSON.stringify({ ok: true, value });
+      },
+      { name: "late-progress", description: "test", schema: z.object({ value: z.string() }) },
+    );
+    const wrapped = wrapWithWallclock(inner);
+    const out = await wrapped.invoke(
+      { value: "x", deadline_ms: 20 },
+      { configurable: { thread_id: "test-thread" } },
+    );
+    expect(JSON.parse(out as string)).toEqual({ ok: true, value: "x" });
+
+    // A detached turn (agent_session) reports progress after its tool call has
+    // already returned; that must not arm a new promotion timer.
+    lateWriter?.({ text: "detached step" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(signalMocks.begin.mock.calls.length).toBe(before);
+  });
+
   it("returns a structured timeout result when the budget is exceeded", async () => {
     const inner = makeSlowTool("slow", 5000);
     const wrapped = wrapWithWallclock(inner);

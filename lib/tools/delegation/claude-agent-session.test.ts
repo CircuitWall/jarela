@@ -27,6 +27,15 @@ interface QueryCall {
   decision?: unknown;
 }
 
+type FakePrompt = string | AsyncIterable<{ message: { role: string; content: string } }>;
+
+async function firstPrompt(prompt: FakePrompt): Promise<string> {
+  if (typeof prompt === "string") return prompt;
+  const iterator = prompt[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  return first.done ? "" : first.value.message.content;
+}
+
 afterEach(() => {
   _clearRuntimePackageTestOverrides();
 });
@@ -34,9 +43,10 @@ afterEach(() => {
 describe("Claude agent session adapter", () => {
   it("streams typed messages, approves via canUseTool, and resumes on the next turn", async () => {
     const calls: QueryCall[] = [];
-    async function* fakeQuery(params: { prompt: string; options?: Record<string, unknown> }) {
-      const call: QueryCall = { prompt: params.prompt, options: params.options ?? {} };
+    async function* fakeQuery(params: { prompt: FakePrompt; options?: Record<string, unknown> }) {
+      const call: QueryCall = { prompt: "", options: params.options ?? {} };
       calls.push(call);
+      call.prompt = await firstPrompt(params.prompt);
       yield { type: "system", subtype: "init", session_id: "claude-session", model: "claude-opus-5-5" };
       yield {
         type: "assistant",
@@ -49,7 +59,7 @@ describe("Claude agent session adapter", () => {
       };
       const canUseTool = params.options?.canUseTool as (name: string, input: unknown) => Promise<unknown>;
       call.decision = await canUseTool("Bash", { command: "npm test" });
-      yield { type: "result", session_id: "claude-session", result: `done:${params.prompt}`, total_cost_usd: 0.02, num_turns: 1 };
+      yield { type: "result", session_id: "claude-session", result: `done:${call.prompt}`, total_cost_usd: 0.02, num_turns: 1 };
     }
     _setRuntimePackageForTests("@anthropic-ai/claude-agent-sdk", { query: fakeQuery });
 
@@ -89,6 +99,85 @@ describe("Claude agent session adapter", () => {
 
     await session.close();
     await expect(session.send("after close")).rejects.toThrow(/closed/i);
+  });
+
+  it("steers a running turn through the input stream and stops it with interrupt", async () => {
+    const received: string[] = [];
+    let interrupted = 0;
+    function fakeQuery(params: { prompt: FakePrompt; options?: Record<string, unknown> }) {
+      const iterable = (async function* () {
+        const iterator = (params.prompt as AsyncIterable<{ message: { content: string } }>)[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        if (!first.done) received.push(first.value.message.content);
+        yield { type: "system", subtype: "init", session_id: "claude-session", model: "claude-opus-5" };
+        const second = await iterator.next();
+        if (!second.done) received.push(second.value.message.content);
+        yield { type: "result", session_id: "claude-session", result: "done" };
+      })();
+      return {
+        async interrupt() { interrupted += 1; },
+        [Symbol.asyncIterator]() { return iterable[Symbol.asyncIterator](); },
+      };
+    }
+    _setRuntimePackageForTests("@anthropic-ai/claude-agent-sdk", { query: fakeQuery });
+
+    const session = await createClaudeAgentSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      task: "first",
+      onStep: () => {},
+    });
+
+    const firstTurn = session.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.steer("use src/b.ts instead");
+    const first = await firstTurn;
+    expect(received).toEqual(["first", "use src/b.ts instead"]);
+    expect(first.providerSessionId).toBe("claude-session");
+
+    const secondTurn = session.send("second");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.stop();
+    const stopped = await secondTurn;
+    expect(interrupted).toBe(1);
+    expect(stopped.providerSessionId).toBe("claude-session");
+
+    await session.close();
+  });
+
+  it("rejects a steer once stop has ended the input stream", async () => {
+    function fakeQuery(params: { prompt: FakePrompt; options?: Record<string, unknown> }) {
+      const iterable = (async function* () {
+        const iterator = (params.prompt as AsyncIterable<{ message: { content: string } }>)[Symbol.asyncIterator]();
+        await iterator.next();
+        yield { type: "system", subtype: "init", session_id: "claude-session", model: "claude-opus-5" };
+        // Resolves only when the inbox is ended (by stop or a result).
+        await iterator.next();
+        yield { type: "result", session_id: "claude-session", result: "done" };
+      })();
+      return {
+        async interrupt() {},
+        [Symbol.asyncIterator]() { return iterable[Symbol.asyncIterator](); },
+      };
+    }
+    _setRuntimePackageForTests("@anthropic-ai/claude-agent-sdk", { query: fakeQuery });
+
+    const session = await createClaudeAgentSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      task: "first",
+      onStep: () => {},
+    });
+
+    const firstTurn = session.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.stop();
+    // A steer acknowledged here would be a lie: the model never receives it.
+    await expect(session.steer("too late")).rejects.toThrow(/no running turn|accepting input/);
+
+    const first = await firstTurn;
+    expect(first.providerSessionId).toBe("claude-session");
+    await session.close();
   });
 
   it("omits the turn and cost ceilings when they are not supplied", async () => {

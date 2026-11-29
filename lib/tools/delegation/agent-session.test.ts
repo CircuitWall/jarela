@@ -8,6 +8,7 @@ import {
   sendAgentSession,
   startAgentSession,
   statusAgentSession,
+  stopAgentSession,
 } from "./agent-session";
 import type {
   AgentSessionAdapter,
@@ -43,8 +44,28 @@ function fakeAdapter(provider: AgentSessionProvider, options: AgentSessionCreate
       options.onStep(`${provider} received: ${prompt}`);
       return result(provider, `${provider}: ${prompt}`, [`${provider} received: ${prompt}`]);
     },
+    async steer(prompt) {
+      if (closed) throw new Error("closed");
+      options.onStep(`${provider} steer: ${prompt}`);
+    },
+    async stop() {
+      options.onStep(`${provider} stopped`);
+    },
     async close() { closed = true; },
   };
+}
+
+async function waitForStatus(
+  id: string,
+  done: (status: Record<string, unknown>) => boolean,
+): Promise<Record<string, unknown>> {
+  let last: Record<string, unknown> = {};
+  for (let i = 0; i < 200; i += 1) {
+    last = JSON.parse(statusAgentSession(id, thread("t1")));
+    if (done(last)) return last;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return last;
 }
 
 beforeEach(() => {
@@ -64,18 +85,24 @@ afterEach(async () => {
 describe("agent_session lifecycle", () => {
   it("starts, sends, reports, lists and closes a session", async () => {
     const started = JSON.parse(await startAgentSession({ provider: "claude", task: "first", cwd: process.cwd() }, thread("t1")));
-    expect(started).toMatchObject({
-      ok: true, provider: "claude", state: "ready", result: "claude started",
-      provider_session_id: "claude-native",
-    });
+    expect(started).toMatchObject({ ok: true, provider: "claude", state: "running", result: null });
     const id = started.session_id as string;
 
-    const sent = JSON.parse(await sendAgentSession({ sessionId: id, prompt: "second" }, thread("t1")));
-    expect(sent.result).toBe("claude: second");
-    expect(sent.steps).toEqual(expect.arrayContaining(["claude started", "claude received: second"]));
+    const ready = await waitForStatus(id, (status) => status.state === "ready");
+    expect(ready).toMatchObject({
+      ok: true,
+      provider: "claude",
+      state: "ready",
+      result: "claude started",
+      provider_session_id: "claude-native",
+    });
 
-    const status = JSON.parse(statusAgentSession(id, thread("t1")));
-    expect(status.state).toBe("ready");
+    const sent = JSON.parse(await sendAgentSession({ sessionId: id, prompt: "second" }, thread("t1")));
+    expect(sent.state).toBe("running");
+    const sentReady = await waitForStatus(id, (status) => status.state === "ready");
+    expect(sentReady.result).toBe("claude: second");
+    expect(sentReady.steps).toEqual(expect.arrayContaining(["claude started", "claude received: second"]));
+
     expect(JSON.parse(listAgentSessions(thread("t1"))).sessions).toHaveLength(1);
 
     const closed = JSON.parse(await closeAgentSession(id, thread("t1")));
@@ -150,8 +177,9 @@ describe("agent_session lifecycle", () => {
 
   it("leaves task_name null when no label is supplied", async () => {
     const started = JSON.parse(await startAgentSession({ provider: "claude", task: "plain", cwd: process.cwd() }, thread("t1")));
-    expect(started.task_name).toBeNull();
-    expect((started.steps as string[])[0]).toBe("claude started");
+    const ready = await waitForStatus(started.session_id as string, (status) => status.state === "ready");
+    expect(ready.task_name).toBeNull();
+    expect((ready.steps as string[])[0]).toBe("claude started");
   });
 
   it("passes MCP server names through to the adapter options", async () => {
@@ -204,10 +232,246 @@ describe("agent_session lifecycle", () => {
       };
     });
     const started = JSON.parse(await startAgentSession({ provider: "claude", task: "first", cwd: process.cwd() }, thread("t1")));
-    const failed = JSON.parse(await sendAgentSession({ sessionId: started.session_id as string, prompt: "second" }, thread("t1")));
-    expect(failed).toMatchObject({ ok: false, code: "SESSION_TURN_FAILED", error: "provider exploded" });
-    const status = JSON.parse(statusAgentSession(started.session_id as string, thread("t1")));
-    expect(status).toMatchObject({ state: "error", error: "provider exploded" });
+    const id = started.session_id as string;
+    await waitForStatus(id, (status) => status.state === "ready");
+    const sent = JSON.parse(await sendAgentSession({ sessionId: id, prompt: "second" }, thread("t1")));
+    expect(sent.state).toBe("running");
+    const failed = await waitForStatus(id, (status) => status.state === "error");
+    expect(failed).toMatchObject({ ok: true, state: "error", error: "provider exploded" });
+  });
+
+  it("returns control while a turn is still running", async () => {
+    const gate = Promise.withResolvers<void>();
+    let finished = false;
+    _setAgentSessionAdapterFactoryForTests(async (options) => {
+      const base = fakeAdapter(options.provider, options);
+      return {
+        ...base,
+        async start() {
+          const turn = await base.start();
+          await gate.promise;
+          finished = true;
+          return { ...turn, text: "slow done" };
+        },
+      };
+    });
+
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "slow", cwd: process.cwd() }, thread("t1")));
+    expect(started.state).toBe("running");
+    expect(started.result).toBeNull();
+    expect(finished).toBe(false);
+
+    gate.resolve();
+    const ready = await waitForStatus(started.session_id as string, (status) => status.state === "ready");
+    expect(ready.result).toBe("slow done");
+  });
+
+  it("delivers a follow-up message to the running adapter instead of failing busy", async () => {
+    const gate = Promise.withResolvers<void>();
+    const steered: string[] = [];
+    _setAgentSessionAdapterFactoryForTests(async () => ({
+      get sessionId() { return "claude-native"; },
+      async start() {
+        await gate.promise;
+        return {
+          text: `steered:${steered.join(",")}`,
+          steps: ["started"],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async send() { throw new Error("send must not run while a turn is active"); },
+      async steer(prompt: string) { steered.push(prompt); },
+      async stop() {},
+      async close() {},
+    }));
+
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "long", cwd: process.cwd() }, thread("t1")));
+    const ack = JSON.parse(await sendAgentSession({
+      sessionId: started.session_id as string,
+      prompt: "not that file",
+    }, thread("t1")));
+    expect(ack).toMatchObject({ ok: true, state: "running", steered: true });
+    // The previous turn's answer must not be presented as this turn's state.
+    expect(ack.result).toBeNull();
+    expect(steered).toEqual(["not that file"]);
+    expect((ack.steps as string[]).at(-1)).toBe("↪ steer: not that file");
+
+    gate.resolve();
+    const ready = await waitForStatus(started.session_id as string, (status) => status.state === "ready");
+    expect(ready.result).toBe("steered:not that file");
+  });
+
+  it("lets a same-message send steer the turn another send started", async () => {
+    const gate = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const steered: string[] = [];
+    _setAgentSessionAdapterFactoryForTests(async () => ({
+      get sessionId() { return "claude-native"; },
+      async start() {
+        return {
+          text: "started",
+          steps: [],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async send(prompt: string) {
+        sent.push(prompt);
+        await gate.promise;
+        return {
+          text: `send:${prompt}`,
+          steps: [],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async steer(prompt: string) { steered.push(prompt); },
+      async stop() { gate.resolve(); },
+      async close() {},
+    }));
+
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "first", cwd: process.cwd() }, thread("t1")));
+    const id = started.session_id as string;
+    await waitForStatus(id, (status) => status.state === "ready");
+
+    // ToolNode dispatches one assistant message's tool calls through
+    // Promise.all, so both sends enter before the detached turn's microtask.
+    const [first, second] = await Promise.all([
+      sendAgentSession({ sessionId: id, prompt: "run tests" }, thread("t1")),
+      sendAgentSession({ sessionId: id, prompt: "use src/b.ts" }, thread("t1")),
+    ]);
+    expect(JSON.parse(first)).toMatchObject({ state: "running" });
+    expect(JSON.parse(second)).toMatchObject({ steered: true });
+    expect(sent).toEqual(["run tests"]);
+    expect(steered).toEqual(["use src/b.ts"]);
+
+    gate.resolve();
+    const ready = await waitForStatus(id, (status) => status.state === "ready");
+    expect(ready.result).toBe("send:run tests");
+  });
+
+  it("stops a turn that a same-message send just started", async () => {
+    const gate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    _setAgentSessionAdapterFactoryForTests(async () => ({
+      get sessionId() { return "claude-native"; },
+      async start() {
+        return {
+          text: "started",
+          steps: [],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async send(prompt: string) {
+        calls.push(`send:${prompt}`);
+        await gate.promise;
+        return {
+          text: "partial",
+          steps: [],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async steer() {},
+      async stop() {
+        calls.push("stop");
+        gate.resolve();
+      },
+      async close() {},
+    }));
+
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "first", cwd: process.cwd() }, thread("t1")));
+    const id = started.session_id as string;
+    await waitForStatus(id, (status) => status.state === "ready");
+
+    const [sent, stopped] = await Promise.all([
+      sendAgentSession({ sessionId: id, prompt: "long task" }, thread("t1")),
+      stopAgentSession(id, thread("t1")),
+    ]);
+    expect(JSON.parse(sent).state).toBe("running");
+    expect(JSON.parse(stopped)).toMatchObject({ state: "ready", stopped: true, result: "partial" });
+    // The stop must wait for the detached run, then actually stop it.
+    expect(calls).toEqual(["send:long task", "stop"]);
+  });
+
+  it("records a provider failure that surfaces during a stop", async () => {
+    const gate = Promise.withResolvers<void>();
+    _setAgentSessionAdapterFactoryForTests(async () => ({
+      get sessionId() { return "claude-native"; },
+      async start() {
+        return {
+          text: "started",
+          steps: [],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async send() {
+        await gate.promise;
+        throw new Error("provider exited 1");
+      },
+      async steer() {},
+      async stop() { gate.resolve(); },
+      async close() {},
+    }));
+
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "first", cwd: process.cwd() }, thread("t1")));
+    const id = started.session_id as string;
+    await waitForStatus(id, (status) => status.state === "ready");
+    await sendAgentSession({ sessionId: id, prompt: "long task" }, thread("t1"));
+
+    const stopped = JSON.parse(await stopAgentSession(id, thread("t1")));
+    expect(stopped).toMatchObject({ state: "error", error: "provider exited 1", stopped: true });
+    // The previous turn's text is not presented as this turn's outcome.
+    expect(stopped.result).toBeNull();
+  });
+
+  it("stops a running turn through the adapter hook and keeps the session usable", async () => {
+    const gate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    _setAgentSessionAdapterFactoryForTests(async () => ({
+      get sessionId() { return "claude-native"; },
+      async start() {
+        calls.push("start");
+        await gate.promise;
+        return {
+          text: "partial result",
+          steps: ["started"],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async send(prompt: string) {
+        calls.push(`send:${prompt}`);
+        return {
+          text: `second:${prompt}`,
+          steps: [],
+          providerSessionId: "claude-native",
+          approvals: { approved: 0, denied: 0, mode: "can-use-tool" as const },
+        };
+      },
+      async steer() {},
+      async stop() {
+        calls.push("stop");
+        gate.resolve();
+      },
+      async close() {},
+    }));
+
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "long", cwd: process.cwd() }, thread("t1")));
+    const id = started.session_id as string;
+    const stopped = JSON.parse(await stopAgentSession(id, thread("t1")));
+    expect(calls).toContain("stop");
+    expect(stopped).toMatchObject({ ok: true, state: "ready", stopped: true, provider_session_id: "claude-native" });
+    expect(stopped.result).toBe("partial result");
+
+    const sent = JSON.parse(await sendAgentSession({ sessionId: id, prompt: "continue" }, thread("t1")));
+    expect(sent.state).toBe("running");
+    const ready = await waitForStatus(id, (status) => status.state === "ready");
+    expect(ready.result).toBe("second:continue");
+    expect(calls).toContain("send:continue");
   });
 
   it("reports a missing optional runtime with the install target", async () => {
@@ -226,6 +490,7 @@ describe("agent_session lifecycle", () => {
     expect(registeredCapability("agent_session")).toBe("execute");
     expect(agentSessionTool.schema.safeParse({ action: "list" }).success).toBe(true);
     expect(agentSessionTool.schema.safeParse({ action: "start", provider: "claude", task: "x", extra: true }).success).toBe(false);
+    expect(agentSessionTool.schema.safeParse({ action: "stop", session_id: "agent_x" }).success).toBe(true);
     expect(agentSessionTool.schema.safeParse({ action: "start", provider: "claude", task: "x", task_name: "label" }).success).toBe(true);
     expect(agentSessionTool.schema.safeParse({
       action: "start",

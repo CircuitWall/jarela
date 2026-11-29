@@ -65,12 +65,18 @@ export function resolveCodexLaunch(bin: string, args: string[], appData = proces
 }
 
 export function buildCodexArgs(task: string, model: string | undefined, profile: string | undefined, addDirs: string[] | undefined, sessionId?: string): string[] {
+  // codex 0.153.4's `codex exec resume` accepts only its own flag set: it
+  // rejects --sandbox, --profile and --add-dir with exit 2 ("unexpected
+  // argument"). A resumed thread continues from the recorded session, so
+  // only --model and --json (both supported) are forwarded on resume.
   const args = sessionId
-    ? ["exec", "resume", sessionId, "--json", "--sandbox", "workspace-write"]
+    ? ["exec", "resume", sessionId, "--json"]
     : ["exec", "--json", "--sandbox", "workspace-write"];
   if (model) args.push("--model", model);
-  if (profile) args.push("--profile", profile);
-  for (const directory of addDirs ?? []) args.push("--add-dir", directory);
+  if (!sessionId && profile) args.push("--profile", profile);
+  if (!sessionId) {
+    for (const directory of addDirs ?? []) args.push("--add-dir", directory);
+  }
   args.push(task);
   return args;
 }

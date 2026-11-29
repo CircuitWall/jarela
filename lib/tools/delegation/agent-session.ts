@@ -44,6 +44,16 @@ const DEFAULT_FACTORIES: Record<AgentSessionProvider, AgentSessionAdapterFactory
 interface SessionEntry extends AgentSessionRecord {
   adapter: AgentSessionAdapter | null;
   chain: Promise<void>;
+  /** The turn currently in flight; null when the session is idle. */
+  turn: Promise<AgentSessionTurnResult> | null;
+  /**
+   * Resolves once the adapter's run has registered its active turn. Concurrent
+   * steer/stop calls wait on it so they cannot land before the detached run
+   * begins (a second tool call in one assistant message is dispatched first).
+   */
+  turnStarted: Promise<void> | null;
+  /** Set while a stop is unwinding so the turn settlement does not overwrite it. */
+  stopRequested: boolean;
 }
 
 const SESSIONS_SYM: unique symbol = Symbol.for("@jarela/agent-sessions");
@@ -82,6 +92,65 @@ function activeCount(): number {
     if (entry.state === "running" || entry.state === "ready") count += 1;
   }
   return count;
+}
+
+function noteStep(entry: SessionEntry, config: ToolConfig | undefined, step: string): void {
+  entry.steps.push(step);
+  if (entry.steps.length > AGENT_SESSION_MAX_STEPS) entry.steps.shift();
+  entry.updatedAt = Date.now();
+  reportToolProgress(config, "agent_session", step);
+}
+
+function summarizePrompt(prompt: string): string {
+  const compact = prompt.replace(/\s+/g, " ").trim();
+  return compact.length > 200 ? `${compact.slice(0, 197)}...` : compact;
+}
+
+/** Run a turn detached from the tool call so the caller keeps control. */
+function beginTurn(
+  entry: SessionEntry,
+  run: (adapter: AgentSessionAdapter) => Promise<AgentSessionTurnResult>,
+): void {
+  const adapter = entry.adapter;
+  if (!adapter) return;
+  entry.state = "running";
+  entry.error = null;
+  // A new turn must not expose the previous turn's answer while it runs.
+  entry.result = null;
+  entry.stopRequested = false;
+  entry.updatedAt = Date.now();
+  let markStarted!: () => void;
+  const turnStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+  entry.turnStarted = turnStarted;
+  const turn = entry.chain.then(() => {
+    // Adapters register their active-turn state synchronously before their
+    // first await, so resolving the latch immediately after the call is what
+    // lets a same-message steer/stop reach the run instead of racing it. The
+    // finally also releases anyone waiting if an adapter throws synchronously.
+    try {
+      return run(adapter);
+    } finally {
+      markStarted();
+    }
+  });
+  entry.chain = turn.then(() => undefined, () => undefined);
+  entry.turn = turn;
+  void turn.then(
+    (result) => {
+      if (entry.turn !== turn || entry.stopRequested) return;
+      entry.turn = null;
+      entry.turnStarted = null;
+      applyResult(entry, result);
+    },
+    (error) => {
+      if (entry.turn !== turn || entry.stopRequested) return;
+      entry.turn = null;
+      entry.turnStarted = null;
+      entry.state = "error";
+      entry.error = error instanceof Error ? error.message : String(error);
+      entry.updatedAt = Date.now();
+    },
+  );
 }
 
 function applyResult(entry: SessionEntry, result: AgentSessionTurnResult): void {
@@ -185,6 +254,9 @@ export async function startAgentSession(
     updatedAt: Date.now(),
     adapter: null,
     chain: Promise.resolve(),
+    turn: null,
+    turnStarted: null,
+    stopRequested: false,
   };
 
   try {
@@ -202,20 +274,16 @@ export async function startAgentSession(
       ...(input.networkAccess !== undefined ? { networkAccess: input.networkAccess } : {}),
       ...(input.webSearch !== undefined ? { webSearch: input.webSearch } : {}),
       ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
-      onStep: (step) => {
-        entry.steps.push(step);
-        if (entry.steps.length > AGENT_SESSION_MAX_STEPS) entry.steps.shift();
-        entry.updatedAt = Date.now();
-        reportToolProgress(config, "agent_session", step);
-      },
+      onStep: (step) => noteStep(entry, config, step),
     };
     if (taskName) options.onStep(`▶ ${taskName}`);
     const adapter = await create(options);
     entry.adapter = adapter;
     registry().set(entry.id, entry);
-    const turn = entry.chain.then(() => adapter.start());
-    entry.chain = turn.then(() => undefined, () => undefined);
-    applyResult(entry, await turn);
+    beginTurn(entry, (session) => session.start());
+    // Let the adapter's run begin (it registers its active-turn state
+    // synchronously before its first await) so an immediate steer can land.
+    await Promise.resolve();
     return JSON.stringify(output(entry));
   } catch (error) {
     registry().delete(entry.id);
@@ -233,24 +301,96 @@ export async function sendAgentSession(
   const entry = sessionFor(input.sessionId, config);
   if (!entry) return failure("SESSION_NOT_FOUND", `No active agent session "${input.sessionId}".`);
   if (entry.state === "closed") return failure("SESSION_CLOSED", `Agent session "${input.sessionId}" is closed.`);
-  if (entry.state === "running") return failure("SESSION_BUSY", `Agent session "${input.sessionId}" is already running a turn.`);
   if (!entry.adapter) return failure("SESSION_NOT_STARTED", `Agent session "${input.sessionId}" has no adapter.`);
 
-  entry.state = "running";
-  entry.error = null;
-  entry.updatedAt = Date.now();
-  const adapter = entry.adapter;
-  const turn = entry.chain.then(() => adapter.send(input.prompt));
-  entry.chain = turn.then(() => undefined, () => undefined);
-  try {
-    applyResult(entry, await turn);
-    return JSON.stringify(output(entry));
-  } catch (error) {
-    entry.state = "error";
-    entry.error = error instanceof Error ? error.message : String(error);
-    entry.updatedAt = Date.now();
-    return failure("SESSION_TURN_FAILED", entry.error, { session_id: entry.id, provider: entry.provider });
+  if (entry.state === "running") {
+    // A message sent while the agent works steers the running turn instead of
+    // being refused as busy. Wait for the adapter's run to register first:
+    // beginTurn sets "running" synchronously but the detached run is a
+    // separate microtask, so a same-message send would otherwise hit an
+    // adapter that has no active turn yet.
+    if (entry.turnStarted) await entry.turnStarted;
+    const adapter = entry.adapter;
+    if (entry.state === "running" && adapter) {
+      try {
+        await adapter.steer(input.prompt);
+        noteStep(entry, config, `↪ steer: ${summarizePrompt(input.prompt)}`);
+        return JSON.stringify({ ...output(entry), steered: true });
+      } catch (error) {
+        if (entry.state === "running") {
+          return failure("STEER_FAILED", error instanceof Error ? error.message : String(error), {
+            session_id: entry.id,
+            provider: entry.provider,
+          });
+        }
+        // The turn settled while the steer was being delivered. Fall through
+        // and run this message as the next turn instead of losing it.
+      }
+    }
   }
+
+  beginTurn(entry, (adapter) => adapter.send(input.prompt));
+  await Promise.resolve();
+  return JSON.stringify(output(entry));
+}
+
+export async function stopAgentSession(
+  sessionId: string,
+  config?: ToolConfig,
+): Promise<string> {
+  const entry = sessionFor(sessionId, config);
+  if (!entry) return failure("SESSION_NOT_FOUND", `No active agent session "${sessionId}".`);
+  if (entry.state !== "running" || !entry.adapter) {
+    return JSON.stringify({ ...output(entry), stopped: false });
+  }
+
+  // A stop issued in the same assistant message as the start/send must wait
+  // for the detached run to register, or it stops nothing and still reports
+  // stopped:true while the whole turn runs to completion.
+  if (entry.turnStarted) await entry.turnStarted;
+  if (entry.state !== "running" || !entry.adapter) {
+    return JSON.stringify({ ...output(entry), stopped: false });
+  }
+
+  const adapter = entry.adapter;
+  const turn = entry.turn;
+  entry.stopRequested = true;
+  entry.updatedAt = Date.now();
+  try {
+    await adapter.stop();
+  } catch {
+    // Stopping is best effort; the turn settlement still returns control.
+  }
+  let partial: AgentSessionTurnResult | null = null;
+  let failureMessage: string | null = null;
+  if (turn) {
+    try {
+      partial = await turn;
+    } catch (error) {
+      // A provider failure is not a clean stop; record it instead of erasing
+      // it when the session returns to idle.
+      failureMessage = error instanceof Error ? error.message : String(error);
+    }
+  }
+  entry.stopRequested = false;
+  entry.turn = null;
+  entry.turnStarted = null;
+  if (failureMessage) {
+    entry.state = "error";
+    entry.error = failureMessage;
+    entry.updatedAt = Date.now();
+    noteStep(entry, config, "✗ stop failed");
+    return JSON.stringify({ ...output(entry), stopped: true });
+  }
+  entry.state = "ready";
+  entry.error = null;
+  if (partial) {
+    if (partial.providerSessionId) entry.providerSessionId = partial.providerSessionId;
+    entry.approvals = partial.approvals;
+    if (partial.text) entry.result = partial.text;
+  }
+  noteStep(entry, config, "■ stopped");
+  return JSON.stringify({ ...output(entry), stopped: true });
 }
 
 export function statusAgentSession(sessionId: string, config?: ToolConfig): string {
@@ -262,6 +402,11 @@ export function statusAgentSession(sessionId: string, config?: ToolConfig): stri
 export async function closeAgentSession(sessionId: string, config?: ToolConfig): Promise<string> {
   const entry = sessionFor(sessionId, config);
   if (!entry) return failure("SESSION_NOT_FOUND", `No active agent session "${sessionId}".`);
+  if (entry.state === "running") {
+    entry.stopRequested = true;
+    if (entry.turnStarted) await entry.turnStarted;
+    try { await entry.adapter?.stop(); } catch { /* best effort */ }
+  }
   try {
     await entry.adapter?.close();
   } catch {
@@ -292,22 +437,27 @@ export async function closeAllAgentSessions(): Promise<void> {
   const entries = [...registry().values()];
   registry().clear();
   await Promise.all(entries.map(async (entry) => {
+    if (entry.state === "running") {
+      if (entry.turnStarted) await entry.turnStarted;
+      try { await entry.adapter?.stop(); } catch { /* best effort */ }
+    }
     try { await entry.adapter?.close(); } catch { /* best effort */ }
   }));
 }
 
 const sessionSchema = z.strictObject({
-  action: z.enum(["start", "send", "status", "close", "list"]),
+  action: z.enum(["start", "send", "status", "close", "list", "stop"]),
   provider: z.enum(AGENT_SESSION_PROVIDERS).optional(),
   task: z.string().min(1).max(20_000).optional(),
-  prompt: z.string().min(1).max(20_000).optional(),
+  prompt: z.string().min(1).max(20_000).optional()
+    .describe("For send: the follow-up message. While a turn is running it is delivered to that turn as steering."),
   session_id: z.string().min(1).max(120).optional(),
   cwd: z.string().min(1).max(2_000).optional(),
   model: z.string().min(1).max(200).optional(),
   task_name: z.string().min(1).max(200).optional().describe("Short human label for what this session is working on."),
   maxTurns: z.number().optional().describe("Turn ceiling where the provider supports one."),
   maxBudgetUsd: z.number().optional().describe("Spend ceiling in USD where the provider supports one."),
-  mcpServers: z.array(z.string()).optional().describe("Names of configured MCP servers to expose to the agent."),
+  mcpServers: z.array(z.string()).optional().describe("Names of configured MCP servers to expose to Claude and Copilot sessions. Codex loads its own MCP configuration from Codex settings."),
   sandboxMode: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("Codex sandbox mode; defaults to workspace-write."),
   approvalPolicy: z.enum(["never", "on-request", "on-failure", "untrusted"]).optional().describe("Codex approval policy for tool use."),
   reasoningEffort: z.enum(["minimal", "low", "medium", "high"]).optional().describe("Codex reasoning effort."),
@@ -343,6 +493,9 @@ export const agentSessionTool = tool(
       case "status":
         if (!input.session_id) return failure("INVALID_INPUT", "session_id is required for action='status'.");
         return statusAgentSession(input.session_id, config);
+      case "stop":
+        if (!input.session_id) return failure("INVALID_INPUT", "session_id is required for action='stop'.");
+        return stopAgentSession(input.session_id, config);
       case "close":
         if (!input.session_id) return failure("INVALID_INPUT", "session_id is required for action='close'.");
         return closeAgentSession(input.session_id, config);
@@ -353,7 +506,8 @@ export const agentSessionTool = tool(
   {
     name: "agent_session",
     description:
-      "Talk to a local coding agent programmatically, without a terminal or TUI. Start a provider session (claude, codex, or copilot), send follow-up turns, inspect progress, close it, or list active sessions. " +
+      "Talk to a local coding agent programmatically, without a terminal or TUI. Start a provider session (claude, codex, or copilot), steer it while it works, stop a turn, inspect progress, close it, or list active sessions. " +
+      "Start and send return as soon as the turn is running; poll with action='status' for the result and to wait until state is ready or error. While state is 'running', action='send' delivers the prompt to the running agent as steering instead of failing busy (providers without native in-flight input redirect the current turn), and action='stop' halts the turn while keeping the session usable. " +
       "Requires the provider's optional agent runtime from Settings → Tools → Packages; a missing runtime returns DEPENDENCY_MISSING and leaves the existing *_delegate tools available. " +
       "Each session is scoped to the current thread and held in memory; close it when done. Under JARELA_TOOL_SAFETY=safe the tool refuses; under mostly_safe (default) and bypass, Claude and Copilot permission requests are approved once and recorded, matching the delegate tools, while Codex runs under its workspace-write sandbox and reports that mode. " +
       "Use this for multi-turn steering and review; use claude_delegate, codex_delegate, or copilot_delegate for one-shot or background jobs.",
