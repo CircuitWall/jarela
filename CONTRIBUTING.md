@@ -130,6 +130,10 @@ These rules are executable, not advisory: `.githooks/pre-commit` checks the
 topic branch, `.githooks/commit-msg` checks the commit message, and CI checks
 pull request titles plus post-merge commit subjects on `main`.
 
+CI exempts Dependabot-authored PR titles and commits from the 72-character cap;
+Dependabot does not truncate grouped titles and generated dependencies can
+exceed any fixed limit. Every format rule still applies to Dependabot subjects.
+
 The pre-commit hook checks the topic branch and runs only staged unit-test files
 plus direct sibling unit tests when they exist. It does not run lint, typecheck,
 transitive `vitest related` tests, or the full suite; CI owns those broader
