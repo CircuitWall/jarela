@@ -54,6 +54,10 @@ describe("Codex agent session adapter", () => {
       sandboxMode: "workspace-write",
       skipGitRepoCheck: true,
     });
+    expect(startOptions).not.toHaveProperty("approvalPolicy");
+    expect(startOptions).not.toHaveProperty("modelReasoningEffort");
+    expect(startOptions).not.toHaveProperty("networkAccessEnabled");
+    expect(startOptions).not.toHaveProperty("webSearchEnabled");
 
     const second = await session.send("second");
     expect(second.text).toBe("codex:second");
@@ -62,5 +66,48 @@ describe("Codex agent session adapter", () => {
 
     await session.close();
     await expect(session.send("after close")).rejects.toThrow(/not started|closed/i);
+  });
+
+  it("passes the Codex control options through to startThread when supplied", async () => {
+    let startOptions: Record<string, unknown> | null = null;
+    const thread = {
+      id: "codex-thread",
+      async runStreamed() {
+        return (async function* () {
+          yield { type: "thread.started", thread_id: "codex-thread" };
+          yield { type: "turn.completed" };
+        })();
+      },
+    };
+    class FakeCodex {
+      startThread(options?: Record<string, unknown>) {
+        startOptions = options ?? null;
+        return thread;
+      }
+      resumeThread() { return thread; }
+    }
+    _setRuntimePackageForTests("@openai/codex-sdk", { Codex: FakeCodex });
+
+    const session = await createCodexAgentSession({
+      provider: "codex",
+      cwd: process.cwd(),
+      task: "options",
+      sandboxMode: "danger-full-access",
+      approvalPolicy: "never",
+      reasoningEffort: "high",
+      networkAccess: true,
+      webSearch: false,
+      onStep: () => {},
+    });
+    await session.start();
+    await session.close();
+
+    expect(startOptions).toMatchObject({
+      sandboxMode: "danger-full-access",
+      approvalPolicy: "never",
+      modelReasoningEffort: "high",
+      networkAccessEnabled: true,
+      webSearchEnabled: false,
+    });
   });
 });

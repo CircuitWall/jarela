@@ -17,6 +17,7 @@ import type {
   AgentSessionCreateOptions,
   AgentSessionTurnResult,
 } from "./agent-session-types";
+import { buildMcpServers } from "./mcp-config";
 
 interface CopilotSessionState {
   turnSteps: string[];
@@ -89,9 +90,11 @@ export async function createCopilotAgentSession(
     return "approve";
   };
 
+  const mcpServers = buildMcpServers(options.mcpServers);
   const session = await (await copilotRuntime()).createSession({
     workingDirectory: cwd,
     ...(options.model ? { model: options.model } : {}),
+    ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
     onPermission,
     onStep,
   });

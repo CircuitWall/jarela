@@ -115,10 +115,17 @@ class CodexAgentSession implements AgentSessionAdapter {
   }
 
   private threadOptions(): Record<string, unknown> {
+    // The mapped SDK ThreadOptions names below (approvalPolicy,
+    // modelReasoningEffort, networkAccessEnabled, webSearchEnabled) are not
+    // verified against the uninstalled @openai/codex-sdk types.
     return {
       workingDirectory: this.options.cwd,
       ...(this.options.model ? { model: this.options.model } : {}),
-      sandboxMode: "workspace-write",
+      sandboxMode: this.options.sandboxMode ?? "workspace-write",
+      ...(this.options.approvalPolicy !== undefined ? { approvalPolicy: this.options.approvalPolicy } : {}),
+      ...(this.options.reasoningEffort !== undefined ? { modelReasoningEffort: this.options.reasoningEffort } : {}),
+      ...(this.options.networkAccess !== undefined ? { networkAccessEnabled: this.options.networkAccess } : {}),
+      ...(this.options.webSearch !== undefined ? { webSearchEnabled: this.options.webSearch } : {}),
       skipGitRepoCheck: true,
     };
   }

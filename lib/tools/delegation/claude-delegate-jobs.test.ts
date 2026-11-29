@@ -97,4 +97,17 @@ describe("delegate job registry on the agent path", () => {
     expect(jobs.getJobForTool("t1", "claude", "thread-b")).toBeNull();
     expect(jobs.getJobForTool("t1", "claude", "thread-a")?.status).toBe("running");
   });
+
+  it("stores an optional task label on the job", () => {
+    const job = jobs.createJob("labeled", {
+      provider: "claude", projectKey: "p", sessionId: "s", parentMessage: "task",
+      taskName: "Fix provider tool clamp", resumed: false,
+    });
+    expect(job.taskName).toBe("Fix provider tool clamp");
+    expect(jobs.getJob("labeled", "claude")?.taskName).toBe("Fix provider tool clamp");
+  });
+
+  it("leaves taskName absent when no label is supplied", () => {
+    expect(start("plain")).not.toHaveProperty("taskName");
+  });
 });

@@ -71,6 +71,82 @@ describe("delegation brief schema", () => {
     const right = brief({ acceptance: [commandAcceptance("b"), commandAcceptance("a")] });
     expect(briefId(left)).toBe(briefId(right));
   });
+
+  it("accepts checkable intent and assumptions, trimming both", () => {
+    const parsed = DelegationBriefSchema.parse({
+      ...brief(),
+      intent: "  Add X so Y works  ",
+      assumptions: ["  there is exactly one call site of X  "],
+    });
+    expect(parsed.intent).toBe("Add X so Y works");
+    expect(parsed.assumptions).toEqual(["there is exactly one call site of X"]);
+  });
+
+  it("caps intent length, the assumptions list, and each assumption", () => {
+    expect(DelegationBriefSchema.safeParse({ ...brief(), intent: "x".repeat(4_001) }).success).toBe(false);
+    expect(DelegationBriefSchema.safeParse({
+      ...brief(),
+      assumptions: Array.from({ length: 13 }, (_, index) => `assumption ${index}`),
+    }).success).toBe(false);
+    expect(DelegationBriefSchema.safeParse({ ...brief(), assumptions: ["x".repeat(301)] }).success).toBe(false);
+  });
+
+  it("accepts a user-visible symptom, trims it, and caps its length", () => {
+    const parsed = DelegationBriefSchema.parse({ ...brief(), symptom: "  the button does nothing  " });
+    expect(parsed.symptom).toBe("the button does nothing");
+    expect(DelegationBriefSchema.safeParse({ ...brief(), symptom: "x".repeat(2_001) }).success).toBe(false);
+  });
+});
+
+describe("delegation prompt intent and assumptions", () => {
+  it("leads with the user-visible problem and keeps hypotheses separate", () => {
+    const prompt = renderDelegationPrompt(brief({
+      symptom: "Delegates cannot reach Jarela's own tools, so a handoff loses half its capability.",
+      intent: "Complex delegated tasks finish with the same access as a Jarela turn.",
+      assumptions: ["there is exactly one call site of X", "no other renderer exists"],
+    }));
+    const problemIndex = prompt.indexOf("## Problem (user-visible)");
+    const intentIndex = prompt.indexOf("## Why it matters");
+    const objectiveIndex = prompt.indexOf("## What must change");
+    const hypothesesIndex = prompt.indexOf("## Hypotheses to verify");
+    expect(problemIndex).toBeGreaterThan(-1);
+    expect(problemIndex).toBeLessThan(intentIndex);
+    expect(intentIndex).toBeLessThan(objectiveIndex);
+    expect(objectiveIndex).toBeLessThan(hypothesesIndex);
+    expect(hypothesesIndex).toBeLessThan(prompt.indexOf("## Scope"));
+    expect(prompt).toContain(
+      "## Hypotheses to verify\n"
+      + "- A1: there is exactly one call site of X\n"
+      + "- A2: no other renderer exists\n"
+      + "Before editing, confirm each assumption against the code and report which you confirmed and which you refuted. If one is false, return status=blocked naming it and what you actually found — do not implement around a false premise.",
+    );
+    expect(prompt).toContain("## Operating rules\n- Answer the Problem and Hypotheses sections before your first edit: which assumptions held, which broke, and how the objective maps to the stated symptom. A false premise is a blocker, not an obstacle to work around.");
+  });
+
+  it("states that a refuted premise is success, not non-compliance", () => {
+    const prompt = renderDelegationPrompt(brief());
+    expect(prompt).toContain("Refuting a premise with evidence is a successful outcome, not a failure to comply.");
+    expect(prompt).not.toContain("Follow this brief exactly");
+  });
+
+  it("forces the delegate to establish the user-visible problem when none is given", () => {
+    const prompt = renderDelegationPrompt(brief());
+    expect(prompt).toContain(
+      "## Problem (user-visible)\n"
+      + "The caller did not describe a user-visible symptom. Before editing, state in one line what someone using the app observes as wrong or missing, then check that the objective actually addresses it. If you cannot connect the two, return status=blocked.",
+    );
+    expect(prompt).toContain(
+      "## Hypotheses to verify\n"
+      + "No mechanism-level assumptions were supplied. Form your own, state them before editing, and say whether the objective's premise held up.",
+    );
+    expect(prompt).not.toContain("- A1:");
+  });
+
+  it("renders the stated intent without inventing a symptom", () => {
+    const prompt = renderDelegationPrompt(brief({ intent: "Only the intent is stated" }));
+    expect(prompt).toContain("## Why it matters\nOnly the intent is stated");
+    expect(prompt).toContain("The caller did not describe a user-visible symptom.");
+  });
 });
 
 describe("delegation preflight", () => {
