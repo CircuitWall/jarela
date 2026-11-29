@@ -4,6 +4,17 @@
   "title": "Portable module review briefs and feature contracts",
   "adrRequired": false,
   "adr": null,
+  "integration": [
+    "npx vitest run scripts/check-module-review.test.mjs scripts/check-feature-contract.test.mjs --pool=vmForks",
+    "node scripts/check-feature-contract.mjs --contract docs/feature-contract.example.json"
+  ],
+  "decisions": [
+    {
+      "decision": "Packets are disposable handoffs; the contract remains the feature-scoped source of truth.",
+      "evidence": "Both scripts are unit-tested and the contract gate validates this example.",
+      "owner": "scripts"
+    }
+  ],
   "shared": [
     "AGENTS.md",
     "docs/AGENT_MD_SYSTEM.md",
@@ -30,22 +41,26 @@
         {
           "name": "reviewBriefs",
           "file": "scripts/check-module-review.mjs",
-          "symbol": "writeBriefs"
+          "symbol": "writeBriefs",
+          "semantics": "Writes one portable review brief per touched module from the module review gate; the brief names its guide and review checks."
         },
         {
           "name": "reviewRange",
           "file": "scripts/check-module-review.mjs",
-          "symbol": "describeRange"
+          "symbol": "describeRange",
+          "semantics": "Describes the resolved review range (staged, base...head, or working tree) for the report."
         },
         {
           "name": "featureContract",
           "file": "scripts/check-feature-contract.mjs",
-          "symbol": "validateContract"
+          "symbol": "validateContract",
+          "semantics": "Validates a feature contract's ownership, interfaces, integration command, and decision log; --implemented also checks provider symbols and changed-file ownership."
         },
         {
           "name": "featurePackets",
           "file": "scripts/check-feature-contract.mjs",
-          "symbol": "writePackets"
+          "symbol": "writePackets",
+          "semantics": "Writes one self-contained packet per module with interfaces, integration commands, decisions, validation, and the output contract."
         }
       ],
       "consumes": [],

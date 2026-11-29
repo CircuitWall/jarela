@@ -11,13 +11,17 @@ This guide focuses on developer experience for UI/state work.
 - Check public-route markers against `docs/api.md`: `npm run api-docs:check`
 - Check ADR uniqueness, citations, and links: `npm run adr:check`
 - Check for new UI `fetch`/`localStorage` debt: `npm run ui-data:check`
-- Change-impact audit: `npm run check:impact -- --staged`
+- Change-impact audit: `npm run check:impact -- --staged` (or `--worktree` before staging)
 - Module review for changed files: `npm run review:module -- --staged`
 - Function-body ratchet (unreleased): `npm run lint:complexity`
 - Clock-driven audit of untouched code: `node scripts/cadence-audit.mjs` (see [Cadence review](CADENCE.md))
 - Test all: `npm test`
 - Test hooks only: `npm run test:hooks`
 - Watch hook tests: `npm run test:hooks:watch`
+
+On Windows, Vitest's default worker pool can fail during setup with "failed to
+find the current suite". Re-run with `--pool=vmForks`; that is a local pool
+mismatch, not a test result. Report it separately from a failing test.
 
 For JSON response contracts and validation rules, see the
 [API design standard](API_DESIGN_STANDARD.md). For reviewed function-length

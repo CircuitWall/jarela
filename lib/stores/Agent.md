@@ -204,6 +204,15 @@ and review of the owning store's schema.
 | Integrations/bridges | `bridges.ts`, `skill-repos.ts`, delegate-session stores |
 | UI/dashboard | `dashboard-metrics.ts`, `tool-stats.ts`, `browser-command-log.ts`, `workspace-scan-cache.ts` |
 
+## Capability resolution
+
+`model-metadata.ts` exposes `observedCapabilityFacts(provider, modelId, rows?)`
+as the only source of persisted capability facts. Pass its `facts` to
+`resolveModelCapabilities` in [lib/providers/capabilities.ts](../providers/capabilities.ts);
+keep provider-alias canonicalization in `canonicalMetadataProvider`, not in the
+resolver. Name new canonical resolution helpers in this guide and cover them
+with focused tests.
+
 ## Frontier
 
 - **Store-owned versioned schema with CAS** ([workflow-runs.ts](./workflow-runs.ts)):

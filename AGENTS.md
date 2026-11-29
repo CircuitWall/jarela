@@ -67,7 +67,8 @@ Applies to every workflow Jarela ships and every workflow its agents create, fol
 - **Execution ownership:** one module — a single agent executes the change end to end. Two or more modules, or more than one agent — use the chief-of-staff workflow: brief each module, dispatch the briefs to delegates, review the observed evidence, and consolidate ([docs/CHIEF_OF_STAFF.md](./docs/CHIEF_OF_STAFF.md)). Do not fan out single-module work.
 - **Tier 0** (one module, no interface change): run `npm run review:module -- --staged` and resolve findings in the same session.
 - **Tier 1** (two modules or one internal interface): generate one portable brief per module with `--briefs <dir>` and add one integration check.
-- **Tier 2** (three or more modules, a public interface, persistence, a provider, or a new process): write and validate a feature contract, then implement from per-module packets. `npm run feature:contract` checks ownership, interfaces, and changed-file coverage.
+- **Tier 2** (three or more modules, a public interface, persistence, a provider, or a new process): write and validate a feature contract with per-module packets, cross-module interface semantics, one executable integration check, and a decision log; then implement from the packets. `npm run feature:contract` checks ownership, interfaces, integration, and changed-file coverage.
+- **Retrospective:** close every Tier 2 or CoS run with a framework retrospective — a scoped improvement, a doctrine change, or a recorded no-finding. A clean run is a valid result; see [docs/CHIEF_OF_STAFF.md](./docs/CHIEF_OF_STAFF.md#framework-retrospective).
 - Briefs, packets, and the protocol are agent-agnostic: [docs/MODULE_REVIEW.md](./docs/MODULE_REVIEW.md) and [docs/FEATURE_CONTRACT.md](./docs/FEATURE_CONTRACT.md). Reviewers are read-only; the deterministic gate remains the merge authority.
 
 ## Contribution And Releases
@@ -117,7 +118,7 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 | Scripts | [scripts/Agent.md](./scripts/Agent.md) |
 | Tests | [tests/Agent.md](./tests/Agent.md) |
 
-Workflow: load the owning guide → follow its patterns and avoid its anti-patterns → run `npm run review:module -- --staged`, `npm run check:impact -- --staged`, and `npm run lint`; update the guide when the change moves a canonical file, invariant, or test. When code and guide disagree, decide which is authoritative — code for behavior, guide for policy — and fix both in the same change.
+Workflow: load the owning guide → follow its patterns and avoid its anti-patterns → run `npm run review:module -- --staged`, `npm run check:impact -- --staged` (or `--worktree` before staging), and `npm run lint`; update the guide when the change moves a canonical file, invariant, or test. When code and guide disagree, decide which is authoritative — code for behavior, guide for policy — and fix both in the same change.
 
 Guide structure, pattern lifecycle, drift audits, and the full update workflow are documented in [AGENT_MD_SYSTEM.md](./docs/AGENT_MD_SYSTEM.md).
 

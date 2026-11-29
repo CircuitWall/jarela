@@ -43,6 +43,14 @@ function makeContract(overrides = {}) {
     title: "Retention policy",
     adrRequired: false,
     adr: null,
+    integration: ["npx vitest run tests/retention.integration.test.ts"],
+    decisions: [
+      {
+        decision: "Keep retention policy in the stores module.",
+        evidence: "The API route only reads the stored policy.",
+        owner: "lead",
+      },
+    ],
     shared: ["docs/FEATURE_CONTRACT.md"],
     modules: [
       {
@@ -54,6 +62,8 @@ function makeContract(overrides = {}) {
             name: "setRetention",
             file: "lib/stores/retention.ts",
             symbol: "setRetention",
+            signature: "setRetention(policy: { days: number }) => void",
+            semantics: "Persists the retention window and rejects non-positive day counts.",
           },
         ],
         consumes: [],
@@ -85,6 +95,61 @@ describe("feature contract validation", () => {
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([]);
     expect(result.modules.map((module) => module.id)).toEqual(["stores", "api"]);
+    expect(result.integration).toEqual(["npx vitest run tests/retention.integration.test.ts"]);
+    expect(result.decisions).toHaveLength(1);
+  });
+
+  it("requires an integration command for multi-module contracts", () => {
+    const result = validateContract({
+      repoRoot: fixture(),
+      contract: makeContract({ integration: [] }),
+    });
+    expect(result.errors.map((finding) => finding.rule)).toContain("integration-missing");
+  });
+
+  it("accepts a single-module contract without integration commands", () => {
+    const contract = makeContract();
+    contract.modules = [contract.modules[0]];
+    delete contract.integration;
+    const result = validateContract({ repoRoot: fixture(), contract });
+    expect(result.errors).toEqual([]);
+  });
+
+  it("requires semantics for provides consumed by another module", () => {
+    const contract = makeContract();
+    delete contract.modules[0].provides[0].semantics;
+    const result = validateContract({ repoRoot: fixture(), contract });
+    expect(result.errors.map((finding) => finding.rule)).toContain("provide-semantics");
+  });
+
+  it("accepts a non-consumed provide without semantics", () => {
+    const contract = makeContract();
+    contract.modules[0].provides.push({
+      name: "getRetention",
+      file: "lib/stores/retention.ts",
+      symbol: "getRetention",
+    });
+    const result = validateContract({ repoRoot: fixture(), contract });
+    expect(result.errors).toEqual([]);
+  });
+
+  it("accepts recorded decisions with evidence", () => {
+    const result = validateContract({ repoRoot: fixture(), contract: makeContract() });
+    expect(result.errors).toEqual([]);
+    expect(result.decisions).toEqual([
+      {
+        decision: "Keep retention policy in the stores module.",
+        evidence: "The API route only reads the stored policy.",
+        owner: "lead",
+      },
+    ]);
+  });
+
+  it("rejects decisions without evidence", () => {
+    const contract = makeContract();
+    contract.decisions = [{ decision: "Keep retention policy in the stores module.", owner: "lead" }];
+    const result = validateContract({ repoRoot: fixture(), contract });
+    expect(result.errors.map((finding) => finding.rule)).toContain("decision-fields");
   });
 
   it("rejects unresolved consume edges", () => {
@@ -199,6 +264,29 @@ describe("feature packets", () => {
     expect(packet).toContain("npx vitest run lib/stores/retention.test.ts");
     expect(packet).toContain("docs/FEATURE_CONTRACT.md");
     expect(packet).toContain("Do not edit files outside Owned files.");
+  });
+
+  it("renders integration, interface semantics, decisions, and the environment note", () => {
+    const contract = makeContract();
+    const result = validateContract({ repoRoot: fixture(), contract });
+
+    const providerPacket = formatPacket(result.modules[0], contract, result.shared);
+    expect(providerPacket).toContain("## Integration validation");
+    expect(providerPacket).toContain("npx vitest run tests/retention.integration.test.ts");
+    expect(providerPacket).toContain("setRetention(policy: { days: number }) => void");
+    expect(providerPacket).toContain("Persists the retention window and rejects non-positive day counts.");
+    expect(providerPacket).toContain("Keep retention policy in the stores module.");
+    expect(providerPacket).toContain("The API route only reads the stored policy.");
+    expect(providerPacket).toContain("Owner: lead");
+    expect(providerPacket).toContain("--pool=vmForks");
+    expect(providerPacket).toContain('"integration"');
+    expect(providerPacket).toContain('"decisions"');
+
+    const consumerPacket = formatPacket(result.modules[1], contract, result.shared);
+    expect(consumerPacket).toContain("## Consumed interface semantics");
+    expect(consumerPacket).toContain("stores.setRetention");
+    expect(consumerPacket).toContain("setRetention(policy: { days: number }) => void");
+    expect(consumerPacket).toContain("Persists the retention window and rejects non-positive day counts.");
   });
 
   it("writes one packet per module", () => {

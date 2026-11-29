@@ -4,6 +4,9 @@
   "title": "Opt-in OpenAI provider-native web search",
   "adrRequired": true,
   "adr": "docs/adr/0136-openai-provider-native-web-search.md",
+  "integration": [
+    "npx vitest run lib/providers/openai.test.ts lib/providers/jarela-chat-model.test.ts lib/providers/capabilities.test.ts lib/stores/model-metadata.test.ts app/api/v1/providers --pool=vmForks"
+  ],
   "shared": [
     "api/types.ts",
     "docs/EXTENDING.md",
@@ -43,7 +46,8 @@
         {
           "name": "modelCapabilities",
           "file": "lib/providers/capabilities.ts",
-          "symbol": "modelCapabilities"
+          "symbol": "modelCapabilities",
+          "semantics": "Static capability heuristic for a saved provider/model pair; returns all seven flags and never throws for an unknown model."
         }
       ],
       "consumes": [],
@@ -90,7 +94,8 @@
         {
           "name": "clearModelMetadata",
           "file": "lib/stores/model-metadata.ts",
-          "symbol": "clearModelMetadata"
+          "symbol": "clearModelMetadata",
+          "semantics": "Deletes every persisted model-metadata observation; callers use it for test isolation and explicit metadata resets."
         }
       ],
       "consumes": [],

@@ -2,11 +2,13 @@
 // Feature-contract gate and packet generator.
 //
 // A feature contract is a small JSON artifact that names the modules a feature
-// touches, the files each module owns, the interfaces it provides and consumes,
-// and the command that validates it. Design-time validation checks that the
-// contract is internally consistent. With --implemented it also checks provider
-// files and symbols exist and every changed file is owned. --packets writes one
-// self-contained implementation packet per module for any coding agent.
+// touches, the files each module owns, the interfaces it provides and consumes
+// (with their semantics), the cross-module integration checks, the decisions
+// behind the contract, and the command that validates it. Design-time
+// validation checks that the contract is internally consistent. With
+// --implemented it also checks provider files and symbols exist and every
+// changed file is owned. --packets writes one self-contained implementation
+// packet per module for any coding agent.
 //
 // Usage:
 //   node scripts/check-feature-contract.mjs --contract <file>
@@ -50,6 +52,62 @@ function stringList(value) {
     .map((item) => item.trim());
 }
 
+function normalizeIntegration(value, errors) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    push(
+      errors,
+      "error",
+      "integration-shape",
+      "integration must be an array of non-empty command strings",
+      "List the cross-module commands that prove consumers work against provider output.",
+    );
+    return [];
+  }
+  const commands = [];
+  value.forEach((entry, index) => {
+    if (typeof entry === "string" && entry.trim().length > 0) {
+      commands.push(entry.trim());
+    } else {
+      push(errors, "error", "integration-shape", `integration[${index}] must be a non-empty string`);
+    }
+  });
+  return commands;
+}
+
+function normalizeDecisions(value, errors) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    push(errors, "error", "decision-shape", "decisions must be an array", "Record each decision as { decision, evidence, owner? }.");
+    return [];
+  }
+  const decisions = [];
+  value.forEach((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      push(errors, "error", "decision-shape", `decisions[${index}] must be an object`);
+      return;
+    }
+    const decision = typeof entry.decision === "string" ? entry.decision.trim() : "";
+    const evidence = typeof entry.evidence === "string" ? entry.evidence.trim() : "";
+    if (!decision) {
+      push(errors, "error", "decision-fields", `decisions[${index}] needs a non-empty decision`);
+    }
+    if (!evidence) {
+      push(errors, "error", "decision-fields", `decisions[${index}] needs non-empty evidence`, "Cite the observation that justifies the decision.");
+    }
+    let owner = null;
+    if (entry.owner !== undefined && entry.owner !== null) {
+      if (typeof entry.owner === "string" && entry.owner.trim().length > 0) {
+        owner = entry.owner.trim();
+      } else {
+        push(errors, "error", "decision-fields", `decisions[${index}].owner must be a non-empty string when present`);
+      }
+    }
+    if (decision && evidence) decisions.push({ decision, evidence, owner });
+  });
+  return decisions;
+}
+
 function safePath(value) {
   const normalized = normalize(value);
   if (!normalized || normalized.startsWith("/") || normalized.includes("\0")) return null;
@@ -85,6 +143,14 @@ function normalizeProvides(value, moduleId, errors) {
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
     const file = typeof entry?.file === "string" ? normalize(entry.file.trim()) : "";
     const symbol = typeof entry?.symbol === "string" ? entry.symbol.trim() : "";
+    const signature = typeof entry?.signature === "string" ? entry.signature.trim() : "";
+    const semantics = typeof entry?.semantics === "string" ? entry.semantics.trim() : "";
+    if (entry?.signature !== undefined && entry?.signature !== null && typeof entry.signature !== "string") {
+      push(errors, "error", "provide-signature", `${moduleId}.provides[${index}].signature must be a string`);
+    }
+    if (entry?.semantics !== undefined && entry?.semantics !== null && typeof entry.semantics !== "string") {
+      push(errors, "error", "provide-semantics", `${moduleId}.provides[${index}].semantics must be a string`);
+    }
     if (!name) push(errors, "error", "provide-name", `${moduleId}.provides[${index}] needs a name`);
     if (!file) push(errors, "error", "provide-file", `${moduleId}.provides[${index}] needs a file`);
     if (file && isPrefix(file)) {
@@ -97,7 +163,7 @@ function normalizeProvides(value, moduleId, errors) {
       push(errors, "error", "provide-duplicate", `${moduleId} provides ${name} more than once`);
     }
     if (name) seen.add(name);
-    provides.push({ name, file, symbol: symbol || null });
+    provides.push({ name, file, symbol: symbol || null, signature: signature || null, semantics: semantics || null });
   });
   return provides;
 }
@@ -158,6 +224,7 @@ function checkDuplicateModules(modules, errors) {
 
 function checkInterfaces(modules, errors) {
   const byId = new Map(modules.map((entry) => [entry.id, entry]));
+  const missingSemantics = new Set();
   for (const entry of modules) {
     for (const consume of entry.consumes) {
       const target = byId.get(consume.module);
@@ -165,10 +232,29 @@ function checkInterfaces(modules, errors) {
         push(errors, "error", "consume-unresolved", `${entry.id} consumes ${consume.module}.${consume.name}, but module ${consume.module} is not declared`, "Add the provider module or fix the reference.");
         continue;
       }
-      if (!target.provides.some((provide) => provide.name === consume.name)) {
+      const provide = target.provides.find((candidate) => candidate.name === consume.name);
+      if (!provide) {
         push(errors, "error", "consume-unresolved", `${entry.id} consumes ${consume.module}.${consume.name}, but that interface is not provided`, "Declare it in provides or fix the reference.");
+        continue;
+      }
+      const key = `${target.id}.${provide.name}`;
+      if (target.id !== entry.id && !provide.semantics && !missingSemantics.has(key)) {
+        missingSemantics.add(key);
+        push(errors, "error", "provide-semantics", `${key} is consumed by ${entry.id} but declares no semantics`, "Describe the interface contract in semantics: inputs, outputs, precedence, and error behavior.");
       }
     }
+  }
+}
+
+function checkIntegration(modules, integration, errors) {
+  if (modules.length >= 2 && integration.length === 0) {
+    push(
+      errors,
+      "error",
+      "integration-missing",
+      `${modules.length} modules are declared but no integration command is named`,
+      "Name at least one cross-module command that exercises a consumer against its provider's output.",
+    );
   }
 }
 
@@ -283,7 +369,7 @@ export function validateContract({
 
   if (!contract || typeof contract !== "object" || Array.isArray(contract)) {
     push(errors, "error", "contract-shape", "contract must be a JSON object");
-    return { feature: "", title: null, modules, shared, changedFiles: [], errors, warnings };
+    return { feature: "", title: null, modules, shared, integration: [], decisions: [], changedFiles: [], errors, warnings };
   }
   if (contract.schemaVersion !== 1) {
     push(errors, "error", "contract-version", "schemaVersion must be 1");
@@ -307,9 +393,13 @@ export function validateContract({
     }
   }
 
+  const integration = normalizeIntegration(contract.integration, errors);
+  const decisions = normalizeDecisions(contract.decisions, errors);
+
   checkDuplicateModules(modules, errors);
   checkOwnership(modules, shared, errors);
   checkInterfaces(modules, errors);
+  checkIntegration(modules, integration, errors);
 
   const excludes = [contractFile, ...ignores].filter(Boolean);
   const changedFiles = changedPaths(changes, excludes);
@@ -321,6 +411,8 @@ export function validateContract({
     title: typeof contract.title === "string" ? contract.title.trim() : null,
     modules,
     shared,
+    integration,
+    decisions,
     changedFiles,
     errors,
     warnings,
@@ -331,6 +423,7 @@ export function formatReport(result) {
   const lines = [
     `[feature-contract] feature: ${result.feature || "(unnamed)"}`,
     `[feature-contract] modules: ${result.modules.length}; changed files: ${result.changedFiles.length}`,
+    `[feature-contract] integration: ${(result.integration ?? []).length} command(s); decisions: ${(result.decisions ?? []).length}`,
   ];
   if (result.modules.length > 0) {
     lines.push("[feature-contract] module ownership:");
@@ -356,7 +449,57 @@ export function formatReport(result) {
   return lines.join("\n");
 }
 
+function resolvedProvide(contract, consume) {
+  const modules = Array.isArray(contract?.modules) ? contract.modules : [];
+  const owner = modules.find((entry) => {
+    const id = typeof entry?.id === "string" ? entry.id.trim() : "";
+    return id === consume.module;
+  });
+  if (!owner) return null;
+  const provides = Array.isArray(owner.provides) ? owner.provides : [];
+  const provide = provides.find((entry) => {
+    const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+    return name === consume.name;
+  });
+  if (!provide) return null;
+  return {
+    file: typeof provide.file === "string" ? normalize(provide.file.trim()) : "",
+    symbol: typeof provide.symbol === "string" && provide.symbol.trim() ? provide.symbol.trim() : null,
+    signature: typeof provide.signature === "string" && provide.signature.trim() ? provide.signature.trim() : null,
+    semantics: typeof provide.semantics === "string" && provide.semantics.trim() ? provide.semantics.trim() : null,
+  };
+}
+
+function describeProvide(provide) {
+  const lines = [
+    `- \`${provide.name}\` — \`${provide.file}\`${provide.symbol ? ` (symbol \`${provide.symbol}\`)` : ""}`,
+  ];
+  if (provide.signature) lines.push(`  - signature: \`${provide.signature}\``);
+  if (provide.semantics) lines.push(`  - semantics: ${provide.semantics}`);
+  return lines.join("\n");
+}
+
+function describeConsumedInterfaces(entry, contract) {
+  if (entry.consumes.length === 0) return ["None."];
+  return entry.consumes.map((consume) => {
+    const provide = resolvedProvide(contract, consume);
+    const lines = [`- \`${consume.module}.${consume.name}\``];
+    if (!provide) {
+      lines.push("  - unresolved: the contract does not declare this module and provide.");
+      return lines.join("\n");
+    }
+    if (provide.file) {
+      lines.push(`  - provided by \`${provide.file}\`${provide.symbol ? ` (symbol \`${provide.symbol}\`)` : ""}`);
+    }
+    lines.push(`  - signature: ${provide.signature ? `\`${provide.signature}\`` : "not declared."}`);
+    lines.push(`  - semantics: ${provide.semantics ?? "not declared."}`);
+    return lines.join("\n");
+  });
+}
+
 export function formatPacket(entry, contract, shared = []) {
+  const integration = stringList(contract.integration);
+  const decisions = normalizeDecisions(contract.decisions, []);
   const slice = {
     feature: contract.feature,
     title: contract.title ?? null,
@@ -364,6 +507,8 @@ export function formatPacket(entry, contract, shared = []) {
     owns: entry.owns,
     provides: entry.provides,
     consumes: entry.consumes,
+    integration,
+    decisions,
     validation: entry.validation,
     shared,
   };
@@ -379,12 +524,7 @@ export function formatPacket(entry, contract, shared = []) {
     "",
     "## Provides",
     "",
-    ...(entry.provides.length > 0
-      ? entry.provides.map(
-          (provide) =>
-            `- \`${provide.name}\` — \`${provide.file}\`${provide.symbol ? ` (symbol \`${provide.symbol}\`)` : ""}`,
-        )
-      : ["None."]),
+    ...(entry.provides.length > 0 ? entry.provides.map(describeProvide) : ["None."]),
     "",
     "## Consumes",
     "",
@@ -392,9 +532,33 @@ export function formatPacket(entry, contract, shared = []) {
       ? entry.consumes.map((consume) => `- \`${consume.module}.${consume.name}\``)
       : ["None."]),
     "",
+    "## Consumed interface semantics",
+    "",
+    ...describeConsumedInterfaces(entry, contract),
+    "",
+    "## Integration validation",
+    "",
+    ...(integration.length > 0 ? integration.map((command) => `- \`${command}\``) : ["None."]),
+    "",
     "## Validation",
     "",
     ...entry.validation.map((command) => `- \`${command}\``),
+    "",
+    "## Validation environment",
+    "",
+    "If a Vitest command fails during setup on Windows with 'failed to find the current suite', re-run with `--pool=vmForks`; that is an environment mismatch, not a test result.",
+    "",
+    "## Decisions",
+    "",
+    ...(decisions.length > 0
+      ? decisions.map((decision) =>
+          [
+            `- Decision: ${decision.decision}`,
+            `  - Evidence: ${decision.evidence}`,
+            `  - Owner: ${decision.owner ?? "unassigned"}`,
+          ].join("\n"),
+        )
+      : ["None."]),
     "",
     "## Shared files (lead-owned; do not edit)",
     "",

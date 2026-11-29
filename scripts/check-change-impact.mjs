@@ -9,6 +9,7 @@
 //   node scripts/check-change-impact.mjs --base origin/main --head HEAD
 //   node scripts/check-change-impact.mjs --base v1.29.4 --head origin/main
 //   node scripts/check-change-impact.mjs --staged
+//   node scripts/check-change-impact.mjs --worktree
 //   node scripts/check-change-impact.mjs --json
 //   node scripts/check-change-impact.mjs --fail-on-warnings
 //
@@ -18,6 +19,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const RULES = [
   {
@@ -199,22 +201,26 @@ const RULES = [
 
 function usage() {
   return `Usage:
-  node scripts/check-change-impact.mjs [--base <ref>] [--head <ref>] [--staged] [--json] [--fail-on-warnings]
+  node scripts/check-change-impact.mjs [--base <ref>] [--head <ref>] [--staged | --worktree] [--json] [--fail-on-warnings]
+
+  --staged    compare the index against HEAD
+  --worktree  compare tracked changes against HEAD plus untracked files; the index is untouched
 
 Examples:
   node scripts/check-change-impact.mjs --base v1.29.4 --head origin/main
   node scripts/check-change-impact.mjs --base origin/main --head HEAD
   node scripts/check-change-impact.mjs --staged --fail-on-warnings
+  node scripts/check-change-impact.mjs --worktree
 `;
 }
 
-function git(args) {
-  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function git(args, cwd) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function tryGit(args) {
+function tryGit(args, cwd) {
   try {
-    return git(args);
+    return git(args, cwd);
   } catch {
     return "";
   }
@@ -231,15 +237,25 @@ function defaultBaseRef() {
 }
 
 function parseArgs(argv) {
-  const out = { base: "", head: "HEAD", staged: false, json: false, failOnWarnings: false };
+  const out = {
+    base: "",
+    head: "HEAD",
+    staged: false,
+    worktree: false,
+    json: false,
+    failOnWarnings: false,
+    help: false,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") {
-      process.stdout.write(usage());
-      process.exit(0);
+      out.help = true;
+      return out;
     }
     if (arg === "--staged") {
       out.staged = true;
+    } else if (arg === "--worktree") {
+      out.worktree = true;
     } else if (arg === "--json") {
       out.json = true;
     } else if (arg === "--fail-on-warnings") {
@@ -252,23 +268,36 @@ function parseArgs(argv) {
       throw new Error(`unknown argument: ${arg}\n${usage()}`);
     }
   }
+  if (out.worktree && out.staged) {
+    throw new Error("--worktree cannot be combined with --staged");
+  }
+  if (out.worktree && (out.base || out.head !== "HEAD")) {
+    throw new Error("--worktree cannot be combined with --base/--head");
+  }
   if (out.staged && (out.base || out.head !== "HEAD")) {
     throw new Error("--staged cannot be combined with --base/--head");
   }
-  if (!out.staged && !out.base) out.base = defaultBaseRef();
+  if (!out.staged && !out.worktree && !out.base) out.base = defaultBaseRef();
   return out;
 }
 
+function normalizePaths(raw) {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/\\/g, "/"))
+    .filter(Boolean);
+}
+
 function changedFiles(opts) {
+  if (opts.worktree) {
+    const tracked = normalizePaths(git(["diff", "HEAD", "--name-only", "--diff-filter=ACMR"], opts.cwd));
+    const untracked = normalizePaths(git(["ls-files", "--others", "--exclude-standard"], opts.cwd));
+    return [...new Set([...tracked, ...untracked])];
+  }
   const args = opts.staged
     ? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
     : ["diff", "--name-only", "--diff-filter=ACMR", `${opts.base}..${opts.head}`];
-  const raw = git(args);
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((file) => file.replace(/\\/g, "/"));
+  return normalizePaths(git(args, opts.cwd));
 }
 
 function evaluate(files) {
@@ -282,8 +311,14 @@ function evaluate(files) {
     .filter(Boolean);
 }
 
+function rangeLabel(opts, compact = false) {
+  if (opts.worktree) return "working tree";
+  if (opts.staged) return compact ? "staged" : "staged changes";
+  return `${opts.base}..${opts.head}`;
+}
+
 function printText(opts, files, findings) {
-  const range = opts.staged ? "staged changes" : `${opts.base}..${opts.head}`;
+  const range = rangeLabel(opts);
   console.log(`[change-impact] range: ${range}`);
   console.log(`[change-impact] changed files: ${files.length}`);
   if (findings.length === 0) {
@@ -307,22 +342,33 @@ function main() {
     opts = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(2);
+    process.exitCode = 2;
+    return;
+  }
+
+  if (opts.help) {
+    process.stdout.write(usage());
+    return;
   }
 
   if (!existsSync(".git")) {
     console.error("[change-impact] must run from the repository root");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const files = changedFiles(opts);
   const findings = evaluate(files);
   if (opts.json) {
-    console.log(JSON.stringify({ range: opts.staged ? "staged" : `${opts.base}..${opts.head}`, files, findings }, null, 2));
+    console.log(JSON.stringify({ range: rangeLabel(opts, true), files, findings }, null, 2));
   } else {
     printText(opts, files, findings);
   }
-  if (opts.failOnWarnings && findings.length > 0) process.exit(1);
+  if (opts.failOnWarnings && findings.length > 0) process.exitCode = 1;
 }
 
-main();
+export { parseArgs, changedFiles, evaluate };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
