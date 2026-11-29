@@ -141,7 +141,7 @@ exit path directly with representative arguments.
 
 | Group | Scripts |
 | --- | --- |
-| Gates | [check-architecture-patterns.mjs](./check-architecture-patterns.mjs), [check-agent-docs.mjs](./check-agent-docs.mjs) (guides + architecture-document links), [check-api-docs.mjs](./check-api-docs.mjs) (public routes ↔ docs/api.md), [check-adr-registry.mjs](./check-adr-registry.mjs) (unique ADR ids, citations, links), [check-ui-data-access.mjs](./check-ui-data-access.mjs) (direct fetch/storage ratchet), [check-integration-manifests.mjs](./check-integration-manifests.mjs), [check-dockerfile-workspaces.mjs](./check-dockerfile-workspaces.mjs), [check-ci-workflows.mjs](./check-ci-workflows.mjs), [check-function-complexity.mjs](./check-function-complexity.mjs), [check-change-impact.mjs](./check-change-impact.mjs), [check-module-review.mjs](./check-module-review.mjs) (change-scoped module review + optional `--briefs` export), [check-feature-contract.mjs](./check-feature-contract.mjs) (on-demand feature contract + packets), [check-git-conventions.mjs](./check-git-conventions.mjs) (Conventional Commit gate; Dependabot length exemption) |
+| Gates | [check-architecture-patterns.mjs](./check-architecture-patterns.mjs), [check-agent-docs.mjs](./check-agent-docs.mjs) (guides + architecture-document links), [check-api-docs.mjs](./check-api-docs.mjs) (public routes ↔ docs/api.md), [check-adr-registry.mjs](./check-adr-registry.mjs) (unique ADR ids, citations, links), [check-ui-data-access.mjs](./check-ui-data-access.mjs) (direct fetch/storage ratchet), [check-integration-manifests.mjs](./check-integration-manifests.mjs), [check-dockerfile-workspaces.mjs](./check-dockerfile-workspaces.mjs), [check-ci-workflows.mjs](./check-ci-workflows.mjs), [check-function-complexity.mjs](./check-function-complexity.mjs), [check-change-impact.mjs](./check-change-impact.mjs) (advisory ripple audit; `--staged` or `--worktree`), [check-module-review.mjs](./check-module-review.mjs) (change-scoped module review + optional `--briefs` export), [check-feature-contract.mjs](./check-feature-contract.mjs) (on-demand feature contract: ownership, integration, interface semantics, decisions, + packets), [check-git-conventions.mjs](./check-git-conventions.mjs) (Conventional Commit gate; Dependabot length exemption) |
 | Security/package | [scan-secrets.mjs](./scan-secrets.mjs), [scan-sensitive-terms.mjs](./scan-sensitive-terms.mjs), [check-route-bundles.mjs](./check-route-bundles.mjs), [check-npm-package.mjs](./check-npm-package.mjs), [check-link-preview-version.mjs](./check-link-preview-version.mjs) |
 | Hooks/tests | [select-precommit-tests.mjs](./select-precommit-tests.mjs), [setup-git-hooks.mjs](./setup-git-hooks.mjs), [live-test.mjs](./live-test.mjs), [live-test-isolated.mjs](./live-test-isolated.mjs), [isolated-dev.mjs](./isolated-dev.mjs), [e2e-servers.mjs](./e2e-servers.mjs), [e2e-isolation.mjs](./e2e-isolation.mjs) |
 | Release/package | [nightly-release.mjs](./nightly-release.mjs), [approve-release-ci.mjs](./approve-release-ci.mjs), [ci-release-metadata.mjs](./ci-release-metadata.mjs), [release-changeset.mjs](./release-changeset.mjs), [release-docs.mjs](./release-docs.mjs), [release-docker.mjs](./release-docker.mjs), [rewrite-workspace-deps.mjs](./rewrite-workspace-deps.mjs), [prune-npm-source-maps.mjs](./prune-npm-source-maps.mjs), [standalone-footprint.mjs](./standalone-footprint.mjs) |
@@ -163,6 +163,9 @@ exit path directly with representative arguments.
   not exist for several older gates; add coverage when changing them.
 - Run the focused test, `npx eslint scripts`, `npx tsc --noEmit`, and
   `npm run lint`.
+- `check-change-impact.test.mjs` covers `--worktree` parsing and rule mapping;
+  `check-feature-contract.test.mjs` covers integration commands, interface
+  semantics, packet rendering, and the decision log.
 - `check-git-conventions.test.mjs` covers the Dependabot length exemption and
   proves the format rules still reject a bad subject.
 
@@ -180,7 +183,9 @@ exit path directly with representative arguments.
   scripts. Update the workflow when a gate becomes required.
 - `check-feature-contract.mjs` is on-demand for Tier 2 feature work. It requires
   a contract file, so it is not wired into lint, pre-commit, or CI; the final
-  tree still runs the repository-wide gates.
+  tree still runs the repository-wide gates. Contracts with two or more modules
+  must name an executable `integration` command; consumed interfaces must carry
+  `semantics`; and the contract may carry a lead-owned `decisions` log.
 
 ## Review checks
 

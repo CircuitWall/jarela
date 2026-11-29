@@ -14,7 +14,7 @@ Follow the shared rules in [AGENTS.md](../AGENTS.md) and the guide contract in
 | --- | --- | --- |
 | 0 | One module, no interface change | `npm run review:module -- --staged`; resolve findings in the same session |
 | 1 | Two modules or one internal interface | Tier 0 plus one portable brief per module and one integration check |
-| 2 | Three or more modules, a public interface, persistence, a provider, or a new process | [Feature contract](./FEATURE_CONTRACT.md) and per-module review |
+| 2 | Three or more modules, a public interface, persistence, a provider, or a new process | [Feature contract](./FEATURE_CONTRACT.md), per-module review, and one executable cross-module integration check |
 
 Most changes are Tier 0. Do not pay the coordination cost of fan-out for a
 single-module change.
@@ -49,7 +49,11 @@ single-module change.
    findings, deduplicate by rule and location, and rerun the gate after any
    edit.
 6. Validate the final tree with the repository gates: `npm run review:module`,
-   `npm run check:impact`, and `npm run lint`.
+   `npm run check:impact -- --worktree`, and `npm run lint`.
+7. Run the framework retrospective from
+   [CHIEF_OF_STAFF.md](./CHIEF_OF_STAFF.md#framework-retrospective). The
+   outcome is a scoped improvement, a doctrine change, or a recorded
+   no-finding; a clean run is a valid result.
 
 ## What the brief contains
 
@@ -141,6 +145,8 @@ brief says so; naming the guide is part of the brief.
 ## Related
 
 - [Feature contracts](./FEATURE_CONTRACT.md) for multi-module features.
+- [CHIEF_OF_STAFF.md](./CHIEF_OF_STAFF.md) for the delegation loop and the
+  closing framework retrospective.
 - [AGENT_MD_SYSTEM.md](AGENT_MD_SYSTEM.md) for the guide contract and the
   single-guide audit procedure.
 - [scripts/check-module-review.mjs](../scripts/check-module-review.mjs) for the

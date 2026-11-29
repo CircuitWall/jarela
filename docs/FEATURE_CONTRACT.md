@@ -13,6 +13,7 @@ and authority rules are in [MODULE_REVIEW.md](./MODULE_REVIEW.md).
 ```text
 scope → contract → critique → freeze → interface-first landing
       → per-module implementation → per-module review → integration review → gates
+      → retrospective
 ```
 
 1. **Scope.** Map the intended change to modules with the module map in
@@ -45,6 +46,16 @@ contract for this workflow; use it as a template.
   "title": "Document retention and purge",
   "adrRequired": false,
   "adr": null,
+  "integration": [
+    "npx vitest run app/api/retention/route.test.ts lib/stores/retention.test.ts"
+  ],
+  "decisions": [
+    {
+      "decision": "Purge runs in the existing store transaction.",
+      "evidence": "The retention test asserts rollback leaves no partial purge.",
+      "owner": "stores"
+    }
+  ],
   "shared": ["docs/api.md", "package.json"],
   "modules": [
     {
@@ -55,7 +66,9 @@ contract for this workflow; use it as a template.
         {
           "name": "setRetentionPolicy",
           "file": "lib/stores/retention.ts",
-          "symbol": "setRetentionPolicy"
+          "symbol": "setRetentionPolicy",
+          "signature": "setRetentionPolicy(policy: RetentionPolicy): void",
+          "semantics": "Validates and persists the policy; throws on an invalid policy; no IO."
         }
       ],
       "consumes": [],
@@ -72,12 +85,16 @@ contract for this workflow; use it as a template.
 | `title` | Short human title. |
 | `adrRequired` | True when persistence, the data-directory layout, a provider, a new process, or an online-only feature changes. |
 | `adr` | Path to `docs/adr/*.md` when `adrRequired` is true. |
+| `integration` | Executable cross-module checks every packet must pass. Required when `modules` has two or more entries; optional for a single-module contract. |
+| `decisions` | Lead-owned decision log. Each entry has `decision` and `evidence`, plus optional `owner`; packets render it. |
 | `shared` | Lead-owned files or directory prefixes. Module agents do not edit them. |
 | `modules[]` | One entry per owned module. |
 | `modules[].id` | Lowercase slug unique within the contract. |
 | `modules[].guide` | A guide declared in [scripts/check-agent-docs.mjs](../scripts/check-agent-docs.mjs). |
 | `modules[].owns` | Files or directory prefixes ending in `/`. Each changed file needs exactly one owner. |
-| `modules[].provides` | Interfaces this module exposes: name, file, and optional symbol. |
+| `modules[].provides` | Interfaces this module exposes: name, file, optional symbol, optional `signature`, and `semantics`. |
+| `modules[].provides[].signature` | Optional code-level signature; a pointer, not a restatement of the type system. |
+| `modules[].provides[].semantics` | Required when another module consumes the interface. State the behavioral promise, not only the symbol. |
 | `modules[].consumes` | Interfaces this module needs: module id and provided name. |
 | `modules[].validation` | At least one named test or gate command. |
 
@@ -112,6 +129,10 @@ The gate checks:
 - Guides exist and are declared module guides.
 - Ownership is disjoint across modules and does not overlap `shared`.
 - Every `consumes` edge matches a `provides` entry in the named module.
+- Two or more modules name at least one `integration` command.
+- Every consumed `provides` entry carries non-empty `semantics`; `signature`
+  is optional.
+- Every `decisions` entry carries `decision` and `evidence`.
 - With `--implemented`, every changed file is owned by one module or `shared`.
 - With `--implemented`, provider files exist and optional symbols appear in
   them. The symbol check is a structural presence check, not proof of behavior.
@@ -121,8 +142,10 @@ The gate checks:
 ## Packets
 
 A packet is portable Markdown for any coding agent. It contains the feature and
-guide, owned files, provides and consumes, validation commands, lead-owned
-shared files, a contract slice, and an output contract. The implementer must:
+guide, owned files, provides and consumes with their signatures and semantics,
+integration and validation commands, the decision log, lead-owned shared files,
+a contract slice, an output contract, and the Windows Vitest pool note. The
+implementer must:
 
 - Read `AGENTS.md` and the guide first.
 - Edit only owned files.
@@ -161,3 +184,21 @@ docs, architecture patterns, and owning guides are updated.
   assumptions concrete.
 - Small changes do not need a contract. Use the tiers in
   [MODULE_REVIEW.md](./MODULE_REVIEW.md#tiers).
+
+## Retrospective
+
+After the gates pass, close the feature with the chief-of-staff framework
+retrospective ([CHIEF_OF_STAFF.md](./CHIEF_OF_STAFF.md#framework-retrospective)).
+The contract, gate, packets, and dispatch are part of the reviewed system:
+
+- **Input:** the run record — briefs, dispatch ids, verdicts, adaptations,
+  focused-test output, gate results, and any unexpected finding.
+- **Output:** exactly one of (1) a scoped framework improvement with observed
+  evidence and a check that would catch the gap next time, (2) a doctrine
+  change to this document, the loop, the skill, or the gates, or (3) a
+  recorded no-finding naming what was checked. A clean run is a valid result.
+- **Validation:** an improvement cites the run evidence and names the command
+  or review check that now covers it; a no-finding names the checks performed.
+
+Do not fold a framework finding into the feature's scope. A finding without
+evidence is a hypothesis; route it to a follow-up change.

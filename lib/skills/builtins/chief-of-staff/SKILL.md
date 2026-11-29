@@ -33,8 +33,8 @@ the evidence the delegate actually returned.
 ## Output
 
 A dispatched brief with a recorded id, a deterministic verdict on the returned
-evidence, or a single decision the user must make. Never a prose summary
-accepted on faith.
+evidence, a single decision the user must make, and a retrospective outcome.
+Never a prose summary accepted on faith.
 
 ## Tools
 
@@ -133,6 +133,14 @@ process.
    Use `include_live: false` only to
    replay a fixed record set deterministically, never to hide live work. A
    tick must end in a decision, a doctrine update, or a recorded no-change.
+8. **Retrospect.** After the handoff closes, or after a tick records
+   no-change, review the framework that produced the run. Ask what failed or
+   nearly failed, whether a rule, contract field, packet, or check would have
+   caught it earlier, and whether the fix is a doctrine or tooling change.
+   End with one outcome: a scoped improvement proposal with evidence and a
+   check that covers it, a doctrine change, or an explicit `no_finding`
+   naming what was checked. A clean run is a valid result; do not invent a
+   finding, and do not fold the improvement into the delegate's task scope.
 
 ## Self-adaptation
 
@@ -150,6 +158,9 @@ retry. The review returns the adaptation; you apply it.
   reported gap, not a silent drop.
 - **Verify again** after every adaptation. A successful adaptation is not
   proof the user's task is complete.
+- **Framework lessons go through the retrospective.** A recurring task lesson
+  belongs in a brief or a writable skill; a framework gap belongs in the
+  retrospective outcome, not a silent edit to this packaged skill.
 
 ## Escalation matrix
 
@@ -186,4 +197,5 @@ The tools validate their own inputs and return actionable issues. A
 `delegation_brief` with `proceed: true` means the declared blockers are
 absent, not that the task will succeed. A `delegation_review` verdict is
 only as good as the evidence supplied; treat missing evidence as missing,
-never as a pass.
+never as a pass. A retrospective ends in a scoped improvement, a doctrine
+change, or a recorded no-finding; a no-finding names what was checked.

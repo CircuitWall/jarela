@@ -66,7 +66,7 @@ judgement.
 
 ## The loop
 
-Brief → dispatch → supervise → verify → adapt → record.
+Brief → dispatch → supervise → verify → adapt → record → retrospect.
 
 - **Brief:** objective, context, expected output, scope, forbidden actions,
   and acceptance criteria a command can prove; `delegation_brief` preflights
@@ -98,6 +98,23 @@ live background delegate jobs for the current thread; that store is ephemeral
 and process-local, keeps finished jobs for six hours and at most 100 of them,
 and the tool does not create or persist a register. A job from a previous
 process must be supplied as a record.
+
+## Dispatch is harness-specific
+
+The operations are portable; the dispatch mechanism is not.
+
+- **Jarela runtime:** `delegation_brief`, `delegation_review`, and
+  `delegation_cadence` are the read-only typed operations. They preflight,
+  judge, and rank; they never dispatch.
+- **Claude Code and similar coding agents:** use the feature contract and its
+  per-module packets as the brief, one subagent or delegate per packet, and
+  focused-test output plus diff verification as the review evidence. The
+  repository gates remain the deterministic authority.
+- **No subagent support:** run the packets sequentially. The evidence
+  requirements do not change.
+
+Never report a repository script as a `delegation_review` verdict, or a
+delegate's prose as a gate result.
 
 ## Self-adaptation
 
@@ -174,6 +191,27 @@ A tick that reports green without checking the evidence is worse than no tick.
 A failed review is not a fourth outcome; it is a failure and must surface as
 one.
 
+## Framework retrospective
+
+Every run closes with a retrospective on the framework, not on the delegate's
+task. The run itself is the evidence: the brief, dispatch ids, verdicts,
+adaptations, focused-test output, gate results, and anything that nearly
+failed.
+
+End with exactly one outcome:
+
+1. **A framework improvement.** A scoped proposal with the observed evidence,
+   an owner, and the check that would catch the gap next time. Open it as a
+   separate change; do not fold it into the feature.
+2. **A doctrine change.** Update the loop, this document, the skill, or the
+   contract when the run exposed a repeatable gap; the diff is the record.
+3. **A recorded no-finding.** `retrospective: no_finding` plus what was
+   checked. A clean run is a valid result, not an empty step.
+
+A finding without evidence is a hypothesis. A retrospective that expands the
+current task's scope is a scope change, not an improvement. The retrospective
+does not replace the task's verdict or the deterministic gate.
+
 ## Non-goals
 
 - This is not an auto-merger, auto-publisher, or approval bypass.
@@ -221,3 +259,6 @@ lesson — use a writable skill repo or the agent's instruction.
   supplied.
 - The fixtures are the conformance oracle for any native implementation: a
   port is accepted only when the same cases produce the same verdicts.
+- A retrospective ends in a scoped framework improvement, a doctrine change,
+  or a recorded no-finding; a no-finding names what was checked. An
+  improvement cites the run evidence and the check that now covers it.

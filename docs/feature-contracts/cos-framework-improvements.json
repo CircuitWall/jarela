@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "feature": "cos-framework-improvements",
+  "title": "CoS retrospective step and feature-contract safeguards",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run scripts/check-feature-contract.test.mjs scripts/check-change-impact.test.mjs --pool=vmForks",
+    "node scripts/check-feature-contract.mjs --contract docs/feature-contract.example.json",
+    "node scripts/check-feature-contract.mjs --contract docs/feature-contracts/capability-resolution.json",
+    "node scripts/check-feature-contract.mjs --contract docs/feature-contracts/openai-native-web-search.json",
+    "node scripts/check-change-impact.mjs --worktree"
+  ],
+  "decisions": [
+    {
+      "decision": "Multi-module contracts must name at least one executable cross-module integration check.",
+      "evidence": "The capability-resolution run's stores suite passed while the consumer lib/pricing/model-updates.test.ts failed on provider-alias canonicalization; only the cross-module test caught the regression.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Cross-module provides must carry semantics; a signature is optional.",
+      "evidence": "The resolver's layer precedence and alias behavior lived only in the coordinator prompt, so the stores delegate implemented the literal packet snippet and broke an existing consumer.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Every CoS run closes with a framework retrospective whose outcome may be a recorded no-finding.",
+      "evidence": "The capability-resolution run produced two framework findings (validation commands not host-runnable; interface semantics missing from the contract) that were not task defects.",
+      "owner": "lead"
+    },
+    {
+      "decision": "check:impact gains --worktree so local gates do not require staging.",
+      "evidence": "Running the prescribed --staged gate required temporarily staging and unstaging the working tree.",
+      "owner": "lead"
+    },
+    {
+      "decision": "No ADR is required: this change updates process documentation and repository gates, not persistence, the data directory, a provider, or a new process.",
+      "evidence": "AGENTS.md ADR triggers; the changed files are docs, scripts, the CoS skill, and contract fixtures.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "docs/CHIEF_OF_STAFF.md",
+    "docs/DEVELOPMENT.md",
+    "docs/FEATURE_CONTRACT.md",
+    "docs/MODULE_REVIEW.md",
+    "docs/feature-contract.example.json",
+    "docs/feature-contracts/capability-resolution.json",
+    "docs/feature-contracts/cos-framework-improvements.json",
+    "docs/feature-contracts/openai-native-web-search.json",
+    "lib/skills/builtins/chief-of-staff/SKILL.md",
+    "lib/stores/Agent.md",
+    "scripts/Agent.md"
+  ],
+  "modules": [
+    {
+      "id": "feature-contract-gate",
+      "guide": "scripts/Agent.md",
+      "owns": [
+        "scripts/check-feature-contract.mjs",
+        "scripts/check-feature-contract.test.mjs"
+      ],
+      "provides": [
+        {
+          "name": "featureContract",
+          "file": "scripts/check-feature-contract.mjs",
+          "symbol": "validateContract",
+          "signature": "validateContract({ repoRoot?, contract, changes?, implemented?, ignores?, contractFile? }) => { feature, title, modules, shared, integration, decisions, changedFiles, errors, warnings }",
+          "semantics": "Design-time checks contract shape, guides, ownership, consume edges, integration presence, cross-module semantics, and decision shape. With --implemented it also checks changed-file ownership, provider files/symbols, and consumed-interface semantics."
+        },
+        {
+          "name": "featurePackets",
+          "file": "scripts/check-feature-contract.mjs",
+          "symbol": "writePackets",
+          "signature": "writePackets(directory, contract, modules, shared) => string[]",
+          "semantics": "Writes one self-contained Markdown packet per module with owned files, interface signatures and semantics, integration commands, decisions, validation commands, and the output contract."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run scripts/check-feature-contract.test.mjs --pool=vmForks"
+      ]
+    },
+    {
+      "id": "change-impact-gate",
+      "guide": "scripts/Agent.md",
+      "owns": [
+        "scripts/check-change-impact.mjs",
+        "scripts/check-change-impact.test.mjs"
+      ],
+      "provides": [
+        {
+          "name": "changeImpact",
+          "file": "scripts/check-change-impact.mjs",
+          "symbol": "evaluate",
+          "signature": "evaluate(files: string[]) => Array<{ id, title, files, follow_ups }>",
+          "semantics": "Maps a changed-file list to advisory ripple-impact surfaces. --worktree reads tracked changes against HEAD plus untracked files without touching the index."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run scripts/check-change-impact.test.mjs --pool=vmForks"
+      ]
+    }
+  ]
+}
