@@ -260,6 +260,73 @@ describe("provider model catalogs", () => {
     expect(models.find((model) => model.id === "gpt-6-clone")?.capabilities.web_search).toBe(false);
   });
 
+  it("resolves OpenAI badges from the static heuristic instead of ad-hoc id checks", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [
+        { id: "gpt-5" },
+        { id: "gpt-4o" },
+        { id: "gpt-4-0314" },
+        { id: "chatgpt-4o-latest" },
+        { id: "o1" },
+      ],
+    })));
+    vi.stubGlobal("fetch", fetch);
+    const req = new NextRequest("http://localhost/api/v1/providers/openai/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ params: { api_key: "synthetic-openai-key" } }),
+    });
+
+    const response = await POST(req, routeParams("openai"));
+
+    expect(response.status).toBe(200);
+    const models = await response.json() as Array<{
+      id: string;
+      capabilities: { vision: boolean; audio: boolean; files: boolean };
+    }>;
+    const capabilities = (id: string) => models.find((model) => model.id === id)?.capabilities;
+    expect(capabilities("gpt-5")).toMatchObject({ vision: true, audio: false, files: true });
+    expect(capabilities("gpt-4o")).toMatchObject({ vision: true, audio: false });
+    expect(capabilities("chatgpt-4o-latest")).toMatchObject({ vision: true });
+    expect(capabilities("o1")).toMatchObject({ vision: true });
+    expect(capabilities("gpt-4-0314")).toMatchObject({ vision: false, files: false });
+  });
+
+  it("lets observed metadata override the static heuristic and live catalog facts", async () => {
+    saveModelMetadata([{
+      provider: "openai", model_id: "gpt-5",
+      capabilities: {
+        web_search: {
+          value: true,
+          evidence: "OpenAI documents provider-native web search for gpt-5.",
+          source_url: "https://platform.openai.com/docs/models/gpt-5",
+          checked_at: "2026-11-29T00:00:00.000Z",
+        },
+      },
+    }]);
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ id: "gpt-5" }],
+    })));
+    vi.stubGlobal("fetch", fetch);
+    const req = new NextRequest("http://localhost/api/v1/providers/openai/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ params: { api_key: "synthetic-openai-key" } }),
+    });
+
+    const response = await POST(req, routeParams("openai"));
+
+    expect(response.status).toBe(200);
+    const models = await response.json() as Array<{
+      id: string;
+      capabilities: { web_search: boolean };
+      model_metadata?: { capabilities?: { web_search?: { value: boolean } } };
+    }>;
+    const gpt5 = models.find((model) => model.id === "gpt-5");
+    expect(gpt5?.capabilities.web_search).toBe(true);
+    expect(gpt5?.model_metadata?.capabilities?.web_search?.value).toBe(true);
+  });
+
   it("rejects malformed catalog request bodies", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);

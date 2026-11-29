@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "feature": "capability-resolution",
+  "title": "Single provider capability resolver; align catalog badges",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run lib/providers/capabilities.test.ts lib/stores/model-metadata.test.ts app/api/v1/providers --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "OpenAI catalog badges use the shared static heuristic instead of ad-hoc id string checks.",
+      "evidence": "The catalog previously under-reported vision for gpt-5/o-series/chatgpt-4o and over-reported audio for plain gpt-4o; route tests now pin the corrected values.",
+      "owner": "catalog-api"
+    },
+    {
+      "decision": "Provider-alias canonicalization stays in the metadata store, not the provider resolver.",
+      "evidence": "resolvedModelMetadata(' GOOGLE-GEMINI ', ...) regressed when the resolver only lowercased; the stores boundary now canonicalizes and a regression test covers it.",
+      "owner": "stores"
+    }
+  ],
+  "shared": [
+    "api/types.ts",
+    "docs/feature-contracts/capability-resolution.json"
+  ],
+  "modules": [
+    {
+      "id": "providers",
+      "guide": "lib/providers/Agent.md",
+      "owns": [
+        "lib/providers/Agent.md",
+        "lib/providers/capabilities.ts",
+        "lib/providers/capabilities.test.ts",
+        "lib/providers/types.ts"
+      ],
+      "provides": [
+        {
+          "name": "ModelCapabilities",
+          "file": "lib/providers/capabilities.ts",
+          "symbol": "ModelCapabilities",
+          "semantics": "Canonical seven-flag shape consumed by stores, catalog routes, and UI badges."
+        },
+        {
+          "name": "ProviderCatalogModel",
+          "file": "lib/providers/types.ts",
+          "symbol": "ProviderCatalogModel"
+        },
+        {
+          "name": "CAPABILITY_KEYS",
+          "file": "lib/providers/capabilities.ts",
+          "symbol": "CAPABILITY_KEYS",
+          "semantics": "Runtime tuple of every capability key in ModelCapabilities order; the single source for iteration and schemas."
+        },
+        {
+          "name": "resolveModelCapabilities",
+          "file": "lib/providers/capabilities.ts",
+          "symbol": "resolveModelCapabilities",
+          "semantics": "Starts from the static heuristic and applies layers in order; later defined booleans win, undefined keys are ignored, and the result is a fresh object."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/providers/capabilities.test.ts"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/model-metadata.ts",
+        "lib/stores/model-metadata.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "observedCapabilityFacts",
+          "file": "lib/stores/model-metadata.ts",
+          "symbol": "observedCapabilityFacts",
+          "semantics": "Returns only the persisted capability facts for a canonicalized provider/model pair plus the matching metadata row; absent observations stay absent."
+        },
+        {
+          "name": "resolvedModelMetadata",
+          "file": "lib/stores/model-metadata.ts",
+          "symbol": "resolvedModelMetadata",
+          "semantics": "Resolves the static heuristic plus observed facts and returns the metadata row for provenance."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "ModelCapabilities"
+        },
+        {
+          "module": "providers",
+          "name": "CAPABILITY_KEYS"
+        },
+        {
+          "module": "providers",
+          "name": "resolveModelCapabilities"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/stores/model-metadata.test.ts"
+      ]
+    },
+    {
+      "id": "catalog-api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/providers/[provider]/models/route.ts",
+        "app/api/v1/providers/[provider]/models/route.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "catalogRoute",
+          "file": "app/api/v1/providers/[provider]/models/route.ts",
+          "symbol": "GET"
+        }
+      ],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "ModelCapabilities"
+        },
+        {
+          "module": "providers",
+          "name": "resolveModelCapabilities"
+        },
+        {
+          "module": "stores",
+          "name": "observedCapabilityFacts"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/providers"
+      ]
+    }
+  ]
+}

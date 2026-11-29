@@ -11,6 +11,7 @@
  * CONTRIBUTING.md.
  */
 
+import type { ModelCapabilities } from "./capabilities";
 import type { ContentPart, InvokeMessage, InvokeResult, OpenAITool } from "@/lib/tools/runtime/types";
 import type { HttpCredentialProbeDefinition } from "@/lib/stores/integrations";
 export type { HttpCredentialProbeDefinition } from "@/lib/stores/integrations";
@@ -41,15 +42,7 @@ export interface ProviderCatalogModel {
   context_length: number | null;
   max_output_tokens: number | null;
   hosted_on: string | null;
-  capabilities: {
-    vision: boolean;
-    tools: boolean;
-    streaming: boolean;
-    json_mode: boolean;
-    web_search: boolean;
-    audio: boolean;
-    files: boolean;
-  };
+  capabilities: ModelCapabilities;
 }
 
 // Low-level events yielded by streamInvoke. Tool calls arrive as fragments

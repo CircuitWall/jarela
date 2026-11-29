@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getProvider } from "@/lib/providers";
-import { modelCapabilities } from "@/lib/providers/capabilities";
+import { resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
 import { listModelConfigs, getModelParams } from "@/lib/stores/model-config";
 import type { ProviderCatalogModel, ProviderParams } from "@/lib/providers/types";
 import { validateBody, errorJson } from "@/lib/api/responses";
@@ -17,7 +17,7 @@ import {
   getKnownMaxOutputTokens,
 } from "@/lib/providers/known-context-windows";
 import { readErrorBody } from "@/lib/utils/error";
-import { listModelMetadata, resolvedModelMetadata, type ModelMetadata } from "@/lib/stores/model-metadata";
+import { listModelMetadata, observedCapabilityFacts, type ModelMetadata } from "@/lib/stores/model-metadata";
 
 export interface CatalogModel {
   model_metadata?: ModelMetadata;
@@ -25,15 +25,7 @@ export interface CatalogModel {
   context_length: number | null;
   max_output_tokens: number | null;
   hosted_on: string | null;
-  capabilities: {
-    vision: boolean;
-    tools: boolean;
-    streaming: boolean;
-    json_mode: boolean;
-    web_search: boolean;
-    audio: boolean;
-    files: boolean;
-  };
+  capabilities: ModelCapabilities;
 }
 
 type Params = { params: Promise<{ provider: string }> };
@@ -103,12 +95,13 @@ export async function POST(req: NextRequest, { params }: Params) {
 function withModelMetadata(provider: string, models: CatalogModel[]): CatalogModel[] {
   const metadata = listModelMetadata(provider);
   return models.map((model) => {
-    const observed = resolvedModelMetadata(provider, model.id, metadata);
-    const capabilities = { ...model.capabilities };
-    for (const [key, claim] of Object.entries(observed.model_metadata?.capabilities ?? {})) {
-      if (claim) Object.assign(capabilities, { [key]: claim.value });
-    }
-    return { ...model, capabilities, model_metadata: observed.model_metadata };
+    const observed = observedCapabilityFacts(provider, model.id, metadata);
+    // Layering order: static heuristic < live catalog facts < observed facts.
+    return {
+      ...model,
+      capabilities: resolveModelCapabilities(provider, model.id, model.capabilities, observed.facts),
+      model_metadata: observed.metadata,
+    };
   });
 }
 
@@ -232,17 +225,7 @@ async function fetchOpenAICatalog(overrides?: ProviderParams): Promise<CatalogMo
         context_length: getKnownContextLength("openai", m.id),
         max_output_tokens: getKnownMaxOutputTokens("openai", m.id),
         hosted_on: "azure/openai",
-        capabilities: {
-          vision: m.id.includes("vision") || m.id.startsWith("gpt-4"),
-          tools: true,
-          streaming: true,
-          json_mode: true,
-          // Source-backed static heuristic; the weekly metadata overlay can
-          // replace this value with an observed provider claim.
-          web_search: modelCapabilities("openai", m.id).web_search,
-          audio: m.id.includes("audio") || m.id.startsWith("gpt-4o") || m.id.startsWith("gpt-5"),
-          files: m.id.startsWith("gpt-4") || m.id.startsWith("gpt-5") || m.id.startsWith("o"),
-        },
+        capabilities: resolveModelCapabilities("openai", m.id),
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
   }, () => {
@@ -287,25 +270,18 @@ async function fetchAnthropicCatalog(overrides?: ProviderParams): Promise<Catalo
       afterId = page.has_more ? page.last_id ?? undefined : undefined;
     } while (afterId);
 
-    return models.map((model): CatalogModel => {
-      const known = modelCapabilities("anthropic", model.id);
-      const vision = model.capabilities?.image_input?.supported ?? known.vision;
-      return {
-        id: model.id,
-        context_length: model.max_input_tokens ?? getKnownContextLength("anthropic", model.id),
-        max_output_tokens: model.max_tokens ?? getKnownMaxOutputTokens("anthropic", model.id),
-        hosted_on: "anthropic",
-        capabilities: {
-          vision,
-          tools: known.tools,
-          streaming: known.streaming,
-          json_mode: model.capabilities?.structured_outputs?.supported ?? known.json_mode,
-          web_search: model.capabilities?.server_tools?.web_search?.supported ?? known.web_search,
-          audio: known.audio,
-          files: model.capabilities?.pdf_input?.supported ?? known.files,
-        },
-      };
-    });
+    return models.map((model): CatalogModel => ({
+      id: model.id,
+      context_length: model.max_input_tokens ?? getKnownContextLength("anthropic", model.id),
+      max_output_tokens: model.max_tokens ?? getKnownMaxOutputTokens("anthropic", model.id),
+      hosted_on: "anthropic",
+      capabilities: resolveModelCapabilities("anthropic", model.id, {
+        vision: model.capabilities?.image_input?.supported,
+        json_mode: model.capabilities?.structured_outputs?.supported,
+        web_search: model.capabilities?.server_tools?.web_search?.supported,
+        files: model.capabilities?.pdf_input?.supported,
+      }),
+    }));
   }, anthropicKnownModels);
 }
 
@@ -349,7 +325,7 @@ async function fetchGeminiCatalog(overrides?: ProviderParams): Promise<CatalogMo
           context_length: model.inputTokenLimit ?? getKnownContextLength("gemini", id),
           max_output_tokens: model.outputTokenLimit ?? getKnownMaxOutputTokens("gemini", id),
           hosted_on: "google",
-          capabilities: modelCapabilities("gemini", id),
+          capabilities: resolveModelCapabilities("gemini", id),
         };
       })
       .filter((model): model is CatalogModel => model !== null)
@@ -373,21 +349,16 @@ async function fetchDeepseekCatalog(overrides?: ProviderParams): Promise<Catalog
         Authorization: "Bearer " + apiKey,
       },
     });
-    return (data.data ?? []).map((model): CatalogModel => {
-      const known = modelCapabilities("deepseek", model.id);
-      const vision = model.input_modalities?.includes("image") ?? known.vision;
-      return {
-        id: model.id,
-        context_length: model.context_window ?? getKnownContextLength("deepseek", model.id),
-        max_output_tokens: model.max_output_tokens ?? getKnownMaxOutputTokens("deepseek", model.id),
-        hosted_on: "deepseek",
-        capabilities: {
-          ...known,
-          vision,
-          audio: model.input_modalities?.includes("audio") ?? known.audio,
-        },
-      };
-    });
+    return (data.data ?? []).map((model): CatalogModel => ({
+      id: model.id,
+      context_length: model.context_window ?? getKnownContextLength("deepseek", model.id),
+      max_output_tokens: model.max_output_tokens ?? getKnownMaxOutputTokens("deepseek", model.id),
+      hosted_on: "deepseek",
+      capabilities: resolveModelCapabilities("deepseek", model.id, {
+        vision: model.input_modalities?.includes("image"),
+        audio: model.input_modalities?.includes("audio"),
+      }),
+    }));
   }, deepseekKnownModels);
 }
 

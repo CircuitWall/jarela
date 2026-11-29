@@ -184,9 +184,28 @@ export interface ModelCapabilities {
 }
 
 /**
+ * Runtime tuple of every capability key, in `ModelCapabilities` order. The
+ * single source of truth for anything that needs to iterate capabilities —
+ * resolution layers, UI badges, and metadata overlays — so those surfaces
+ * can't silently drop a key. Exact coverage of `ModelCapabilities` is
+ * asserted in capabilities.test.ts.
+ */
+export const CAPABILITY_KEYS = [
+  "vision",
+  "tools",
+  "streaming",
+  "json_mode",
+  "web_search",
+  "audio",
+  "files",
+] as const satisfies readonly (keyof ModelCapabilities)[];
+
+/**
  * Best-effort capability inference for a saved (provider, model_id) pair —
- * used to render capability badges in surfaces that don't have a live
- * catalog fetch (ModelsPanel, AgentEditor dropdowns, etc.).
+ * the static heuristic layer of capability resolution. Prefer
+ * `resolveModelCapabilities()` when live provider facts or observed metadata
+ * are available; this function alone backs surfaces that have no better
+ * source (ModelsPanel, AgentEditor dropdowns, etc.).
  */
 export function modelCapabilities(provider: string, modelId: string): ModelCapabilities {
   const p = provider.toLowerCase();
@@ -201,4 +220,28 @@ export function modelCapabilities(provider: string, modelId: string): ModelCapab
     audio: matchesAny(AUDIO_PATTERNS, provider, modelId),
     files: matchesAny(FILES_PATTERNS, provider, modelId),
   };
+}
+
+/**
+ * The single capability resolver: start from the static heuristic and apply
+ * each layer in order. For every key in `CAPABILITY_KEYS`, a defined boolean
+ * in a layer overrides the previous value; `undefined` / missing keys leave
+ * the prior value untouched. Callers pass layers least-authoritative first,
+ * so the most authoritative source wins. Returns a fresh object and never
+ * mutates the heuristic result or a caller's layer.
+ */
+export function resolveModelCapabilities(
+  provider: string,
+  modelId: string,
+  ...layers: Array<Partial<ModelCapabilities> | undefined>
+): ModelCapabilities {
+  const resolved: ModelCapabilities = { ...modelCapabilities(provider, modelId) };
+  for (const layer of layers) {
+    if (!layer) continue;
+    for (const key of CAPABILITY_KEYS) {
+      const value = layer[key];
+      if (typeof value === "boolean") resolved[key] = value;
+    }
+  }
+  return resolved;
 }

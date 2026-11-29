@@ -1,11 +1,9 @@
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
-import { modelCapabilities } from "@/lib/providers/capabilities";
+import { CAPABILITY_KEYS, resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
 
-export const capabilityKeySchema = z.enum([
-  "vision", "tools", "streaming", "json_mode", "web_search", "audio", "files",
-]);
+export const capabilityKeySchema = z.enum(CAPABILITY_KEYS);
 const provenance = {
   evidence: z.string().trim().min(1).max(1200),
   source_url: z.url(),
@@ -67,14 +65,43 @@ export function saveModelMetadata(observations: ModelMetadata[]): void {
   });
 }
 
-export function resolvedModelMetadata(provider: string, modelId: string, rows = listModelMetadata(provider)) {
-  const metadata = rows.find((row) => row.provider === canonicalMetadataProvider(provider) && row.model_id === modelId.toLowerCase());
-  const capabilities = modelCapabilities(canonicalMetadataProvider(provider), modelId);
-  for (const key of capabilityKeySchema.options) {
-    const observation = metadata?.capabilities[key];
-    if (observation) capabilities[key] = observation.value;
+/**
+ * Collect the capability facts persisted for a (provider, model_id) pair.
+ *
+ * Only keys in `CAPABILITY_KEYS` that the saved row actually observes become
+ * facts; a missing observation is omitted rather than reported as `false`, so
+ * the result can be passed straight to `resolveModelCapabilities` without
+ * erasing the static heuristic. The matching metadata row is returned
+ * alongside for provenance; both are empty/undefined when nothing matches.
+ */
+export function observedCapabilityFacts(
+  provider: string,
+  modelId: string,
+  rows = listModelMetadata(provider),
+): { facts: Partial<ModelCapabilities>; metadata?: ModelMetadata } {
+  const metadata = rows.find((row) =>
+    row.provider === canonicalMetadataProvider(provider) && row.model_id === modelId.trim().toLowerCase());
+  const facts: Partial<ModelCapabilities> = {};
+  if (metadata) {
+    for (const key of CAPABILITY_KEYS) {
+      const observation = metadata.capabilities[key];
+      if (observation) facts[key] = observation.value;
+    }
   }
-  return { capabilities, model_metadata: metadata };
+  return { facts, metadata };
+}
+
+/**
+ * Resolve a saved (provider, model_id) pair through the single capability
+ * resolver. Provider aliases are canonicalized at this boundary so persisted
+ * metadata and the static heuristic see the same provider identity.
+ */
+export function resolvedModelMetadata(provider: string, modelId: string, rows = listModelMetadata(provider)) {
+  const observed = observedCapabilityFacts(provider, modelId, rows);
+  return {
+    capabilities: resolveModelCapabilities(canonicalMetadataProvider(provider), modelId.trim(), observed.facts),
+    model_metadata: observed.metadata,
+  };
 }
 
 export function listProviderFeatures(): ProviderFeature[] {

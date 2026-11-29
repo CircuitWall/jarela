@@ -1451,15 +1451,7 @@ export interface CatalogModel {
   context_length: number | null;
   max_output_tokens: number | null;
   hosted_on: string | null;
-  capabilities: {
-    vision: boolean;
-    tools: boolean;
-    streaming: boolean;
-    json_mode: boolean;
-    web_search: boolean;
-    audio: boolean;
-    files: boolean;
-  };
+  capabilities: ModelCapabilities;
 }
 
 export type { ContentPart, MessageContent } from "@/lib/tools/runtime/types";
