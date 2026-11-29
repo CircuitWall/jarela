@@ -33,13 +33,14 @@ External LLM API
   buffer a response to return it whole.
 - **Failures are classified.** Auth is permanent; rate limits carry retry
   metadata; transient stream failures are retryable.
-- **Capabilities are explicit.** Adapters and the catalog declare vision, tools,
-  JSON mode, search, audio, and files rather than guessing per call.
+- **Capabilities resolve through one path.** Adapters and the catalog declare
+  vision, tools, JSON mode, search, audio, and files rather than guessing per
+  call; consumers combine sources only through `resolveModelCapabilities()`.
 - **Hosted tools are opt-in.** A capability flag describes what the provider
   advertises; it never sends a provider-hosted request by itself. The OpenAI
   adapter requires `params.openai_web_search: true` and falls back to standard
   generation with a visible note when the provider rejects the option. The
-  source-backed capability map fills the catalog badge but does not widen
+  resolved capability map fills the catalog badge but does not widen
   execution authority. Hosted-search citations use the existing `citation`
   event and declared-references side channel.
 - **Formats convert once.** Each adapter maps Jarela messages to its provider
@@ -111,11 +112,24 @@ payloads in an error message.
 
 ### 4. Declare capabilities and limits
 
-`modelCapabilities(provider, modelId)` returns the best-effort flags for saved
-models; `listModels()` returns `ProviderCatalogModel` rows when a live catalog
-exists. Known context and output limits come from
-[known-context-windows.ts](./known-context-windows.ts) via
-`getKnownModelLimits()`, `getKnownContextLength()`, and
+`modelCapabilities(provider, modelId)` in [capabilities.ts](./capabilities.ts)
+is the static, best-effort heuristic. `resolveModelCapabilities(provider,
+modelId, ...layers)` is the single resolver: it starts from that heuristic and
+applies each layer in order. For every key in `CAPABILITY_KEYS` (the exact key
+set of `ModelCapabilities`), a defined boolean overrides the previous value;
+`undefined` or a missing key leaves the prior value untouched. The resolver
+returns a fresh object and never mutates the heuristic result or a caller's
+layer. Callers layer live provider facts and observed metadata over the static
+heuristic, least authoritative first, so the later (more authoritative) source
+wins.
+
+[types.ts](./types.ts) types `ProviderCatalogModel.capabilities` as
+`ModelCapabilities`, the canonical shape. Catalog and UI badges must render
+`resolveModelCapabilities(...)` output rather than ad-hoc model-id string
+checks; string heuristics drift from provider claims. `listModels()` returns
+`ProviderCatalogModel` rows when a live catalog exists. Known context and
+output limits come from [known-context-windows.ts](./known-context-windows.ts)
+via `getKnownModelLimits()`, `getKnownContextLength()`, and
 `getKnownMaxOutputTokens()`. Unknown models must fall back safely rather than
 claim unsupported capabilities.
 
@@ -195,7 +209,8 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
 - [ ] Message and content-part conversion is complete.
 - [ ] Auth, rate-limit, transient, and permanent failures are classified.
 - [ ] The stream yields deltas/fragments progressively and ends with one `stop`.
-- [ ] Capabilities and known limits are accurate; unknown models fall back.
+- [ ] Capabilities resolve through `resolveModelCapabilities()` and known
+      limits are accurate; unknown models fall back.
 - [ ] Credentials resolve in params → integration → env order.
 - [ ] Provider access goes through `getProvider()`.
 - [ ] External plugin compatibility and `@public` types are preserved.

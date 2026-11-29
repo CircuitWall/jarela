@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { modelCapabilities, modelSupportsImages, isProviderClassified, modelThinksByDefault, thinkingReductionParams } from "./capabilities";
+import { CAPABILITY_KEYS, modelCapabilities, modelSupportsImages, isProviderClassified, modelThinksByDefault, resolveModelCapabilities, thinkingReductionParams } from "./capabilities";
 
 describe("thinking controls", () => {
   it("flags default-thinking models per provider", () => {
@@ -125,6 +125,45 @@ describe("modelCapabilities web search", () => {
   it("keeps Anthropic's existing provider-hosted search classification", () => {
     expect(modelCapabilities("anthropic", "claude-sonnet-4-6").web_search).toBe(true);
     expect(modelCapabilities("anthropic", "claude-2.1").web_search).toBe(false);
+  });
+});
+
+describe("resolveModelCapabilities", () => {
+  it("starts from the static heuristic when no layers are given", () => {
+    expect(resolveModelCapabilities("openai", "gpt-5")).toEqual(modelCapabilities("openai", "gpt-5"));
+  });
+
+  it("uses the corrected catalog values for OpenAI audio and files", () => {
+    const gpt5 = resolveModelCapabilities("openai", "gpt-5");
+    expect(gpt5.vision).toBe(true);
+    expect(gpt5.audio).toBe(false);
+    expect(gpt5.files).toBe(true);
+    expect(resolveModelCapabilities("openai", "gpt-4o").audio).toBe(false);
+  });
+
+  it("applies layers in order, later defined booleans winning", () => {
+    const caps = resolveModelCapabilities("openai", "gpt-5", { audio: true, vision: false }, { audio: false });
+    expect(caps.audio).toBe(false);
+    expect(caps.vision).toBe(false);
+  });
+
+  it("ignores undefined keys in a later layer", () => {
+    const caps = resolveModelCapabilities("openai", "gpt-5", { audio: true }, { audio: undefined });
+    expect(caps.audio).toBe(true);
+  });
+
+  it("returns independent objects per call", () => {
+    const first = resolveModelCapabilities("openai", "gpt-5");
+    const second = resolveModelCapabilities("openai", "gpt-5");
+    expect(first).not.toBe(second);
+    first.vision = false;
+    expect(second.vision).toBe(true);
+    expect(resolveModelCapabilities("openai", "gpt-5").vision).toBe(true);
+  });
+
+  it("exposes exactly the ModelCapabilities keys in CAPABILITY_KEYS", () => {
+    expect(new Set(CAPABILITY_KEYS).size).toBe(CAPABILITY_KEYS.length);
+    expect([...CAPABILITY_KEYS].sort()).toEqual(Object.keys(resolveModelCapabilities("openai", "gpt-5")).sort());
   });
 });
 
