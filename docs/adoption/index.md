@@ -17,6 +17,68 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.11.0
+
+From 3.10.0 · 2026-11-29
+
+### Tools
+
+- `agent_session` — added; params added: `action`, `approvalPolicy`, `async_run`, `cwd`, `deadline_ms`, `maxBudgetUsd`, `maxTurns`, `mcpServers`, `model`, `networkAccess`, `prompt`, `provider`, `reasoningEffort`, `sandboxMode`, `session_id`, `stream`, `task`, `task_name`, `webSearch`; now required: `action`
+- `claude_delegate` — changed; params added: `max_budget_usd`, `task_name`
+- `codex_delegate` — changed; params added: `task_name`
+- `copilot_delegate` — changed; params added: `task_name`
+- `delegation_brief` — added; params added: `acceptance`, `assumptions`, `async_run`, `background`, `context`, `cwd`, `deadline_ms`, `expected_output`, `forbidden`, `intent`, `objective`, `permission_mode`, `read_only`, `scope_paths`, `stream`, `symptom`, `target`; now required: `acceptance`, `expected_output`, `objective`, `target`
+- `delegation_cadence` — added; params added: `async_run`, `deadline_ms`, `include_live`, `max_attempts`, `now`, `records`, `stale_after_minutes`, `stream`
+- `delegation_review` — added; params added: `async_run`, `brief`, `deadline_ms`, `max_attempts`, `observation`, `previous_findings`, `stream`; now required: `brief`, `observation`
+
+### Prompts
+
+- `static.skill.chief-of-staff` — added (`lib/skills/builtins/chief-of-staff/SKILL.md`)
+- `static.skill.chief-of-staff-bootstrap` — added (`lib/skills/builtins/chief-of-staff-bootstrap/SKILL.md`)
+- `system.Available skills` — changed (`lib/agents/prepare/system-prompt.ts`)
+
+    ```diff
+    + - chief-of-staff (builtin): Use when: work is delegated to another agent or CLI, multiple delegations are open, a scheduled cadence review is due, or an irreversible action needs an evidence-based decision.
+    + - chief-of-staff-bootstrap (builtin): Use when: bootstrapping the chief-of-staff setup in any repository or agent system — engine, clock, CoS skill, instruction, and fixtures adapted to the host.
+    ```
+
+- `system.Enabled tools` — changed (`lib/agents/prepare/system-prompt.ts`)
+
+    ```diff
+    + You can execute the 119 tool(s) listed below directly, plus 0 further permitted tool(s) through invoke_tool. 169 known tool(s) are not enabled for this agent; 0 known tool(s) are globally unavailable.
+    + - Basic > Agent > agent_session: execute/builtin/enabled reason=basic_default
+    + - Basic > Agent > delegation_brief: read/builtin/enabled reason=basic_default
+    + - Basic > Agent > delegation_cadence: read/builtin/enabled reason=basic_default
+    + - Basic > Agent > delegation_review: read/builtin/enabled reason=basic_default
+    - You can execute the 115 tool(s) listed below directly, plus 0 further permitted tool(s) through invoke_tool. 169 known tool(s) are not enabled for this agent; 0 known tool(s) are globally unavailable.
+    ```
+
+### Commits
+
+- fix(ci): skip the title cap for dependabot
+- docs(agents): split single-module and multi-module execution ownership
+- feat(delegation): add steering and interruption to agent sessions
+- feat(delegation): wire ceilings, tool injection and user-first briefs
+- fix(delegation): keep cadence live status authoritative
+- docs(delegation): document the cadence live-store merge
+- feat(delegation): add live delegate jobs to the cadence review
+- fix(cadence): keep numeric ratios out of adr path checks
+- build(deps): bump the npm group with 10 updates
+- chore(repo): move loose root files into docs and types
+- fix(packages): allow agent runtimes for one-click install
+- fix(delegation): keep agent session errors in status
+- fix(dependencies): keep optional status accurate for agent runtimes
+- fix(delegation): keep agent session steps single-writer
+- feat(delegation): add programmatic agent sessions
+- fix(providers): keep citation labels inside the references fence
+- fix(providers): keep the fallback note on every path
+- docs(providers): add openai web search opt-in guidance
+- fix(providers): keep the openai web search opt-in authoritative
+- feat(providers): add opt-in openai hosted web search
+- fix(prompts): register chief-of-staff skills
+- feat(delegation): add chief-of-staff supervision
+- docs(agents): remove duplicate module guidance
+
 ## 3.10.0
 
 From 3.9.1 · 2026-11-28

@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-11-29
+
+### Added
+
+- delegation: Add chief-of-staff supervision
+- providers: Add opt-in openai hosted web search
+- delegation: Add programmatic agent sessions
+- delegation: Add live delegate jobs to the cadence review
+- delegation: Wire ceilings, tool injection and user-first briefs
+- delegation: Add steering and interruption to agent sessions
+
+### Fixed
+
+- prompts: Register chief-of-staff skills
+- providers: Keep the openai web search opt-in authoritative
+- providers: Keep the fallback note on every path
+- providers: Keep citation labels inside the references fence
+- delegation: Keep agent session steps single-writer
+- dependencies: Keep optional status accurate for agent runtimes
+- delegation: Keep agent session errors in status
+- packages: Allow agent runtimes for one-click install
+- cadence: Keep numeric ratios out of adr path checks
+- delegation: Keep cadence live status authoritative
+- ci: Skip the title cap for dependabot
+
+### Changed
+
+- agents: Remove duplicate module guidance
+- providers: Add openai web search opt-in guidance
+- repo: Move loose root files into docs and types
+- deps: Bump the npm group with 10 updates
+- delegation: Document the cadence live-store merge
+- agents: Split single-module and multi-module execution ownership
+
 ## [3.10.0] - 2026-11-28
 
 ### Added
