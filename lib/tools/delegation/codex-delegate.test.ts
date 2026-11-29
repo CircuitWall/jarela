@@ -87,7 +87,24 @@ describe("buildCodexArgs", () => {
 
   it("resumes a known Codex session for follow-up delegation", () => {
     expect(buildCodexArgs("continue", undefined, undefined, undefined, "thread-123")).toEqual([
-      "exec", "resume", "thread-123", "--json", "--sandbox", "workspace-write", "continue",
+      "exec", "resume", "thread-123", "--json", "continue",
+    ]);
+  });
+
+  it("never puts a flag on the resume argv that codex exec resume rejects", () => {
+    const args = buildCodexArgs("continue", undefined, "work", ["C:\\shared"], "thread-123");
+    expect(args).toContain("--json");
+    expect(args).toContain("thread-123");
+    expect(args).not.toContain("--sandbox");
+    expect(args).not.toContain("workspace-write");
+    expect(args).not.toContain("--profile");
+    expect(args).not.toContain("--add-dir");
+    expect(args.at(-1)).toBe("continue");
+  });
+
+  it("keeps the supported model flag on resume", () => {
+    expect(buildCodexArgs("continue", "gpt-5.6-codex", "work", ["C:\\shared"], "thread-123")).toEqual([
+      "exec", "resume", "thread-123", "--json", "--model", "gpt-5.6-codex", "continue",
     ]);
   });
 

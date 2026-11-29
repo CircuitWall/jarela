@@ -35,7 +35,7 @@ type CodexEvent = {
 
 interface CodexThread {
   id: string;
-  runStreamed(prompt: string): Promise<AsyncIterable<CodexEvent>>;
+  runStreamed(prompt: string, options?: { signal?: AbortSignal }): Promise<AsyncIterable<CodexEvent>>;
 }
 
 interface CodexClient {
@@ -91,6 +91,11 @@ function itemStep(item: CodexItem): string | null {
 class CodexAgentSession implements AgentSessionAdapter {
   private thread: CodexThread | null = null;
   private closed = false;
+  private running = false;
+  private stopping = false;
+  private controller: AbortController | null = null;
+  /** Messages steered into the running turn; drained at the next turn boundary. */
+  private steerQueue: string[] = [];
 
   constructor(
     private readonly client: CodexClient,
@@ -109,8 +114,25 @@ class CodexAgentSession implements AgentSessionAdapter {
     return this.run(prompt);
   }
 
+  async steer(message: string): Promise<void> {
+    if (!this.running) throw new Error("Codex session has no running turn");
+    this.steerQueue.push(message);
+    // The Codex SDK has no in-flight input channel: redirect the current turn
+    // by aborting it, then continue the same thread with the steered message.
+    this.controller?.abort();
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this.steerQueue = [];
+    this.controller?.abort();
+  }
+
   async close(): Promise<void> {
     this.closed = true;
+    this.stopping = true;
+    this.steerQueue = [];
+    this.controller?.abort();
     this.thread = null;
   }
 
@@ -131,7 +153,8 @@ class CodexAgentSession implements AgentSessionAdapter {
   }
 
   private async run(prompt: string): Promise<AgentSessionTurnResult> {
-    if (!this.thread) throw new Error("Codex session is not started");
+    const thread = this.thread;
+    if (!thread) throw new Error("Codex session is not started");
     const steps: string[] = [];
     let text = "";
     let usage: Record<string, number> | undefined;
@@ -139,28 +162,64 @@ class CodexAgentSession implements AgentSessionAdapter {
       steps.push(value);
       this.options.onStep(value);
     };
-    const stream = await this.thread.runStreamed(prompt);
-    for await (const event of stream) {
-      if (event.type === "thread.started" && typeof event.thread_id === "string") {
-        // The SDK already knows the thread; keep the id for status consumers.
-        step(`Codex thread ${event.thread_id.slice(0, 8)}`);
-      } else if (event.type === "turn.started") {
-        step("Codex turn started");
-      } else if (event.type === "item.completed" && event.item) {
-        const item = itemStep(event.item);
-        if (item) step(item);
-        if (event.item.type === "agent_message" && event.item.text) text = event.item.text.trim();
-      } else if (event.type === "turn.completed") {
-        if (event.usage) usage = event.usage;
-        step("Codex turn completed");
-      } else if (event.type === "turn.failed") {
-        throw new Error(capped(event.error ?? "Codex turn failed"));
+    this.running = true;
+    this.stopping = false;
+    // A steer queued after a stop's clear must not survive into this run.
+    this.steerQueue = [];
+    let nextPrompt: string | undefined = prompt;
+    try {
+      while (nextPrompt !== undefined) {
+        const controller = new AbortController();
+        this.controller = controller;
+        let stream: AsyncIterable<CodexEvent>;
+        try {
+          stream = await thread.runStreamed(nextPrompt, { signal: controller.signal });
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+          // A steer aborts the current provider turn; continue the same
+          // thread with the queued message instead of dropping it.
+          if (this.stopping) { this.steerQueue = []; break; }
+          nextPrompt = this.steerQueue.shift();
+          continue;
+        }
+        try {
+          for await (const event of stream) {
+            if (event.type === "thread.started" && typeof event.thread_id === "string") {
+              // The SDK already knows the thread; keep the id for status consumers.
+              step(`Codex thread ${event.thread_id.slice(0, 8)}`);
+            } else if (event.type === "turn.started") {
+              step("Codex turn started");
+            } else if (event.type === "item.completed" && event.item) {
+              const item = itemStep(event.item);
+              if (item) step(item);
+              if (event.item.type === "agent_message" && event.item.text) {
+                const content = event.item.text.trim();
+                text = text ? `${text}\n${content}` : content;
+              }
+            } else if (event.type === "turn.completed") {
+              if (event.usage) usage = event.usage;
+              step("Codex turn completed");
+            } else if (event.type === "turn.failed") {
+              throw new Error(capped(event.error ?? "Codex turn failed"));
+            }
+          }
+        } catch (error) {
+          // A stop/steer abort ends this provider turn with its partial state.
+          if (!controller.signal.aborted) throw error;
+        } finally {
+          if (this.controller === controller) this.controller = null;
+        }
+        if (this.stopping) { this.steerQueue = []; break; }
+        nextPrompt = this.steerQueue.shift();
       }
+    } finally {
+      this.controller = null;
+      this.running = false;
     }
     return {
       text,
       steps,
-      providerSessionId: this.thread.id,
+      providerSessionId: thread.id,
       ...(usage ? { usage } : {}),
       approvals: { approved: 0, denied: 0, mode: "sandbox" },
     };

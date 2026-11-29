@@ -382,6 +382,11 @@ async function runForeground<T extends StructuredToolInterface>(
   // does not lose the part of the run that happened on the clock.
   let pendingText = "";
   let promotedKey: string | null = null;
+  // A detached child (for example an agent session turn that outlives the tool
+  // call) can keep reporting progress after this call settled. That progress
+  // must not arm a new timer: promote() would persist a second, unsettled
+  // background operation for a call that already returned its result.
+  let finished = false;
   const onChunk = (chunk: unknown) => {
     const text = chunkText(chunk);
     if (!text) return;
@@ -435,8 +440,13 @@ async function runForeground<T extends StructuredToolInterface>(
   };
 
   const armTimer = () => {
+    // Late progress from a detached child cannot promote a finished call.
+    if (finished) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
+      // The call may have settled after this callback was queued; a promotion
+      // now would create an operation row nothing ever completes.
+      if (finished) return;
       const key = promote();
       if (!key) {
         resolveTimeout(JSON.stringify({
@@ -503,6 +513,7 @@ async function runForeground<T extends StructuredToolInterface>(
     const result = await Promise.race([work, timeoutPromise]);
     return postProcessToolResult(t.name, result);
   } finally {
+    finished = true;
     clearTimeout(timer);
   }
 }

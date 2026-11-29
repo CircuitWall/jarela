@@ -110,4 +110,110 @@ describe("Codex agent session adapter", () => {
       webSearchEnabled: false,
     });
   });
+
+  it("steers by redirecting the running turn and stops by aborting the thread in place", async () => {
+    const prompts: string[] = [];
+    let aborts = 0;
+    const thread = {
+      id: "codex-thread",
+      async runStreamed(prompt: string, options?: { signal?: AbortSignal }) {
+        prompts.push(prompt);
+        if (prompt !== "first") {
+          return (async function* () {
+            yield { type: "turn.completed" };
+          })();
+        }
+        return (async function* () {
+          await new Promise<void>((resolve) => {
+            const finish = () => { aborts += 1; resolve(); };
+            if (options?.signal?.aborted) finish();
+            else options?.signal?.addEventListener("abort", finish, { once: true });
+          });
+          yield { type: "turn.completed" };
+        })();
+      },
+    };
+    class FakeCodex {
+      startThread() { return thread; }
+      resumeThread() { return thread; }
+    }
+    _setRuntimePackageForTests("@openai/codex-sdk", { Codex: FakeCodex });
+
+    const session = await createCodexAgentSession({
+      provider: "codex",
+      cwd: process.cwd(),
+      task: "first",
+      onStep: () => {},
+    });
+
+    const firstTurn = session.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.steer("second");
+    const first = await firstTurn;
+    expect(prompts).toEqual(["first", "second"]);
+    expect(aborts).toBe(1);
+    expect(first.providerSessionId).toBe("codex-thread");
+
+    const secondTurn = session.send("first");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.stop();
+    const stopped = await secondTurn;
+    expect(prompts.filter((prompt) => prompt === "first")).toHaveLength(2);
+    expect(aborts).toBe(2);
+    expect(stopped.providerSessionId).toBe("codex-thread");
+
+    const afterStop = await session.send("after-stop");
+    expect(afterStop.providerSessionId).toBe("codex-thread");
+    expect(prompts.at(-1)).toBe("after-stop");
+
+    await session.close();
+  });
+
+  it("drops a steer that arrives after stop has cleared the queue", async () => {
+    const prompts: string[] = [];
+    const thread = {
+      id: "codex-thread",
+      async runStreamed(prompt: string, options?: { signal?: AbortSignal }) {
+        prompts.push(prompt);
+        if (prompt === "first") {
+          return (async function* () {
+            await new Promise<void>((resolve) => {
+              const finish = () => resolve();
+              if (options?.signal?.aborted) finish();
+              else options?.signal?.addEventListener("abort", finish, { once: true });
+            });
+            yield { type: "turn.completed" };
+          })();
+        }
+        return (async function* () { yield { type: "turn.completed" }; })();
+      },
+    };
+    class FakeCodex {
+      startThread() { return thread; }
+      resumeThread() { return thread; }
+    }
+    _setRuntimePackageForTests("@openai/codex-sdk", { Codex: FakeCodex });
+
+    const session = await createCodexAgentSession({
+      provider: "codex",
+      cwd: process.cwd(),
+      task: "first",
+      onStep: () => {},
+    });
+
+    const firstTurn = session.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const stopping = session.stop();
+    // A steer that lands after stop cleared the queue must not survive into
+    // the next send as an unsolicited extra turn.
+    await session.steer("late steer");
+    await stopping;
+    await firstTurn;
+
+    const afterStop = await session.send("after-stop");
+    expect(prompts).toEqual(["first", "after-stop"]);
+    expect(afterStop.providerSessionId).toBe("codex-thread");
+
+    await session.close();
+  });
 });
