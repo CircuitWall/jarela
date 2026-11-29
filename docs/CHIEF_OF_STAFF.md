@@ -38,6 +38,9 @@ execute and verify with the repository's normal tools. The full loop is the
 delegation equivalent of a Tier 2 contract, not a default wrapper around
 every edit. The `chief-of-staff` skill carries the same activation gate in
 its description and body; a host that installs it should preserve that gate.
+This repository adds one local trigger on top: a change that spans two or
+more modules uses the loop even when it would otherwise be a direct, watched
+change (see [AGENTS.md](../AGENTS.md)).
 
 ## Why the pattern exists
 

@@ -64,6 +64,7 @@ Applies to every workflow Jarela ships and every workflow its agents create, fol
 
 ### Module review and feature contracts
 
+- **Execution ownership:** one module — a single agent executes the change end to end. Two or more modules, or more than one agent — use the chief-of-staff workflow: brief each module, dispatch the briefs to delegates, review the observed evidence, and consolidate ([docs/CHIEF_OF_STAFF.md](./docs/CHIEF_OF_STAFF.md)). Do not fan out single-module work.
 - **Tier 0** (one module, no interface change): run `npm run review:module -- --staged` and resolve findings in the same session.
 - **Tier 1** (two modules or one internal interface): generate one portable brief per module with `--briefs <dir>` and add one integration check.
 - **Tier 2** (three or more modules, a public interface, persistence, a provider, or a new process): write and validate a feature contract, then implement from per-module packets. `npm run feature:contract` checks ownership, interfaces, and changed-file coverage.
