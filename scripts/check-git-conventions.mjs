@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const TYPES = ["feat", "fix", "docs", "refactor", "perf", "test", "build", "ci", "chore"];
 const IMPERATIVE_VERBS = new Set([
@@ -65,6 +66,10 @@ function usage() {
   node scripts/check-git-conventions.mjs --subject <subject> [--label <label>]
   node scripts/check-git-conventions.mjs --subject-env <env-name> [--label <label>]
   node scripts/check-git-conventions.mjs --range <git-range> [--label <label>]
+
+  --exempt-dependabot  allow Dependabot-authored subjects over 72 characters;
+                       the Conventional Commit format rules still apply
+  --author-env <name>  author variable for subject checks (default: PR_AUTHOR)
 `;
 }
 
@@ -87,9 +92,13 @@ function firstCommitLine(raw) {
     .find((line) => line.length > 0 && !line.startsWith("#")) ?? "";
 }
 
-function validateSubject(subject, label = "subject") {
+function isDependabot(author) {
+  return /dependabot/i.test(String(author ?? ""));
+}
+
+function subjectErrors(subject, { allowLong = false } = {}) {
   const errors = [];
-  if (subject.length > 72) {
+  if (!allowLong && subject.length > 72) {
     errors.push(`must be 72 characters or less (got ${subject.length})`);
   }
   if (!SUBJECT_RE.test(subject)) {
@@ -111,6 +120,11 @@ function validateSubject(subject, label = "subject") {
     errors.push("description must not contain parenthesized asides; use scope instead");
   }
 
+  return errors;
+}
+
+function validateSubject(subject, label = "subject", options = {}) {
+  const errors = subjectErrors(subject, options);
   if (errors.length > 0) {
     fail(`[git-conventions] invalid ${label}: ${subject}\n- ${errors.join("\n- ")}`);
     return false;
@@ -154,10 +168,10 @@ function validateBranch() {
   return true;
 }
 
-function validateRange(range, label = "commit subject") {
+function validateRange(range, label = "commit subject", { exemptDependabot = false } = {}) {
   let rows = "";
   try {
-    rows = git(["log", "--format=%H%x09%s", range]);
+    rows = git(["log", "--format=%H%x09%an%x09%ae%x09%s", range]);
   } catch (err) {
     fail(`[git-conventions] failed to read git range ${range}: ${err instanceof Error ? err.message : String(err)}`);
     return false;
@@ -165,71 +179,83 @@ function validateRange(range, label = "commit subject") {
   if (!rows) return true;
   let ok = true;
   for (const row of rows.split(/\r?\n/)) {
-    const [hash, subject] = row.split("\t", 2);
-    if (!validateSubject(subject, `${label} ${hash.slice(0, 12)}`)) ok = false;
+    const [hash, authorName, authorEmail, ...subjectParts] = row.split("\t");
+    const subject = subjectParts.join("\t");
+    const allowLong = exemptDependabot && (isDependabot(authorName) || isDependabot(authorEmail));
+    if (!validateSubject(subject, `${label} ${hash.slice(0, 12)}`, { allowLong })) ok = false;
   }
   return ok;
 }
 
-const args = process.argv.slice(2);
-let ok = true;
-for (let i = 0; i < args.length; i += 1) {
-  const arg = args[i];
-  if (arg === "--branch") {
-    ok = validateBranch() && ok;
-  } else if (arg === "--message-file") {
-    const path = args[++i];
-    if (!path) {
-      fail("[git-conventions] --message-file requires a path");
-      ok = false;
-    } else {
-      ok = validateCommitMessage(path) && ok;
-    }
-  } else if (arg === "--subject") {
-    const subject = args[++i];
-    if (!subject) {
-      fail("[git-conventions] --subject requires a value");
-      ok = false;
-    } else {
+function authorAllowsLong(args) {
+  const authorEnvIndex = args.indexOf("--author-env");
+  const envName = authorEnvIndex >= 0 ? args[authorEnvIndex + 1] : "PR_AUTHOR";
+  return isDependabot(envName ? process.env[envName] : "");
+}
+
+function main(args) {
+  let ok = true;
+  const exemptDependabot = args.includes("--exempt-dependabot");
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--exempt-dependabot") {
+      continue;
+    } else if (arg === "--branch") {
+      ok = validateBranch() && ok;
+    } else if (arg === "--message-file") {
+      const path = args[++i];
+      if (!path) {
+        fail("[git-conventions] --message-file requires a path");
+        ok = false;
+      } else {
+        ok = validateCommitMessage(path) && ok;
+      }
+    } else if (arg === "--subject" || arg === "--subject-env") {
+      const value = args[++i];
+      const subject = arg === "--subject-env" ? (value ? process.env[value] : "") : value;
+      if (!value || !subject) {
+        fail(arg === "--subject-env"
+          ? "[git-conventions] --subject-env requires a populated environment variable name"
+          : "[git-conventions] --subject requires a value");
+        ok = false;
+        continue;
+      }
       const labelIndex = args.indexOf("--label");
       const label = labelIndex >= 0 ? args[labelIndex + 1] : "subject";
-      ok = validateSubject(subject, label) && ok;
-    }
-  } else if (arg === "--subject-env") {
-    const envName = args[++i];
-    const subject = envName ? process.env[envName] : "";
-    if (!envName || !subject) {
-      fail("[git-conventions] --subject-env requires a populated environment variable name");
-      ok = false;
+      const allowLong = exemptDependabot && authorAllowsLong(args);
+      ok = validateSubject(subject, label, { allowLong }) && ok;
+    } else if (arg === "--range") {
+      const range = args[++i];
+      if (!range) {
+        fail("[git-conventions] --range requires a git revision range");
+        ok = false;
+      } else {
+        const labelIndex = args.indexOf("--label");
+        const label = labelIndex >= 0 ? args[labelIndex + 1] : "commit subject";
+        ok = validateRange(range, label, { exemptDependabot }) && ok;
+      }
+    } else if (arg === "--label" || arg === "--author-env") {
+      i += 1;
+    } else if (arg === "--help" || arg === "-h") {
+      process.stdout.write(usage());
+      return;
     } else {
-      const labelIndex = args.indexOf("--label");
-      const label = labelIndex >= 0 ? args[labelIndex + 1] : "subject";
-      ok = validateSubject(subject, label) && ok;
-    }
-  } else if (arg === "--range") {
-    const range = args[++i];
-    if (!range) {
-      fail("[git-conventions] --range requires a git revision range");
+      fail(`[git-conventions] unknown argument: ${arg}\n${usage()}`);
       ok = false;
-    } else {
-      const labelIndex = args.indexOf("--label");
-      const label = labelIndex >= 0 ? args[labelIndex + 1] : "commit subject";
-      ok = validateRange(range, label) && ok;
     }
-  } else if (arg === "--label") {
-    i += 1;
-  } else if (arg === "--help" || arg === "-h") {
-    process.stdout.write(usage());
-    process.exit(0);
-  } else {
-    fail(`[git-conventions] unknown argument: ${arg}\n${usage()}`);
+  }
+
+  if (args.length === 0) {
+    fail(`[git-conventions] no check requested\n${usage()}`);
     ok = false;
   }
+
+  process.exitCode = ok ? 0 : 1;
 }
 
-if (args.length === 0) {
-  fail(`[git-conventions] no check requested\n${usage()}`);
-  ok = false;
-}
+export { isDependabot, subjectErrors, validateRange, validateSubject };
 
-process.exit(ok ? 0 : 1);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2));
+}

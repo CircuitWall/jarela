@@ -247,7 +247,8 @@ from it when creating commits, branches, or PRs.
 - Use Conventional Commits v1.0.0 with required scope: `type(scope)[!]: description`.
 - Allowed types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`,
   `ci`, `chore`.
-- Keep the full subject at 72 characters or less.
+- Keep the full subject at 72 characters or less. Dependabot-authored titles
+  and commits are exempt from the length cap; format rules still apply.
 - Start the description with a real lowercase imperative verb, with no trailing
   period and no parenthesized asides.
 - PR titles must follow the same format, and so must every commit on the
