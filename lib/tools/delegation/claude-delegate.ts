@@ -242,6 +242,7 @@ interface BuildArgsOpts {
   permissionMode: string;
   toolsList: string;
   appendSystemPrompt?: string | null;
+  maxBudgetUsd?: number;
 }
 
 function buildArgs(opts: BuildArgsOpts): string[] {
@@ -257,6 +258,7 @@ function buildArgs(opts: BuildArgsOpts): string[] {
   if (opts.model) args.push("--model", opts.model);
   if (opts.appendSystemPrompt) args.push("--append-system-prompt", opts.appendSystemPrompt);
   for (const d of opts.addDirs ?? []) args.push("--add-dir", d);
+  if (opts.maxBudgetUsd) args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   args.push(opts.prompt);
   return args;
 }
@@ -415,6 +417,7 @@ interface FinalizeOpts {
   sessionId: string;
   resume: boolean;
   parentMessage: string;
+  taskName?: string;
   launch: ClaudeLaunchDetails;
   workspaceMissing: boolean;
   safetyMode: ReturnType<typeof resolveSafetyMode>;
@@ -449,6 +452,7 @@ async function finalizeRun(raw: RawClaudeResult, opts: FinalizeOpts) {
     result: text || null,
     project_key: opts.key,
     session_id: opts.sessionId,
+    task_name: opts.taskName ?? null,
     resumed: opts.resume,
     ...(opts.workspaceMissing ? { workspace_missing: true } : {}),
     awaiting_answers: hasDesignQuestions,
@@ -478,6 +482,9 @@ const delegateSchema = z.object({
   task: z.string().min(1).describe(
     "Task or follow-up message for the sub-agent. On the first call for a project the sub-agent has no parent-conversation context — be specific. On follow-ups, prior turns of THIS sub-agent are remembered, plus the project's own CLAUDE.md and accumulated auto-memory.",
   ),
+  task_name: z.string().optional().describe(
+    "Short human-readable label for the work (for example 'Fix provider tool clamp'). Echoed in the result and shown first in progress output.",
+  ),
   cwd: z.string().optional().describe(
     "Project directory. Defaults to the active workspace (call workspace_init first) or the process cwd. The session is keyed by this path — same cwd means same continuing session.",
   ),
@@ -498,6 +505,9 @@ const delegateSchema = z.object({
     "Spawn in the background and return a job_id immediately instead of waiting. Agent-owned jobs also return result_key and notify the owning agent on terminal completion. Retrieve output with tool_result_get; claude_delegate_status provides bounded status metadata.",
   ),
   timeout_seconds: z.number().optional().describe(`Max wall-clock time. Defaults to ${DEFAULT_TIMEOUT_S}.`),
+  max_budget_usd: z.number().optional().describe(
+    "Maximum spend in USD for this delegation, passed to the CLI as --max-budget-usd. Omit for no explicit budget.",
+  ),
   sync_memory: z.union([z.enum(["in", "out", "both"]), z.literal(false)]).optional().describe(
     "Sync between this project's own memory (namespace claude-sync:<hash of cwd>) and Claude's auto-memory dir. Defaults to 'both' — pull in before spawning, push Claude's learning back out after.",
   ),
@@ -508,9 +518,9 @@ export const claudeDelegateTool = withStreamDefault(tool(
     const claudeConfig = getClaudeCodeConfig();
     const defaults = claudeConfig.launchDefaults;
     const {
-      task, cwd: rawCwd, feature,
+      task, task_name, cwd: rawCwd, feature,
       permission_mode, escalate_questions, fresh,
-      background, timeout_seconds, sync_memory,
+      background, timeout_seconds, sync_memory, max_budget_usd,
     } = input;
 
     const model = input.model ?? defaults.model;
@@ -521,6 +531,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
     const resolvedTimeoutSeconds = timeout_seconds ?? defaults.timeoutSeconds ?? DEFAULT_TIMEOUT_S;
     const resolvedSyncMemory = sync_memory ?? defaults.syncMemory;
     const resolvedEscalateQuestions = escalate_questions ?? defaults.escalateQuestions ?? true;
+    const taskName = task_name?.trim() || undefined;
 
     const gate = resolveSafetyGate(resolvedPermissionMode);
     if (gate.blocked) {
@@ -582,11 +593,17 @@ export const claudeDelegateTool = withStreamDefault(tool(
     const spawnArgs = buildArgs({
       prompt: task, sessionId, resume, model, addDirs: add_dirs,
       permissionMode: gate.permissionMode, toolsList, appendSystemPrompt,
+      maxBudgetUsd: max_budget_usd,
     });
 
     if (resolvedBackground) {
       const jobId = crypto.randomUUID();
-      const job = jobs.createJob(jobId, { provider: "claude", projectKey: key, sessionId, parentMessage: task, resumed: resume, launch }, config);
+      const job = jobs.createJob(jobId, { provider: "claude", projectKey: key, sessionId, parentMessage: task, taskName, resumed: resume, launch }, config);
+      if (taskName) {
+        const label = `▶ ${taskName}`;
+        jobs.appendStep(jobId, label);
+        reportToolProgress(config, "claude_delegate", label);
+      }
       const child = spawnClaude({
         args: spawnArgs, cwd, env, timeoutMs,
         onStep: (s) => { jobs.appendStep(jobId, s); reportToolProgress(config, "claude_delegate", s); },
@@ -594,7 +611,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
         async onDone(raw) {
           try {
             const shaped = await finalizeRun(raw, {
-              key, sessionId, resume, parentMessage: task, launch, workspaceMissing,
+              key, sessionId, resume, parentMessage: task, taskName, launch, workspaceMissing,
               safetyMode: gate.safetyMode, permissionMode: gate.permissionMode,
               cwd, syncMode, syncManifest,
             });
@@ -617,12 +634,14 @@ export const claudeDelegateTool = withStreamDefault(tool(
         status: "running",
         project_key: key,
         session_id: sessionId,
+        task_name: taskName ?? null,
         resumed: resume,
         launch,
         transcript: buildDelegationTranscript(task, [], "", launch),
       });
     }
 
+    if (taskName) reportToolProgress(config, "claude_delegate", `▶ ${taskName}`);
     const raw = await runClaude(
       { args: spawnArgs, cwd, env, timeoutMs },
       (s) => reportToolProgress(config, "claude_delegate", s),
@@ -631,7 +650,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
       throw new Error(`claude reported error: ${raw.result ?? JSON.stringify(raw).slice(0, 500)}`);
     }
     const shaped = await finalizeRun(raw, {
-      key, sessionId, resume, parentMessage: task, launch, workspaceMissing,
+      key, sessionId, resume, parentMessage: task, taskName, launch, workspaceMissing,
       safetyMode: gate.safetyMode, permissionMode: gate.permissionMode,
       cwd, syncMode, syncManifest,
     });
@@ -664,6 +683,7 @@ export const claudeDelegateStatusTool = tool(
     }
 
     if (job.resultKey) return JSON.stringify({ job_id, status: job.status, result_key: job.resultKey,
+      task_name: job.taskName ?? null,
       elapsed_ms: (job.finishedAt ?? Date.now()) - job.startedAt, step_count: job.steps.length,
       next_step_index: job.steps.length, steps: [], new_steps: [],
       hint: "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success." });
@@ -680,6 +700,7 @@ export const claudeDelegateStatusTool = tool(
       next_step_index: job.steps.length,
       project_key: job.projectKey,
       session_id: job.sessionId,
+      task_name: job.taskName ?? null,
       resumed: job.resumed,
       launch: job.launch,
       transcript: buildDelegationTranscript(job.parentMessage, job.steps, "", job.launch as ClaudeLaunchDetails),

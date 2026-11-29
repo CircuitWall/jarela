@@ -44,6 +44,24 @@ describe("chief-of-staff tools", () => {
     });
   });
 
+  it("leads with the user-visible problem and renders hypotheses separately", async () => {
+    const result = await run(delegationBriefTool, {
+      ...baseBrief,
+      symptom: "Delegates cannot reach Jarela's own tools.",
+      intent: "Delegated work finishes with the same access as a Jarela turn.",
+      assumptions: ["there is exactly one call site of X"],
+    });
+    expect(result.ok).toBe(true);
+    const prompt = String(result.rendered_prompt);
+    expect(prompt).toContain("## Problem (user-visible)");
+    expect(prompt).toContain("Delegates cannot reach Jarela's own tools.");
+    expect(prompt).toContain("## Why it matters");
+    expect(prompt).toContain("Delegated work finishes with the same access as a Jarela turn.");
+    expect(prompt).toContain("## Hypotheses to verify");
+    expect(prompt).toContain("- A1: there is exactly one call site of X");
+    expect(prompt).toContain("Refuting a premise with evidence is a successful outcome");
+  });
+
   it("blocks a handoff whose Claude mode auto-denies writes", async () => {
     const result = await run(delegationBriefTool, { ...baseBrief, permission_mode: "dontAsk" });
     expect(result.proceed).toBe(false);

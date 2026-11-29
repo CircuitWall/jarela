@@ -14,8 +14,15 @@ import type {
   AgentSessionCreateOptions,
   AgentSessionTurnResult,
 } from "./agent-session-types";
+import { buildMcpServers } from "./mcp-config";
 
 const MAX_STEP_CHARS = 240;
+
+// SDK Options field names for the optional run ceilings. They mirror the CLI's
+// --max-turns / --max-budget-usd semantics. The Agent SDK package is optional
+// and not installed in this repo, so these names are not checked against its
+// Options type — rename them here if the SDK ever renames either field.
+const CEILING_OPTION_KEYS = { maxTurns: "maxTurns", maxBudgetUsd: "maxBudgetUsd" } as const;
 
 type ClaudeContentBlock = {
   type?: string;
@@ -108,6 +115,7 @@ class ClaudeAgentSession implements AgentSessionAdapter {
     let text = "";
     let usage: Record<string, number> | undefined;
 
+    const mcpServers = buildMcpServers(this.options.mcpServers);
     const query = this.sdk.query({
       prompt,
       options: {
@@ -116,6 +124,11 @@ class ClaudeAgentSession implements AgentSessionAdapter {
         ...(this.providerSessionId ? { resume: this.providerSessionId } : {}),
         // Stay in the normal permission flow so canUseTool sees each request.
         permissionMode: "default",
+        // Load user and project settings (CLAUDE.md, skills, hooks) like the CLI path does.
+        settingSources: ["user", "project"],
+        ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+        ...(this.options.maxTurns !== undefined ? { [CEILING_OPTION_KEYS.maxTurns]: this.options.maxTurns } : {}),
+        ...(this.options.maxBudgetUsd !== undefined ? { [CEILING_OPTION_KEYS.maxBudgetUsd]: this.options.maxBudgetUsd } : {}),
         env: claudeEnv(this.options.cwd),
         canUseTool: async (toolName: string, input: unknown) => {
           approvals.approved += 1;

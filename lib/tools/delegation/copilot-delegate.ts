@@ -76,6 +76,7 @@ interface RunSummary {
 
 function outputShape(summary: RunSummary, opts: {
   task: string;
+  taskName?: string;
   cwd: string;
   model?: string;
   safetyMode: ReturnType<typeof resolveSafetyMode>;
@@ -85,6 +86,7 @@ function outputShape(summary: RunSummary, opts: {
     ok: true,
     result: summary.result || null,
     session_id: summary.sessionId,
+    task_name: opts.taskName ?? null,
     cwd: opts.cwd,
     model: opts.model ?? null,
     permissions: { mode: "approve-once" as const, ...summary.approvals },
@@ -100,7 +102,7 @@ function outputShape(summary: RunSummary, opts: {
 }
 
 export const copilotDelegateTool = withStreamDefault(tool(
-  async ({ task, cwd: requestedCwd, feature, model, timeout_seconds, fresh, background }, config?: ToolConfig) => {
+  async ({ task, task_name, cwd: requestedCwd, feature, model, timeout_seconds, fresh, background }, config?: ToolConfig) => {
     const safetyMode = resolveSafetyMode();
     if (safetyMode === "safe") {
       return JSON.stringify({ ok: false, code: "SAFETY_BLOCKED", error: "copilot_delegate requires JARELA_TOOL_SAFETY to be at least 'mostly_safe'.", safety_mode: safetyMode });
@@ -119,6 +121,7 @@ export const copilotDelegateTool = withStreamDefault(tool(
     // environment when it starts, not per-call additions.
     const { cwd } = resolveSubprocessEnv({ cwd: requestedWorkspace, workspaceRoot });
     const resolvedModel = model ?? copilot.model;
+    const taskName = clean(task_name);
     const key = projectKey(cwd, feature);
     const priorSession = fresh ? null : getCopilotSession(key);
     const timeoutMs = (timeout_seconds ?? copilot.timeoutSeconds) * 1000;
@@ -169,20 +172,25 @@ export const copilotDelegateTool = withStreamDefault(tool(
 
     const backgroundJobId = background ? randomUUID() : null;
     const backgroundJob = backgroundJobId ? jobs.createJob(backgroundJobId, {
-      provider: "copilot", projectKey: key, sessionId: priorSession ?? "", parentMessage: task, resumed: !!priorSession,
+      provider: "copilot", projectKey: key, sessionId: priorSession ?? "", parentMessage: task, taskName, resumed: !!priorSession,
       launch: { model: resolvedModel ?? null, background: true },
     }, config) : null;
 
     if (background && backgroundJobId && backgroundJob) {
       const jobId = backgroundJobId;
       backgroundJob._cancel = () => { void active?.abort(); };
+      if (taskName) {
+        const label = `▶ ${taskName}`;
+        jobs.appendStep(jobId, label);
+        reportToolProgress(config, "copilot_delegate", label);
+      }
       void runTurn((step) => {
         jobs.appendStep(jobId, step);
         reportToolProgress(config, "copilot_delegate", step);
       })
         .then(async (summary) => {
           if (summary.sessionId) jobs.setJobSession(jobId, summary.sessionId);
-          return { ...outputShape(summary, { task, cwd, model: resolvedModel, safetyMode, background: true }), changes: await gitDiffSummary(cwd) };
+          return { ...outputShape(summary, { task, taskName, cwd, model: resolvedModel, safetyMode, background: true }), changes: await gitDiffSummary(cwd) };
         })
         .then((result) => jobs.completeJob(jobId, result))
         .catch((error) => jobs.failJob(jobId, (error as Error).message));
@@ -192,14 +200,16 @@ export const copilotDelegateTool = withStreamDefault(tool(
         status: "running",
         project_key: key,
         session_id: priorSession,
+        task_name: taskName ?? null,
         resumed: !!priorSession,
         transcript: { provider: "Copilot", parent_message: task, steps: [], launch: backgroundJob.launch },
       });
     }
 
+    if (taskName) reportToolProgress(config, "copilot_delegate", `▶ ${taskName}`);
     const summary = await runTurn((step) => reportToolProgress(config, "copilot_delegate", step));
     return JSON.stringify({
-      ...outputShape(summary, { task, cwd, model: resolvedModel, safetyMode, background: false }),
+      ...outputShape(summary, { task, taskName, cwd, model: resolvedModel, safetyMode, background: false }),
       changes: await gitDiffSummary(cwd),
     });
   },
@@ -209,6 +219,7 @@ export const copilotDelegateTool = withStreamDefault(tool(
       "Delegate a focused coding task to GitHub Copilot through the Copilot agent runtime (@microsoft/copilot-sdk). Call workspace_init with the target repository before this tool, or pass cwd explicitly; do not use Jarela's install directory as the project workspace. The runtime is the same engine as GitHub Copilot CLI, so the user's Copilot sign-in (copilot login) or a saved fine-grained token authenticates it, and the CLI's own instructions, skills, MCP servers and plugins apply to the delegated run. Under JARELA_TOOL_SAFETY=mostly_safe (default) and 'bypass' each permission request the runtime raises is approved once and recorded in the transcript, matching an interactive user who approves prompts; 'safe' refuses the call outright. Sessions resume per workspace/feature unless fresh is true. Returns Copilot's final message, the per-request approval counts and a git diff summary; inspect the changes before reporting success.",
     schema: z.object({
       task: z.string().min(1).describe("Self-contained coding task for Copilot."),
+      task_name: z.string().optional().describe("Short human-readable label for the work (for example 'Fix provider tool clamp'). Echoed in the result and shown first in progress output."),
       cwd: z.string().optional().describe("Target repository directory. Defaults to the active workspace; call workspace_init first when omitted."),
       feature: z.string().optional().describe("Optional sub-session label for parallel work in one workspace."),
       model: z.string().optional().describe("Optional Copilot model override, for example gpt-5.3-codex or claude-sonnet-4.5."),

@@ -97,6 +97,30 @@ describe("copilot_delegate", () => {
     expect(created).toHaveLength(1);
   });
 
+  it("echoes task_name and emits it first on the progress channel", async () => {
+    const writer = vi.fn();
+    const raw = await copilotDelegateTool.invoke(
+      { task: "Add a test", cwd: root, task_name: "Add coverage" } as never,
+      { writer } as never,
+    ) as string;
+    const result = JSON.parse(raw) as Record<string, unknown>;
+    expect(result.task_name).toBe("Add coverage");
+    const texts = writer.mock.calls.map(([arg]) => (arg as { text: string }).text);
+    expect(texts[0]).toBe("▶ Add coverage");
+  });
+
+  it("omits the label when task_name is not supplied", async () => {
+    const writer = vi.fn();
+    const raw = await copilotDelegateTool.invoke(
+      { task: "Add a test", cwd: root } as never,
+      { writer } as never,
+    ) as string;
+    const result = JSON.parse(raw) as Record<string, unknown>;
+    expect(result.task_name).toBeNull();
+    const texts = writer.mock.calls.map(([arg]) => (arg as { text: string }).text);
+    expect(texts.some((text) => text.startsWith("▶"))).toBe(false);
+  });
+
   it("starts a new session when fresh is requested", async () => {
     await run({ task: "First", cwd: root });
     const fresh = await run({ task: "Again", cwd: root, fresh: true });

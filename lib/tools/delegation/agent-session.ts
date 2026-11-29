@@ -105,6 +105,7 @@ function output(entry: SessionEntry): Record<string, unknown> {
     provider_session_id: entry.providerSessionId,
     cwd: entry.cwd,
     model: entry.model ?? null,
+    task_name: entry.taskName ?? null,
     result: entry.result,
     error: entry.error,
     steps: entry.steps.slice(-50),
@@ -133,6 +134,16 @@ export interface StartAgentSessionInput {
   task: string;
   cwd?: string;
   model?: string;
+  /** Optional short human-readable label for the delegated work. */
+  taskName?: string;
+  maxTurns?: number;
+  maxBudgetUsd?: number;
+  sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+  approvalPolicy?: "never" | "on-request" | "on-failure" | "untrusted";
+  reasoningEffort?: "minimal" | "low" | "medium" | "high";
+  networkAccess?: boolean;
+  webSearch?: boolean;
+  mcpServers?: string[];
 }
 
 export async function startAgentSession(
@@ -149,6 +160,7 @@ export async function startAgentSession(
   if (!cwd) {
     return failure("WORKSPACE_REQUIRED", "agent_session needs a project workspace. Call workspace_init first or pass cwd explicitly.");
   }
+  const taskName = input.taskName?.trim() || undefined;
   if (activeCount() >= AGENT_SESSION_MAX_SESSIONS) {
     return failure("SESSION_LIMIT", `At most ${AGENT_SESSION_MAX_SESSIONS} agent sessions can be active. Close one first.`);
   }
@@ -162,6 +174,7 @@ export async function startAgentSession(
     state: "running",
     cwd,
     ...(input.model ? { model: input.model } : {}),
+    ...(taskName ? { taskName } : {}),
     ...(threadId(config) ? { ownerThreadId: threadId(config) } : {}),
     providerSessionId: null,
     steps: [],
@@ -181,6 +194,14 @@ export async function startAgentSession(
       cwd,
       task: input.task,
       ...(input.model ? { model: input.model } : {}),
+      ...(input.maxTurns !== undefined ? { maxTurns: input.maxTurns } : {}),
+      ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
+      ...(input.sandboxMode !== undefined ? { sandboxMode: input.sandboxMode } : {}),
+      ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
+      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
+      ...(input.networkAccess !== undefined ? { networkAccess: input.networkAccess } : {}),
+      ...(input.webSearch !== undefined ? { webSearch: input.webSearch } : {}),
+      ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
       onStep: (step) => {
         entry.steps.push(step);
         if (entry.steps.length > AGENT_SESSION_MAX_STEPS) entry.steps.shift();
@@ -188,6 +209,7 @@ export async function startAgentSession(
         reportToolProgress(config, "agent_session", step);
       },
     };
+    if (taskName) options.onStep(`▶ ${taskName}`);
     const adapter = await create(options);
     entry.adapter = adapter;
     registry().set(entry.id, entry);
@@ -282,6 +304,15 @@ const sessionSchema = z.strictObject({
   session_id: z.string().min(1).max(120).optional(),
   cwd: z.string().min(1).max(2_000).optional(),
   model: z.string().min(1).max(200).optional(),
+  task_name: z.string().min(1).max(200).optional().describe("Short human label for what this session is working on."),
+  maxTurns: z.number().optional().describe("Turn ceiling where the provider supports one."),
+  maxBudgetUsd: z.number().optional().describe("Spend ceiling in USD where the provider supports one."),
+  mcpServers: z.array(z.string()).optional().describe("Names of configured MCP servers to expose to the agent."),
+  sandboxMode: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional().describe("Codex sandbox mode; defaults to workspace-write."),
+  approvalPolicy: z.enum(["never", "on-request", "on-failure", "untrusted"]).optional().describe("Codex approval policy for tool use."),
+  reasoningEffort: z.enum(["minimal", "low", "medium", "high"]).optional().describe("Codex reasoning effort."),
+  networkAccess: z.boolean().optional().describe("Grant the Codex sandbox network access."),
+  webSearch: z.boolean().optional().describe("Enable Codex's web search tool."),
 });
 
 export const agentSessionTool = tool(
@@ -295,6 +326,15 @@ export const agentSessionTool = tool(
           task: input.task,
           ...(input.cwd ? { cwd: input.cwd } : {}),
           ...(input.model ? { model: input.model } : {}),
+          ...(input.task_name ? { taskName: input.task_name } : {}),
+          ...(input.maxTurns !== undefined ? { maxTurns: input.maxTurns } : {}),
+          ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
+          ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
+          ...(input.sandboxMode !== undefined ? { sandboxMode: input.sandboxMode } : {}),
+          ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
+          ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
+          ...(input.networkAccess !== undefined ? { networkAccess: input.networkAccess } : {}),
+          ...(input.webSearch !== undefined ? { webSearch: input.webSearch } : {}),
         }, config);
       case "send":
         if (!input.session_id) return failure("INVALID_INPUT", "session_id is required for action='send'.");

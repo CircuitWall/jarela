@@ -10,6 +10,7 @@
 // `_setCopilotRuntimeFactoryForTests`.
 
 import { requireRuntimePackage } from "@/lib/dependencies/runtime-package";
+import type { McpServerMap } from "./mcp-config";
 
 export type CopilotPermissionVerdict = "approve" | "deny";
 export interface CopilotPermissionPrompt {
@@ -23,6 +24,8 @@ export interface CopilotSessionOptions {
   sessionId?: string;
   model?: string;
   workingDirectory: string;
+  /** MCP servers to expose to the session; absent or empty means no injection. */
+  mcpServers?: McpServerMap;
   onPermission: (prompt: CopilotPermissionPrompt) => CopilotPermissionVerdict;
   onStep: (step: string) => void;
 }
@@ -160,6 +163,7 @@ function sessionConfig(options: CopilotSessionOptions): Record<string, unknown> 
   return {
     ...(options.model ? { model: options.model } : {}),
     workingDirectory: options.workingDirectory,
+    ...(options.mcpServers && Object.keys(options.mcpServers).length > 0 ? { mcpServers: options.mcpServers } : {}),
     permissions: {
       onRequest: (request: unknown) => options.onPermission(describePermissionPrompt(request)) === "approve"
         ? { kind: "approve-once" }

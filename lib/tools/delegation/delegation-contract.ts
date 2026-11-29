@@ -45,8 +45,15 @@ export const DelegationAcceptanceSchema = DelegationAcceptanceObject.superRefine
 });
 
 const briefFields = {
-  objective: z.string().trim().min(1).max(4_000),
+  objective: z.string().trim().min(1).max(4_000)
+    .describe("Required end state: what must be true when the delegate finishes. Name files, functions or options only when you have verified them; otherwise state the end state and let the delegate locate the cause."),
   context: z.string().trim().max(8_000).optional(),
+  symptom: z.string().trim().max(2_000).optional()
+    .describe("What someone using the app experiences as wrong, missing or slow. Observable behaviour only — no file paths, function names or option names."),
+  intent: z.string().trim().min(1).max(4_000).optional()
+    .describe("Why it matters to the person using the app: the outcome that improves once this lands. State the effect, not the implementation."),
+  assumptions: z.array(z.string().trim().min(1).max(300)).max(12).optional()
+    .describe("Mechanism-level beliefs the caller holds, each worded so a delegate can confirm or refute it against the code. These are hypotheses, not instructions."),
   expected_output: z.string().trim().min(1).max(1_200),
   acceptance: z.array(DelegationAcceptanceSchema).min(1).max(12),
   scope_paths: z.array(z.string().trim().min(1).max(300)).max(40).optional()
@@ -227,6 +234,18 @@ export function renderDelegationPrompt(brief: DelegationBrief, resolvedPermissio
   const forbidden = brief.forbidden?.length
     ? brief.forbidden.map((item) => `- Forbidden: ${item}`).join("\n")
     : "- Do not push, merge, publish, release, or delete anything unless the objective explicitly asks and the user approved it.";
+  const problem = brief.symptom?.trim()
+    ? brief.symptom
+    : "The caller did not describe a user-visible symptom. Before editing, state in one line what someone using the app observes as wrong or missing, then check that the objective actually addresses it. If you cannot connect the two, return status=blocked.";
+  const intent = brief.intent?.trim()
+    ? brief.intent
+    : "The caller did not state why this matters to the user. Before editing, restate in one line what improves for them once this lands, then flag anything ambiguous.";
+  const assumptions = brief.assumptions?.length
+    ? [
+        ...brief.assumptions.map((item, index) => `- A${index + 1}: ${item}`),
+        "Before editing, confirm each assumption against the code and report which you confirmed and which you refuted. If one is false, return status=blocked naming it and what you actually found — do not implement around a false premise.",
+      ].join("\n")
+    : "No mechanism-level assumptions were supplied. Form your own, state them before editing, and say whether the objective's premise held up.";
   const acceptance = brief.acceptance
     .map((item) => item.kind === "command"
       ? `${item.id}. ${item.description} — run exactly: \`${item.command}\`; record the exit code.`
@@ -236,13 +255,23 @@ export function renderDelegationPrompt(brief: DelegationBrief, resolvedPermissio
     ? `\nRuntime permission mode: ${resolvedPermissionMode}.`
     : "";
   return [
-    "You are a delegate executing a bounded task. Follow this brief exactly and return the reporting object at the end.",
+    "You are a delegate executing a bounded task. This brief states what must be true when you finish; it may be wrong about why.",
+    "Treat the objective as the requested end state, and every mechanism-level claim below as the caller's hypothesis rather than fact. Refuting a premise with evidence is a successful outcome, not a failure to comply.",
     "",
-    "## Objective",
+    "## Problem (user-visible)",
+    problem,
+    "",
+    "## Why it matters",
+    intent,
+    "",
+    "## What must change",
     brief.objective,
     "",
     "## Context",
     brief.context || "No additional context was supplied.",
+    "",
+    "## Hypotheses to verify",
+    assumptions,
     "",
     "## Scope",
     scope,
@@ -260,6 +289,7 @@ export function renderDelegationPrompt(brief: DelegationBrief, resolvedPermissio
     "Use status=blocked when a permission or approval gate stops you.",
     "",
     "## Operating rules",
+    "- Answer the Problem and Hypotheses sections before your first edit: which assumptions held, which broke, and how the objective maps to the stated symptom. A false premise is a blocker, not an obstacle to work around.",
     "- Work only inside the allowed scope and acceptance criteria.",
     "- If a tool call is denied for permission, STOP retrying. Record the exact command in permission_denials and return status=blocked.",
     "- Do not claim a command ran or passed without recording its actual exit code and output.",

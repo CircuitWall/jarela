@@ -83,6 +83,95 @@ describe("agent_session lifecycle", () => {
     expect(JSON.parse(statusAgentSession(id, thread("t1"))).code).toBe("SESSION_NOT_FOUND");
   });
 
+  it("passes the turn and cost ceilings through to the adapter options", async () => {
+    const captured: AgentSessionCreateOptions[] = [];
+    _setAgentSessionAdapterFactoryForTests(async (options) => {
+      captured.push(options);
+      return fakeAdapter(options.provider, options);
+    });
+    await startAgentSession({
+      provider: "claude",
+      task: "bounded",
+      cwd: process.cwd(),
+      maxTurns: 4,
+      maxBudgetUsd: 3.25,
+    }, thread("t1"));
+    expect(captured[0]?.maxTurns).toBe(4);
+    expect(captured[0]?.maxBudgetUsd).toBe(3.25);
+  });
+
+  it("omits the ceilings from the adapter options when they are not supplied", async () => {
+    const captured: AgentSessionCreateOptions[] = [];
+    _setAgentSessionAdapterFactoryForTests(async (options) => {
+      captured.push(options);
+      return fakeAdapter(options.provider, options);
+    });
+    await startAgentSession({ provider: "claude", task: "plain", cwd: process.cwd() }, thread("t1"));
+    expect(captured[0]).toBeDefined();
+    expect(captured[0]).not.toHaveProperty("maxTurns");
+    expect(captured[0]).not.toHaveProperty("maxBudgetUsd");
+  });
+
+  it("passes provider control options through to the adapter options", async () => {
+    const captured: AgentSessionCreateOptions[] = [];
+    _setAgentSessionAdapterFactoryForTests(async (options) => {
+      captured.push(options);
+      return fakeAdapter(options.provider, options);
+    });
+    await startAgentSession({
+      provider: "codex",
+      task: "controls",
+      cwd: process.cwd(),
+      sandboxMode: "read-only",
+      approvalPolicy: "on-request",
+      reasoningEffort: "low",
+      networkAccess: true,
+      webSearch: false,
+    }, thread("t1"));
+    expect(captured[0]).toMatchObject({
+      sandboxMode: "read-only",
+      approvalPolicy: "on-request",
+      reasoningEffort: "low",
+      networkAccess: true,
+      webSearch: false,
+    });
+  });
+
+  it("labels the session with taskName and emits it as the first step", async () => {
+    const started = JSON.parse(await startAgentSession({
+      provider: "claude",
+      task: "fix",
+      cwd: process.cwd(),
+      taskName: "Fix provider tool clamp",
+    }, thread("t1")));
+    expect(started.task_name).toBe("Fix provider tool clamp");
+    expect((started.steps as string[])[0]).toBe("▶ Fix provider tool clamp");
+  });
+
+  it("leaves task_name null when no label is supplied", async () => {
+    const started = JSON.parse(await startAgentSession({ provider: "claude", task: "plain", cwd: process.cwd() }, thread("t1")));
+    expect(started.task_name).toBeNull();
+    expect((started.steps as string[])[0]).toBe("claude started");
+  });
+
+  it("passes MCP server names through to the adapter options", async () => {
+    const captured: AgentSessionCreateOptions[] = [];
+    _setAgentSessionAdapterFactoryForTests(async (options) => {
+      captured.push(options);
+      return fakeAdapter(options.provider, options);
+    });
+    await startAgentSession({
+      provider: "claude",
+      task: "mcp",
+      cwd: process.cwd(),
+      mcpServers: ["docs", "repo"],
+    }, thread("t1"));
+    expect(captured[0]?.mcpServers).toEqual(["docs", "repo"]);
+
+    await startAgentSession({ provider: "claude", task: "plain", cwd: process.cwd() }, thread("t1"));
+    expect(captured[1]).not.toHaveProperty("mcpServers");
+  });
+
   it("scopes sessions to the owning thread", async () => {
     const started = JSON.parse(await startAgentSession({ provider: "codex", task: "first", cwd: process.cwd() }, thread("owner")));
     const id = started.session_id as string;
@@ -137,5 +226,56 @@ describe("agent_session lifecycle", () => {
     expect(registeredCapability("agent_session")).toBe("execute");
     expect(agentSessionTool.schema.safeParse({ action: "list" }).success).toBe(true);
     expect(agentSessionTool.schema.safeParse({ action: "start", provider: "claude", task: "x", extra: true }).success).toBe(false);
+    expect(agentSessionTool.schema.safeParse({ action: "start", provider: "claude", task: "x", task_name: "label" }).success).toBe(true);
+    expect(agentSessionTool.schema.safeParse({
+      action: "start",
+      provider: "claude",
+      task: "x",
+      maxTurns: 3,
+      maxBudgetUsd: 1.5,
+      mcpServers: ["docs"],
+      sandboxMode: "read-only",
+      approvalPolicy: "never",
+      reasoningEffort: "high",
+      networkAccess: true,
+      webSearch: false,
+    }).success).toBe(true);
+    expect(agentSessionTool.schema.safeParse({
+      action: "start", provider: "claude", task: "x", sandboxMode: "not-a-mode",
+    }).success).toBe(false);
+  });
+
+  it("forwards the control fields from tool input to the adapter options", async () => {
+    const captured: AgentSessionCreateOptions[] = [];
+    _setAgentSessionAdapterFactoryForTests(async (options) => {
+      captured.push(options);
+      return fakeAdapter(options.provider, options);
+    });
+    const raw = await agentSessionTool.invoke({
+      action: "start",
+      provider: "claude",
+      task: "controls",
+      cwd: process.cwd(),
+      maxTurns: 3,
+      maxBudgetUsd: 1.5,
+      mcpServers: ["docs"],
+      sandboxMode: "read-only",
+      approvalPolicy: "never",
+      reasoningEffort: "high",
+      networkAccess: true,
+      webSearch: false,
+    } as never);
+    const started = JSON.parse(String(raw));
+    expect(started.ok).toBe(true);
+    expect(captured[0]).toMatchObject({
+      maxTurns: 3,
+      maxBudgetUsd: 1.5,
+      mcpServers: ["docs"],
+      sandboxMode: "read-only",
+      approvalPolicy: "never",
+      reasoningEffort: "high",
+      networkAccess: true,
+      webSearch: false,
+    });
   });
 });

@@ -38,6 +38,8 @@ export interface DelegateJob {
   projectKey: string;
   sessionId: string;
   parentMessage: string;
+  /** Optional short human-readable label for the delegated work. */
+  taskName?: string;
   resumed: boolean;
   launch: unknown;
   _child: ChildProcess | null;
@@ -73,7 +75,7 @@ function pruneFinishedJobs(now = Date.now()): void {
   for (const [id] of finished.slice(0, finished.length - MAX_FINISHED_JOBS)) registry().delete(id);
 }
 
-export function createJob(jobId: string, opts: { provider: JobProvider; projectKey: string; sessionId: string; parentMessage: string; resumed: boolean; launch?: unknown }, config?: ToolConfig): DelegateJob {
+export function createJob(jobId: string, opts: { provider: JobProvider; projectKey: string; sessionId: string; parentMessage: string; taskName?: string; resumed: boolean; launch?: unknown }, config?: ToolConfig): DelegateJob {
   pruneFinishedJobs();
   const threadId = config?.configurable?.thread_id;
   const tracked = typeof threadId === "string" ? startOwnedAsyncCall(`${opts.provider}_delegate`, threadId,
@@ -93,6 +95,7 @@ export function createJob(jobId: string, opts: { provider: JobProvider; projectK
     projectKey: opts.projectKey,
     sessionId: opts.sessionId,
     parentMessage: opts.parentMessage,
+    ...(opts.taskName ? { taskName: opts.taskName } : {}),
     resumed: opts.resumed,
     launch: opts.launch ?? {},
     _child: null,

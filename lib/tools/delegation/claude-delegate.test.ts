@@ -183,6 +183,63 @@ describe("claude_delegate — safety gate", () => {
   });
 });
 
+describe("claude_delegate — run ceilings", () => {
+  it("passes --max-budget-usd when max_budget_usd is supplied", async () => {
+    await claudeDelegateTool.invoke({ task: "x", cwd: projectRoot, sync_memory: false, max_budget_usd: 2.5 });
+    const args = state.calls[0]!.args;
+    expect(args[args.indexOf("--max-budget-usd") + 1]).toBe("2.5");
+  });
+
+  it("omits --max-budget-usd when no budget is supplied", async () => {
+    await claudeDelegateTool.invoke({ task: "x", cwd: projectRoot, sync_memory: false });
+    expect(state.calls[0]!.args).not.toContain("--max-budget-usd");
+  });
+});
+
+describe("claude_delegate — task_name", () => {
+  it("echoes the label and emits it first on the progress channel", async () => {
+    state.script = [assistantTextLine("working on it"), resultLine()];
+    const writer = vi.fn();
+    const out = parse(await claudeDelegateTool.invoke({
+      task: "Fix the provider clamp",
+      task_name: "Fix provider tool clamp",
+      cwd: projectRoot,
+      sync_memory: false,
+    }, { writer } as never));
+    expect(out.task_name).toBe("Fix provider tool clamp");
+    expect(writer.mock.calls[0]?.[0]).toEqual({
+      id: "", name: "claude_delegate", text: "▶ Fix provider tool clamp",
+    });
+  });
+
+  it("omits the label when task_name is not supplied", async () => {
+    const writer = vi.fn();
+    const out = parse(await claudeDelegateTool.invoke({ task: "x", cwd: projectRoot, sync_memory: false }, { writer } as never));
+    expect(out.task_name).toBeNull();
+    expect(writer).not.toHaveBeenCalled();
+  });
+
+  it("carries the label onto the background job and reports it from status", async () => {
+    const started = parse(await claudeDelegateTool.invoke({
+      task: "Long task",
+      task_name: "Background cleanup",
+      cwd: projectRoot,
+      background: true,
+      sync_memory: false,
+    }));
+    expect(started.task_name).toBe("Background cleanup");
+    const jobId = started.job_id as string;
+    let status: Record<string, unknown> = {};
+    for (let i = 0; i < 50; i++) {
+      status = parse(await claudeDelegateStatusTool.invoke({ job_id: jobId }));
+      if (status.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(status.task_name).toBe("Background cleanup");
+    expect((status.steps as string[])[0]).toBe("▶ Background cleanup");
+  });
+});
+
 describe("claude_delegate — cwd resolution", () => {
   it("uses the explicit cwd param and passes it as the spawn cwd", async () => {
     await claudeDelegateTool.invoke({ task: "x", cwd: projectRoot, sync_memory: false });

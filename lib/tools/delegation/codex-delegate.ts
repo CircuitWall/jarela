@@ -162,6 +162,7 @@ function projectKey(cwd: string, feature?: string): string {
 
 function outputShape(completed: { result: string; threadId?: string; steps: string[] }, opts: {
   task: string;
+  taskName?: string;
   cwd: string;
   model?: string;
   profile?: string;
@@ -174,6 +175,7 @@ function outputShape(completed: { result: string; threadId?: string; steps: stri
     ok: true,
     result: completed.result || null,
     thread_id: completed.threadId,
+    task_name: opts.taskName ?? null,
     cwd: opts.cwd,
     model: opts.model ?? null,
     profile: opts.profile ?? null,
@@ -196,7 +198,7 @@ function outputShape(completed: { result: string; threadId?: string; steps: stri
 }
 
 export const codexDelegateTool = withStreamDefault(tool(
-  async ({ task, cwd: requestedCwd, feature, model, profile, add_dirs, timeout_seconds, fresh, background }, config?: ToolConfig) => {
+  async ({ task, task_name, cwd: requestedCwd, feature, model, profile, add_dirs, timeout_seconds, fresh, background }, config?: ToolConfig) => {
     const safetyMode = resolveSafetyMode();
     if (safetyMode === "safe") {
       return JSON.stringify({ ok: false, code: "SAFETY_BLOCKED", error: "codex_delegate requires JARELA_TOOL_SAFETY to be at least 'mostly_safe'.", safety_mode: safetyMode });
@@ -215,13 +217,14 @@ export const codexDelegateTool = withStreamDefault(tool(
     const resolvedModel = model ?? codex.model;
     const resolvedProfile = profile ?? codex.profile;
     const resolvedAddDirs = add_dirs ?? codex.addDirs;
+    const taskName = clean(task_name);
     const key = projectKey(cwd, feature);
     const priorSession = fresh ? null : getSession(key);
     const args = buildCodexArgs(task, resolvedModel, resolvedProfile, resolvedAddDirs, priorSession ?? undefined);
     const launch = resolveCodexLaunch(codex.bin, args);
     const backgroundJobId = background ? crypto.randomUUID() : null;
     const backgroundJob = backgroundJobId ? jobs.createJob(backgroundJobId, {
-      provider: "codex", projectKey: key, sessionId: priorSession ?? "", parentMessage: task,
+      provider: "codex", projectKey: key, sessionId: priorSession ?? "", parentMessage: task, taskName,
       resumed: !!priorSession, launch: { model: resolvedModel ?? null, profile: resolvedProfile ?? null, sandbox: "workspace-write", background: true },
     }, config) : null;
     let child: ChildProcess;
@@ -238,7 +241,7 @@ export const codexDelegateTool = withStreamDefault(tool(
       }
       return {
         ...outputShape(completed, {
-          task, cwd, model: resolvedModel, profile: resolvedProfile, addDirs: resolvedAddDirs,
+          task, taskName, cwd, model: resolvedModel, profile: resolvedProfile, addDirs: resolvedAddDirs,
           safetyMode, resumed: !!priorSession, background: isBackground,
         }),
         changes: await gitDiffSummary(cwd),
@@ -249,6 +252,11 @@ export const codexDelegateTool = withStreamDefault(tool(
       const jobId = backgroundJobId;
       const job = backgroundJob;
       job._child = child;
+      if (taskName) {
+        const label = `▶ ${taskName}`;
+        jobs.appendStep(jobId, label);
+        reportToolProgress(config, "codex_delegate", label);
+      }
       void collectCodexOutput(child, (timeout_seconds ?? codex.timeoutSeconds) * 1000, (step) => {
         jobs.appendStep(jobId, step);
         reportToolProgress(config, "codex_delegate", step);
@@ -262,11 +270,13 @@ export const codexDelegateTool = withStreamDefault(tool(
         status: "running",
         project_key: key,
         session_id: priorSession,
+        task_name: taskName ?? null,
         resumed: !!priorSession,
         transcript: { provider: "Codex", parent_message: task, steps: [], launch: job.launch },
       });
     }
 
+    if (taskName) reportToolProgress(config, "codex_delegate", `▶ ${taskName}`);
     const completed = await collectCodexOutput(child, (timeout_seconds ?? codex.timeoutSeconds) * 1000, (step) => reportToolProgress(config, "codex_delegate", step));
     return JSON.stringify(await finish(completed, false));
   },
@@ -276,6 +286,7 @@ export const codexDelegateTool = withStreamDefault(tool(
       "Delegate a focused coding task to the locally installed OpenAI Codex CLI. Call workspace_init with the target repository before this tool, or pass cwd explicitly; do not use Jarela's install directory as the project workspace. Codex loads its normal user and project configuration, so enabled Codex plugins, skills, MCP servers, and hooks are available to the delegated run under Codex's own approval policies. Codex reuses its local ChatGPT sign-in by default; an optional saved API key is used only for trusted automation. Under JARELA_TOOL_SAFETY=mostly_safe (default) and 'bypass', Codex runs with workspace-write access — matching how a user running the CLI directly would use it; 'safe' refuses the call outright. Use profile only for a pre-existing trusted Codex profile and add_dirs only when the task needs additional writable directories. Returns Codex's final message and a git diff summary; inspect the changes before reporting success.",
     schema: z.object({
       task: z.string().min(1).describe("Self-contained coding task for Codex."),
+      task_name: z.string().optional().describe("Short human-readable label for the work (for example 'Fix provider tool clamp'). Echoed in the result and shown first in progress output."),
       cwd: z.string().optional().describe("Target repository directory. Defaults to the active workspace; call workspace_init first when omitted."),
       feature: z.string().optional().describe("Optional sub-session label for parallel work in one workspace."),
       model: z.string().optional().describe("Optional Codex model override."),

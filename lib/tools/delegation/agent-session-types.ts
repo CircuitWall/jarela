@@ -29,6 +29,22 @@ export interface AgentSessionCreateOptions {
   cwd: string;
   task: string;
   model?: string;
+  /** Optional provider turn ceiling, where the provider supports one. */
+  maxTurns?: number;
+  /** Optional provider spend ceiling in USD, where the provider supports one. */
+  maxBudgetUsd?: number;
+  /** Codex sandbox level; defaults to "workspace-write" when absent. */
+  sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
+  /** Codex approval policy for tool use. */
+  approvalPolicy?: "never" | "on-request" | "on-failure" | "untrusted";
+  /** Codex reasoning effort (mapped to the SDK's modelReasoningEffort). */
+  reasoningEffort?: "minimal" | "low" | "medium" | "high";
+  /** Grant the Codex sandbox network access. */
+  networkAccess?: boolean;
+  /** Enable Codex's web search tool. */
+  webSearch?: boolean;
+  /** Names of configured MCP servers to expose to the provider; absent means no injection. */
+  mcpServers?: string[];
   /** Called for each human-readable step as the provider works. */
   onStep: (step: string) => void;
 }
@@ -54,6 +70,8 @@ export interface AgentSessionRecord {
   state: AgentSessionState;
   cwd: string;
   model?: string;
+  /** Optional short human-readable label for the delegated work. */
+  taskName?: string;
   ownerThreadId?: string;
   providerSessionId: string | null;
   steps: string[];
