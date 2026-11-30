@@ -108,8 +108,9 @@ The operations are portable; the dispatch mechanism is not.
   judge, and rank; they never dispatch.
 - **Claude Code and similar coding agents:** use the feature contract and its
   per-module packets as the brief, one subagent or delegate per packet, and
-  focused-test output plus diff verification as the review evidence. The
-  repository gates remain the deterministic authority.
+  focused-test output plus diff verification as the review evidence. The lead
+  keeps the cross-module interface and integration files; one delegate never
+  owns two modules. The repository gates remain the deterministic authority.
 - **No subagent support:** run the packets sequentially. The evidence
   requirements do not change.
 
