@@ -5,7 +5,7 @@ import { atlassianFetch, authHeader, fetchAtlassianAttachment, parseJsonSafe, re
 
 export const confluenceSearchTool = tool(
   async ({ cql, max_results, cursor }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const limit = Math.min(max_results ?? 15, 50);
     const params = new URLSearchParams({ cql, limit: String(limit) });
@@ -45,7 +45,7 @@ export const confluenceSearchTool = tool(
 
 export const confluenceGetPageTool = tool(
   async ({ page_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const encodedPageId = encodeURIComponent(page_id);
     const [storageData, viewData] = await Promise.all([
@@ -94,7 +94,7 @@ export const confluenceGetPageTool = tool(
 
 export const confluenceGetPageByTitleTool = tool(
   async ({ space_key, title, include_body }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const sid = await resolveSpaceId(auth, space_key);
     if (typeof sid !== "string") return JSON.stringify(sid);
@@ -137,7 +137,7 @@ export const confluenceGetPageByTitleTool = tool(
 
 export const confluenceGetPageChildrenTool = tool(
   async ({ page_id, cursor, limit }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams({ limit: String(Math.min(limit ?? 25, 250)) });
     if (cursor) params.set("cursor", cursor);
@@ -173,7 +173,7 @@ export const confluenceGetPageChildrenTool = tool(
 
 export const confluenceGetPageAncestorsTool = tool(
   async ({ page_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -195,7 +195,7 @@ export const confluenceGetPageAncestorsTool = tool(
 
 export const confluenceListSpacesTool = tool(
   async ({ cursor, limit, type, status }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams({ limit: String(Math.min(limit ?? 25, 250)) });
     if (cursor) params.set("cursor", cursor);
@@ -232,7 +232,7 @@ export const confluenceListSpacesTool = tool(
 
 export const confluenceGetCommentsTool = tool(
   async ({ page_id, include_inline, footer_cursor, inline_cursor, limit }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const pageLimit = Math.min(limit ?? 100, 250);
     const footerParams = new URLSearchParams({ "body-format": "storage", limit: String(pageLimit) });
@@ -289,7 +289,7 @@ export const confluenceGetCommentsTool = tool(
 
 export const confluenceListAttachmentsTool = tool(
   async ({ page_id, cursor, limit }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams({ limit: String(Math.min(limit ?? 50, 250)) });
     if (cursor) params.set("cursor", cursor);
@@ -331,7 +331,7 @@ export const confluenceListAttachmentsTool = tool(
 
 export const confluenceGetLabelsTool = tool(
   async ({ page_id, cursor, limit }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams({ limit: String(Math.min(limit ?? 50, 250)) });
     if (cursor) params.set("cursor", cursor);
@@ -358,7 +358,7 @@ export const confluenceGetLabelsTool = tool(
 
 export const confluenceGetAttachmentContentTool = tool(
   async ({ download_link, as_text }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const attachmentPath = download_link.startsWith("http") || download_link.startsWith("/wiki")
       ? download_link
@@ -407,7 +407,7 @@ export const confluenceGetAttachmentContentTool = tool(
 
 export const confluenceCreatePageTool = tool(
   async ({ space_key, title, parent_id, body_text, body_storage }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const sid = await resolveSpaceId(auth, space_key);
     if (typeof sid !== "string") return JSON.stringify(sid);
@@ -456,7 +456,7 @@ export const confluenceCreatePageTool = tool(
 
 export const confluenceUpdatePageTool = tool(
   async ({ page_id, title, body_text, body_storage, version_number, version_message }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body = resolveBody({ body_text, body_storage });
     if ("error" in body) return JSON.stringify(body);
@@ -522,7 +522,7 @@ export const confluenceUpdatePageTool = tool(
 
 export const confluenceAddCommentTool = tool(
   async ({ page_id, body_text, body_storage, parent_comment_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body = resolveBody({ body_text, body_storage });
     if ("error" in body) return JSON.stringify(body);
@@ -558,7 +558,7 @@ export const confluenceAddCommentTool = tool(
 
 export const confluenceMovePageTool = tool(
   async ({ page_id, position, target_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -583,7 +583,7 @@ export const confluenceMovePageTool = tool(
 
 export const confluenceUploadAttachmentTool = tool(
   async ({ page_id, filename, content_base64, content_text, comment, minor_edit }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!content_base64 && !content_text) {
       return JSON.stringify({ error: "pass either content_base64 (binary) or content_text (UTF-8)" });
@@ -642,7 +642,7 @@ export const confluenceUploadAttachmentTool = tool(
 
 export const confluenceAddLabelTool = tool(
   async ({ page_id, labels }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!labels.length) return JSON.stringify({ error: "labels is empty" });
     const payload = labels.map((name) => ({ prefix: "global", name }));
@@ -678,7 +678,7 @@ const COMMENT_KIND_TO_PATH: Record<string, string> = {
 
 export const confluenceDeletePageTool = tool(
   async ({ page_id, purge, confirm }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (purge && confirm !== page_id) {
       return JSON.stringify({
@@ -712,7 +712,7 @@ export const confluenceDeletePageTool = tool(
 
 export const confluenceUpdateCommentTool = tool(
   async ({ comment_id, kind, body_text, body_storage, version_number, version_message }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const segment = COMMENT_KIND_TO_PATH[kind];
     if (!segment) {
@@ -770,7 +770,7 @@ export const confluenceUpdateCommentTool = tool(
 
 export const confluenceDeleteCommentTool = tool(
   async ({ comment_id, kind }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const segment = COMMENT_KIND_TO_PATH[kind];
     if (!segment) {
@@ -798,7 +798,7 @@ export const confluenceDeleteCommentTool = tool(
 
 export const confluenceRemoveLabelTool = tool(
   async ({ page_id, label }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -822,7 +822,7 @@ export const confluenceRemoveLabelTool = tool(
 
 export const confluenceDeleteAttachmentTool = tool(
   async ({ attachment_id, purge, confirm }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (purge && confirm !== attachment_id) {
       return JSON.stringify({

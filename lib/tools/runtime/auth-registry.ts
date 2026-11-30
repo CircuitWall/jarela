@@ -15,7 +15,13 @@
  * auth probe.
  */
 
-type Resolver<T> = () => T | { error: string };
+/**
+ * A resolver may be async when credential resolution needs I/O (e.g. an
+ * OAuth token refresh). Callers `await` the result either way — awaiting a
+ * plain value is a no-op.
+ */
+export type PackageAuthResult<T> = T | { error: string };
+type Resolver<T> = () => PackageAuthResult<T> | Promise<PackageAuthResult<T>>;
 
 const resolvers = new Map<string, Resolver<unknown>>();
 
@@ -23,12 +29,12 @@ export function setPackageAuthResolver<T>(id: string, fn: Resolver<T>): void {
   resolvers.set(id, fn as Resolver<unknown>);
 }
 
-export function resolvePackageAuth<T>(id: string): T | { error: string } {
+export function resolvePackageAuth<T>(id: string): PackageAuthResult<T> | Promise<PackageAuthResult<T>> {
   const fn = resolvers.get(id);
   if (!fn) {
     return { error: `package "${id}" is not registered (no auth resolver available)` };
   }
-  return fn() as T | { error: string };
+  return fn() as PackageAuthResult<T> | Promise<PackageAuthResult<T>>;
 }
 
 /** @internal — test-only. */

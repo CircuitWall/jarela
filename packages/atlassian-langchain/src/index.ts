@@ -13,8 +13,10 @@ export {
   setAuthResolver,
   resolveAtlassianAuthFromEnv,
   resolveAuth,
+  authHeader,
   type AtlassianAuth,
   type AuthResolver,
+  type AuthResult,
   atlassianFetch,
 } from "./shared";
 

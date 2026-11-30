@@ -13,7 +13,7 @@ import { resolvePackageAuth } from "@/lib/tools/runtime/auth-registry";
 import { spawnSync } from "node:child_process";
 import { errorMessageWithCause as describeError } from "@/lib/utils/error";
 
-type AtlassianAuth = { url: string; email: string; apiToken: string; cloudId?: string };
+type AtlassianAuth = { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string };
 type JiraAlignAuth = { url: string; apiToken: string };
 // Trigger registration of the default LangChain package auth resolvers
 // before the first probe runs. Health probes can be invoked from the
@@ -100,16 +100,19 @@ function probeSignal(timeoutMs: number): AbortSignal {
 // ────────────────────────────────────────────────────────────────────
 
 export async function probeAtlassian(): Promise<HealthResult> {
-  const auth = resolvePackageAuth<AtlassianAuth>("atlassian");
-  if ("error" in auth) return unconfigured(auth.error);
+  const resolved = await resolvePackageAuth<AtlassianAuth>("atlassian");
+  if ("error" in resolved) return unconfigured(resolved.error);
+  const auth = resolved;
   try {
     const authHeaders = {
-      Authorization: "Basic " + Buffer.from(`${auth.email}:${auth.apiToken}`).toString("base64"),
+      Authorization: auth.accessToken
+        ? `Bearer ${auth.accessToken}`
+        : "Basic " + Buffer.from(`${auth.email}:${auth.apiToken}`).toString("base64"),
       Accept: "application/json",
     };
     const productUrl = (product: "jira" | "confluence", path: string) => auth.cloudId
       ? `https://api.atlassian.com/ex/${product}/${encodeURIComponent(auth.cloudId)}${path}`
-      : `${auth.url.replace(/\/+$/, "")}${path}`;
+      : `${(auth.url ?? "").replace(/\/+$/, "")}${path}`;
     const jiraRes = await fetch(productUrl("jira", "/rest/api/3/myself"), {
       headers: authHeaders,
       signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
@@ -141,7 +144,7 @@ export async function probeAtlassian(): Promise<HealthResult> {
 }
 
 export async function probeJiraAlign(): Promise<HealthResult> {
-  const auth = resolvePackageAuth<JiraAlignAuth>("jira_align");
+  const auth = await resolvePackageAuth<JiraAlignAuth>("jira_align");
   if ("error" in auth) return unconfigured(auth.error);
   try {
     const res = await fetch(`${auth.url}/rest/align/api/2/programs?limit=1`, {

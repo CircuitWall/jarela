@@ -6,6 +6,16 @@ and [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-30
+
+### Added
+
+- OAuth 2.0 (3-legged) auth: `AtlassianAuth` accepts an `accessToken` that is
+  sent as a `Bearer` header instead of the `email` + `apiToken` Basic pair.
+- Auth resolvers may now be async; `resolveAuth()` awaits them.
+- When `url` is unset but `cloudId` is known, requests route through the
+  `api.atlassian.com/ex/{jira|confluence}` gateway.
+
 ## [2.0.0] - 2026-10-25
 
 ### Changed

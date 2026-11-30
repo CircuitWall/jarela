@@ -25,6 +25,9 @@ import { getIntegrationRaw } from "@/lib/stores/integrations";
 import type { DependencySpec } from "@/lib/dependencies/schema";
 import { registerTools, unregisterTools, type BuiltinCategory } from "../runtime/registry";
 
+/** A package auth value or the `{ error: string }` refusal shape. */
+export type AuthValue<TAuth> = TAuth | { error: string };
+
 /**
  * Bridge between a package's `setAuthResolver()` hook and Jarela's
  * encrypted integrations store + env vars.
@@ -33,21 +36,30 @@ import { registerTools, unregisterTools, type BuiltinCategory } from "../runtime
  *   1. `resolveAuthFromEnv()` — process env vars win (deployment config).
  *   2. `getIntegrationRaw(integrationId)` → `mapStoreFields(raw)` — saved
  *      credentials from the Integrations panel.
- *   3. `{ error: notConfiguredError }` — nothing is set.
+ *   3. `resolveStoreAuth(raw)` — optional async fallback for credentials
+ *      that need I/O to use (e.g. refreshing an OAuth access token).
+ *   4. `{ error: notConfiguredError }` — nothing is set.
  */
 export interface AuthBridge<TAuth> {
   /** Matches an INTEGRATIONS key in lib/stores/integrations.ts. */
   integrationId: string;
   /** Package's `setAuthResolver()` export. */
-  setAuthResolver: (fn: () => TAuth | { error: string }) => void;
+  setAuthResolver: (fn: () => AuthValue<TAuth> | Promise<AuthValue<TAuth>>) => void;
   /** Package's `resolveXxxAuthFromEnv()` export. */
   resolveAuthFromEnv: () => TAuth | { error: string };
   /**
    * Convert the integrations-store row (raw field values, all strings) to
    * the package's auth shape. Return `null` if the required fields are
-   * missing so the loader can fall through to the not-configured error.
+   * missing so the loader can fall through to the next step.
    */
   mapStoreFields: (raw: Record<string, string>) => TAuth | null;
+  /**
+   * Optional async fallback for credentials that need I/O before they can
+   * be handed to the package (e.g. exchanging a stored OAuth refresh token
+   * for an access token). Return `null` when the row is not OAuth-shaped so
+   * the loader can fall through to the not-configured error.
+   */
+  resolveStoreAuth?: (raw: Record<string, string>) => Promise<AuthValue<TAuth> | null>;
   /** User-facing message shown when env + DB are both empty. */
   notConfiguredError: string;
 }
@@ -84,9 +96,10 @@ export interface RegisteredPackage<TAuth> {
   /**
    * Resolves credentials the same way the package will at call time. Used
    * by the integrations test endpoint to probe live API connectivity right
-   * after the user saves credentials.
+   * after the user saves credentials. May be async when credential
+   * resolution needs I/O (e.g. an OAuth token refresh).
    */
-  resolveAuth: () => TAuth | { error: string };
+  resolveAuth: () => AuthValue<TAuth> | Promise<AuthValue<TAuth>>;
   /**
    * Removes every tool this package added from the registry. Used by the
    * hot-load path when an operator changes or removes a package without
@@ -131,9 +144,9 @@ export function registerLangChainPackage<TAuth>(
     return { resolveAuth: noop, unregister, toolNames: registered };
   }
 
-  const { integrationId, setAuthResolver, resolveAuthFromEnv, mapStoreFields, notConfiguredError } = spec.auth;
+  const { integrationId, setAuthResolver, resolveAuthFromEnv, mapStoreFields, resolveStoreAuth, notConfiguredError } = spec.auth;
 
-  const resolveAuth = (): TAuth | { error: string } => {
+  const resolveAuth = async (): Promise<AuthValue<TAuth>> => {
     // Env first — deployment-level config wins over per-user secrets in DB.
     const fromEnv = resolveAuthFromEnv();
     if (!isErr(fromEnv)) return fromEnv;
@@ -141,6 +154,12 @@ export function registerLangChainPackage<TAuth>(
     if (saved) {
       const mapped = mapStoreFields(saved);
       if (mapped !== null) return mapped;
+      // OAuth-style credentials need an async token refresh before they can
+      // be handed to the package.
+      if (resolveStoreAuth) {
+        const fromStore = await resolveStoreAuth(saved);
+        if (fromStore !== null) return fromStore;
+      }
     }
     return { error: notConfiguredError };
   };

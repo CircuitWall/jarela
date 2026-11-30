@@ -91,7 +91,7 @@ describe("registerLangChainPackage", () => {
     expect(result).toEqual({ error: expect.stringContaining("no auth bridge") });
   });
 
-  it("with auth bridge, env wins over DB and is forwarded via setAuthResolver", () => {
+  it("with auth bridge, env wins over DB and is forwarded via setAuthResolver", async () => {
     let captured: (() => unknown) | null = null;
     const handle = registerLangChainPackage<{ token: string }>({
       category: "Web",
@@ -106,8 +106,8 @@ describe("registerLangChainPackage", () => {
     });
 
     expect(captured).toBeTypeOf("function");
-    expect(handle.resolveAuth()).toEqual({ token: "env-token" });
-    expect((captured as unknown as () => unknown)()).toEqual({ token: "env-token" });
+    expect(await handle.resolveAuth()).toEqual({ token: "env-token" });
+    expect(await (captured as unknown as () => unknown)()).toEqual({ token: "env-token" });
   });
 
   it("falls back to mapStoreFields when env resolver returns an error and store is non-empty", async () => {
@@ -127,13 +127,13 @@ describe("registerLangChainPackage", () => {
           notConfiguredError: "should not be returned",
         },
       });
-      expect(handle.resolveAuth()).toEqual({ token: "ghp_from_db" });
+      expect(await handle.resolveAuth()).toEqual({ token: "ghp_from_db" });
     } finally {
       integrations.__setIntegrationRawForTest("github", undefined);
     }
   });
 
-  it("returns notConfiguredError when both env and DB are empty", () => {
+  it("returns notConfiguredError when both env and DB are empty", async () => {
     const handle = registerLangChainPackage<{ token: string }>({
       category: "Web",
       tools: { read: [mkTool("unconfigured")] },
@@ -145,6 +145,60 @@ describe("registerLangChainPackage", () => {
         notConfiguredError: "must configure github",
       },
     });
-    expect(handle.resolveAuth()).toEqual({ error: "must configure github" });
+    expect(await handle.resolveAuth()).toEqual({ error: "must configure github" });
+  });
+
+  it("runs resolveStoreAuth when the sync store mapping has no match (OAuth fallback)", async () => {
+    const integrations = (await import("@/lib/stores/integrations")) as unknown as {
+      __setIntegrationRawForTest: (n: string, v: Record<string, string> | undefined) => void;
+    };
+    integrations.__setIntegrationRawForTest("atlassian", {
+      client_id: "cid",
+      client_secret: "sec",
+      refresh_token: "rt",
+      cloud_id: "cloud-1",
+    });
+    try {
+      const handle = registerLangChainPackage<{ accessToken?: string; cloudId?: string }>({
+        category: "Atlassian",
+        tools: { read: [mkTool("oauthfallback")] },
+        auth: {
+          integrationId: "atlassian",
+          setAuthResolver: () => {},
+          resolveAuthFromEnv: () => ({ error: "env empty" }),
+          mapStoreFields: () => null,
+          resolveStoreAuth: async (raw) =>
+            raw.refresh_token ? { accessToken: "tok-1", cloudId: raw.cloud_id } : null,
+          notConfiguredError: "should not be returned",
+        },
+      });
+      expect(await handle.resolveAuth()).toEqual({ accessToken: "tok-1", cloudId: "cloud-1" });
+    } finally {
+      integrations.__setIntegrationRawForTest("atlassian", undefined);
+    }
+  });
+
+  it("propagates a resolveStoreAuth error instead of the not-configured message", async () => {
+    const integrations = (await import("@/lib/stores/integrations")) as unknown as {
+      __setIntegrationRawForTest: (n: string, v: Record<string, string> | undefined) => void;
+    };
+    integrations.__setIntegrationRawForTest("atlassian", { refresh_token: "rt" });
+    try {
+      const handle = registerLangChainPackage<{ token?: string }>({
+        category: "Atlassian",
+        tools: { read: [mkTool("oautherror")] },
+        auth: {
+          integrationId: "atlassian",
+          setAuthResolver: () => {},
+          resolveAuthFromEnv: () => ({ error: "env empty" }),
+          mapStoreFields: () => null,
+          resolveStoreAuth: async () => ({ error: "Atlassian OAuth refresh failed: revoked" }),
+          notConfiguredError: "must configure atlassian",
+        },
+      });
+      expect(await handle.resolveAuth()).toEqual({ error: "Atlassian OAuth refresh failed: revoked" });
+    } finally {
+      integrations.__setIntegrationRawForTest("atlassian", undefined);
+    }
   });
 });

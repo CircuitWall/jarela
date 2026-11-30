@@ -18,7 +18,7 @@ import {
 import { adfToText } from "./flatten";
 import { upsertRemoteDocument, type UpsertResult } from "./upsert";
 
-interface AtlassianAuth { url: string; email: string; apiToken: string; cloudId?: string }
+interface AtlassianAuth { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string }
 const atlassianFetch = optionalFunction<(auth: AtlassianAuth, path: string, init?: RequestInit) => Promise<unknown>>(
   "@circuitwall/atlassian-langchain",
   "atlassianFetch",
@@ -121,7 +121,7 @@ export async function runJiraIndexer(source: DocumentSourceRow): Promise<JiraInd
     cursor: source.last_cursor,
     embedFailed: 0, embedError: null,
   };
-  const auth = resolvePackageAuth<AtlassianAuth>("atlassian");
+  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in auth) throw new Error(auth.error);
 
   const jql = buildJql(source, source.last_cursor);
@@ -145,7 +145,7 @@ export async function runJiraIndexer(source: DocumentSourceRow): Promise<JiraInd
     for (const issue of issues) {
       stats.scanned++;
       try {
-        const { text, updatedAt } = flattenIssue(issue, auth.url);
+        const { text, updatedAt } = flattenIssue(issue, auth.url ?? "");
         const res = await upsertRemoteDocument(source.id, {
           path: `jira://${issue.key}`,
           title: `${issue.key}: ${issue.fields?.summary ?? ""}`.trim(),
@@ -179,11 +179,11 @@ export async function indexJiraIssueByKey(
   sourceId: string,
   key: string,
 ): Promise<UpsertResult> {
-  const auth = resolvePackageAuth<AtlassianAuth>("atlassian");
+  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in auth) throw new Error(auth.error);
   const issue = await fetchIssue(auth, key);
   if (!issue) throw new Error(`jira issue ${key} not found`);
-  const { text, updatedAt } = flattenIssue(issue, auth.url);
+  const { text, updatedAt } = flattenIssue(issue, auth.url ?? "");
   return upsertRemoteDocument(sourceId, {
     path: `jira://${issue.key}`,
     title: `${issue.key}: ${issue.fields?.summary ?? ""}`.trim(),

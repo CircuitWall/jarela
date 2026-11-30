@@ -188,7 +188,7 @@ async function runGithubPullsIndexer(source: DocumentSourceRow): Promise<GithubI
   const cfg = parseSourceConfig<PullsConfig>(source) ?? {};
   if (!cfg.owner || !cfg.repo) throw new Error("github_pulls requires config.owner and config.repo");
   const stats = emptyStats(source.last_cursor);
-  const auth = resolvePackageAuth<GitHubAuth>("github");
+  const auth = await resolvePackageAuth<GitHubAuth>("github");
   if ("error" in auth) throw new Error(auth.error);
 
   const cutoffMs = cfg.recency_days && cfg.recency_days > 0
@@ -285,7 +285,7 @@ async function runGithubRepoIndexer(source: DocumentSourceRow): Promise<GithubIn
   const cfg = parseSourceConfig<RepoConfig>(source) ?? {};
   if (!cfg.owner || !cfg.repo) throw new Error("github_repo requires config.owner and config.repo");
   const stats = emptyStats(source.last_cursor);
-  const auth = resolvePackageAuth<GitHubAuth>("github");
+  const auth = await resolvePackageAuth<GitHubAuth>("github");
   if ("error" in auth) throw new Error(auth.error);
 
   const ref = cfg.ref ?? await resolveDefaultBranch(auth, cfg.owner, cfg.repo);
@@ -362,7 +362,7 @@ export async function indexGithubPullByUrl(
   repo: string,
   number: number,
 ): Promise<UpsertResult> {
-  const auth = resolvePackageAuth<GitHubAuth>("github");
+  const auth = await resolvePackageAuth<GitHubAuth>("github");
   if ("error" in auth) throw new Error(auth.error);
   const pr = await githubFetch(
     auth,
@@ -388,7 +388,7 @@ export async function indexGithubIssueByUrl(
   repo: string,
   number: number,
 ): Promise<UpsertResult> {
-  const auth = resolvePackageAuth<GitHubAuth>("github");
+  const auth = await resolvePackageAuth<GitHubAuth>("github");
   if ("error" in auth) throw new Error(auth.error);
   const issue = await githubFetch(
     auth,
@@ -412,7 +412,7 @@ export async function indexGithubFileByUrl(
   ref: string,
   path: string,
 ): Promise<UpsertResult> {
-  const auth = resolvePackageAuth<GitHubAuth>("github");
+  const auth = await resolvePackageAuth<GitHubAuth>("github");
   if ("error" in auth) throw new Error(auth.error);
   const contents = await githubFetch(
     auth,

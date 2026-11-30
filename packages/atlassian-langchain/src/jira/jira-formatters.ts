@@ -7,14 +7,15 @@ const FIELD_CACHE_TTL_MS = 60 * 60 * 1000;
 const fieldCache = new Map<string, { fields: JiraFieldDef[]; loaded: number }>();
 
 export async function loadJiraFields(auth: AtlassianAuth): Promise<JiraFieldDef[] | { error: string }> {
-  const cached = fieldCache.get(auth.url);
+  const cacheKey = auth.url ?? (auth.cloudId ? `cloud:${auth.cloudId}` : "");
+  const cached = fieldCache.get(cacheKey);
   if (cached && Date.now() - cached.loaded < FIELD_CACHE_TTL_MS) return cached.fields;
   const data = await atlassianFetch(auth, "/rest/api/3/field") as
     | Array<{ id: string; name: string; custom: boolean; schema?: JiraFieldSchema }>
     | { error?: string };
   if (!Array.isArray(data)) return data as { error: string };
   const fields = data.map((field) => ({ id: field.id, name: field.name, custom: field.custom, schema: field.schema }));
-  fieldCache.set(auth.url, { fields, loaded: Date.now() });
+  fieldCache.set(cacheKey, { fields, loaded: Date.now() });
   return fields;
 }
 

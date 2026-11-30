@@ -92,7 +92,7 @@ export async function createToolTelemetryGitHubIssue(input: {
   body: string;
   labels?: string[];
 }) {
-  const token = resolveGithubToken();
+  const token = await resolveGithubToken();
   if (!token) {
     return {
       ok: false,
@@ -184,7 +184,7 @@ export async function maybeAutoFileToolTelemetryIssue(
   opts: { failureThreshold?: number; minFailureCount?: number; patternFailureThreshold?: number } = {},
 ): Promise<AutoToolTelemetryIssueResult> {
   if (!isCategoryEnabled("Config")) return { skipped: true, reason: "tool_category_disabled" };
-  if (!githubTokenConfigured()) return { skipped: true, reason: "github_token_missing" };
+  if (!(await githubTokenConfigured())) return { skipped: true, reason: "github_token_missing" };
   if (!autoTelemetryDue(nowDate)) return { skipped: true, reason: "not_due" };
 
   const pattern = findEscalationPattern(
@@ -418,8 +418,8 @@ function fingerprintIssue(title: string, rows: readonly TelemetryToolRow[]): str
     .digest("hex");
 }
 
-function githubTokenConfigured(): boolean {
-  return Boolean(resolveGithubToken());
+async function githubTokenConfigured(): Promise<boolean> {
+  return Boolean(await resolveGithubToken());
 }
 
 /**
@@ -428,10 +428,10 @@ function githubTokenConfigured(): boolean {
  * filer skip with `github_token_missing` on installs that authenticate
  * GitHub through the stored credential only.
  */
-function resolveGithubToken(): string | undefined {
+async function resolveGithubToken(): Promise<string | undefined> {
   const fromEnv = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
   if (fromEnv) return fromEnv;
-  const auth = resolvePackageAuth<{ token?: string }>("github");
+  const auth = await resolvePackageAuth<{ token?: string }>("github");
   if (auth && typeof auth === "object" && "token" in auth) {
     const token = (auth as { token?: string }).token;
     if (typeof token === "string" && token.trim()) return token.trim();

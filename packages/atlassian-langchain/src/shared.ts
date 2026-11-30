@@ -3,13 +3,22 @@
  */
 
 export interface AtlassianAuth {
-  url: string;
-  email: string;
-  apiToken: string;
+  /**
+   * Site URL (e.g. https://example.atlassian.net). Optional when a cloudId
+   * is present — requests then route through the api.atlassian.com gateway.
+   */
+  url?: string;
+  /** API-token auth: account email. Required unless accessToken is set. */
+  email?: string;
+  /** API-token auth: token from id.atlassian.com. Required unless accessToken is set. */
+  apiToken?: string;
+  /** OAuth 2.0 (3-legged) auth: access token from auth.atlassian.com. */
+  accessToken?: string;
   cloudId?: string;
 }
 
-export type AuthResolver = () => AtlassianAuth | { error: string };
+export type AuthResult = AtlassianAuth | { error: string };
+export type AuthResolver = () => AuthResult | Promise<AuthResult>;
 
 let _resolver: AuthResolver = resolveAtlassianAuthFromEnv;
 
@@ -32,13 +41,23 @@ export function resolveAtlassianAuthFromEnv(): AtlassianAuth | { error: string }
   };
 }
 
-export function resolveAuth(): AtlassianAuth | { error: string } {
-  return _resolver();
+export async function resolveAuth(): Promise<AuthResult> {
+  const auth = await _resolver();
+  if ("error" in auth) return auth;
+  const hasApiToken = typeof auth.email === "string" && typeof auth.apiToken === "string";
+  if (!auth.accessToken && !hasApiToken) {
+    return {
+      error:
+        "Atlassian auth is incomplete: provide an OAuth accessToken, or an email + apiToken pair.",
+    };
+  }
+  return auth;
 }
 
 function stripTrailingSlash(s: string): string { return s.replace(/\/+$/, ""); }
 
 export function authHeader(a: AtlassianAuth): string {
+  if (a.accessToken) return `Bearer ${a.accessToken}`;
   return "Basic " + Buffer.from(`${a.email}:${a.apiToken}`).toString("base64");
 }
 
@@ -77,7 +96,17 @@ export function resolveAtlassianUrl(
 ): { url: string; external: boolean } | { error: string } {
   let site: URL;
   let target: URL;
+  if (!auth.url && auth.cloudId) {
+    // OAuth flows may only know the cloud ID (from accessible-resources).
+    // Route through the api.atlassian.com gateway; the site URL is not needed.
+    const product = path.startsWith("/wiki/") ? "confluence" : "jira";
+    return {
+      url: `https://api.atlassian.com/ex/${product}/${encodeURIComponent(auth.cloudId)}${path}`,
+      external: false,
+    };
+  }
   try {
+    if (!auth.url) return { error: "Atlassian site URL or request URL is invalid." };
     site = new URL(auth.url);
     target = new URL(path, `${stripTrailingSlash(auth.url)}/`);
   } catch {
