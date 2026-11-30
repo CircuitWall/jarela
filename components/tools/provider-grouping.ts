@@ -30,6 +30,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   jira: "Jira",
   jira_align: "Jira Align",
   whatsapp: "WhatsApp",
+  "system-events": "System events",
   telegram: "Telegram",
   signal: "Signal",
   messenger: "Messenger",
