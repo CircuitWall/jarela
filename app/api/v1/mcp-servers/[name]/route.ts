@@ -7,6 +7,7 @@ import {
   type McpServerInput,
 } from "@/lib/stores/mcp-servers";
 import { invalidateMcpTools } from "@/lib/mcp/client";
+import { normalizeMcpSpecInput } from "@/lib/mcp/spec-normalize";
 import { mcpServerToResponse } from "@/lib/api/serializers";
 import { notFoundResponse, validateBody } from "@/lib/api/responses";
 import { parseJsonSafe } from "@/lib/utils/json";
@@ -33,11 +34,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!existing) return notFoundResponse(NOT_FOUND_ERRORS.MCP_SERVER);
   const body = await validateBody(req, PutBody);
   if (body instanceof NextResponse) return body;
-  const row = upsertMcpServer({
+  const normalized = normalizeMcpSpecInput({
     name,
     transport: body.transport ?? (existing.transport as "stdio" | "http"),
-    spec: (body.spec as McpServerInput["spec"] | undefined)
-      ?? parseJsonSafe<McpServerInput["spec"]>(existing.spec, {} as McpServerInput["spec"]),
+    spec: (body.spec as Record<string, unknown> | undefined)
+      ?? parseJsonSafe<Record<string, unknown>>(existing.spec, {}),
+  });
+  const row = upsertMcpServer({
+    name,
+    transport: normalized.transport,
+    spec: normalized.spec as unknown as McpServerInput["spec"],
     enabled: body.enabled ?? (existing.enabled === 1),
   });
   invalidateMcpTools();

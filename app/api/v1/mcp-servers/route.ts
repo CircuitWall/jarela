@@ -6,6 +6,7 @@ import {
   upsertMcpServer,
 } from "@/lib/stores/mcp-servers";
 import { invalidateMcpTools } from "@/lib/mcp/client";
+import { normalizeMcpSpecInput } from "@/lib/mcp/spec-normalize";
 import { mcpServerToResponse } from "@/lib/api/serializers";
 import { createdResponse, cachedJson, errorResponse, validateBody } from "@/lib/api/responses";
 
@@ -28,10 +29,15 @@ export async function POST(req: NextRequest) {
   if (getMcpServer(body.name)) {
     return errorResponse(`MCP server "${body.name}" already exists`, 409);
   }
-  const row = upsertMcpServer({
+  const normalized = normalizeMcpSpecInput({
     name: body.name,
     transport: body.transport,
-    spec: body.spec as never,
+    spec: body.spec,
+  });
+  const row = upsertMcpServer({
+    name: body.name,
+    transport: normalized.transport,
+    spec: normalized.spec as never,
     enabled: body.enabled,
   });
   invalidateMcpTools();

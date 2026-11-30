@@ -86,6 +86,11 @@ See [ADR-0014](../../docs/adr/0014-mcp-registry-online-discovery.md).
   streamable HTTP), and a spec object. Validate at the API boundary; a stdio
   spec needs `command` plus bounded `args`/`env`, and an HTTP spec needs a URL
   plus optional headers. Keep legacy SSE out of new imports.
+- **Accepted input shapes.** The create/update routes normalize a
+  `{ name, transport, spec }` wrapper or a standard
+  `{ mcpServers: { name: { command|url } } }` config into the inner transport
+  spec via [spec-normalize.ts](./spec-normalize.ts). Stored rows always hold
+  the inner spec; keep the unwrapping at the API boundary.
 - **Variables.** `${VAR}` substitution goes through `applyVariables` in
   [registry.ts](./registry.ts); do not add a second syntax or resolve at call
   time.
