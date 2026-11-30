@@ -104,6 +104,8 @@ const nextConfig: NextConfig = {
       "./lib/skills/builtins/**/*",
       "./lib/skills/process-owner-*.ps1",
       "./lib/skills/process-owner-*.cjs",
+      // Spawned by path at runtime, so Next's tracer cannot see it.
+      "./lib/embeddings/local-inference-worker.mjs",
       "./node_modules/@napi-rs/keyring/**/*",
       "./node_modules/@appthreat/sqlite3/**/*",
       "./node_modules/@microsoft/copilot-sdk/**/*",

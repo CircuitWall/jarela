@@ -40,10 +40,30 @@ Model assets are downloaded or bundled separately
 ([ADR-0101](../../docs/adr/0101-on-demand-local-embedding-model.md)). Inputs use
 the `passage:` / `query:` prefixes, split into 500-token windows with 32 tokens
 of overlap, and average window vectors weighted by token count before L2
-normalization. Inference runs on the main thread in batches of four, with a
-timer-phase yield in the tokenize/window/decode preparation loop and a yield
-between inference batches. Do not raise the batch size or remove the yields
-without event-loop evidence; the watchdog threshold is 1000ms.
+normalization.
+
+Inference runs in a dedicated `worker_threads` worker
+([local-inference-worker.mjs](./local-inference-worker.mjs)) so ONNX work can
+never block HTTP handlers, SSE streams, or agent timers. The worker resolves
+the runtime package with `createRequire` (managed packages dir, then app root,
+with an operator-set `JARELA_PACKAGES_DIR` authoritative), owns the pipeline,
+and serializes requests so one extractor is never invoked concurrently. The
+main thread checks `requireLocalModelRoot()` before spawning, so a missing
+model still throws the transient `ModelNotReadyError` and starts the download;
+a missing runtime is rebuilt as the real `RuntimePackageUnavailableError` so
+the job queue keeps it retryable. One worker is spawned lazily, unref'd while
+idle, and terminated after a 5-minute request timeout; a crash sets a
+60-second cooldown before the next respawn.
+
+`embedLocallyInProcess` in [local.ts](./local.ts) is the fallback: it runs on
+the main thread in batches of four, with a timer-phase yield in the
+tokenize/window/decode preparation loop and a yield between inference batches.
+`embedLocally` uses it when `JARELA_LOCAL_EMBEDDING_WORKER=0`, when no worker
+file resolves, or when the worker fails to start or crashes. The worker-path
+override for tests and packaging is `JARELA_LOCAL_EMBEDDING_WORKER_PATH`. Keep
+both paths' windowing, averaging, and vector math identical; do not raise the
+fallback batch size or remove its yields without event-loop evidence; the
+watchdog threshold is 1000ms.
 
 ### 3. Stored-vector signatures and maintenance
 
@@ -105,9 +125,13 @@ test-only seams; production code must not call them.
 - **Loading every stored message vector for maintenance.** A 12k-row scan plus
   JSON parsing froze the event loop for seconds. Select candidates in SQL on the
   read pool and load only what must be rewritten.
-- **Raising the local inference batch size without measuring.** Each batch blocks
-  the main thread. Use the event-loop watchdog to justify any change; four
-  windows is the current measured ceiling.
+- **Raising the fallback inference batch size without measuring.** Each batch
+  blocks the main thread. Use the event-loop watchdog to justify any change;
+  four windows is the current measured ceiling. The worker path is off the
+  main thread and must keep the same vector semantics, not add yields.
+- **Doing bundled inference on the main thread when the worker is available.**
+  The in-process path is only the fallback for a disabled, missing, or crashed
+  worker; it is not the normal path.
 - **Treating an installable runtime or missing model as terminal.** The user can
   install the package or download the model later. Keep the job pending through
   the backoff path.
@@ -127,7 +151,7 @@ test-only seams; production code must not call them.
 | Concern | Files |
 | --- | --- |
 | Client resolution, maintenance, queue, recall | [index.ts](./index.ts), [index.test.ts](./index.test.ts) |
-| Bundled local inference | [local.ts](./local.ts), [local.test.ts](./local.test.ts), [local.integration.test.ts](./local.integration.test.ts) |
+| Bundled local inference | [local.ts](./local.ts), [local.test.ts](./local.test.ts), [local-inference-worker.mjs](./local-inference-worker.mjs), [local-inference-worker.test.ts](./local-inference-worker.test.ts), [local.integration.test.ts](./local.integration.test.ts) |
 | Model download/readiness | [local-model.ts](./local-model.ts), [local-model-assets.mjs](./local-model-assets.mjs), [ensure-local.ts](./ensure-local.ts) |
 | Constants and cache | [constants.ts](./constants.ts), [cache.test.ts](./cache.test.ts) |
 | Provider HTTP retry helper | [fetch-with-retry.mjs](./fetch-with-retry.mjs), [fetch-with-retry.test.mjs](./fetch-with-retry.test.mjs) |
@@ -142,7 +166,18 @@ test-only seams; production code must not call them.
   throw, from `embed()` and `embedQuery()`.
 - Cover local window splitting, multi-batch averaging, normalization, the
   preparation yield, and the missing-runtime recovery
-  ([local.test.ts](./local.test.ts)).
+  ([local.test.ts](./local.test.ts)). That file pins the in-process fallback
+  with `JARELA_LOCAL_EMBEDDING_WORKER=0`.
+- Cover the worker protocol in
+  [local-inference-worker.test.ts](./local-inference-worker.test.ts): worker
+  output matches in-process output (including multi-window, multi-batch text),
+  unit normalization, a missing runtime mapping to
+  `RuntimePackageUnavailableError`, and fallback when the worker file is
+  missing or fails to start. Use a deterministic fake runtime package; do not
+  spawn the real ONNX model there.
+- Keep the real-model check in [local.integration.test.ts](./local.integration.test.ts)
+  environment-gated; it exercises the normal `embedLocally` path (the worker)
+  when both the model and the runtime are installed.
 - Cover every job transition, lease expiry, backoff, terminal versus retryable
   failure, force re-enqueue, and the null-embedding recovery
   ([index.test.ts](./index.test.ts)).
@@ -161,8 +196,13 @@ test-only seams; production code must not call them.
 - [ ] Null and dimension scans keep their ten-minute cooldowns; failures keep the
       60-second backoff.
 - [ ] The stored signature advances only after old-signature jobs finish.
-- [ ] Local inference keeps the measured batch size and yields; vector math is
-      unchanged.
+- [ ] Bundled inference runs in the worker with the in-process fallback; both
+      paths keep identical windowing, averaging, and vector math.
+- [ ] The fallback keeps the measured batch size and its yields; the worker
+      path is not given per-batch yields.
+- [ ] Worker failures fall back in-process without respawning or logging on
+      every call; a missing runtime still surfaces
+      `RuntimePackageUnavailableError` and stays retryable.
 - [ ] Runtime/model-not-ready failures stay retryable; only non-retryable errors
       are terminal.
 - [ ] Every job transition and recovery path has a focused test.

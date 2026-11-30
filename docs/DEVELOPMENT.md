@@ -362,9 +362,11 @@ Validate with `npx vitest run lib/stores/tool-stats.test.ts lib/agents/prepare/s
 
 ## Event-loop stalls
 
-`node:sqlite` is synchronous: one slow statement or in-process embedding batch
+`node:sqlite` is synchronous, and the in-process fallback for local embeddings
+runs ONNX on the main thread: one slow statement or fallback embedding batch
 freezes every HTTP handler, stream, and timer at once, and the only symptom is
-that requests time out.
+that requests time out. The normal local-embedding path runs in a worker
+thread, so its inference does not block the server loop.
 
 `lib/diagnostics/event-loop.ts` starts with the server and logs what was
 blocking:
@@ -374,7 +376,9 @@ blocking:
   statement at or above `JARELA_SLOW_SQL_MS` (default 250 ms).
 - `[event-loop] slow sync region <ms>: <label>` — a labelled synchronous
   region (`withBlockingWork`) took too long, e.g. `documents:search-select`,
-  `documents:search-score`, `embeddings:local-inference`.
+  `documents:search-score`, `embeddings:local-inference` (the in-process
+  fallback; the normal path runs in
+  [lib/embeddings/local-inference-worker.mjs](../lib/embeddings/local-inference-worker.mjs)).
 - `[event-loop] blocked for <ms> (mean …, p99 …, threshold …) while running
   "<label>"` — the watchdog sampled real loop delay at or above
   `JARELA_EVENT_LOOP_STALL_MS` (default 1000 ms). Set it to `0` to disable the
