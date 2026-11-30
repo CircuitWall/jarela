@@ -4,6 +4,11 @@ import type { McpServerRow } from "@/lib/stores/mcp-servers";
 const mcpToolsByServer = vi.hoisted(() => new Map<string, unknown[]>());
 const mcpAdapterConfigs = vi.hoisted(() => [] as unknown[]);
 const mcpFailuresByServer = vi.hoisted(() => new Map<string, number>());
+const signalMocks = vi.hoisted(() => ({
+  recordToolsetChangesForAgents: vi.fn(),
+}));
+
+vi.mock("@/lib/lifecycle/system-signals", () => signalMocks);
 
 vi.mock("@/lib/env/allowlist", () => ({
   getInjectedSubprocessEnv: vi.fn(() => ({})),
@@ -42,12 +47,14 @@ vi.mock("@langchain/mcp-adapters", () => ({
 }));
 
 import { getInjectedSubprocessEnv } from "@/lib/env/allowlist";
+import { recordToolsetChangesForAgents } from "@/lib/lifecycle/system-signals";
 import { listMcpServers } from "@/lib/stores/mcp-servers";
 import { getFullShellEnv } from "@/lib/tools/security/subprocess-env";
 
 const mockedGetInjected = vi.mocked(getInjectedSubprocessEnv);
 const mockedGetFullShellEnv = vi.mocked(getFullShellEnv);
 const mockedListMcpServers = vi.mocked(listMcpServers);
+const mockedRecordToolsetChanges = vi.mocked(recordToolsetChangesForAgents);
 
 describe("buildSubprocessEnv", () => {
   const originalEnv = { ...process.env };
@@ -63,6 +70,7 @@ describe("buildSubprocessEnv", () => {
     mcpToolsByServer.clear();
     mcpAdapterConfigs.length = 0;
     mcpFailuresByServer.clear();
+    mockedRecordToolsetChanges.mockReset();
     vi.resetModules();
   });
 
@@ -88,6 +96,10 @@ describe("buildSubprocessEnv", () => {
       invoke,
       metadata: { annotations },
     };
+  }
+
+  function namedTool(name: string): Record<string, unknown> {
+    return { name, description: name, invoke: async () => "ok" };
   }
 
   afterEach(() => {
@@ -200,6 +212,106 @@ describe("buildSubprocessEnv", () => {
       const tools = await getMcpTools();
       await expect(tools[0].invoke({ path: "a" }, {})).rejects.toThrow("invalid arguments");
       expect(mcpAdapterConfigs).toHaveLength(1);
+    });
+
+    it("seeds the per-server baseline on first load without notifying", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      mcpToolsByServer.set("filesystem", [
+        namedTool("read_file"),
+        namedTool("list_dir"),
+      ]);
+      const { getMcpTools } = await import("./client");
+
+      await getMcpTools();
+
+      expect(mockedRecordToolsetChanges).not.toHaveBeenCalled();
+    });
+
+    it("notifies once when a successful reload changes a server's tool set", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      mcpToolsByServer.set("filesystem", [
+        namedTool("read_file"),
+        namedTool("list_dir"),
+      ]);
+      const { getMcpTools, invalidateMcpTools } = await import("./client");
+
+      await getMcpTools();
+      expect(mockedRecordToolsetChanges).not.toHaveBeenCalled();
+
+      mcpToolsByServer.set("filesystem", [
+        namedTool("read_file"),
+        namedTool("write_file"),
+      ]);
+      invalidateMcpTools();
+      await getMcpTools();
+
+      expect(mockedRecordToolsetChanges).toHaveBeenCalledTimes(1);
+      const changes = mockedRecordToolsetChanges.mock.calls[0][0];
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({
+        server: "filesystem",
+        added: ["write_file"],
+        removed: ["list_dir"],
+      });
+      expect(changes[0].before).toEqual(new Set(["read_file", "list_dir"]));
+      expect(changes[0].after).toEqual(new Set(["read_file", "write_file"]));
+    });
+
+    it("does not notify when a reload returns the same tool set", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      mcpToolsByServer.set("filesystem", [namedTool("read_file")]);
+      const { getMcpTools, invalidateMcpTools } = await import("./client");
+
+      await getMcpTools();
+      invalidateMcpTools();
+      await getMcpTools();
+
+      expect(mockedRecordToolsetChanges).not.toHaveBeenCalled();
+    });
+
+    it("keeps the previous baseline when a reload fails", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        mockedListMcpServers.mockReturnValue([filesystemRow()]);
+        mcpToolsByServer.set("filesystem", [
+          namedTool("read_file"),
+          namedTool("list_dir"),
+        ]);
+        const { getMcpTools, invalidateMcpTools } = await import("./client");
+
+        await getMcpTools();
+        expect(mockedRecordToolsetChanges).not.toHaveBeenCalled();
+
+        // The reload fails: no signal, and the old baseline must survive so a
+        // later same-toolset reconnect still looks unchanged.
+        mcpFailuresByServer.set("filesystem", 1);
+        invalidateMcpTools();
+        expect(await getMcpTools()).toHaveLength(0);
+        expect(mockedRecordToolsetChanges).not.toHaveBeenCalled();
+
+        // The next successful load diffs against the pre-failure baseline,
+        // not an empty set (which would look like a first load).
+        mcpToolsByServer.set("filesystem", [
+          namedTool("read_file"),
+          namedTool("list_dir"),
+          namedTool("write_file"),
+        ]);
+        invalidateMcpTools(); // clear backoff so the retry runs immediately
+        expect(await getMcpTools()).toHaveLength(3);
+
+        expect(mockedRecordToolsetChanges).toHaveBeenCalledTimes(1);
+        const changes = mockedRecordToolsetChanges.mock.calls[0][0];
+        expect(changes).toHaveLength(1);
+        expect(changes[0]).toMatchObject({
+          server: "filesystem",
+          added: ["write_file"],
+          removed: [],
+        });
+        expect(changes[0].before).toEqual(new Set(["read_file", "list_dir"]));
+        expect(changes[0].after).toEqual(new Set(["read_file", "list_dir", "write_file"]));
+      } finally {
+        consoleError.mockRestore();
+      }
     });
   });
 

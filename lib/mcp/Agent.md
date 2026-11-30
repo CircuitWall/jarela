@@ -80,6 +80,26 @@ limit, caches with a TTL, and distinguishes archived/non-latest entries.
 Discovery failures degrade to an empty/fresh result, never an unbounded retry.
 See [ADR-0014](../../docs/adr/0014-mcp-registry-online-discovery.md).
 
+### 7. Report toolset changes from successful reloads only
+
+[client.ts](./client.ts) keeps an in-process `lastToolNamesByServer` baseline
+and records each server's tool-name set during a successful `listTools()`.
+After the stale-generation check and failure bookkeeping, it diffs the loaded
+sets with [detectToolsetChanges](./toolset-change.ts) and calls
+`recordToolsetChangesForAgents` once with all changes. Signals matter but are
+advisory: wrap the call in try/catch and never fail the load because a signal
+could not be recorded.
+
+- First successful load for a server only seeds the baseline; it is not a change.
+- Failed loads never move the baseline and never notify. Keep the old baseline
+  on failure so a same-toolset reconnect stays silent.
+- Stale loads (generation mismatch) must not update the baseline or notify —
+  the newer generation owns the next diff.
+- The pure `detectToolsetChanges` handles per-server added/removed and returns
+  nothing for unchanged sets; `recordToolsetChangesForAgents` owns agent
+  matching and persistence (`lib/lifecycle/system-signals.ts`).
+- The baseline is per process; a restart re-seeds without notification.
+
 ## Configuration and result contract
 
 - **Spec validation.** Server rows carry a name, transport (`stdio` or
@@ -140,6 +160,7 @@ them.
 | [environment.ts](./environment.ts) | Stdio environment validation and merge |
 | [registry.ts](./registry.ts) | Public registry contract and variable substitution |
 | [tool-results.ts](./tool-results.ts) | `afterToolCall` structured-content bridge |
+| [toolset-change.ts](./toolset-change.ts) | Pure per-server tool-name diff for change signals |
 | [upstream-registry.ts](./upstream-registry.ts) | Official registry discovery/import |
 
 Consumers: `lib/tools/runtime/runtime.ts` and
@@ -153,9 +174,12 @@ Consumers: `lib/tools/runtime/runtime.ts` and
 - Unit tests are co-located: [client.test.ts](./client.test.ts),
   [environment.test.ts](./environment.test.ts),
   [tool-results.test.ts](./tool-results.test.ts),
+  [toolset-change.test.ts](./toolset-change.test.ts),
   [upstream-registry.test.ts](./upstream-registry.test.ts).
 - Mock `@langchain/mcp-adapters` with a fake adapter; never spawn a real server
   in unit tests. Use `vi.resetModules()` to reset the module singleton.
+- Mock `@/lib/lifecycle/system-signals` in [client.test.ts](./client.test.ts) so
+  toolset-change assertions never touch the signal store or database.
 - Use `vi.stubGlobal("fetch")` for registry tests and assert URL, timeout
   wiring, filtering, caching, and malformed payload rejection.
 - [tool-results.test.ts](./tool-results.test.ts) is the one real transport
@@ -173,6 +197,8 @@ Consumers: `lib/tools/runtime/runtime.ts` and
 - [ ] External input is validated and bounded; secrets stay out of logs.
 - [ ] Spec env/headers are encrypted at rest and never reach prompts or output.
 - [ ] Cache identity covers transport + spec changes; every mutation invalidates.
+- [ ] Toolset diffs use successful loads only: first load seeds, failed and
+      stale loads neither move the baseline nor notify.
 - [ ] Tool-name collisions are surfaced, not silently overwritten.
 - [ ] Capability remains `execute`; no permission bypass.
 

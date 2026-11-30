@@ -6,7 +6,7 @@ import { interruptBackgroundResults, finishBackgroundResult, BACKGROUND_RESULT_R
 
 export const systemSignalKindSchema = z.enum([
   "runtime.restart.completed", "runtime.background.interrupted",
-  "configuration.applied", "configuration.restart_required",
+  "configuration.applied", "configuration.restart_required", "configuration.tools_changed",
   "approval.approved", "approval.denied", "approval.failed",
   "background_tool.completed", "background_tool.failed", "background_tool.timed_out",
   "background_job.completed", "background_job.failed",

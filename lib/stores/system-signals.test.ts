@@ -190,6 +190,18 @@ describe("durable signal outbox", () => {
     expect(signals.systemSignalDiagnostics(base.agentId, base.threadId)[0].state).toBe("acknowledged");
   });
 
+  it("delivers configuration.tools_changed as a durable notice without waking the thread", () => {
+    expect(signals.systemSignalKindSchema.parse("configuration.tools_changed")).toBe("configuration.tools_changed");
+    const event = signals.emitSystemSignal({ ...base, kind: "configuration.tools_changed", operationId: "operation-tools-changed" });
+    expect(event.kind).toBe("configuration.tools_changed");
+    const delivery = getDb().prepare("SELECT wake_eligible FROM signal_deliveries WHERE event_id=?").get(event.id) as { wake_eligible: number };
+    expect(delivery.wake_eligible).toBe(0);
+    expect(signals.dueSystemSignalThreads()).toEqual([]);
+    const batch = signals.claimSystemSignals(base.agentId, base.threadId, "instance");
+    expect(batch.signals.map((signal) => signal.kind)).toEqual(["configuration.tools_changed"]);
+    expect(signals.acknowledgeSystemSignals(batch)).toBe(true);
+  });
+
   it("rolls back a domain write and publication together", () => {
     expect(() => signals.withSystemSignalTransaction(() => {
       getDb().prepare("UPDATE threads SET title=? WHERE thread_id=?").run("changed", base.threadId);
