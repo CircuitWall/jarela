@@ -56,11 +56,11 @@ describe("POST /api/v1/mcp-servers", () => {
 
   it("unwraps a full standard wrapper before saving", async () => {
     const response = await POST(
-      createRequest("pet", {
-        name: "pet",
+      createRequest("demo", {
+        name: "demo",
         transport: "stdio",
         spec: {
-          name: "jarela-pet",
+          name: "jarela-demo",
           transport: "stdio",
           enabled: true,
           spec: { command: "node", args: ["mcp/server.mjs"] },
@@ -71,7 +71,7 @@ describe("POST /api/v1/mcp-servers", () => {
     expect(response.status).toBe(201);
     expect(mocks.upsertMcpServer).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: "pet",
+        name: "demo",
         transport: "stdio",
         spec: { command: "node", args: ["mcp/server.mjs"] },
       }),
