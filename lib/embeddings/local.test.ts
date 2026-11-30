@@ -76,6 +76,61 @@ describe("local embedding model", () => {
     ]);
   });
 
+  it("averages windows from multiple inference batches into one vector", async () => {
+    mocks.tokenizer.mockReset().mockImplementation(() => ({
+      input_ids: { tolist: () => [Array.from({ length: 2_000 }, (_, index) => index)] },
+    }));
+    mocks.tokenizer.decode.mockReset().mockImplementation((ids: number[]) => `window-${ids[0]}`);
+    mocks.extractor.mockReset().mockImplementation(async (texts: string[]) => ({
+      tolist: () => texts.map((text) => {
+        const start = Number(text.split("-")[1]);
+        const vector = new Array(LOCAL_EMBEDDING_DIMENSIONS).fill(0);
+        vector[start % LOCAL_EMBEDDING_DIMENSIONS] = start + 1;
+        return vector;
+      }),
+    }));
+
+    const vectors = await embedLocally(["one long input"], "passage");
+
+    // 2,000 tokens → five windows (500, then four of 500 with 32 overlap);
+    // five windows exceed the batch size of four, so inference runs twice.
+    expect(mocks.extractor).toHaveBeenCalledTimes(2);
+    expect(mocks.extractor.mock.calls.map(([texts]) => (texts as string[]).length)).toEqual([4, 1]);
+
+    const starts = [0, 468, 936, 1_404, 1_872];
+    const tokenCounts = [500, 468, 468, 468, 96];
+    const expected = new Array<number>(LOCAL_EMBEDDING_DIMENSIONS).fill(0);
+    let totalWeight = 0;
+    starts.forEach((start, index) => {
+      expected[start % LOCAL_EMBEDDING_DIMENSIONS] += (start + 1) * tokenCounts[index];
+      totalWeight += tokenCounts[index];
+    });
+    const averaged = expected.map((value) => value / totalWeight);
+    const norm = Math.sqrt(averaged.reduce((sum, value) => sum + value * value, 0));
+    const normalized = averaged.map((value) => value / norm);
+    expect(vectors).toHaveLength(1);
+    vectors[0].forEach((value, index) => expect(value).toBeCloseTo(normalized[index], 10));
+    expect(Math.sqrt(vectors[0].reduce((sum, value) => sum + value * value, 0))).toBeCloseTo(1, 6);
+  });
+
+  it("yields to the timer phase while preparing many texts", async () => {
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const vectors = await embedLocally(
+        Array.from({ length: 9 }, (_, index) => `text ${index}`),
+        "passage",
+      );
+      const timerYields = timeoutSpy.mock.calls.filter((call) => call[1] === 0);
+      expect(timerYields.length).toBeGreaterThan(0);
+      expect(vectors).toHaveLength(9);
+      vectors.forEach((vector) => {
+        expect(Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0))).toBeCloseTo(1, 6);
+      });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it("reports a missing runtime instead of crashing, without memoising the failure", async () => {
     mocks.requireRuntimePackage.mockReset().mockImplementation(() => {
       throw new Error('Local embeddings needs the "@huggingface/transformers" package, which is not installed.');

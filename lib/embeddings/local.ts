@@ -4,7 +4,19 @@ import { requireRuntimePackage } from "@/lib/dependencies/runtime-package";
 import { withBlockingWorkAsync } from "@/lib/diagnostics/event-loop";
 const MAX_CONTENT_TOKENS = 500;
 const TOKEN_WINDOW_OVERLAP = 32;
-const INFERENCE_BATCH_SIZE = 16;
+// Each batch runs ONNX inference on the Node main thread, so the whole batch
+// blocks the event loop; the event-loop watchdog reports stalls at 1000ms.
+// Four windows of the 512-token model stay under that threshold where the
+// previous batch of 16 regularly froze the server for ~1.6s.
+const INFERENCE_BATCH_SIZE = 4;
+// Preparation (tokenize, window, decode) is synchronous per text and runs
+// before the first labelled inference region. A document with hundreds of
+// chunks then stalls the loop with no `embeddings:local-inference` region
+// active, so yield on a timer boundary every few texts (or sooner once this
+// slice exceeds 10ms). A setImmediate continuation can run before the timers
+// phase and did not bound the observed max delay.
+const PREPARE_YIELD_TEXTS = 8;
+const PREPARE_YIELD_MS = 10;
 
 export type LocalEmbeddingTask = "query" | "passage";
 
@@ -111,6 +123,7 @@ export async function embedLocally(texts: string[], task: LocalEmbeddingTask): P
   const windows: string[] = [];
   const windowRefs: WindowRef[] = [];
 
+  let prepareYieldAt = Date.now();
   for (let textIndex = 0; textIndex < texts.length; textIndex++) {
     const tokenIds = tokenIdsFor(texts[textIndex], extractor.tokenizer);
     const tokenWindows = splitIntoTokenWindows(tokenIds);
@@ -119,6 +132,10 @@ export async function embedLocally(texts: string[], task: LocalEmbeddingTask): P
       windows.push(`${task}: ${extractor.tokenizer.decode(tokenWindow, { skip_special_tokens: true })}`);
       const tokenCount = tokenWindow.length - (windowIndex > 0 ? TOKEN_WINDOW_OVERLAP : 0);
       windowRefs.push({ textIndex, tokenCount });
+    }
+    if ((textIndex + 1) % PREPARE_YIELD_TEXTS === 0 || Date.now() - prepareYieldAt >= PREPARE_YIELD_MS) {
+      prepareYieldAt = Date.now();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
   }
 
@@ -143,6 +160,10 @@ export async function embedLocally(texts: string[], task: LocalEmbeddingTask): P
       }
       weights[ref.textIndex] += ref.tokenCount;
     }
+    // Let timers, HTTP handlers, and streams run between inference batches
+    // instead of chaining every batch into one long blocking region. Harmless
+    // after the final batch.
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 
   return sums.map((vector, index) => {

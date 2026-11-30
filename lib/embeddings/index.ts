@@ -6,6 +6,7 @@ import {
 } from "@/lib/stores/app-settings";
 import { getDb } from "@/lib/db";
 import { readAppRows } from "@/lib/db/read-pool";
+import { RuntimePackageUnavailableError } from "@/lib/dependencies/runtime-package";
 import { SENSITIVE_MEMORY_NAMESPACES } from "@/lib/crypto/sensitive";
 import { isAdvertisementMemory } from "@/lib/agents/advertisement-contract";
 import { CHAT_ARCHIVE_NAMESPACE, parseChatArchiveKey } from "@/lib/stores/chat-archive-key";
@@ -14,7 +15,6 @@ import {
   completeMessageEmbeddingJob,
   enqueueMessageEmbeddingJob,
   failMessageEmbeddingJob,
-  getMessageEmbeddingJob,
   messageEmbeddingSourceHash,
   nextMessageEmbeddingDelayMs,
   skipMessageEmbeddingJob,
@@ -210,6 +210,10 @@ export async function embedOne(text: string): Promise<number[] | null> {
 // problem that retrying won't fix.
 const TRANSIENT_RE = /\b(429|5\d\d|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_(SOCKET|CONNECT_TIMEOUT)|fetch failed)\b/;
 function isTransient(err: unknown): boolean {
+  // The local inference runtime is an on-demand install (ADR-0122): the user
+  // can install the package later, so a missing runtime must keep the job
+  // pending through the normal backoff path instead of failing it for good.
+  if (err instanceof RuntimePackageUnavailableError) return true;
   if ((err as { transient?: unknown } | null)?.transient === true) return true;
   return TRANSIENT_RE.test(errorMessage(err));
 }
@@ -340,11 +344,13 @@ export function cosine(a: number[], b: number[]): number {
 // Jarela is a single long-running process (no multi-instance cache-invalidation
 // concern), and recall() runs on every agent turn — re-fetching every embedded
 // row and JSON.parse-ing its vector on every call is wasted, repeated work on
-// data that rarely changes between turns. These caches hold the *parsed*
+// data that rarely changes between turns. The memory cache holds the *parsed*
 // vectors in memory for the process lifetime; lib/stores/memory.ts and
-// lib/stores/threads.ts keep them current via the upsert/evict calls below
-// right after they persist a new embedding, so recall() never re-scans SQLite
-// after the first lazy load.
+// lib/stores/threads.ts keep it current via the upsert/evict calls below right
+// after they persist a new embedding, so recall() never re-scans SQLite after
+// the first lazy load. Message vectors are never loaded into process memory
+// (ADR-0119): recall reads candidates from the read pool, msgEmbedCache stays
+// null, and its exported hooks below are deliberate no-ops.
 interface CachedMemoryEmbedding {
   namespace: string; key: string; value: string; embedding: number[]; created_at: string;
 }
@@ -372,25 +378,6 @@ function loadMemEmbedCache(): Map<string, CachedMemoryEmbedding> {
     cache.set(memCacheKey(r.namespace, r.key), { namespace: r.namespace, key: r.key, value: r.value, embedding: vec, created_at: r.created_at });
   }
   memEmbedCache = cache;
-  return cache;
-}
-
-// Maintenance-only: the re-embedding pass genuinely needs every stored vector
-// (signature and dimension checks). Query-path recall uses
-// loadMessageCandidates() instead so process memory does not track history
-// size (ADR-0119).
-function loadMsgEmbedCache(): Map<string, CachedMessageEmbedding> {
-  if (msgEmbedCache) return msgEmbedCache;
-  const rows = getDb().prepare(
-    "SELECT msg_id, thread_id, role, content, embedding, created_at FROM messages WHERE embedding IS NOT NULL AND transcript_status != 'in_progress'",
-  ).all() as Array<{ msg_id: string; thread_id: string; role: string; content: string; embedding: string; created_at: string }>;
-  const cache = new Map<string, CachedMessageEmbedding>();
-  for (const r of rows) {
-    const vec = parseEmbedding(r.embedding);
-    if (!vec) continue;
-    cache.set(r.msg_id, { msg_id: r.msg_id, thread_id: r.thread_id, role: r.role, content: r.content, embedding: vec, created_at: r.created_at });
-  }
-  msgEmbedCache = cache;
   return cache;
 }
 
@@ -766,6 +753,9 @@ const REEMBED_BATCH = 32;
 const REEMBED_COOLDOWN_MS = 60_000;
 const NULL_SCAN_INTERVAL_MS = 10 * 60_000;
 const NULL_BACKFILL_LIMIT = 500;
+// Candidate scans against `messages` are paged: recall() runs this pass on
+// every turn, so each query is capped and rate-limited by its own timestamp.
+const MESSAGE_CANDIDATE_LIMIT = 200;
 // Raw-SQL settings rows are intentionally stored without a vector.
 const NULL_BACKFILL_SKIP_NS = [...EXCLUDED_NS, "app-settings"];
 
@@ -779,6 +769,13 @@ export interface ReembedStatus {
 const reembedStatus: ReembedStatus = { running: false, total: 0, done: 0, error: null };
 let reembedBlockedUntil = 0;
 let nullScanAt = 0;
+// The null-embedding and dimension-mismatch message scans have independent
+// cooldowns because searchMemory passes `dim` on every recall.
+let messageNullScanAt = 0;
+let messageDimScanAt = 0;
+// Same cooldown for the SQL-only memory dimension scan; the full memory cache
+// is only loaded on a signature change.
+let memoryDimScanAt = 0;
 // Memory rows already rewritten under this model signature are skipped when
 // a retry resumes after a partial failure.
 const memoryReembedDone = new Set<string>();
@@ -871,6 +868,9 @@ export function _resetReembedState(): void {
   reembedStatus.error = null;
   reembedBlockedUntil = 0;
   nullScanAt = 0;
+  messageNullScanAt = 0;
+  messageDimScanAt = 0;
+  memoryDimScanAt = 0;
   memoryReembedDone.clear();
   memoryReembedDoneSignature = null;
 }
@@ -883,14 +883,18 @@ function memoryEmbedText(r: { namespace: string; key: string; value: string }): 
   return `${r.namespace}/${r.key}: ${memorySearchText(r.namespace, r.key, parsed)}`;
 }
 
-type MessageRowLike = { msg_id: string; thread_id: string; role: string; content: string; created_at: string; embedding: number[] };
+interface MessageCandidateRow {
+  msg_id: string;
+  content: string;
+}
 
 /**
  * Re-embeds memory and message vectors that don't belong to the active model
  * and backfills rows that never had one. Pass `dim` (the live query vector
- * length) to also catch dimension mismatches. Safe to call often: it no-ops
- * when nothing is pending, while one is running, and for a minute after a
- * failure; the never-embedded scan runs at most every ten minutes.
+ * length) to also catch message dimension mismatches. Safe to call often: it
+ * no-ops when nothing is pending, while one is running, and for a minute after
+ * a failure; the null-embedding and dimension-mismatch scans each run at most
+ * every ten minutes.
  */
 export async function reembedStaleVectors(dim?: number): Promise<void> {
   if (reembedStatus.running || Date.now() < reembedBlockedUntil) return;
@@ -906,24 +910,63 @@ export async function reembedStaleVectors(dim?: number): Promise<void> {
       memoryReembedDone.clear();
       memoryReembedDoneSignature = signature;
     }
-    const stale = (key: string, vec: number[]) =>
-      !memoryReembedDone.has(key) && (changed || (dim !== undefined && vec.length !== dim));
-    const memTargets: MemoryRowLike[] = [...loadMemEmbedCache().values()]
-      .filter((r) => stale(`m\0${r.namespace}\0${r.key}`, r.embedding));
-    const msgTargets: MessageRowLike[] = [];
-    for (const row of loadMsgEmbedCache().values()) {
-      const job = getMessageEmbeddingJob(row.msg_id);
-      const vectorStale = job?.model_signature !== signature
-        || (dim !== undefined && row.embedding.length !== dim);
-      const alreadyAttempted = job?.attempted_signature === signature
-        && (job.state === "pending" || job.state === "processing" || job.state === "failed");
-      if (vectorStale && !alreadyAttempted) msgTargets.push(row);
+
+    // Only a model swap rewrites every memory vector, so that is the only path
+    // that needs the parsed-vector cache in process memory. The common path
+    // never loads it; the null-embedding scan below is the only memory read.
+    const memTargets: MemoryRowLike[] = [];
+    if (changed) {
+      for (const r of loadMemEmbedCache().values()) {
+        if (!memoryReembedDone.has(`m\0${r.namespace}\0${r.key}`)) memTargets.push(r);
+      }
+    }
+
+    // Message candidates are selected in SQL on the read pool instead of
+    // parsing every stored vector in JS (12k+ rows froze the event loop).
+    // force=true resets a previously failed or attempted job to pending, which
+    // is how messages terminally failed by a missing runtime get recovered.
+    const msgTargets: MessageCandidateRow[] = [];
+    const now = Date.now();
+    if (now - messageNullScanAt >= NULL_SCAN_INTERVAL_MS) {
+      messageNullScanAt = now;
+      const nullMsg = await readAppRows<MessageCandidateRow>(
+        `SELECT msg_id, content FROM messages
+          WHERE embedding IS NULL AND transcript_status != 'in_progress' AND TRIM(content) != ''
+          ORDER BY created_at DESC LIMIT ?`,
+        [MESSAGE_CANDIDATE_LIMIT],
+      );
+      msgTargets.push(...nullMsg);
+      // A full page means more may be waiting; scan again on the next call.
+      if (nullMsg.length === MESSAGE_CANDIDATE_LIMIT) messageNullScanAt = 0;
+    }
+    if (changed) {
+      // Explicit model swap: every embedded message is stale, so enqueue all
+      // of them (rare path, not paged).
+      const allMsg = await readAppRows<MessageCandidateRow>(
+        `SELECT msg_id, content FROM messages
+          WHERE embedding IS NOT NULL AND transcript_status != 'in_progress' AND TRIM(content) != ''
+          ORDER BY created_at DESC`,
+      );
+      msgTargets.push(...allMsg);
+    } else if (dim !== undefined && now - messageDimScanAt >= NULL_SCAN_INTERVAL_MS) {
+      messageDimScanAt = now;
+      // json_array_length() raises "malformed JSON" in node:sqlite instead of
+      // returning NULL, so guard it with CASE; invalid JSON counts as a
+      // mismatch worth re-embedding.
+      const dimMsg = await readAppRows<MessageCandidateRow>(
+        `SELECT msg_id, content FROM messages
+          WHERE embedding IS NOT NULL AND transcript_status != 'in_progress'
+            AND (CASE WHEN json_valid(embedding) THEN json_array_length(embedding) != ? ELSE 1 END)
+          ORDER BY created_at DESC LIMIT ?`,
+        [dim, MESSAGE_CANDIDATE_LIMIT],
+      );
+      msgTargets.push(...dimMsg);
+      if (dimMsg.length === MESSAGE_CANDIDATE_LIMIT) messageDimScanAt = 0;
     }
 
     const db = getDb();
     for (const message of msgTargets) {
-      const current = db.prepare("SELECT content FROM messages WHERE msg_id=?").get(message.msg_id) as { content: string } | undefined;
-      if (current) enqueueMessageEmbeddingJob(message.msg_id, current.content, true, signature);
+      enqueueMessageEmbeddingJob(message.msg_id, message.content, true, signature);
     }
     if (Date.now() - nullScanAt >= NULL_SCAN_INTERVAL_MS) {
       nullScanAt = Date.now();
@@ -935,6 +978,23 @@ export async function reembedStaleVectors(dim?: number): Promise<void> {
       memTargets.push(...nullMem.filter((r) => !memoryReembedDone.has(`m\0${r.namespace}\0${r.key}`)));
       // A full page means more may be waiting; scan again on the next call.
       if (nullMem.length === NULL_BACKFILL_LIMIT) nullScanAt = 0;
+    }
+    if (!changed && dim !== undefined && Date.now() - memoryDimScanAt >= NULL_SCAN_INTERVAL_MS) {
+      memoryDimScanAt = Date.now();
+      // SQL-only dimension check so the common path never parses every stored
+      // memory vector in JS (the cache above is only loaded on a signature
+      // change). Invalid JSON counts as a mismatch, and the CASE guard keeps
+      // node:sqlite from raising "malformed JSON".
+      const dimMem = await readAppRows<MemoryRowLike>(
+        `SELECT namespace, key, value, created_at FROM memory_store
+          WHERE embedding IS NOT NULL AND namespace NOT IN (${EXCLUDED_NS_PLACEHOLDERS})
+            AND (CASE WHEN json_valid(embedding) THEN json_array_length(embedding) != ? ELSE 1 END)
+          ORDER BY updated_at DESC LIMIT ?`,
+        [...EXCLUDED_NS, dim, NULL_BACKFILL_LIMIT],
+      );
+      memTargets.push(...dimMem.filter((r) => !memoryReembedDone.has(`m\0${r.namespace}\0${r.key}`)));
+      // A full page means more may be waiting; scan again on the next call.
+      if (dimMem.length === NULL_BACKFILL_LIMIT) memoryDimScanAt = 0;
     }
 
     reembedStatus.total = memTargets.length + msgTargets.length;
@@ -954,7 +1014,18 @@ export async function reembedStaleVectors(dim?: number): Promise<void> {
       reembedStatus.done += batch.length;
     }
     reembedStatus.done += Math.min(msgTargets.length, await processMessageEmbeddingJobs());
-    if (changed) setEmbeddingVectorsSignature(signature);
+    if (changed) {
+      // Do not adopt the new signature while any message vector still belongs
+      // to the old model: a partial failure would make it invisible to the
+      // next pass. The swap path above re-enqueues all old rows, so a later
+      // pass retries whatever remains.
+      const unfinished = await readAppRows<{ message_id: string }>(
+        `SELECT message_id FROM message_embedding_jobs
+          WHERE model_signature IS NOT NULL AND model_signature != ? LIMIT 1`,
+        [signature],
+      );
+      if (unfinished.length === 0) setEmbeddingVectorsSignature(signature);
+    }
   } catch (err) {
     reembedStatus.error = errorMessage(err);
     reembedBlockedUntil = Date.now() + REEMBED_COOLDOWN_MS;

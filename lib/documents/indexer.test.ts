@@ -32,7 +32,14 @@ vi.mock("@/lib/embeddings", () => ({
   resetMessageEmbedCache: () => {},
 }));
 
-const { backfillSourceEmbeddings, clearSourceEmbeddings, indexSource, isSkippedFileName } = await import("./indexer");
+const {
+  backfillSourceEmbeddings,
+  clearSourceEmbeddings,
+  hashContent,
+  indexSource,
+  isSkippedFileName,
+  upsertLocalDocument,
+} = await import("./indexer");
 const { decodeEmbedding } = await import("./embedding-codec");
 const { resetConfigCache } = await import("@/lib/env/config");
 const { getDb } = await import("@/lib/db");
@@ -422,6 +429,32 @@ describe("indexer ingestion denylist", () => {
         { rel_path: "app/main.js" },
         { rel_path: "app/notes.md" },
       ]);
+  });
+
+  it("removes a previously indexed file that the walk denylist excludes", async () => {
+    // A watcher path may have indexed package-lock.json before the
+    // sweep exclusions were enforced in reindexLocalFile; the next full
+    // sweep must evict it because it is no longer in the walk set.
+    const abs = join(sourceRoot, "package-lock.json");
+    const text = '{"lockfileVersion":3,"packages":{}}';
+    writeFileSync(abs, text);
+    const st = statSync(abs);
+    await upsertLocalDocument(
+      sourceId,
+      { abs, rel: "package-lock.json", mtime_ms: Math.floor(st.mtimeMs), size: st.size },
+      text,
+      hashContent(text),
+      undefined,
+    );
+    expect(getDb().prepare("SELECT COUNT(*) AS count FROM documents WHERE source_id=?").get(sourceId))
+      .toEqual({ count: 1 });
+
+    const stats = await indexSource(sourceRow, { maxFiles: Number.MAX_SAFE_INTEGER });
+
+    expect(stats.removed).toBe(1);
+    expect(getDb().prepare("SELECT COUNT(*) AS count FROM documents WHERE source_id=?").get(sourceId))
+      .toEqual({ count: 0 });
+    expect(chunkRows()).toEqual([]);
   });
 
   it.each([

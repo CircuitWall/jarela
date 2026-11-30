@@ -6,14 +6,16 @@
 // part: stat → read → hash → upsert (or delete).
 
 import { promises as fs } from "node:fs";
-import { relative, sep } from "node:path";
+import { basename, relative, sep } from "node:path";
 import { getDb } from "@/lib/db";
 import { getConfig } from "@/lib/env/config";
 import { getDocumentSource } from "@/lib/stores/document-sources";
 import { registerScript } from "@/lib/triggers/scripts";
 import {
   ALLOWED_EXT,
+  SKIP_DIRS,
   hashContent,
+  isSkippedFileName,
   lowerExt,
   readTextFile,
   upsertLocalDocument,
@@ -22,6 +24,28 @@ import {
 
 export interface ReindexResult {
   preview: string;
+}
+
+/**
+ * Names the sweep exclusion that applies to `abs`, or null when the
+ * full walk would index it. Mirrors indexer.ts: generated/bundled file
+ * names (isSkippedFileName) and directories under SKIP_DIRS are never
+ * indexed. The source root itself is not checked — walk() starts below
+ * it — so only segments after the root are tested against SKIP_DIRS.
+ */
+function sweepExclusion(abs: string, sourceRoot: string): string | null {
+  if (isSkippedFileName(basename(abs))) {
+    return "excluded file name";
+  }
+  const segments = relative(sourceRoot, abs).split(sep);
+  // The last segment is the file itself; SKIP_DIRS is a directory
+  // denylist, matching how walk() only applies it to directories.
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (SKIP_DIRS.has(segments[i])) {
+      return `excluded directory "${segments[i]}"`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -68,6 +92,18 @@ export async function reindexLocalFile(args: {
   // source of truth even if a future caller forgets.
   if (!ALLOWED_EXT.has(lowerExt(args.abs))) {
     return { preview: `skipped: ext not allowed (${args.abs})` };
+  }
+
+  // The sweep's walk also drops generated/bundled file names and
+  // SKIP_DIRS subtrees before reading them. Watcher firings and
+  // scheduled `documents.reindex_local_file` calls bypass that walk,
+  // so re-check here; otherwise e.g. a package-lock.json save would be
+  // chunked and embedded. If an older build indexed such a file, evict
+  // the row now (chunks cascade via FK).
+  const exclusion = sweepExclusion(args.abs, source.path);
+  if (exclusion) {
+    db.prepare("DELETE FROM documents WHERE source_id=? AND path=?").run(args.source_id, args.abs);
+    return { preview: `skipped: ${exclusion} (${args.abs})` };
   }
 
   const text = await readTextFile(args.abs);
