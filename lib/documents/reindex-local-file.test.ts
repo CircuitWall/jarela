@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
 import {
   mkdtempSync,
+  mkdirSync,
   rmSync,
+  statSync,
   writeFileSync,
   unlinkSync,
   utimesSync,
@@ -53,6 +55,35 @@ afterAll(() => {
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
   try { rmSync(sourceRoot, { recursive: true, force: true }); } catch {}
 });
+
+async function seedIndexedDocument(abs: string, rel: string): Promise<void> {
+  const text = `seeded contents for ${rel}`;
+  const st = statSync(abs);
+  await upsertLocalDocument(
+    sourceId,
+    { abs, rel, mtime_ms: Math.floor(st.mtimeMs), size: st.size },
+    text,
+    hashContent(text),
+    undefined,
+  );
+}
+
+function documentRow(abs: string): unknown {
+  return getDb()
+    .prepare("SELECT 1 FROM documents WHERE source_id=? AND path=?")
+    .get(sourceId, abs);
+}
+
+function chunkCountFor(abs: string): number {
+  const row = getDb()
+    .prepare(
+      `SELECT COUNT(*) AS count
+       FROM document_chunks c JOIN documents d ON d.id = c.document_id
+       WHERE d.source_id=? AND d.path=?`,
+    )
+    .get(sourceId, abs) as { count: number };
+  return row.count;
+}
 
 describe("reindexLocalFile (ADR-0028)", () => {
   it("uses the configured document file size limit", async () => {
@@ -208,5 +239,62 @@ describe("reindexLocalFile (ADR-0028)", () => {
       .prepare("SELECT id FROM documents WHERE source_id=? AND path=?")
       .all(sourceId, abs);
     expect(rows.length).toBe(1);
+  });
+});
+
+// Regression: a watcher event for package-lock.json indexed 190 chunks
+// because reindexLocalFile() only re-checked ALLOWED_EXT, not the
+// sweep's isSkippedFileName()/SKIP_DIRS filters.
+describe("reindexLocalFile sweep exclusions", () => {
+  it("deletes a previously indexed package-lock.json instead of re-indexing it", async () => {
+    const abs = join(sourceRoot, "package-lock.json");
+    writeFileSync(abs, '{"lockfileVersion":3,"packages":{}}');
+    await seedIndexedDocument(abs, "package-lock.json");
+    expect(documentRow(abs)).toBeDefined();
+    expect(chunkCountFor(abs)).toBeGreaterThan(0);
+
+    const result = await reindexLocalFile({ source_id: sourceId, abs });
+
+    expect(result.preview).toMatch(/skipped/);
+    expect(result.preview).toMatch(/excluded file name/);
+    expect(documentRow(abs)).toBeUndefined();
+    expect(chunkCountFor(abs)).toBe(0);
+  });
+
+  it("does not add a new package-lock.json", async () => {
+    const abs = join(sourceRoot, "package-lock.json");
+    writeFileSync(abs, '{"lockfileVersion":3,"packages":{}}');
+
+    const result = await reindexLocalFile({ source_id: sourceId, abs });
+
+    expect(result.preview).toMatch(/^skipped: /);
+    expect(documentRow(abs)).toBeUndefined();
+  });
+
+  it("skips files under a SKIP_DIRS subtree and evicts a previously indexed row", async () => {
+    mkdirSync(join(sourceRoot, "node_modules", "pkg"), { recursive: true });
+    const abs = join(sourceRoot, "node_modules", "pkg", "index.js");
+    writeFileSync(abs, "module.exports = {};");
+    await seedIndexedDocument(abs, "node_modules/pkg/index.js");
+    expect(documentRow(abs)).toBeDefined();
+    expect(chunkCountFor(abs)).toBeGreaterThan(0);
+
+    const result = await reindexLocalFile({ source_id: sourceId, abs });
+
+    expect(result.preview).toMatch(/skipped/);
+    expect(result.preview).toMatch(/excluded directory "node_modules"/);
+    expect(documentRow(abs)).toBeUndefined();
+    expect(chunkCountFor(abs)).toBe(0);
+  });
+
+  it("still indexes a non-skipped markdown file inside a regular directory", async () => {
+    mkdirSync(join(sourceRoot, "docs"), { recursive: true });
+    const abs = join(sourceRoot, "docs", "notes.md");
+    writeFileSync(abs, "# Notes\n\nStill indexed.");
+
+    const result = await reindexLocalFile({ source_id: sourceId, abs });
+
+    expect(result.preview).toMatch(/^added /);
+    expect(documentRow(abs)).toBeDefined();
   });
 });

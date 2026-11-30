@@ -52,8 +52,12 @@ pool, instead of from a process-wide vector cache.
   states this.
 - The FTS index adds ~5 MB for 11k messages (external content stores no copy of
   the text) and ~0.4 s to build once during migration.
-- `loadMsgEmbedCache()` survives only for the re-embedding maintenance pass,
-  which genuinely needs to inspect every stored vector.
+- Message vectors are never held in process memory: recall reads candidates
+  from the read pool (ADR-0118), and the re-embedding maintenance pass selects
+  null-embedding, dimension-mismatch, and model-signature candidates in SQL
+  instead of loading every stored vector. (Amended 2026-11-30: the former
+  `loadMsgEmbedCache()` maintenance cache was removed after it froze the event
+  loop scanning a 12k-message corpus.)
 - Storing vectors as JSON text is still a cost (ADR-0118 keeps the driver
   synchronous). Moving to float32 `BLOB` plus an ANN index would remove the
   remaining JS cosine pass; that is a separate decision.

@@ -43,6 +43,7 @@ vi.mock("@/lib/stores/model-config", () => ({
 }));
 
 const { _resetEmbeddingCache, _resetEmbedCaches, embed, embedQuery, embedBestEffort, embedOne, recall } = await import("./index");
+const { LOCAL_EMBEDDING_MODEL_ID } = await import("./constants");
 const { setLocalEmbeddingsEnabled } = await import("@/lib/stores/app-settings");
 const { getDb } = await import("@/lib/db");
 const originalEmbeddingModelConfig = process.env.EMBEDDING_MODEL_CONFIG;
@@ -146,6 +147,23 @@ describe("embedBestEffort", () => {
     expect(r.error).toBe("no embedding provider configured");
     expect(r.terminal).toEqual([false, false]);
     expect(embedSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps runtime-package failures retryable", async () => {
+    const { RuntimePackageUnavailableError } = await import("@/lib/dependencies/runtime-package");
+    setLocalEmbeddingsEnabled(true);
+    localEmbedSpy.mockRejectedValue(
+      new RuntimePackageUnavailableError("@huggingface/transformers", "Local embeddings"),
+    );
+
+    vi.useFakeTimers();
+    const pending = embedBestEffort(["x"]);
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result.failed).toBe(1);
+    expect(result.terminal).toEqual([false]);
+    expect(result.error).toContain("@huggingface/transformers");
   });
 
   it("uses the bundled model for documents, memory, and messages when enabled", async () => {
@@ -287,14 +305,18 @@ describe("recall re-embeds vectors from a previous model", () => {
   });
 
   it("rewrites a stale-dimension memory vector with the active model", async () => {
-    const { recall } = await import("./index");
+    const { reembedStaleVectors } = await import("./index");
+    const { setEmbeddingVectorsSignature } = await import("@/lib/stores/app-settings");
     const read = await seedMemory("stale-dim", [1, 0]);
+    // Stored signature already matches the active model: only the SQL
+    // dimension scan can find this row, without loading every memory vector.
+    setEmbeddingVectorsSignature(LOCAL_EMBEDDING_MODEL_ID);
     setLocalEmbeddingsEnabled(true);
     localEmbedSpy.mockImplementation(async (texts: string[]) => texts.map(() => [0.5, 0.5, 0.5]));
 
-    await recall("capital of France");
+    await reembedStaleVectors(3);
 
-    await vi.waitFor(() => expect(read()).toHaveLength(3), { timeout: 5_000 });
+    expect(read()).toEqual([0.5, 0.5, 0.5]);
   });
 
   it("detects a model swap even when the vector dimension is unchanged", async () => {
@@ -505,7 +527,7 @@ describe("message embedding queue", () => {
 
   it("does not repopulate the message cache when deletion wins an in-flight embedding", async () => {
     const { addMessage, createThread, deleteThread } = await import("@/lib/stores/threads");
-    const { processMessageEmbeddingJobs, searchMemory } = await import("./index");
+    const { getReembedStatus, processMessageEmbeddingJobs, searchMemory } = await import("./index");
     const thread = createThread("message-queue-delete-race");
     let finishEmbedding: ((vectors: number[][]) => void) | undefined;
     embedSpy.mockImplementationOnce(() => new Promise<number[][]>((resolve) => { finishEmbedding = resolve; }));
@@ -519,6 +541,10 @@ describe("message embedding queue", () => {
     embedSpy.mockImplementation(async (_model: string, texts: string[]) => texts.map(() => [1, 0]));
     expect(await searchMemory("being embedded during deletion", { sources: "messages" })).toEqual([]);
     expect(getDb().prepare("SELECT message_id FROM message_embedding_jobs WHERE message_id=?").get(message.msg_id)).toBeUndefined();
+    // searchMemory() kicks a fire-and-forget maintenance pass. Drain it here,
+    // while this test's mocks are still valid, so it cannot race the next
+    // test's awaited re-embed after the mocks are reset.
+    await vi.waitFor(() => expect(getReembedStatus().running).toBe(false));
   });
 
   it("retains stale-vector identity after a terminal failure on a same-dimension model swap", async () => {
@@ -550,10 +576,139 @@ describe("message embedding queue", () => {
       model_signature: "old-provider:old-model",
       attempted_signature: "Xenova/multilingual-e5-small",
     });
+    // The stored signature must not advance while a message still carries its
+    // old-model vector; otherwise the swap path would stop seeing it. (The
+    // previous behavior adopted the new signature even after this failure.)
+    expect(getEmbeddingVectorsSignature()).toBe("old-provider:old-model");
     const calls = localEmbedSpy.mock.calls.length;
 
     await reembedStaleVectors();
-    expect(localEmbedSpy.mock.calls.length).toBe(calls);
-    expect(getEmbeddingVectorsSignature()).toBe("Xenova/multilingual-e5-small");
+    // Still retryable: the next pass sees `changed` again and re-enqueues the
+    // old-signature message.
+    expect(localEmbedSpy.mock.calls.length).toBeGreaterThan(calls);
+    expect(getEmbeddingVectorsSignature()).toBe("old-provider:old-model");
+  });
+});
+
+describe("reembedStaleVectors SQL candidate scans", () => {
+  beforeEach(async () => {
+    const { _resetEmbedCaches, _resetReembedState } = await import("./index");
+    const { setEmbeddingVectorsSignature } = await import("@/lib/stores/app-settings");
+    getDb().exec("DELETE FROM message_embedding_jobs; DELETE FROM messages; DELETE FROM memory_store;");
+    _resetEmbedCaches();
+    _resetReembedState();
+    // The active model is the bundled one; a matching stored signature keeps
+    // these cases on the common path instead of the model-swap path.
+    setEmbeddingVectorsSignature(LOCAL_EMBEDDING_MODEL_ID);
+  });
+
+  it("recovers a terminally failed message on the null-embedding scan", async () => {
+    const { reembedStaleVectors } = await import("./index");
+    const { messageEmbeddingSourceHash } = await import("@/lib/stores/message-embedding-jobs");
+    const timestamp = new Date().toISOString();
+    const content = "attempted while the inference runtime was missing";
+    getDb().prepare(
+      "INSERT INTO messages (msg_id, thread_id, role, content, created_at) VALUES (?,?,?,?,?)",
+    ).run("msg-recovered", "thread-1", "user", content, timestamp);
+    getDb().prepare(
+      `INSERT INTO message_embedding_jobs
+         (message_id, source_hash, state, attempted_signature, last_error, created_at, updated_at)
+       VALUES (?,?, 'failed', ?, ?, ?, ?)`,
+    ).run(
+      "msg-recovered",
+      messageEmbeddingSourceHash(content),
+      LOCAL_EMBEDDING_MODEL_ID,
+      "Local embeddings needs the @huggingface/transformers package",
+      timestamp,
+      timestamp,
+    );
+    setLocalEmbeddingsEnabled(true);
+    localEmbedSpy.mockResolvedValue([[0.5, 0.5, 0.5]]);
+
+    await reembedStaleVectors();
+
+    const row = getDb().prepare("SELECT embedding FROM messages WHERE msg_id='msg-recovered'")
+      .get() as { embedding: string | null };
+    expect(row.embedding).not.toBeNull();
+    expect(JSON.parse(row.embedding as string)).toEqual([0.5, 0.5, 0.5]);
+    expect(getDb().prepare("SELECT state FROM message_embedding_jobs WHERE message_id='msg-recovered'").get())
+      .toEqual({ state: "done" });
+  });
+
+  it("does no embedding work when the stored signature is current", async () => {
+    const { reembedStaleVectors, getReembedStatus } = await import("./index");
+    const { messageEmbeddingSourceHash } = await import("@/lib/stores/message-embedding-jobs");
+    const timestamp = new Date().toISOString();
+    const content = "already embedded message";
+    getDb().prepare(
+      "INSERT INTO messages (msg_id, thread_id, role, content, created_at, embedding) VALUES (?,?,?,?,?,?)",
+    ).run("msg-done", "thread-1", "user", content, timestamp, "[0.5,0.5,0.5]");
+    getDb().prepare(
+      `INSERT INTO message_embedding_jobs
+         (message_id, source_hash, state, model_signature, attempted_signature, created_at, updated_at)
+       VALUES (?,?, 'done', ?, ?, ?, ?)`,
+    ).run(
+      "msg-done",
+      messageEmbeddingSourceHash(content),
+      LOCAL_EMBEDDING_MODEL_ID,
+      LOCAL_EMBEDDING_MODEL_ID,
+      timestamp,
+      timestamp,
+    );
+    setLocalEmbeddingsEnabled(true);
+
+    await reembedStaleVectors();
+
+    expect(localEmbedSpy).not.toHaveBeenCalled();
+    expect(getReembedStatus().total).toBe(0);
+  });
+
+  it("treats malformed stored vectors as a dimension mismatch without crashing", async () => {
+    const { reembedStaleVectors } = await import("./index");
+    const timestamp = new Date().toISOString();
+    getDb().prepare(
+      "INSERT INTO messages (msg_id, thread_id, role, content, created_at, embedding) VALUES (?,?,?,?,?,?)",
+    ).run("msg-bad-json", "thread-1", "user", "malformed stored vector", timestamp, "not-json");
+    setLocalEmbeddingsEnabled(true);
+    localEmbedSpy.mockResolvedValue([[0.5, 0.5, 0.5]]);
+
+    await reembedStaleVectors(3);
+
+    const row = getDb().prepare("SELECT embedding FROM messages WHERE msg_id='msg-bad-json'")
+      .get() as { embedding: string | null };
+    expect(row.embedding).toBe(JSON.stringify([0.5, 0.5, 0.5]));
+  });
+
+  it("keeps the old signature while an old-signature message job is unfinished", async () => {
+    const { reembedStaleVectors } = await import("./index");
+    const { claimMessageEmbeddingJobs, completeMessageEmbeddingJob, enqueueMessageEmbeddingJob } =
+      await import("@/lib/stores/message-embedding-jobs");
+    const { getEmbeddingVectorsSignature, setEmbeddingVectorsSignature } = await import("@/lib/stores/app-settings");
+    const timestamp = new Date().toISOString();
+    const content = "a message embedded by the old model";
+    getDb().prepare(
+      "INSERT INTO messages (msg_id, thread_id, role, content, created_at, embedding) VALUES (?,?,?,?,?,?)",
+    ).run("msg-old-sig", "thread-1", "user", content, timestamp, "[0.5,0.5]");
+    enqueueMessageEmbeddingJob("msg-old-sig", content);
+    const [oldJob] = claimMessageEmbeddingJobs();
+    completeMessageEmbeddingJob(oldJob, [0.5, 0.5], "old-provider:old-model");
+    setEmbeddingVectorsSignature("old-provider:old-model");
+    setLocalEmbeddingsEnabled(true);
+    localEmbedSpy.mockRejectedValue(new Error("HTTP 401 Unauthorized"));
+
+    await reembedStaleVectors();
+
+    // The swap failed for this message, so the old signature stays stored and
+    // the next pass can still find the unfinished vector.
+    expect(getEmbeddingVectorsSignature()).toBe("old-provider:old-model");
+
+    localEmbedSpy.mockReset();
+    localEmbedSpy.mockResolvedValue([[0.5, 0.5]]);
+    await reembedStaleVectors();
+
+    expect(getEmbeddingVectorsSignature()).toBe(LOCAL_EMBEDDING_MODEL_ID);
+    expect(getDb().prepare(
+      "SELECT state, model_signature FROM message_embedding_jobs WHERE message_id='msg-old-sig'",
+    ).get()).toEqual({ state: "done", model_signature: LOCAL_EMBEDDING_MODEL_ID });
   });
 });
