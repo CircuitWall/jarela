@@ -38,11 +38,16 @@ authority. Those remain user decisions.
 
 1. **Map the change.**
    ```sh
-   npm run review:module -- --worktree --json
+   npm run review:module -- --json
    npm run check:impact -- --worktree
    ```
    Identify each module, its owning `Agent.md`, changed files, and the
    integration files that do not belong to a single module.
+
+   The module gate only covers paths owned by a declared guide. If it reports
+   an `unguided-source` warning for a changed file, write that module's packet
+   manually from `AGENTS.md` and the relevant ADRs, and record the missing
+   guide in the retrospective; an empty `modules` list is not coverage.
 
 2. **Freeze interfaces.** Write or land the shared types/contracts first. A
    later interface change is a contract change, not a silent edit by a module
@@ -50,7 +55,7 @@ authority. Those remain user decisions.
 
 3. **Generate one brief per module.**
    ```sh
-   npm run review:module -- --worktree --briefs <dir-outside-the-repo>
+   npm run review:module -- --briefs <dir-outside-the-repo>
    ```
    Add the implementation packet fields the generated review brief does not
    carry:
@@ -81,7 +86,7 @@ authority. Those remain user decisions.
    ```sh
    npx tsc --noEmit
    npm run lint
-   npm run review:module -- --worktree
+   npm run review:module
    npm run check:impact -- --worktree
    ```
    Run focused tests per module and any integration test named in the brief.

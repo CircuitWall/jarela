@@ -39,7 +39,10 @@ single-module change.
    ```
 
    The gate maps each changed file to its owning guide, extracts the guide's
-   `## Review checks`, and runs the mechanical module invariants.
+   `## Review checks`, and runs the mechanical module invariants. Changed source
+   files that no declared guide owns are reported as `unguided-source` warnings
+   instead of being skipped silently; add and declare a guide, or record the
+   exemption. The warning is advisory unless `--fail-on-warnings` is set.
 3. Dispatch one reviewer per brief. Give it the brief path and the guide path.
    Do not duplicate the guide's text into the prompt; the guide is the source
    of truth and the brief points at it.

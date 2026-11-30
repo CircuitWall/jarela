@@ -109,6 +109,8 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 | Agent orchestration | [lib/agents/Agent.md](./lib/agents/Agent.md) |
 | LLM providers | [lib/providers/Agent.md](./lib/providers/Agent.md) |
 | Database | [lib/db/Agent.md](./lib/db/Agent.md) |
+| Document RAG | [lib/documents/Agent.md](./lib/documents/Agent.md) |
+| Embeddings | [lib/embeddings/Agent.md](./lib/embeddings/Agent.md) |
 | API routes | [app/api/Agent.md](./app/api/Agent.md) |
 | Agent tools | [lib/tools/Agent.md](./lib/tools/Agent.md) |
 | Components | [components/Agent.md](./components/Agent.md) |

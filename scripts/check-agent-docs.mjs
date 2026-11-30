@@ -33,6 +33,8 @@ export const GUIDES = [
   { guide: "hooks/Agent.md", scope: "hooks" },
   { guide: "lib/agents/Agent.md", scope: "lib/agents" },
   { guide: "lib/db/Agent.md", scope: "lib/db" },
+  { guide: "lib/documents/Agent.md", scope: "lib/documents" },
+  { guide: "lib/embeddings/Agent.md", scope: "lib/embeddings" },
   { guide: "lib/mcp/Agent.md", scope: "lib/mcp" },
   { guide: "lib/providers/Agent.md", scope: "lib/providers" },
   { guide: "lib/stores/Agent.md", scope: "lib/stores" },

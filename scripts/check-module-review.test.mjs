@@ -7,6 +7,7 @@ import {
   buildBrief,
   describeRange,
   extractReviewChecks,
+  formatReport,
   moduleForPath,
   parseNameStatus,
   reviewChanges,
@@ -131,6 +132,30 @@ describe("module checks", () => {
     });
     expect(result.errors).toEqual([]);
     expect(result.warnings.some((finding) => finding.rule === "guide-drift")).toBe(true);
+  });
+
+  it("reports changed source files that no module guide owns", () => {
+    const root = fixture({
+      "scripts/Agent.md": GUIDE,
+      "scripts/check-module-review.mjs": "export {};\n",
+    });
+    const result = reviewChanges({
+      repoRoot: root,
+      guides: GUIDES,
+      runCheck: okCheck,
+      changes: [
+        { status: "M", path: "lib/embeddings/index.ts" },
+        { status: "M", path: "scripts/check-module-review.mjs" },
+        { status: "M", path: "docs/notes.md" },
+      ],
+    });
+
+    const warning = result.warnings.find((finding) => finding.rule === "unguided-source");
+    expect(warning).toBeDefined();
+    expect(warning.message).toContain("lib/embeddings/index.ts");
+    expect(warning.message).not.toContain("scripts/check-module-review.mjs");
+    expect(warning.message).not.toContain("docs/notes.md");
+    expect(formatReport(result)).toContain("unguided-source");
   });
 
   it("requires a built-ins import for a registering tool", () => {
