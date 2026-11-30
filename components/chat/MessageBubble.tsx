@@ -1,7 +1,7 @@
 "use client";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, Bot, Brain, Check, Clock, Copy, CornerDownRight, Eye, EyeOff, ExternalLink, Link as LinkIcon, Link2, Loader2, MessageCircle, Paperclip, Pause, Play, RotateCcw, ShieldCheck, User, Users, Zap } from "lucide-react";
+import { AlertTriangle, Bell, Bot, Brain, Check, Clock, Copy, CornerDownRight, Eye, EyeOff, ExternalLink, Link as LinkIcon, Link2, Loader2, MessageCircle, Paperclip, Pause, Play, RotateCcw, ShieldCheck, User, Users, Zap } from "lucide-react";
 import type { AgentConfig, AutomationActivityMetadata, Message, RouteDecisionMetadata, UserProfile } from "@/api/types";
 import type { ContentPart } from "@/api/types";
 import { ToolList } from "@/components/chat/ToolList";
@@ -636,11 +636,11 @@ function BridgeMessageCard({ ctx, activity }: {
 }) {
   const showChat = ctx.isGroup && ctx.chatName && ctx.chatName !== ctx.senderName;
   const title = showChat ? `${ctx.senderName} in ${ctx.chatName}` : ctx.senderName;
-  const Icon = ctx.isGroup ? Users : MessageCircle;
+  const Icon = ctx.role === "system" ? Bell : ctx.isGroup ? Users : MessageCircle;
   const chips = (
     <>
       <span className="px-1.5 py-0.5 rounded-full bg-white/15 text-[9.5px] uppercase tracking-wide shrink-0">
-        {ctx.isGroup ? "group" : "dm"}
+        {ctx.role === "system" ? "system" : ctx.isGroup ? "group" : "dm"}
       </span>
       {activity ? (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/15 text-[9.5px] shrink-0">

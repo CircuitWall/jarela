@@ -36,8 +36,12 @@ import { httpsUrlOrNull } from "@/lib/utils/source-link";
  *   adapter cannot suppress its echo (rare). Adapters with reliable
  *   echo-filtering (e.g. WhatsApp's `sentIdsSet`) should never emit this
  *   value; it exists for adapters where deduplication is best-effort.
+ *
+ * - `system`: an internal Jarela event (task/run/health/bridge update)
+ *   delivered by the system-events bridge rather than authored by a
+ *   person. There is no chat channel to reply on.
  */
-export type MessageRole = "user" | "counterpart" | "agent";
+export type MessageRole = "user" | "counterpart" | "agent" | "system";
 
 export interface BridgePromptInput {
   /** The bridge instance id (so multi-bridge agents can disambiguate). */
@@ -84,6 +88,7 @@ export interface BridgePromptContext {
   chatJid: string;
   chatName: string;
   isGroup: boolean;
+  role: MessageRole;
   senderJid: string;
   senderName: string;
   chatLink: string | null;
@@ -102,7 +107,7 @@ export interface BridgePromptContext {
  *   [chat_id:<id>]
  *   [chat_name:<label>]
  *   [chat_type:dm|group]
- *   [message_role:user|counterpart|agent]
+ *   [message_role:user|counterpart|agent|system]
  *   [sender_id:<id>]
  *   [sender_name:<label>]
  *   ([message_timestamp:<ISO-8601>] when the platform provides one)
@@ -167,12 +172,17 @@ export function parseBridgePrompt(raw: string): BridgePromptContext | null {
   const chatId = headers.chat_id || headers.chat_jid;
   const senderId = headers.sender_id || headers.sender_jid || chatId;
   if (!headers.bridge || !chatId || !headers.chat_type) return null;
+  const rawRole = headers.message_role;
+  const role: MessageRole = rawRole === "user" || rawRole === "agent" || rawRole === "system"
+    ? rawRole
+    : "counterpart";
 
   return {
     bridgeId: headers.bridge,
     chatJid: chatId,
     chatName: headers.chat_name || chatId,
     isGroup: headers.chat_type === "group",
+    role,
     senderJid: senderId,
     senderName: headers.sender_name || senderId || "Unknown",
     chatLink: httpsUrlOrNull(headers.chat_link),
@@ -187,6 +197,9 @@ function roleNote(
   silent: boolean,
   event?: { type: "group_profile_update" | "group_participants_update"; subtype: string },
 ): string {
+  if (role === "system") {
+    return "The payload below is an internal Jarela system event, not a chat message authored by a person. Treat it as operational context. Do not answer it conversationally; take only the actions your agent instructions require and surface a concise update to the user only when it is genuinely useful.";
+  }
   if (event) {
     const evt = event.type === "group_profile_update"
       ? "group profile/settings update"

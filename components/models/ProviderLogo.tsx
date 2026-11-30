@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { Mail, type LucideIcon } from "lucide-react";
+import { Bell, Mail, type LucideIcon } from "lucide-react";
 import {
   siAnthropic,
   siApple,
@@ -60,6 +60,7 @@ const ICONS: Record<string, SimpleIcon> = {
 // the credentials list.
 const LUCIDE_ICONS: Record<string, LucideIcon> = {
   outlook: Mail,
+  "system-events": Bell,
 };
 
 // Two-letter monograms for providers we have neither a brand mark nor a

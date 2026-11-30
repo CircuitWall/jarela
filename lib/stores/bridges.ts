@@ -27,7 +27,7 @@ export interface BridgeRow {
 export interface BridgeRouteRow {
   id: string;
   bridge_id: string;
-  remote_jid: string; // Specific JID or '*' catch-all for unmatched chats on this bridge
+  remote_jid: string; // Specific JID, '*' catch-all, or comma-separated filter group
   agent_id: string;
   label: string | null;
   // 1 = run the agent on inbound messages but suppress the outbound reply.

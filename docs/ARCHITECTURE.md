@@ -21,7 +21,7 @@ C4Container
       Container(voice, "Voice", "lib/voice", "Per-agent STT engines — Gemini multimodal, browser Web Speech API, or local Whisper tiny ONNX (ADR-0017, ADR-0131) — with hands-free pause/auto-end, a continuous conversation loop after spoken replies, and sentence-by-sentence reading of a reply that is still streaming, plus spoken replies that follow the engine: Gemini TTS for Gemini input and the generate_voice tool, device voices for Browser/Whisper input; reply-level tone directives never reach the visible message")
       Container(mcp, "MCP Adapter", "@langchain/mcp-adapters", "Discovers & invokes external MCP tool servers")
       Container(sched, "Scheduler", "cron-parser", "Runs scheduled tasks + polls event-driven watchers; persists in DB (ADR-0022, ADR-0025, ADR-0027)")
-      Container(bridges, "Bridges", "lib/bridges", "Inbound transports (WhatsApp/Baileys) routed to agents")
+      Container(bridges, "Bridges", "lib/bridges", "Inbound transports (WhatsApp/Baileys, Jarela system events) routed to agents")
       Container(registry, "Run Registry", "lib/agents/run-registry", "In-memory pub/sub of in-flight agent chunks; replay buffer for reattaching EventSource clients")
       Container(notifications, "App Event Bus", "lib/notifications/bus", "Replayable app notifications and transient run activity updates")
       Container(crypto, "Crypto Envelope", "lib/crypto", "AES-GCM-at-rest for sensitive memory + OAuth tokens; OS keychain or .secret-key fallback")

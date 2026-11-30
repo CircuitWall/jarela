@@ -26,15 +26,23 @@ afterAll(() => {
 describe("bridge module API", () => {
   it("lists serializable module metadata", async () => {
     const response = await listBridgeKinds();
-    const body = await response.json();
-    expect(body).toMatchObject([{
+    const body = await response.json() as Array<Record<string, unknown>>;
+    expect(body.find((module) => module.kind === "whatsapp")).toMatchObject({
       kind: "whatsapp",
       label: "WhatsApp",
       chatDirectory: true,
       pairing: { actionLabel: "Re-pair" },
-    }]);
-    expect(body[0]).not.toHaveProperty("createAdapter");
-    expect(body[0]).not.toHaveProperty("removeAuth");
+    });
+    expect(body.find((module) => module.kind === "system-events")).toMatchObject({
+      kind: "system-events",
+      label: "System events",
+      chatDirectory: true,
+      remoteIdLabel: "Event type(s)",
+    });
+    for (const bridgeModule of body) {
+      expect(bridgeModule).not.toHaveProperty("createAdapter");
+      expect(bridgeModule).not.toHaveProperty("removeAuth");
+    }
   });
 
   it("creates a bridge for a registered module kind", async () => {
