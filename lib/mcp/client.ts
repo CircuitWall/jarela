@@ -8,9 +8,11 @@ import {
   type McpStdioSpec,
 } from "@/lib/stores/mcp-servers";
 import { getInjectedSubprocessEnv } from "@/lib/env/allowlist";
+import { recordToolsetChangesForAgents } from "@/lib/lifecycle/system-signals";
 import { getFullShellEnv } from "@/lib/tools/security/subprocess-env";
 import { errorMessage } from "@/lib/utils/error";
 import { includeMcpStructuredContent } from "./tool-results";
+import { detectToolsetChanges } from "./toolset-change";
 
 // Singleton MCP client manager. Connects to enabled servers on first access,
 // caches the resulting StructuredTools, and invalidates on configuration
@@ -49,6 +51,14 @@ let failedServers = new Set<string>();
 let retryDelayMs = 0;
 let retryAt = 0;
 let reconnectInFlight: Promise<StructuredToolInterface[]> | null = null;
+
+// Tool-name sets from each server's last successful load (including the very
+// first one). A later successful load whose set differs is reported through
+// lib/lifecycle/system-signals so affected agents learn the toolset changed.
+// Failed and stale loads never touch this map: keeping the old baseline makes
+// a reconnect with the same tools a no-op, and a stale load must not overwrite
+// what the newer generation is about to record.
+const lastToolNamesByServer = new Map<string, ReadonlySet<string>>();
 
 export interface McpToolMeta {
   category?: string;
@@ -181,6 +191,26 @@ function wrapToolForReconnect(
   return mcpTool;
 }
 
+/**
+ * Diff successfully loaded servers against the last successful baseline,
+ * advance that baseline, and notify affected agents. First load for a server
+ * seeds its baseline silently; failed and stale loads never reach this helper.
+ */
+function reportToolsetChanges(loaded: ReadonlyMap<string, ReadonlySet<string>>): void {
+  const changes = detectToolsetChanges(lastToolNamesByServer, loaded);
+  for (const [serverName, names] of loaded) {
+    lastToolNamesByServer.set(serverName, names);
+  }
+  if (changes.length === 0) return;
+  // Signals are advisory: a failed notification (DB locked, signal store
+  // error) must never fail the tool load itself.
+  try {
+    recordToolsetChangesForAgents(changes);
+  } catch (err) {
+    console.error("[mcp] toolset change notification failed:", errorMessage(err));
+  }
+}
+
 export async function getMcpTools(): Promise<StructuredToolInterface[]> {
   const rows = listMcpServers();
   const enabled = rows.filter((r) => r.enabled === 1);
@@ -216,6 +246,9 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
     const tools: StructuredToolInterface[] = [];
     const failedNames: string[] = [];
     const newMeta = new Map<string, McpToolMeta>(); // built in isolation; written atomically
+    // Successful loads of this run only; a server that fails is absent, so it
+    // neither contributes a diff nor moves the baseline.
+    const loadedToolNames = new Map<string, ReadonlySet<string>>();
     const subClients: Array<{ close: () => Promise<void> }> = [];
 
     for (const row of enabled) {
@@ -274,6 +307,10 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
             server_name: row.name,
           });
         }
+        // Only mark this server as successfully loaded after all of its tools
+        // and metadata were processed; a later throw must not seed or move the
+        // change baseline.
+        loadedToolNames.set(row.name, new Set(serverTools.map((tool) => tool.name)));
         subClients.push(client as unknown as { close: () => Promise<void> });
         setMcpServerError(row.name, null);
       } catch (err) {
@@ -289,6 +326,11 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
     if (generation !== myGen) return cachedTools ?? [];
 
     noteLoadFailures(failedNames);
+
+    // Report toolset changes only after the generation check: a stale load
+    // must not move the baseline or emit signals for a configuration that was
+    // already superseded. First load for a server seeds the baseline silently.
+    reportToolsetChanges(loadedToolNames);
 
     // Atomically replace metadata so callers never see a partial update.
     mcpToolMeta.clear();
