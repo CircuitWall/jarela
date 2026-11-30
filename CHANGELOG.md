@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.12.0] - 2026-11-30
+
+### Added
+
+- providers: Add layered capability resolver for stores and catalogs
+- cos: Add framework retrospective and contract safeguards
+- mcp: Normalize pasted server specs at the api boundary
+- bridges: Add system-events bridge with route filtering
+- mcp: Restore failed server connections and retry safe tools
+- atlassian: Use stored OAuth tokens in jira/confluence tools
+- mcp: Update agents on mcp toolset changes
+
+### Fixed
+
+- ui: Add system events provider label
+
+### Changed
+
+- deps: Bump markdown in /docs in the docs group across 1 directory
+- agents: Require one implementation delegate per module
+- cadence: Update weekly cadence report
+- mcp: Remove pet fixture names
+- agents: Add cos module change skill
+
 ## [3.11.0] - 2026-11-29
 
 ### Added
