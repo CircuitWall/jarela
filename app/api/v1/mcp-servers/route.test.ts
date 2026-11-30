@@ -19,11 +19,13 @@ vi.mock("@/lib/api/serializers", () => ({ mcpServerToResponse: mocks.mcpServerTo
 
 import { POST } from "./route";
 
-function createRequest(name: string): NextRequest {
+function createRequest(name: string, body?: Record<string, unknown>): NextRequest {
   return new NextRequest("http://localhost/api/v1/mcp-servers", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, transport: "stdio", spec: { command: "node", args: [] } }),
+    body: JSON.stringify(
+      body ?? { name, transport: "stdio", spec: { command: "node", args: [] } },
+    ),
   });
 }
 
@@ -50,5 +52,29 @@ describe("POST /api/v1/mcp-servers", () => {
     expect(response.status).toBe(201);
     expect(mocks.upsertMcpServer).toHaveBeenCalledWith(expect.objectContaining({ name: "weather" }));
     expect(mocks.invalidateMcpTools).toHaveBeenCalledOnce();
+  });
+
+  it("unwraps a full standard wrapper before saving", async () => {
+    const response = await POST(
+      createRequest("pet", {
+        name: "pet",
+        transport: "stdio",
+        spec: {
+          name: "jarela-pet",
+          transport: "stdio",
+          enabled: true,
+          spec: { command: "node", args: ["mcp/server.mjs"] },
+        },
+      }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(mocks.upsertMcpServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "pet",
+        transport: "stdio",
+        spec: { command: "node", args: ["mcp/server.mjs"] },
+      }),
+    );
   });
 });
