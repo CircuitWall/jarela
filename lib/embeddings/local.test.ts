@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { join, sep } from "node:path";
 import { LOCAL_EMBEDDING_DIMENSIONS, LOCAL_EMBEDDING_MODEL_ID } from "./constants";
 
@@ -24,7 +24,12 @@ vi.mock("./local-model", () => ({ requireLocalModelRoot: () => modelRoot }));
 const modelRoot = `${join("data", "models", "local-embedding")}${sep}`;
 const { embedLocally, splitIntoTokenWindows } = await import("./local");
 
+// These cases cover the in-process implementation (the worker fallback):
+// disable the inference worker so nothing is spawned and the assertions stay
+// deterministic. Worker coverage lives in local-inference-worker.test.ts.
+const previousWorkerEnv = process.env.JARELA_LOCAL_EMBEDDING_WORKER;
 beforeEach(() => {
+  process.env.JARELA_LOCAL_EMBEDDING_WORKER = "0";
   const globals = globalThis as typeof globalThis & { __jarelaLocalEmbeddingPipeline?: Promise<unknown> };
   globals.__jarelaLocalEmbeddingPipeline = undefined;
   mocks.env.allowRemoteModels = true;
@@ -37,6 +42,11 @@ beforeEach(() => {
   mocks.extractor.mockReset().mockImplementation(async (texts: string[]) => ({
     tolist: () => texts.map(() => new Array(LOCAL_EMBEDDING_DIMENSIONS).fill(1)),
   }));
+});
+
+afterEach(() => {
+  if (previousWorkerEnv === undefined) delete process.env.JARELA_LOCAL_EMBEDDING_WORKER;
+  else process.env.JARELA_LOCAL_EMBEDDING_WORKER = previousWorkerEnv;
 });
 
 describe("local embedding model", () => {

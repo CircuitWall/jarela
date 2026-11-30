@@ -17,6 +17,11 @@ Ship the quantized `Xenova/multilingual-e5-small` ONNX model with Jarela and run
 
 Set Transformers.js to use the local model path and disable remote model loading. No Python process, Ollama service, or network request is used for inference. The Node package uses ONNX Runtime's in-process Node binding.
 
+> **Amended 2026-11-30:** inference runs in a `worker_threads` worker inside the
+> same Node process so it cannot block the server event loop. The original
+> in-process path remains as a fallback when the worker cannot start. Model
+> assets, the on-demand runtime package, and vector semantics are unchanged.
+
 Expose the bundled model as an explicit Documents embedding selection. Keep `Auto` and existing provider selection precedence unchanged. Split long inputs into overlapping tokenizer windows before inference and average window vectors into one normalized vector per indexed chunk.
 
 Store this Documents-only choice separately from the existing app-wide embedding model setting. Selecting Jarela Local must not change the embedding backend used for memory or conversation-message vectors.
