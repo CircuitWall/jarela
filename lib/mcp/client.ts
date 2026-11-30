@@ -28,6 +28,28 @@ let activeClient: { close: () => Promise<void> } | null = null;
 // of each async run so a stale in-flight promise can detect it was superseded.
 let generation = 0;
 
+// Failed connections are retried on later calls with exponential backoff.
+// This keeps a temporarily unavailable server from staying missing for the
+// life of the process.
+const RETRY_BASE_MS = 5_000;
+const RETRY_MAX_MS = 60_000;
+const RECONNECT_ERROR_PATTERN =
+  /connection closed|not connected|transport (?:closed|error)|server process (?:exited|closed)|MCP error -32000|ECONNREFUSED|ECONNRESET|EPIPE|socket hang up|fetch failed|failed to connect/i;
+
+type ToolInvoke = (input: unknown, config?: unknown) => Promise<unknown>;
+
+interface ToolReconnectMark {
+  serverName: string;
+  originalInvoke: ToolInvoke;
+}
+
+const toolReconnectMarks = new WeakMap<object, ToolReconnectMark>();
+const reconnectingTools = new Set<string>();
+let failedServers = new Set<string>();
+let retryDelayMs = 0;
+let retryAt = 0;
+let reconnectInFlight: Promise<StructuredToolInterface[]> | null = null;
+
 export interface McpToolMeta {
   category?: string;
   group?: string;
@@ -59,17 +81,119 @@ function specHash(rows: McpServerRow[]): string {
     .join("|");
 }
 
+function resetRetryState(): void {
+  failedServers = new Set();
+  retryDelayMs = 0;
+  retryAt = 0;
+}
+
+function noteLoadFailures(failedNames: string[]): void {
+  if (failedNames.length === 0) {
+    resetRetryState();
+    return;
+  }
+  failedServers = new Set(failedNames);
+  retryDelayMs = retryDelayMs > 0
+    ? Math.min(retryDelayMs * 2, RETRY_MAX_MS)
+    : RETRY_BASE_MS;
+  retryAt = Date.now() + retryDelayMs;
+}
+
+function isReconnectableError(error: unknown): boolean {
+  return RECONNECT_ERROR_PATTERN.test(errorMessage(error));
+}
+
+function isRetrySafeTool(mcpTool: StructuredToolInterface): boolean {
+  const metadata = (mcpTool as { metadata?: Record<string, unknown> }).metadata;
+  const annotations =
+    metadata && typeof metadata.annotations === "object" && metadata.annotations !== null
+      ? metadata.annotations as Record<string, unknown>
+      : metadata;
+  return annotations?.readOnlyHint === true || annotations?.idempotentHint === true;
+}
+
+function reconnectMcpTools(): Promise<StructuredToolInterface[]> {
+  if (!reconnectInFlight) {
+    reconnectInFlight = (async () => {
+      invalidateMcpTools();
+      return getMcpTools();
+    })().finally(() => {
+      reconnectInFlight = null;
+    });
+  }
+  return reconnectInFlight;
+}
+
+/**
+ * Wrap an MCP tool so a dead transport triggers one adapter rebuild and retry.
+ * Server-reported tool failures are returned as results by the adapter, so a
+ * thrown connection error here means the client/child process is gone.
+ */
+function wrapToolForReconnect(
+  mcpTool: StructuredToolInterface,
+  serverName: string,
+): StructuredToolInterface {
+  if (toolReconnectMarks.has(mcpTool as object) || typeof mcpTool.invoke !== "function") {
+    return mcpTool;
+  }
+
+  const originalFn = mcpTool.invoke as unknown as ToolInvoke;
+  const target = mcpTool as unknown as { invoke: ToolInvoke };
+  const key = `${serverName}\u0000${mcpTool.name}`;
+  toolReconnectMarks.set(mcpTool as object, {
+    serverName,
+    originalInvoke: (input, config) => originalFn.call(mcpTool, input, config),
+  });
+
+  target.invoke = async (input, config) => {
+    try {
+      return await (toolReconnectMarks.get(mcpTool as object) as ToolReconnectMark)
+        .originalInvoke(input, config);
+    } catch (error) {
+      if (!isReconnectableError(error) || reconnectingTools.has(key)) throw error;
+      reconnectingTools.add(key);
+      try {
+        let refreshed: StructuredToolInterface[];
+        try {
+          refreshed = await reconnectMcpTools();
+        } catch {
+          throw error;
+        }
+        const replacement = refreshed.find(
+          (candidate) =>
+            candidate.name === mcpTool.name &&
+            getMcpToolMeta(candidate.name)?.server_name === serverName,
+        );
+        if (!replacement) throw error;
+        if (!isRetrySafeTool(mcpTool)) {
+          throw new Error(
+            `${errorMessage(error)} (MCP connection re-established; tool was not retried because it may have side effects)`,
+          );
+        }
+        return await (replacement as unknown as { invoke: ToolInvoke })
+          .invoke(input, config);
+      } finally {
+        reconnectingTools.delete(key);
+      }
+    }
+  };
+
+  return mcpTool;
+}
+
 export async function getMcpTools(): Promise<StructuredToolInterface[]> {
   const rows = listMcpServers();
   const enabled = rows.filter((r) => r.enabled === 1);
   const key = specHash(rows);
 
-  if (cachedTools && cacheKey === key) return cachedTools;
+  const retryDue = failedServers.size > 0 && Date.now() >= retryAt;
+  if (cachedTools !== null && cacheKey === key && !retryDue) return cachedTools;
   if (pending) return pending;
 
   if (enabled.length === 0) {
     cachedTools = [];
     cacheKey = key;
+    resetRetryState();
     return cachedTools;
   }
 
@@ -90,6 +214,7 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
     // servers with the same error message — confusing because the UI showed
     // e.g. google-maps tagged with the `time` server's connection error.
     const tools: StructuredToolInterface[] = [];
+    const failedNames: string[] = [];
     const newMeta = new Map<string, McpToolMeta>(); // built in isolation; written atomically
     const subClients: Array<{ close: () => Promise<void> }> = [];
 
@@ -133,7 +258,7 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
           afterToolCall: includeMcpStructuredContent,
         });
         const serverTools = (await client.listTools()) as unknown as StructuredToolInterface[];
-        tools.push(...serverTools);
+        tools.push(...serverTools.map((tool) => wrapToolForReconnect(tool, row.name)));
         for (const t of serverTools) {
           const raw = (t as { metadata?: Record<string, unknown> }).metadata ?? {};
           // @langchain/mcp-adapters may nest annotations under metadata.annotations
@@ -155,12 +280,15 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
         const msg = errorMessage(err);
         console.error(`[mcp] server "${row.name}" failed:`, msg);
         setMcpServerError(row.name, msg);
+        failedNames.push(row.name);
       }
     }
 
     // If invalidateMcpTools() was called while we were connecting, our results
     // are stale — discard them and let the next caller reconnect fresh.
     if (generation !== myGen) return cachedTools ?? [];
+
+    noteLoadFailures(failedNames);
 
     // Atomically replace metadata so callers never see a partial update.
     mcpToolMeta.clear();
@@ -190,6 +318,7 @@ export function invalidateMcpTools(): void {
   cacheKey = "";
   pending = null;   // clear dedup guard so the next caller starts a fresh connect
   generation++;     // signal any in-flight promise to discard its writes
+  resetRetryState();
   // mcpToolMeta intentionally NOT cleared: stale metadata (category, group,
   // credentials_required) is better than empty during the reconnect window —
   // the credentials badge stays visible instead of silently disappearing.
