@@ -28,7 +28,7 @@ type SprintState = (typeof SPRINT_STATES)[number];
 
 export const jiraListBoardsTool = tool(
   async ({ project, name, type, max_results }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (project) params.set("projectKeyOrId", project);
@@ -65,7 +65,7 @@ export const jiraListBoardsTool = tool(
 
 export const jiraGetBoardTool = tool(
   async ({ board_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const [meta, config] = await Promise.all([
       atlassianFetch(auth, `/rest/agile/1.0/board/${encodeURIComponent(board_id)}`),
@@ -100,7 +100,7 @@ export const jiraGetBoardTool = tool(
 
 export const jiraListSprintsTool = tool(
   async ({ board_id, state, max_results }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (state) params.set("state", state);
@@ -141,7 +141,7 @@ export const jiraListSprintsTool = tool(
 
 export const jiraGetSprintTool = tool(
   async ({ sprint_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(auth, `/rest/agile/1.0/sprint/${encodeURIComponent(sprint_id)}`) as Record<string, unknown> & { error?: string };
     if (data.error) return JSON.stringify(data);
@@ -168,7 +168,7 @@ export const jiraGetSprintTool = tool(
 
 export const jiraCreateSprintTool = tool(
   async ({ board_id, name, goal, start_date, end_date }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body: Record<string, unknown> = { originBoardId: Number(board_id), name };
     if (goal) body.goal = goal;
@@ -200,7 +200,7 @@ export const jiraCreateSprintTool = tool(
 
 export const jiraUpdateSprintTool = tool(
   async ({ sprint_id, name, goal, start_date, end_date, state }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     if (state) {
@@ -266,7 +266,7 @@ export const jiraUpdateSprintTool = tool(
 
 export const jiraDeleteSprintTool = tool(
   async ({ sprint_id, confirm }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (String(confirm) !== String(sprint_id)) {
       return JSON.stringify({
@@ -297,7 +297,7 @@ export const jiraDeleteSprintTool = tool(
 
 export const jiraMoveIssuesToSprintTool = tool(
   async ({ sprint_id, issue_keys }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!issue_keys.length) return JSON.stringify({ error: "issue_keys is empty" });
     if (issue_keys.length > 50) {
@@ -327,7 +327,7 @@ export const jiraMoveIssuesToSprintTool = tool(
 
 export const jiraMoveIssuesToBacklogTool = tool(
   async ({ issue_keys, board_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!issue_keys.length) return JSON.stringify({ error: "issue_keys is empty" });
     if (issue_keys.length > 50) {
@@ -371,7 +371,7 @@ const normalizeIssueAnchor = (value: string | { issueKey: string } | undefined):
 
 export const jiraRankIssuesTool = tool(
   async ({ issues, rank_before_issue, rank_after_issue, rank_custom_field_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!issues.length) return JSON.stringify({ error: "issues is empty" });
     if (issues.length > 50) {

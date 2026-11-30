@@ -17,7 +17,7 @@ import {
 import { htmlToText } from "./flatten";
 import { upsertRemoteDocument, type UpsertResult } from "./upsert";
 
-interface AtlassianAuth { url: string; email: string; apiToken: string; cloudId?: string }
+interface AtlassianAuth { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string }
 const atlassianFetch = optionalFunction<(auth: AtlassianAuth, path: string, init?: RequestInit) => Promise<unknown>>(
   "@circuitwall/atlassian-langchain",
   "atlassianFetch",
@@ -97,7 +97,7 @@ export async function runConfluenceIndexer(source: DocumentSourceRow): Promise<C
     cursor: source.last_cursor,
     embedFailed: 0, embedError: null,
   };
-  const auth = resolvePackageAuth<AtlassianAuth>("atlassian");
+  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in auth) throw new Error(auth.error);
 
   const cql = buildCql(source, source.last_cursor);
@@ -176,7 +176,7 @@ export async function indexConfluencePageById(
   sourceId: string,
   pageId: string,
 ): Promise<UpsertResult> {
-  const auth = resolvePackageAuth<AtlassianAuth>("atlassian");
+  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in auth) throw new Error(auth.error);
   const page = await fetchPage(auth, pageId);
   if (!page) throw new Error(`confluence page ${pageId} not found`);

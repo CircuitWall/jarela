@@ -125,7 +125,7 @@ export interface ContributionDependencies {
   processOwner?(): SkillProcessOwner;
   now?(): number;
   gitTimeoutMs?: number;
-  githubAuth(): GithubAuth | { error: string };
+  githubAuth(): Promise<GithubAuth | { error: string }>;
   githubFetch(auth: GithubAuth, path: string, init?: RequestInit): Promise<unknown>;
 }
 
@@ -543,7 +543,7 @@ export class ContributionService {
       || remote.repo.toLowerCase() !== op.input.destination.split("/")[1].toLowerCase()) {
       throw new Error("GitHub origin does not match the reviewed destination");
     }
-    const auth = this.dependencies.githubAuth();
+    const auth = await this.dependencies.githubAuth();
     if ("error" in auth) throw new Error("GitHub credentials are unavailable; configure the existing GitHub integration first");
     const repo = await this.dependencies.githubFetch(auth, `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`);
     if (responseError(repo)) throw new Error("GitHub could not verify the selected destination");
@@ -1041,7 +1041,7 @@ export class ContributionService {
       op.state = "unknown";
       throw new Error("Remote topic branch no longer matches the reviewed commit");
     }
-    const auth = this.dependencies.githubAuth();
+    const auth = await this.dependencies.githubAuth();
     if ("error" in auth) throw new Error("GitHub credentials are unavailable; draft PR was not attempted");
     const request = op.preview.pull_request as { title: string; head: string; base: string; body: string; draft: true };
     const repo = await this.dependencies.githubFetch(auth, `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`);
@@ -1497,7 +1497,7 @@ export function contributionService() {
         && !disabledCategories().has("Config")
         && !isMasterKeyLocked() && !isScreenLocked() && resolveSafetyMode() !== "safe";
     },
-    githubAuth() { return resolvePackageAuth<GithubAuth>("github"); },
+    async githubAuth() { return resolvePackageAuth<GithubAuth>("github"); },
     ownedProcessAvailable() { return getSkillProcessOwnerAvailability().available; },
     githubFetch(auth, path, init) { return githubFetch(auth, path, init); },
   });

@@ -25,6 +25,12 @@ describe("auth-registry", () => {
     expect(resolvePackageAuth("github")).toEqual({ error: "configure github" });
   });
 
+  it("supports async resolvers (OAuth token refresh)", async () => {
+    setPackageAuthResolver("atlassian", async () => ({ accessToken: "tok-1" }));
+    const r = await resolvePackageAuth<{ accessToken: string }>("atlassian");
+    expect(r).toEqual({ accessToken: "tok-1" });
+  });
+
   it("last registration for an id wins (hot-reload behaviour)", () => {
     setPackageAuthResolver("github", () => ({ token: "old" }));
     setPackageAuthResolver("github", () => ({ token: "new" }));

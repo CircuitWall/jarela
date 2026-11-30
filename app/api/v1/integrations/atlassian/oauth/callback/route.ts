@@ -62,13 +62,15 @@ export async function GET(req: NextRequest) {
       return oauthHtmlResponse(msg, true);
     }
 
-    // Fetch accessible resources to get the default cloud ID for the site.
+    // Fetch accessible resources to get the default cloud ID + site URL.
     let cloudId: string | undefined;
+    let siteUrl: string | undefined;
     let siteName: string | undefined;
     try {
       const resources = await getAccessibleResources(tok.access_token);
       if (resources.length > 0) {
         cloudId = resources[0].id;
+        siteUrl = resources[0].url;
         siteName = resources[0].name;
       }
     } catch {
@@ -92,6 +94,7 @@ export async function GET(req: NextRequest) {
       clientSecret: flow.clientSecret,
       refreshToken: tok.refresh_token,
       cloudId,
+      siteUrl,
     });
     if ("error" in saved) {
       updateFlow(state, { status: "error", error: saved.error });
@@ -116,6 +119,7 @@ function persistTokens(input: {
   clientSecret: string;
   refreshToken: string;
   cloudId?: string;
+  siteUrl?: string;
 }): { error: string } | { ok: true } {
   if (input.credentialId) {
     const cred = getCredential(input.credentialId);
@@ -129,6 +133,7 @@ function persistTokens(input: {
       refresh_token: input.refreshToken,
     };
     if (input.cloudId) merged.cloud_id = input.cloudId;
+    if (input.siteUrl) merged.url = input.siteUrl;
     updateCredential(input.credentialId, { auth_method: "oauth", params: merged });
     return { ok: true };
   }
@@ -138,6 +143,7 @@ function persistTokens(input: {
     refresh_token: input.refreshToken,
   };
   if (input.cloudId) incoming.cloud_id = input.cloudId;
+  if (input.siteUrl) incoming.url = input.siteUrl;
   const saved = saveIntegration("atlassian", incoming);
   if ("error" in saved) return saved;
   return { ok: true };

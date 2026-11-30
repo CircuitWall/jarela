@@ -174,6 +174,37 @@ describe("health probes", () => {
       expect(result.status).toBe("auth_failed");
       expect(result.error).toMatch(/Confluence/);
     });
+    it("refreshes an OAuth connection and probes both products with the Bearer token", async () => {
+      saveIntegration("atlassian", {
+        client_id: "cid",
+        client_secret: "sec",
+        refresh_token: "rt",
+        cloud_id: "cloud-123",
+        url: "https://example.atlassian.net",
+      });
+      const urls: string[] = [];
+      const authHeaders: string[] = [];
+      mockFetch((input, init) => {
+        urls.push(String(input));
+        authHeaders.push(new Headers(init?.headers).get("Authorization") ?? "");
+        if (String(input).startsWith("https://auth.atlassian.com/")) {
+          return jsonResponse({ access_token: "tok-oauth", expires_in: 3600 });
+        }
+        return jsonResponse(urls.filter((u) => !u.startsWith("https://auth.atlassian.com/")).length === 1
+          ? { displayName: "Test", emailAddress: "a@b", accountId: "x" }
+          : { results: [] });
+      });
+      const result = await probeAtlassian();
+      expect(result.status).toBe("ok");
+      expect(result.detail?.confluenceAccess).toBe(true);
+      expect(urls.filter((u) => u.startsWith("https://api.atlassian.com/ex/"))).toEqual([
+        "https://api.atlassian.com/ex/jira/cloud-123/rest/api/3/myself",
+        "https://api.atlassian.com/ex/confluence/cloud-123/wiki/api/v2/spaces?limit=1",
+      ]);
+      for (const h of authHeaders.filter((x) => x.startsWith("Bearer"))) {
+        expect(h).toBe("Bearer tok-oauth");
+      }
+    });
   });
 
   describe("jira_align", () => {

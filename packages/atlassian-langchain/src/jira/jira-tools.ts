@@ -9,7 +9,7 @@ export { validateSprintTransition, jiraListBoardsTool, jiraGetBoardTool, jiraLis
 
 export const jiraSearchTool = tool(
   async ({ jql, max_results, fields, next_page_token }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const limit = Math.min(max_results ?? 25, 100);
     const fieldList = fields ?? ["summary", "status", "assignee", "priority", "created", "updated"];
@@ -201,7 +201,7 @@ function formatJiraGetIssueResponse(
 
 export const jiraGetIssueTool = tool(
   async ({ issue_key, expand, custom_fields, include_comments }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     const prepared = await prepareJiraGetIssueQuery(auth, custom_fields, expand);
@@ -253,7 +253,7 @@ export const jiraGetIssueTool = tool(
 
 export const jiraCreateIssueTool = tool(
   async ({ project_key, summary, description, issue_type, parent_key, labels, assignee_account_id, custom_fields }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const fields: Record<string, unknown> = {
       project: { key: project_key },
@@ -319,7 +319,7 @@ export const jiraCreateIssueTool = tool(
 
 export const jiraAddCommentTool = tool(
   async ({ issue_key, body }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(auth, `/rest/api/3/issue/${encodeURIComponent(issue_key)}/comment`, {
       method: "POST",
@@ -342,7 +342,7 @@ export const jiraAddCommentTool = tool(
 
 export const jiraFindUserTool = tool(
   async ({ query }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -469,7 +469,7 @@ export const jiraUpdateIssueTool = tool(
     issue_key, summary, description, priority, assignee_account_id, assignee_email,
     fix_versions, labels, labels_add, labels_remove, custom_fields, parent_key,
   }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     const fields = buildJiraUpdateFields({
@@ -557,7 +557,7 @@ export const jiraUpdateIssueTool = tool(
 
 export const jiraTransitionsTool = tool(
   async ({ issue_key, transition_name }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const list = await atlassianFetch(auth, `/rest/api/3/issue/${encodeURIComponent(issue_key)}/transitions`) as { transitions?: Array<{ id: string; name: string }>; error?: string };
     if (list.error) return JSON.stringify(list);
@@ -626,7 +626,7 @@ async function resolveJiraLinkType(
 
 export const jiraLinkIssuesTool = tool(
   async ({ from_issue, to_issue, link_type, comment }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     const resolved = await resolveJiraLinkType(auth, link_type, from_issue, to_issue);
@@ -726,7 +726,7 @@ function buildBulkCreateFields(
 
 export const jiraCreateIssuesBulkTool = tool(
   async ({ issues }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!issues?.length) return JSON.stringify({ error: "issues array is empty" });
     if (issues.length > 50) return JSON.stringify({ error: `bulk endpoint accepts up to 50 per call (got ${issues.length})` });
@@ -779,7 +779,7 @@ export const jiraCreateIssuesBulkTool = tool(
 
 export const jiraAddRemoteLinkTool = tool(
   async ({ issue_key, url, title, summary, icon_url, global_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body: Record<string, unknown> = {
       object: {
@@ -825,7 +825,7 @@ export const jiraAddRemoteLinkTool = tool(
 
 export const jiraDeleteLinkTool = tool(
   async ({ link_id, link_type, kind }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!link_id) return JSON.stringify({ error: "link_id is required (look up via jira_get_issue → issue_links[].id or remote_links[].id)" });
 
@@ -868,7 +868,7 @@ export const jiraDeleteLinkTool = tool(
 
 export const jiraUploadAttachmentTool = tool(
   async ({ issue_key, filename, content_base64, content_text }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!content_base64 && !content_text) {
       return JSON.stringify({ error: "pass either content_base64 (binary) or content_text (UTF-8)" });
@@ -924,7 +924,7 @@ export const jiraUploadAttachmentTool = tool(
 
 export const jiraDeleteIssueTool = tool(
   async ({ issue_key, delete_subtasks }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const qs = delete_subtasks ? `?deleteSubtasks=true` : "";
     const data = await atlassianFetch(
@@ -952,7 +952,7 @@ export const jiraDeleteIssueTool = tool(
 
 export const jiraGetCommentsTool = tool(
   async ({ issue_key, start_at, max_results, order_by }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (start_at !== undefined) params.set("startAt", String(start_at));
@@ -998,7 +998,7 @@ export const jiraGetCommentsTool = tool(
 
 export const jiraUpdateCommentTool = tool(
   async ({ issue_key, comment_id, body }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -1023,7 +1023,7 @@ export const jiraUpdateCommentTool = tool(
 
 export const jiraDeleteCommentTool = tool(
   async ({ issue_key, comment_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -1045,7 +1045,7 @@ export const jiraDeleteCommentTool = tool(
 
 export const jiraGetAttachmentContentTool = tool(
   async ({ content_url, as_text }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const res = await fetchAtlassianAttachment(auth, content_url);
     if (!(res instanceof Response)) return JSON.stringify(res);
@@ -1091,7 +1091,7 @@ export const jiraGetAttachmentContentTool = tool(
 
 export const jiraDeleteAttachmentTool = tool(
   async ({ attachment_id }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -1114,7 +1114,7 @@ export const jiraDeleteAttachmentTool = tool(
 
 export const jiraAddWorklogTool = tool(
   async ({ issue_key, time_spent, started, comment }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body: Record<string, unknown> = { timeSpent: time_spent };
     if (started) body.started = started;
@@ -1143,7 +1143,7 @@ export const jiraAddWorklogTool = tool(
 
 export const jiraListWorklogsTool = tool(
   async ({ issue_key, start_at, max_results }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (start_at !== undefined) params.set("startAt", String(start_at));
@@ -1189,7 +1189,7 @@ export const jiraListWorklogsTool = tool(
 
 export const jiraGetChangelogTool = tool(
   async ({ issue_key, start_at, max_results }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (start_at !== undefined) params.set("startAt", String(start_at));
@@ -1237,7 +1237,7 @@ export const jiraGetChangelogTool = tool(
 
 export const jiraListProjectsTool = tool(
   async ({ query, category_id, max_results, start_at }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (query) params.set("query", query);
@@ -1276,7 +1276,7 @@ export const jiraListProjectsTool = tool(
 
 export const jiraGetProjectTool = tool(
   async ({ project_key, include_versions, include_components, include_issue_types }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const expand: string[] = [];
     if (include_versions) expand.push("versions");
@@ -1332,7 +1332,7 @@ export const jiraGetProjectTool = tool(
 
 export const jiraListVersionsTool = tool(
   async ({ project_key, start_at, max_results, order_by }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const params = new URLSearchParams();
     if (start_at !== undefined) params.set("startAt", String(start_at));
@@ -1376,7 +1376,7 @@ export const jiraListVersionsTool = tool(
 
 export const jiraCreateVersionTool = tool(
   async ({ project_key, name, description, start_date, release_date, released }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const proj = await atlassianFetch(auth, `/rest/api/3/project/${encodeURIComponent(project_key)}`) as
       { id?: string; error?: string };
@@ -1411,7 +1411,7 @@ export const jiraCreateVersionTool = tool(
 
 export const jiraUpdateVersionTool = tool(
   async ({ version_id, name, description, start_date, release_date, released, archived }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body: Record<string, unknown> = {};
     if (name !== undefined) body.name = name;
@@ -1456,7 +1456,7 @@ export const jiraUpdateVersionTool = tool(
 
 export const jiraListComponentsTool = tool(
   async ({ project_key }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const data = await atlassianFetch(
       auth,
@@ -1484,7 +1484,7 @@ export const jiraListComponentsTool = tool(
 
 export const jiraCreateComponentTool = tool(
   async ({ project_key, name, description, lead_account_id, assignee_type }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const body: Record<string, unknown> = { project: project_key, name };
     if (description !== undefined) body.description = description;
@@ -1521,7 +1521,7 @@ const META_KINDS = Object.keys(META_KIND_TO_PATH) as ReadonlyArray<keyof typeof 
 
 export const jiraListMetaTool = tool(
   async ({ kind }) => {
-    const auth = resolveAuth();
+    const auth = await resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     if (!kind) {
       return JSON.stringify({
