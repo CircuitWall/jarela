@@ -17,6 +17,48 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.12.0
+
+From 3.11.0 · 2026-11-30
+
+### Tools
+
+No tool description or schema changes.
+
+### Prompts
+
+- `static.skill.chief-of-staff` — changed (`lib/skills/builtins/chief-of-staff/SKILL.md`)
+
+    ```diff
+    + evidence, a single decision the user must make, and a retrospective outcome.
+    + Never a prose summary accepted on faith.
+    + 8. **Retrospect.** After the handoff closes, or after a tick records
+    + no-change, review the framework that produced the run. Ask what failed or
+    + nearly failed, whether a rule, contract field, packet, or check would have
+    + caught it earlier, and whether the fix is a doctrine or tooling change.
+    + End with one outcome: a scoped improvement proposal with evidence and a
+    + check that covers it, a doctrine change, or an explicit `no_finding`
+    + naming what was checked. A clean run is a valid result; do not invent a
+    + finding, and do not fold the improvement into the delegate's task scope.
+    + - **Framework lessons go through the retrospective.** A recurring task lesson
+    + belongs in a brief or a writable skill; a framework gap belongs in the
+    - evidence, or a single decision the user must make. Never a prose summary
+    - accepted on faith.
+    - never as a pass.
+    … 3 more line(s)
+    ```
+
+### Commits
+
+- fix(ui): add system events provider label
+- feat(mcp): restore failed server connections and retry safe tools
+- docs(agents): require one implementation delegate per module
+- feat(bridges): add system-events bridge with route filtering
+- feat(mcp): normalize pasted server specs at the api boundary
+- feat(cos): add framework retrospective and contract safeguards
+- feat(providers): add layered capability resolver for stores and catalogs
+- build(deps): bump markdown in /docs in the docs group across 1 directory
+
 ## 3.11.0
 
 From 3.10.0 · 2026-11-29
