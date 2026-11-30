@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { McpServerRow } from "@/lib/stores/mcp-servers";
 
 const mcpToolsByServer = vi.hoisted(() => new Map<string, unknown[]>());
 const mcpAdapterConfigs = vi.hoisted(() => [] as unknown[]);
+const mcpFailuresByServer = vi.hoisted(() => new Map<string, number>());
 
 vi.mock("@/lib/env/allowlist", () => ({
   getInjectedSubprocessEnv: vi.fn(() => ({})),
@@ -27,6 +29,11 @@ vi.mock("@langchain/mcp-adapters", () => ({
 
     async listTools() {
       const serverName = Object.keys(this.opts.servers)[0];
+      const remaining = mcpFailuresByServer.get(serverName) ?? 0;
+      if (remaining > 0) {
+        mcpFailuresByServer.set(serverName, remaining - 1);
+        throw new Error("MCP error -32000: Connection closed");
+      }
       return mcpToolsByServer.get(serverName) ?? [];
     }
 
@@ -55,8 +62,33 @@ describe("buildSubprocessEnv", () => {
     mockedListMcpServers.mockReturnValue([]);
     mcpToolsByServer.clear();
     mcpAdapterConfigs.length = 0;
+    mcpFailuresByServer.clear();
     vi.resetModules();
   });
+
+  function filesystemRow(): McpServerRow {
+    return {
+      name: "filesystem",
+      transport: "stdio",
+      spec: JSON.stringify({ command: "node" }),
+      enabled: 1,
+      last_error: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+    };
+  }
+
+  function readFileTool(
+    invoke: (input: unknown, config?: unknown) => Promise<unknown>,
+    annotations: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      name: "read_file",
+      description: "Read a file",
+      invoke,
+      metadata: { annotations },
+    };
+  }
 
   afterEach(() => {
     process.env = { ...originalEnv };
@@ -103,6 +135,71 @@ describe("buildSubprocessEnv", () => {
         credentials_required: ["fs_token"],
         server_name: "filesystem",
       });
+    });
+
+    it("retries a failed server after the backoff window", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      let now = Date.now();
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      try {
+        mockedListMcpServers.mockReturnValue([filesystemRow()]);
+        mcpFailuresByServer.set("filesystem", 1);
+        mcpToolsByServer.set("filesystem", [readFileTool(async () => "ok")]);
+        const { getMcpTools } = await import("./client");
+
+        expect(await getMcpTools()).toHaveLength(0);
+        expect(mcpAdapterConfigs).toHaveLength(1);
+
+        expect(await getMcpTools()).toHaveLength(0);
+        expect(mcpAdapterConfigs).toHaveLength(1);
+
+        now += 5_001;
+        expect(await getMcpTools()).toHaveLength(1);
+        expect(mcpAdapterConfigs).toHaveLength(2);
+      } finally {
+        nowSpy.mockRestore();
+        consoleError.mockRestore();
+      }
+    });
+
+    it("reconnects and retries a read-only tool after its transport closes", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(new Error("MCP error -32000: Connection closed"))
+        .mockResolvedValueOnce("ok");
+      mcpToolsByServer.set("filesystem", [
+        readFileTool(invoke, { readOnlyHint: true }),
+      ]);
+      const { getMcpTools } = await import("./client");
+
+      const tools = await getMcpTools();
+      await expect(tools[0].invoke({ path: "a" }, {})).resolves.toBe("ok");
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(mcpAdapterConfigs).toHaveLength(2);
+    });
+
+    it("reconnects but does not replay a side-effecting tool", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      const invoke = vi.fn()
+        .mockRejectedValueOnce(new Error("MCP error -32000: Connection closed"));
+      mcpToolsByServer.set("filesystem", [readFileTool(invoke)]);
+      const { getMcpTools } = await import("./client");
+
+      const tools = await getMcpTools();
+      await expect(tools[0].invoke({ path: "a" }, {})).rejects.toThrow(/not retried/);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(mcpAdapterConfigs).toHaveLength(2);
+    });
+
+    it("does not reconnect for ordinary tool errors", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      const invoke = vi.fn().mockRejectedValueOnce(new Error("invalid arguments"));
+      mcpToolsByServer.set("filesystem", [readFileTool(invoke)]);
+      const { getMcpTools } = await import("./client");
+
+      const tools = await getMcpTools();
+      await expect(tools[0].invoke({ path: "a" }, {})).rejects.toThrow("invalid arguments");
+      expect(mcpAdapterConfigs).toHaveLength(1);
     });
   });
 

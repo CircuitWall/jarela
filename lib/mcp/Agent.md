@@ -91,6 +91,11 @@ See [ADR-0014](../../docs/adr/0014-mcp-registry-online-discovery.md).
   `{ mcpServers: { name: { command|url } } }` config into the inner transport
   spec via [spec-normalize.ts](./spec-normalize.ts). Stored rows always hold
   the inner spec; keep the unwrapping at the API boundary.
+- **Reconnect and retry.** [client.ts](./client.ts) retries a failed server on
+  a later load with exponential backoff, and a tool call that throws a
+  transport-closed error rebuilds the adapter once. Replay is limited to tools
+  annotated `readOnlyHint` or `idempotentHint`; a side-effecting tool surfaces
+  the original error with "not retried". Do not broaden the replay set.
 - **Variables.** `${VAR}` substitution goes through `applyVariables` in
   [registry.ts](./registry.ts); do not add a second syntax or resolve at call
   time.
