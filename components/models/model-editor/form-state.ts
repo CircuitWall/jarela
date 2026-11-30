@@ -47,6 +47,13 @@ export function useCredentialState(
   };
 }
 
+// max_tools / tool_bind_budget live in the free-form params JSON and are not
+// part of the typed ModelConfig params shape, so read them through a record.
+function paramText(params: ModelConfig["params"] | undefined, key: string): string {
+  const value = (params as Record<string, unknown> | undefined)?.[key];
+  return value === undefined || value === null ? "" : String(value);
+}
+
 export function useParamsState(model: ModelConfig | undefined) {
   const [apiKey, setApiKey] = useState(model?.params.api_key === "***" ? "" : (model?.params.api_key ?? ""));
   const [baseUrl, setBaseUrl] = useState(model?.params.base_url ?? "");
@@ -56,6 +63,8 @@ export function useParamsState(model: ModelConfig | undefined) {
   const [temperature, setTemperature] = useState(String(model?.params.temperature ?? ""));
   const [maxTokens, setMaxTokens] = useState(String(model?.params.max_tokens ?? ""));
   const [contextWindowTokens, setContextWindowTokens] = useState(String(model?.params.context_window_tokens ?? ""));
+  const [maxTools, setMaxTools] = useState(paramText(model?.params, "max_tools"));
+  const [toolBindBudget, setToolBindBudget] = useState(paramText(model?.params, "tool_bind_budget"));
   const [openaiWebSearch, setOpenaiWebSearch] = useState(model?.params.openai_web_search === true);
   const [autoMaxTokens, setAutoMaxTokens] = useState<string | null>(null);
   const [autoContextWindowTokens, setAutoContextWindowTokens] = useState<string | null>(null);
@@ -64,6 +73,7 @@ export function useParamsState(model: ModelConfig | undefined) {
     apiKey, setApiKey, baseUrl, setBaseUrl, extraHeaders, setExtraHeaders,
     temperature, setTemperature, maxTokens, setMaxTokens,
     contextWindowTokens, setContextWindowTokens,
+    maxTools, setMaxTools, toolBindBudget, setToolBindBudget,
     openaiWebSearch, setOpenaiWebSearch,
     autoMaxTokens, setAutoMaxTokens, autoContextWindowTokens, setAutoContextWindowTokens,
     isDefault, setIsDefault,

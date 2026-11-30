@@ -16,7 +16,7 @@ import type { Runnable } from "@langchain/core/runnables";
 import type { ModelProvider, ProviderParams, ProviderStreamEvent } from "@/lib/providers/types";
 import type { ContentPart, InvokeMessage, OpenAITool, ToolParamSchema } from "@/lib/tools/runtime/types";
 import { maskInvokeMessages } from "@/lib/redaction/mask-messages";
-import { getEffectiveProviderToolLimit } from "./tool-limit";
+import { getEffectiveModelToolLimits } from "./tool-limit";
 import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-arguments";
 
 interface Fields {
@@ -77,7 +77,7 @@ export class JarelaChatModel extends BaseChatModel {
       } catch {
         return [];
       }
-    }).slice(0, getEffectiveProviderToolLimit(this._provider.name));
+    }).slice(0, getEffectiveModelToolLimits(this._provider.name, this._params).maxToolDefinitions);
   }
 
   async _generate(

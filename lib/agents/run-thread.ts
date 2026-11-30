@@ -42,8 +42,8 @@ import {
 import { getKnownContextLength, getKnownMaxOutputTokens } from "@/lib/providers/known-context-windows";
 import { thinkingReductionParams } from "@/lib/providers/capabilities";
 import { routeTurnModel, type RouteDecisionMetadata } from "@/lib/agents/model-router";
+import { resolveTurnToolLimits } from "@/lib/agents/tool-limits";
 import { buildCombinedManifest, extractDeclaredReferences, mergeDeclaredReferences, type CitationVerdict, type SourceManifestEntry } from "@/lib/agents/citation-checker";
-import { getEffectiveProviderToolLimit } from "@/lib/providers/tool-limit";
 import { withDbTransaction } from "@/lib/db/transaction";
 import { allowedToolNamesFromPermissionMap, applyAgentPermissionsToCatalog, applyProviderToolLimitToCatalog, applyToolBindBudget, getAllToolCatalogAsync, getDefaultAgentToolNames, isHotLoadTool, markProxyOnlyTools, type ToolCatalogEntry } from "@/lib/tools";
 import { transientRetryStream, stallRetryStream, isWriteLikeToolName, unwrapInvokedToolName, looksLikeStall } from "@/lib/agents/run-retry";
@@ -774,18 +774,23 @@ function configureTurnModel(
   const { baseToolPermissionMap, requestedAllowedTools, agentCfg, trimmed } = admission;
   const { agentTierProportions } = boundary;
   const { modelCfg, usageProfile, usageStrategy } = model;
+  // Resolve the routed model's tool limits once per turn. Both the bind budget
+  // and the provider definition cap come from this single resolution; do not
+  // recompute either from global config elsewhere in the turn.
+  const modelParams = getModelParams(modelCfg);
+  const toolLimits = resolveTurnToolLimits(modelCfg, modelParams);
   const limitedTools = applyProviderToolLimitToCatalog(
     baseToolPermissionMap,
     applyToolBindBudget(
       hotLoadToolNames(baseToolPermissionMap, requestedAllowedTools, getAgentTools(agentCfg)),
       {
-        budget: getConfig().toolBindBudget,
+        budget: toolLimits.bindBudget,
         alwaysKeep: [...SELF_CONFIG_TOOLS, "tool_result_get", "tool_result_list", "compact_context"],
         recentlyUsed: getRecentlyUsedToolNames(req.thread_id),
         pinned: getAgentTools(agentCfg),
       },
     ),
-    getEffectiveProviderToolLimit(modelCfg?.provider),
+    toolLimits.maxToolDefinitions,
     SELF_CONFIG_TOOLS,
     {
       candidateQuery: trimmed,
@@ -805,20 +810,18 @@ function configureTurnModel(
     const allowedReadTools = new Set(toolPermissionMap.filter((entry) => entry.permission === "enabled").map((entry) => entry.name));
     allowedTools = allowedTools.filter((name) => allowedReadTools.has(name));
   }
-  const baseProviderParams = getModelParams(modelCfg);
-
   // ADR-0043 — per-agent override of context_tier_proportions. The agent's
   // value, when set, replaces the model's default for THIS run only; the
   // stream LLM call below still uses the unmodified params. Splitting them
   // keeps the override scoped to the budget computation.
   const tierProviderParams = agentTierProportions
-    ? { ...baseProviderParams, context_tier_proportions: agentTierProportions }
-    : baseProviderParams;
+    ? { ...modelParams, context_tier_proportions: agentTierProportions }
+    : modelParams;
   // An explicit thinking/reasoning_effort on the model config always wins over the strategy.
   const thinkingReduction = usageProfile.reduceThinking
     && modelCfg
-    && baseProviderParams.thinking === undefined
-    && baseProviderParams.reasoning_effort === undefined
+    && modelParams.thinking === undefined
+    && modelParams.reasoning_effort === undefined
     ? thinkingReductionParams(modelCfg.provider, modelCfg.model_id)
     : null;
   // Strategy percentages must use the model's real window, not the 8k fallback.
@@ -860,11 +863,11 @@ function configureTurnModel(
     modelOutputCeiling,
     explicitOutputCeiling ?? Number.POSITIVE_INFINITY,
   )));
-  if (baseProviderParams.thinking?.type === "enabled"
-    && baseProviderParams.thinking.budget_tokens >= outputTokenCap) {
+  if (modelParams.thinking?.type === "enabled"
+    && modelParams.thinking.budget_tokens >= outputTokenCap) {
     throw new RunThreadError(
       400,
-      `The configured thinking budget (${baseProviderParams.thinking.budget_tokens}) must be lower than `
+      `The configured thinking budget (${modelParams.thinking.budget_tokens}) must be lower than `
         + `the effective output-token limit (${outputTokenCap}). Reduce the thinking budget `
         + "or increase the model output/context limits.",
       "invalid_thinking_budget",

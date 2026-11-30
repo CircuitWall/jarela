@@ -325,6 +325,35 @@ describe("JarelaChatModel — empty stream handling", () => {
     expect(seenTools.at(-1)?.function.name).toBe("tool_127");
   });
 
+  it("slices OpenAI-compatible providers to 128 tools under the default global limit", async () => {
+    let seenTools: OpenAITool[] = [];
+    const provider = makeProvider([{ type: "text", delta: "ok" }], (tools) => { seenTools = tools; }, "openai");
+    const model = new JarelaChatModel({ provider, modelId: "gpt-5.4", params: {} })
+      .bindTools(Array.from({ length: 150 }, (_, index) => makeTool(index))) as JarelaChatModel;
+
+    await collectChunks(model);
+
+    expect(seenTools).toHaveLength(128);
+    expect(seenTools.at(-1)?.function.name).toBe("tool_127");
+  });
+
+  it("honors params.max_tools as a per-model narrowing override", async () => {
+    let seenTools: OpenAITool[] = [];
+    const provider = makeProvider([{ type: "text", delta: "ok" }], (tools) => { seenTools = tools; }, "anthropic");
+    const model = new JarelaChatModel({ provider, modelId: "m", params: { max_tools: 5 } })
+      .bindTools(Array.from({ length: 10 }, (_, index) => makeTool(index))) as JarelaChatModel;
+
+    await collectChunks(model);
+
+    expect(seenTools.map((tool) => tool.function.name)).toEqual([
+      "tool_0",
+      "tool_1",
+      "tool_2",
+      "tool_3",
+      "tool_4",
+    ]);
+  });
+
   it("propagates tool_call_chunk provider_meta into additional_kwargs.provider_tool_call_meta", async () => {
     // Gemini streams a thoughtSignature that must be echoed back on the
     // next request. The ChatModel layer parks it in additional_kwargs

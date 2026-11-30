@@ -12,6 +12,8 @@
  *               (e.g. "ChatCohere").
  *   - All other params are forwarded to the class constructor as-is, so any
  *     vendor-specific option (apiKey, region, projectId, ...) "just works".
+ *     Jarela-only control fields (lc_class, lc_module, max_tools,
+ *     tool_bind_budget) are stripped before construction.
  *
  * Adding a new LangChain integration:
  *   1. `npm install @langchain/<vendor>`
@@ -62,8 +64,16 @@ async function loadLangChainModel(model_id: string, params: ProviderParams): Pro
   if (!cls) throw new Error(`langchain provider: params.lc_class is required (e.g. "ChatCohere")`);
 
   // Strip our control fields from the args we pass to the class constructor.
-  const { lc_class: _ignore1, lc_module: _ignore2, ...ctorArgs } = params as Record<string, unknown>;
-  void _ignore1; void _ignore2;
+  // max_tools / tool_bind_budget are consumed by the provider tool-limit
+  // resolver, not by the bridged vendor class.
+  const {
+    lc_class: _ignore1,
+    lc_module: _ignore2,
+    max_tools: _ignore3,
+    tool_bind_budget: _ignore4,
+    ...ctorArgs
+  } = params as Record<string, unknown>;
+  void _ignore1; void _ignore2; void _ignore3; void _ignore4;
   // Convention: if the user puts `model_id` on the config row, forward it as
   // `model` to the class (LangChain's standard option name).
   const args: Record<string, unknown> = { ...ctorArgs, model: model_id };

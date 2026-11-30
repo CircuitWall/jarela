@@ -133,6 +133,17 @@ via `getKnownModelLimits()`, `getKnownContextLength()`, and
 `getKnownMaxOutputTokens()`. Unknown models must fall back safely rather than
 claim unsupported capabilities.
 
+Tool-definition and bind limits resolve in [tool-limit.ts](./tool-limit.ts):
+`getEffectiveModelToolLimits(providerName, params)` combines the global
+`JARELA_PROVIDER_TOOL_LIMIT` / `JARELA_TOOL_BIND_BUDGET`, the provider hard
+limit (OpenAI-compatible providers cap at 128), and a model config's optional
+`params.max_tools` / `params.tool_bind_budget`. A model value can only narrow
+the global; missing or malformed values inherit it, and a bind budget of 0
+keeps the bind-every-pinned-tool semantics.
+`getEffectiveProviderToolLimit()` remains the provider-only compatibility
+wrapper. [jarela-chat-model.ts](./jarela-chat-model.ts) slices its converted
+tool payload through the resolver and must not grow a second limit rule.
+
 ### 5. Resolve credentials
 
 `resolveProviderApiKey(provider, params)` in [credentials.ts](./credentials.ts)
@@ -211,6 +222,8 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
 - [ ] The stream yields deltas/fragments progressively and ends with one `stop`.
 - [ ] Capabilities resolve through `resolveModelCapabilities()` and known
       limits are accurate; unknown models fall back.
+- [ ] Tool definition caps and bind budgets resolve through
+      `getEffectiveModelToolLimits()`; no adapter-local limit rule.
 - [ ] Credentials resolve in params → integration → env order.
 - [ ] Provider access goes through `getProvider()`.
 - [ ] External plugin compatibility and `@public` types are preserved.
