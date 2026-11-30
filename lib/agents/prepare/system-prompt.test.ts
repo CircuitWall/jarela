@@ -230,6 +230,26 @@ describe("buildSystemPrompt delivery channel", () => {
     expect(prompt).toContain("WhatsApp does not render markdown links: write any link as the bare URL, even where a cite_as value is given.");
   });
 
+  it("frames system events as an inbound-only delivery channel", () => {
+    const prompt = buildSystemPrompt({
+      agentCfg: agentCfg(),
+      trimmedMessage: "hi",
+      budget,
+      recallCtx: "",
+      warmSummaryCtx: "",
+      factsCtx: "",
+      experienceMode: "full",
+      delegateRosterLines: [],
+      deliveryChannel: { kind: "system-events", name: "My events" },
+    });
+
+    expect(prompt).toContain("--- Delivery channel ---");
+    expect(prompt).toContain("system events");
+    expect(prompt).toContain("My events");
+    expect(prompt).toMatch(/inbound-only: your reply is not sent back/);
+    expect(prompt).not.toMatch(/DO have access to system events/);
+  });
+
   it("falls back to the raw kind when no human label is mapped", () => {
     const prompt = buildSystemPrompt({
       agentCfg: agentCfg(),

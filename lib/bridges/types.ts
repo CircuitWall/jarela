@@ -7,8 +7,8 @@
  * adapters (WhatsApp via Baileys today; future Telegram/Slack/Discord)
  * implement this interface.
  *
- * v1 ships only the WhatsApp adapter — the interface is here so that adding
- * a second channel doesn't require touching `dispatcher.ts` or `runtime.ts`.
+ * The interface keeps concrete channels (WhatsApp, the inbound-only
+ * system-events bridge) out of `dispatcher.ts` and `runtime.ts`.
  */
 
 import type { ContentPart } from "@/lib/tools/runtime/types";

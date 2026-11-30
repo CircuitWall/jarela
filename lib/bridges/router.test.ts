@@ -3,9 +3,11 @@ import type { BridgeRouteRow } from "@/lib/stores/bridges";
 
 const findRouteMock = vi.fn();
 const isIgnoredMock = vi.fn();
+const listRoutesMock = vi.fn();
 vi.mock("@/lib/stores/bridges", () => ({
   findRoute: (...args: unknown[]) => findRouteMock(...args),
   isIgnored: (...args: unknown[]) => isIgnoredMock(...args),
+  listRoutes: (...args: unknown[]) => listRoutesMock(...args),
 }));
 
 import { resolveRoute } from "./router";
@@ -13,7 +15,9 @@ import { resolveRoute } from "./router";
 beforeEach(() => {
   findRouteMock.mockReset();
   isIgnoredMock.mockReset();
+  listRoutesMock.mockReset();
   isIgnoredMock.mockReturnValue(false);
+  listRoutesMock.mockReturnValue([]);
 });
 
 const route = (over: Partial<BridgeRouteRow>): BridgeRouteRow => ({
@@ -47,6 +51,23 @@ describe("resolveRoute", () => {
     const star = route({ remote_jid: "*", agent_id: "fallback" });
     findRouteMock.mockImplementation((_b: string, j: string) => (j === "x" ? exact : j === "*" ? star : null));
     expect(resolveRoute("b", "x")?.agent_id).toBe("exact");
+  });
+
+  it("matches a comma-separated route as a filter group", () => {
+    const grouped = route({ remote_jid: "task_failed, health_alert", agent_id: "watcher" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([grouped]);
+    expect(resolveRoute("b", "task_failed")).toBe(grouped);
+    expect(resolveRoute("b", "health_alert")).toBe(grouped);
+    expect(resolveRoute("b", "task_completed")).toBeNull();
+  });
+
+  it("prefers the catch-all over a comma-separated route", () => {
+    const star = route({ remote_jid: "*", agent_id: "fallback" });
+    const grouped = route({ remote_jid: "task_failed,health_alert", agent_id: "watcher" });
+    findRouteMock.mockImplementation((_b: string, j: string) => (j === "*" ? star : null));
+    listRoutesMock.mockReturnValue([grouped]);
+    expect(resolveRoute("b", "task_failed")?.agent_id).toBe("fallback");
   });
 
   it("returns null when the chat is on the bridge's ignore list, even with a matching exact route", () => {

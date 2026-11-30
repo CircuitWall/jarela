@@ -433,6 +433,7 @@ export function resolveExperienceMode(options?: StreamOptions): "essential" | "f
 // name. New bridge kinds added later just need an entry here.
 const DELIVERY_KIND_LABELS: Record<string, string> = {
   whatsapp: "WhatsApp",
+  "system-events": "system events",
   slack: "Slack",
   telegram: "Telegram",
   discord: "Discord",
@@ -449,6 +450,13 @@ function buildDeliveryChannelContext(channel: DeliveryChannel | null | undefined
   const named = channel.name && channel.name !== channel.kind
     ? ` (configured as "${channel.name}")`
     : "";
+  if (INBOUND_ONLY_DELIVERY_KINDS.has(channel.kind)) {
+    return [
+      "--- Delivery channel ---",
+      `This turn was triggered by ${platform}${named}, not by a message in the regular chat UI.`,
+      "This channel is inbound-only: your reply is not sent back to an external service. Use the agent's normal tools for any user-facing notification or action.",
+    ].join("\n");
+  }
   return [
     "--- Delivery channel ---",
     `This message reached you over ${platform}${named}, not the regular chat UI.`,
@@ -460,6 +468,7 @@ function buildDeliveryChannelContext(channel: DeliveryChannel | null | undefined
 }
 
 const PLAIN_TEXT_DELIVERY_KINDS = new Set(["whatsapp", "sms"]);
+const INBOUND_ONLY_DELIVERY_KINDS = new Set(["system-events"]);
 
 function buildUserContext(): string {
   const userProfile = getUserProfile();

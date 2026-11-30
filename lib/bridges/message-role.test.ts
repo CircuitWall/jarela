@@ -118,6 +118,27 @@ describe("bridge prompt envelope", () => {
     expect(raw).not.toContain("Report only to the paired user");
   });
 
+  it("frames system events as internal notifications, not chat messages", () => {
+    const raw = formatBridgePrompt({
+      bridge_id: "system-events",
+      chat_id: "task_failed",
+      chat_name: "Scheduled task failed",
+      is_group: false,
+      role: "system",
+      sender_id: "jarela",
+      sender_name: "Jarela system",
+      text: "System event: Scheduled task failed (task_failed).",
+    });
+
+    expect(raw).toContain("[message_role:system]");
+    expect(raw).toContain("internal Jarela system event");
+    expect(raw).toContain("Do not answer it conversationally");
+    expect(raw).not.toContain("Respond on the user's behalf");
+    const parsed = parseBridgePrompt(raw);
+    expect(parsed?.role).toBe("system");
+    expect(parsed?.body).toContain("Scheduled task failed");
+  });
+
   it("parses envelopes with prose preface before bracket headers", () => {
     const raw = [
       "The paired user themselves sent the message below.",

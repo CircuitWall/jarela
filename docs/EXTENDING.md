@@ -1004,9 +1004,12 @@ and attachment guidance.
 Bridge remote IDs are opaque channel identifiers. The current route store and
 wire contract retain the legacy `remote_jid` field name for compatibility, so
 adapters should place their native chat ID there without relying on WhatsApp
-JID syntax in shared routing logic. For an OAuth or credential-entry flow,
-extend the module capability contract rather than adding kind checks to the
-runtime or editor.
+JID syntax in shared routing logic. A route's `remote_jid` may also be a
+comma-separated list of IDs; the router treats it as an OR filter, which lets
+an adapter with synthetic IDs route several of them to one agent (the
+system-events bridge uses event-type slugs this way). For an OAuth or
+credential-entry flow, extend the module capability contract rather than
+adding kind checks to the runtime or editor.
 
 ### Message content and attachments
 
