@@ -482,9 +482,15 @@ export function reviewChanges({
   runCheck,
 }) {
   const groups = new Map();
+  const unguided = new Set();
   for (const change of changes) {
     const entry = moduleForPath(change.path, guides);
-    if (!entry) continue;
+    if (!entry) {
+      // A changed source file with no owning guide is a gap, not a silent
+      // pass: no review checks can run against it.
+      if (isSource(change.path)) unguided.add(normalize(change.path));
+      continue;
+    }
     const normalized = { ...change, path: normalize(change.path) };
     if (!groups.has(entry.guide)) groups.set(entry.guide, { guide: entry.guide, changes: [] });
     groups.get(entry.guide).changes.push(normalized);
@@ -562,6 +568,14 @@ export function reviewChanges({
   }
 
   const findings = modules.flatMap((entry) => entry.findings);
+  if (unguided.size > 0) {
+    findings.push({
+      severity: "warn",
+      rule: "unguided-source",
+      message: `${unguided.size} changed source file(s) have no owning module guide: ${[...unguided].sort().join(", ")}`,
+      fix: "Add and declare an Agent.md for the module (scripts/check-agent-docs.mjs and AGENTS.md), or record an explicit exemption.",
+    });
+  }
   return {
     modules,
     errors: findings.filter((finding) => finding.severity === "error"),
@@ -587,6 +601,17 @@ export function formatReport(result) {
     for (const finding of reviewModule.findings) {
       const label = finding.severity === "error" ? "FAIL" : "WARN";
       lines.push(`  ${label} [${finding.rule}] ${finding.message}`);
+      if (finding.fix) lines.push(`       fix: ${finding.fix}`);
+    }
+  }
+  // Findings that are not attached to a module guide (for example an
+  // unguided-source warning) still have to be visible in the text report.
+  const attached = new Set(result.modules.flatMap((entry) => entry.findings));
+  const unattached = [...result.errors, ...result.warnings].filter((finding) => !attached.has(finding));
+  if (unattached.length > 0) {
+    lines.push("", "Unattached findings:");
+    for (const finding of unattached) {
+      lines.push(`  ${finding.severity === "error" ? "FAIL" : "WARN"} [${finding.rule}] ${finding.message}`);
       if (finding.fix) lines.push(`       fix: ${finding.fix}`);
     }
   }
