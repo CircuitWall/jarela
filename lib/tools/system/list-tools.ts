@@ -17,8 +17,9 @@ import {
 import type { ToolParamSchema } from "../runtime/types";
 import type { Capability, ToolCategory } from "../runtime/registry";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import { getConfig } from "@/lib/env/config";
+import { getEffectiveModelToolLimits } from "@/lib/providers/tool-limit";
 import { getAgentConfig, getAgentTools } from "@/lib/stores/agent-configs";
+import { getDefaultModelConfig, getModelConfig, getModelParams, type ModelConfigRow } from "@/lib/stores/model-config";
 import { getThread } from "@/lib/stores/threads";
 
 interface ToolSummary {
@@ -53,10 +54,11 @@ export const listToolsTool = tool(
     const allowedNames = permissionMap
       .filter((entry) => entry.permission === "enabled")
       .map((entry) => entry.name);
+    const modelCfg = resolveRunModelConfig(config, agentCfg);
     const capped = applyProviderToolLimitToCatalog(
       permissionMap,
       allowedNames,
-      getConfig().providerToolLimit,
+      getEffectiveModelToolLimits(modelCfg?.provider, getModelParams(modelCfg)).maxToolDefinitions,
       getAgentTools(agentCfg),
     );
     const summaries: ToolSummary[] = applyRunPermissionOverlay(capped.toolPermissionMap, config).map((t) => ({
@@ -236,6 +238,27 @@ function agentFromConfig(config?: RunnableConfig) {
   const thread = getThread(threadId);
   if (!thread?.agent_id) return null;
   return getAgentConfig(thread.agent_id);
+}
+
+// Resolve the model config the current turn runs on so the listing applies
+// the same definition cap as the bound tool set. The run's routed model wins,
+// then the agent's configured model, then the workspace default. An
+// unresolvable name falls back to the default; a missing default leaves the
+// model undefined, which resolves to the global provider limit.
+function resolveRunModelConfig(
+  config: RunnableConfig | undefined,
+  agentCfg: ReturnType<typeof agentFromConfig>,
+): ModelConfigRow | null {
+  const runConfig = config?.configurable?.agent_run_config as { model_config_name?: unknown } | undefined;
+  const runName = typeof runConfig?.model_config_name === "string" && runConfig.model_config_name.length > 0
+    ? runConfig.model_config_name
+    : null;
+  const name = runName ?? agentCfg?.model_config_name ?? null;
+  if (name) {
+    const named = getModelConfig(name);
+    if (named) return named;
+  }
+  return getDefaultModelConfig();
 }
 
 registerLangChainPackage({

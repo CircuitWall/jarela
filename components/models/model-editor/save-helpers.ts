@@ -16,7 +16,7 @@ export function collectInlineOverrides(form: ModelEditorForm): Record<string, un
 }
 
 export function buildPayload(form: ModelEditorForm) {
-  return buildModelEditorPayload({
+  const result = buildModelEditorPayload({
     name: form.name,
     provider: form.provider,
     model_id: form.modelId,
@@ -30,6 +30,34 @@ export function buildPayload(form: ModelEditorForm) {
     is_default: form.isDefault,
     credential_id: form.credentialId,
   });
+  if (result.ok) {
+    applyToolBoundParams(result.payload.params, form.maxTools, form.toolBindBudget);
+  }
+  return result;
+}
+
+// Only a finite integer at or above the field's floor is persisted. Blank or
+// invalid input omits the key, so the runtime inherits the global
+// JARELA_PROVIDER_TOOL_LIMIT / JARELA_TOOL_BIND_BUDGET — the same treatment
+// the other numeric fields give non-numeric text.
+function intParam(raw: string, min: number): number | undefined {
+  const text = raw.trim();
+  if (!text) return undefined;
+  const value = Number(text);
+  return Number.isInteger(value) && value >= min ? value : undefined;
+}
+
+export function applyToolBoundParams(
+  params: ModelConfig["params"],
+  maxTools: string,
+  toolBindBudget: string,
+): void {
+  const target = params as Record<string, unknown>;
+  const max = intParam(maxTools, 1);
+  if (max !== undefined) target.max_tools = max;
+  // 0 is a valid budget: it binds every pinned tool. max_tools must be >= 1.
+  const budget = intParam(toolBindBudget, 0);
+  if (budget !== undefined) target.tool_bind_budget = budget;
 }
 
 export async function runProbeStep(

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, afterAll, beforeAll, beforeEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ afterAll(() => {
 const { getDefaultAgentToolNames, getToolCategory } = await import("../index");
 const { listToolsTool } = await import("./list-tools");
 const { setCategoryEnabled } = await import("@/lib/stores/builtin-tools");
+const { upsertModelConfig } = await import("@/lib/stores/model-config");
 
 interface Result {
   tools: Array<{
@@ -46,6 +47,14 @@ interface Result {
 function parse(s: string): Result {
   return JSON.parse(s) as Result;
 }
+
+beforeAll(() => {
+  // A default model with no overrides, plus a named model that narrows the
+  // definition cap. The capped model is deliberately not the default so a
+  // turn without a routed model still resolves the global limit.
+  upsertModelConfig("default-model", "anthropic", "claude-sonnet-4-5", {}, true);
+  upsertModelConfig("capped-model", "anthropic", "claude-sonnet-4-5", { max_tools: 2 }, false);
+});
 
 describe("list_tools", () => {
   beforeEach(() => {
@@ -234,6 +243,46 @@ describe("list_tools", () => {
       permission: "disabled",
       permission_reason: "provider_tool_limit",
     });
+  });
+
+  it("applies the run model's max_tools cap instead of the global provider limit", async () => {
+    const baseline = parse(await listToolsTool.invoke({}));
+    const baselineEnabled = baseline.tools
+      .filter((tool) => tool.permission === "enabled")
+      .map((tool) => tool.name);
+    expect(baselineEnabled.length).toBeGreaterThan(2);
+    expect(baseline.tools.some((tool) => tool.permission_reason === "provider_tool_limit")).toBe(false);
+
+    const capped = parse(await listToolsTool.invoke(
+      {},
+      { configurable: { agent_run_config: { model_config_name: "capped-model" } } },
+    ));
+    const cappedEnabled = capped.tools
+      .filter((tool) => tool.permission === "enabled")
+      .map((tool) => tool.name);
+    expect(cappedEnabled).toHaveLength(2);
+
+    // The listing itself reflects the capped permission map: every enabled
+    // tool the cap omitted is reported disabled with the cap reason.
+    const omitted = capped.tools.filter((tool) => tool.permission_reason === "provider_tool_limit");
+    expect(omitted.every((tool) => tool.permission === "disabled")).toBe(true);
+    expect(omitted.map((tool) => tool.name).sort()).toEqual(
+      baselineEnabled.filter((name) => !cappedEnabled.includes(name)).sort(),
+    );
+  });
+
+  it("falls back to the default model config and global limit when no model resolves", async () => {
+    const noConfig = parse(await listToolsTool.invoke({}));
+    expect(noConfig.tools.filter((tool) => tool.permission === "enabled").length).toBeGreaterThan(2);
+    expect(noConfig.tools.some((tool) => tool.permission_reason === "provider_tool_limit")).toBe(false);
+
+    const missing = parse(await listToolsTool.invoke(
+      {},
+      { configurable: { agent_run_config: { model_config_name: "missing-model" } } },
+    ));
+    expect(missing.tools.filter((tool) => tool.permission === "enabled").map((tool) => tool.name).sort())
+      .toEqual(noConfig.tools.filter((tool) => tool.permission === "enabled").map((tool) => tool.name).sort());
+    expect(missing.tools.some((tool) => tool.permission_reason === "provider_tool_limit")).toBe(false);
   });
 
   it("surfaces efficiency guidance for shell and file tool selection", async () => {

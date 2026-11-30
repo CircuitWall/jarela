@@ -129,11 +129,17 @@ overrides. Persist `RouteDecisionMetadata` so the choice is auditable. Tests:
 
 Use `applyAgentPermissionsToCatalog()` and `allowedToolNamesFromPermissionMap()`
 from `lib/tools/runtime/catalog.ts`, then `isHotLoadTool()` and
-`applyToolBindBudget()`. Hot-load tools are bound directly every turn; lazy
-tools need an explicit invocation hop and are for rare or heavy capabilities.
-Per-tool credentials arrive as `AgentRunConfig.tool_credentials` and are
-resolved only by the wrapper. Tests:
-`lib/tools/runtime/tool-bind-budget.test.ts` and catalog tests.
+`applyToolBindBudget()`. Resolve the routed model's tool limits once per turn
+with `resolveTurnToolLimits()` in [tool-limits.ts](./tool-limits.ts) before
+binding, and pass its `bindBudget` and `maxToolDefinitions` to
+`applyToolBindBudget()` and `applyProviderToolLimitToCatalog()`. Do not
+recompute the provider cap or bind budget from global config elsewhere in the
+turn, so `list_tools` cannot disagree with the bound set. Hot-load tools are
+bound directly every turn; lazy tools need an explicit invocation hop and are
+for rare or heavy capabilities. Per-tool credentials arrive as
+`AgentRunConfig.tool_credentials` and are resolved only by the wrapper. Tests:
+`lib/tools/runtime/tool-bind-budget.test.ts`, [tool-limits.test.ts](./tool-limits.test.ts),
+and catalog tests.
 
 ### 4. Stream and retry safely
 
@@ -197,7 +203,7 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
 | --- | --- |
 | Turn orchestration | [base.ts](./base.ts), [run-thread.ts](./run-thread.ts), [llm.ts](./llm.ts), [run-queue.ts](./run-queue.ts), [run-registry.ts](./run-registry.ts), [abort-reason.ts](./abort-reason.ts), [run-retry.ts](./run-retry.ts) |
 | Prepare and context | [prepare/](./prepare/), [context-budget.ts](./context-budget.ts), [compaction-pipeline.ts](./compaction-pipeline.ts), [conversation-summary.ts](./conversation-summary.ts), [thread-compaction.ts](./thread-compaction.ts), [warm-summary-background.ts](./warm-summary-background.ts) |
-| Models and budgets | [model-router.ts](./model-router.ts), [effective-model.ts](./effective-model.ts), [usage-strategy.ts](./usage-strategy.ts), [usage-profile.ts](./usage-profile.ts), [delegation-budget.ts](./delegation-budget.ts) |
+| Models and budgets | [model-router.ts](./model-router.ts), [effective-model.ts](./effective-model.ts), [usage-strategy.ts](./usage-strategy.ts), [usage-profile.ts](./usage-profile.ts), [delegation-budget.ts](./delegation-budget.ts), [tool-limits.ts](./tool-limits.ts) |
 | Prompts and validation | [prompt-registry.ts](./prompt-registry.ts), [prompt-variants.ts](./prompt-variants.ts), [prompt-eval/](./prompt-eval/), [output-validator/](./output-validator/), [citation-checker.ts](./citation-checker.ts), [hallucination-classifier.ts](./hallucination-classifier.ts) |
 | State and streaming | [checkpointer.ts](./checkpointer.ts), [sqlite-checkpoint-saver.ts](./sqlite-checkpoint-saver.ts), [agent-turn.ts](./agent-turn.ts), [transcript-draft.ts](./transcript-draft.ts), [tool-outcomes.ts](./tool-outcomes.ts), [stream-collector.ts](./stream-collector.ts) |
 | Dreaming | [dreaming.ts](./dreaming.ts) (ADR-0135) |
@@ -229,6 +235,9 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
 - [ ] The turn is resumable and every state mutation is checkpointed.
 - [ ] Tool binding uses the permission map and catalog; credentials stay in the
       wrapper.
+- [ ] Per-turn tool limits are resolved once (`tool-limits.ts`) from the routed
+      model config; the provider cap and bind budget are not recomputed from
+      global config elsewhere in the turn.
 - [ ] Every chunk type is consumed correctly; terminal, heartbeat, and
       `reset_text` rules are preserved.
 - [ ] Context budget and history window are applied; no unbounded history.

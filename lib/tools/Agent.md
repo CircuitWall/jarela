@@ -117,6 +117,14 @@ are applied in [runtime/catalog.ts](./runtime/catalog.ts). A tool receives only
 the calls that survived those filters; it must not re-read agent configuration
 or grant itself access.
 
+The read-only `list_tools` introspection tool is the deliberate exception: it
+resolves the current run's model config (`agent_run_config.model_config_name`,
+then the agent's `model_config_name`, then the default config) and derives the
+definition cap from
+[getEffectiveModelToolLimits()](../providers/tool-limit.ts), so its listing uses
+the same cap as the turn's bound set instead of the global
+`providerToolLimit`.
+
 ## Anti-patterns
 
 - **Loose input schema** — a permissive object or `any` lets the model send
@@ -185,6 +193,8 @@ Tests are co-located with each tool module (for example
 - [ ] Output is a documented string/stream shape; refusals are explicit.
 - [ ] Capability and category are the narrowest true values.
 - [ ] Tool module is imported from `runtime/builtins.ts`.
+- [ ] `list_tools` resolves its definition cap from the run's model config via
+      `getEffectiveModelToolLimits()`, not the global `providerToolLimit`.
 - [ ] MCP tools are consumed, not re-registered.
 - [ ] Registration, schema, behavior, and streaming tests pass.
 - [ ] `npx tsc --noEmit` and `npm run lint` pass.

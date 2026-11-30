@@ -24,7 +24,8 @@ export function ModelEditor({ model, initialProvider, autoLoadCatalog = false, o
   const dirty = useDirty({
     name: form.name, provider: form.provider, modelId: form.modelId, apiKey: form.apiKey,
     baseUrl: form.baseUrl, extraHeaders: form.extraHeaders, temperature: form.temperature,
-    maxTokens: form.maxTokens, contextWindowTokens: form.contextWindowTokens, isDefault: form.isDefault,
+    maxTokens: form.maxTokens, contextWindowTokens: form.contextWindowTokens,
+    maxTools: form.maxTools, toolBindBudget: form.toolBindBudget, isDefault: form.isDefault,
   });
   const requestClose = useDismissGuard({ dirty, busy: form.saving, onClose });
 

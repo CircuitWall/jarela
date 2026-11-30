@@ -24,6 +24,13 @@ Trimmed tools stay permitted. They get `permission_reason=proxy_only`, and their
 
 The trimmed list keeps its input order and does not depend on the current message, so the tool block stays byte-stable between turns and the provider prompt cache holds. Message-relevance scoring stays only in the provider-cap path, where it already applied.
 
+> **Amended 2026-11-30:** a model config may narrow both bounds through
+> `params.max_tools` and `params.tool_bind_budget`. The effective definition
+> cap is min(`JARELA_PROVIDER_TOOL_LIMIT`, the provider hard limit, the model
+> value); the effective bind budget is min(`JARELA_TOOL_BIND_BUDGET`, the model
+> value). Missing values inherit the global. `tool_bind_budget: 0` still binds
+> every pinned tool.
+
 ## Consequences
 
 * Good: agents with large pinned lists stop paying for unused definitions on every step.

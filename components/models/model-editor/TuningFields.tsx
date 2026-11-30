@@ -78,6 +78,42 @@ export function ContextWindowField({ form }: { form: ModelEditorForm }) {
   );
 }
 
+/**
+ * Per-model tool bounds. They persist as free-form params and only ever narrow
+ * the global settings; blank or malformed input inherits the global value.
+ */
+export function ToolLimitsFields({ form }: { form: ModelEditorForm }) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <label className="block">
+        <span className="text-xs text-fg-subtle mb-1 block">Max tools per turn</span>
+        <TextInput
+          type="number" min="1" step="1"
+          value={form.maxTools}
+          onChange={(e) => form.setMaxTools(e.target.value)}
+          placeholder="Global limit"
+        />
+        <span className="text-[10px] text-fg-faint mt-0.5 block">
+          Blank inherits JARELA_PROVIDER_TOOL_LIMIT. The provider hard cap (128 on
+          OpenAI-compatible APIs) still applies.
+        </span>
+      </label>
+      <label className="block">
+        <span className="text-xs text-fg-subtle mb-1 block">Tool bind budget</span>
+        <TextInput
+          type="number" min="0" step="1"
+          value={form.toolBindBudget}
+          onChange={(e) => form.setToolBindBudget(e.target.value)}
+          placeholder="Global budget"
+        />
+        <span className="text-[10px] text-fg-faint mt-0.5 block">
+          Blank inherits JARELA_TOOL_BIND_BUDGET. 0 binds every pinned tool.
+        </span>
+      </label>
+    </div>
+  );
+}
+
 export function HostedWebSearchField({ form }: { form: ModelEditorForm }) {
   if (form.provider !== "openai") return null;
   return (
