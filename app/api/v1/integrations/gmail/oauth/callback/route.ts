@@ -11,7 +11,7 @@ import {
   getCredentialParams,
   updateCredential,
 } from "@/lib/stores/credentials";
-import { escapeHtml, oauthHtmlResponse } from "@/app/api/v1/integrations/oauth-callback";
+import { oauthHtmlResponse } from "@/app/api/v1/integrations/oauth-callback";
 import { errorMessage } from "@/lib/utils/error";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
 
   if (errParam) {
     updateFlow(state, { status: "error", error: errParam });
-    return oauthHtmlResponse(`Google reported an error: ${escapeHtml(errParam)}. You can close this tab.`, true);
+    return oauthHtmlResponse(`Google reported an error: ${errParam}. You can close this tab.`, true);
   }
   if (!code) {
     updateFlow(state, { status: "error", error: "no code returned" });
@@ -72,14 +72,14 @@ export async function GET(req: NextRequest) {
     });
     if ("error" in saved) {
       updateFlow(state, { status: "error", error: saved.error });
-      return oauthHtmlResponse(`Failed to save: ${escapeHtml(saved.error)}`, true);
+      return oauthHtmlResponse(`Failed to save: ${saved.error}`, true);
     }
     updateFlow(state, { status: "done" });
     return oauthHtmlResponse("Gmail connected. You can close this tab and return to Jarela.", false);
   } catch (e) {
     const msg = errorMessage(e);
     updateFlow(state, { status: "error", error: msg });
-    return oauthHtmlResponse(`Token exchange failed: ${escapeHtml(msg)}`, true);
+    return oauthHtmlResponse(`Token exchange failed: ${msg}`, true);
   }
 }
 
