@@ -475,6 +475,11 @@ function getAnyIntegrationDef(name: string): AnyIntegrationDef | undefined {
 export interface IntegrationStatus {
   name: string;
   configured: boolean;
+  /**
+   * Auth method stored on the default credential. Present only when a row
+   * exists with a value of "api_key" or "oauth" (ADR-0139).
+   */
+  auth_method?: "api_key" | "oauth";
   values: Record<string, string>; // secrets masked
   updated_at: string | null;
   /**
@@ -488,43 +493,12 @@ export interface IntegrationStatus {
   rc_synced_at?: string | null;
 }
 
-export function listIntegrations(): IntegrationStatus[] {
-  const creds = listCredentials({ type: "integration" });
-  // Pick the first credential per provider (sorted by id ascending; the
-  // migrated `integration-<name>` always sorts before `integration-<name>-N`).
-  const byProvider = new Map<string, ReturnType<typeof getCredential> & {}>();
-  for (const c of creds) {
-    if (!c) continue;
-    if (!byProvider.has(c.provider)) byProvider.set(c.provider, c);
-  }
-  const allNames = [...Object.keys(INTEGRATIONS), ...DYNAMIC_INTEGRATIONS.keys()];
-  return allNames.map((name) => {
-    const cred = byProvider.get(name);
-    const meta = getIntegrationMeta(name);
-    if (!cred) {
-      return {
-        name,
-        configured: false,
-        values: {},
-        updated_at: null,
-        source: meta.source,
-        rc_synced_at: meta.rc_synced_at,
-      };
-    }
-    return {
-      name,
-      configured: true,
-      values: maskSecrets(name, paramsToStrings(getCredentialParams(cred))),
-      updated_at: cred.updated_at,
-      source: meta.source,
-      rc_synced_at: meta.rc_synced_at,
-    };
-  });
-}
+type StoredCredential = NonNullable<ReturnType<typeof getCredential>>;
 
-export function getIntegrationStatus(name: string): IntegrationStatus | null {
-  if (!isAnyKnownIntegration(name)) return null;
-  const cred = firstCredentialFor(name);
+// Build the client-facing status for one integration. `cred` is the default
+// credential, or undefined when none exists. `auth_method` is included only
+// when a row exists and holds a value the status type allows.
+function buildStatus(name: string, cred: StoredCredential | null | undefined): IntegrationStatus {
   const meta = getIntegrationMeta(name);
   if (!cred) {
     return {
@@ -536,14 +510,34 @@ export function getIntegrationStatus(name: string): IntegrationStatus | null {
       rc_synced_at: meta.rc_synced_at,
     };
   }
+  const authMethod = cred.auth_method === "api_key" || cred.auth_method === "oauth" ? cred.auth_method : undefined;
   return {
     name,
     configured: true,
+    ...(authMethod ? { auth_method: authMethod } : {}),
     values: maskSecrets(name, paramsToStrings(getCredentialParams(cred))),
     updated_at: cred.updated_at,
     source: meta.source,
     rc_synced_at: meta.rc_synced_at,
   };
+}
+
+export function listIntegrations(): IntegrationStatus[] {
+  const creds = listCredentials({ type: "integration" });
+  // Pick the first credential per provider (sorted by id ascending; the
+  // migrated `integration-<name>` always sorts before `integration-<name>-N`).
+  const byProvider = new Map<string, StoredCredential>();
+  for (const c of creds) {
+    if (!c) continue;
+    if (!byProvider.has(c.provider)) byProvider.set(c.provider, c);
+  }
+  const allNames = [...Object.keys(INTEGRATIONS), ...DYNAMIC_INTEGRATIONS.keys()];
+  return allNames.map((name) => buildStatus(name, byProvider.get(name)));
+}
+
+export function getIntegrationStatus(name: string): IntegrationStatus | null {
+  if (!isAnyKnownIntegration(name)) return null;
+  return buildStatus(name, firstCredentialFor(name));
 }
 
 // Internal: server-side resolution that returns RAW secrets. Only callable

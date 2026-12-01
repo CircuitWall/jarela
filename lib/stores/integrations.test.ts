@@ -456,6 +456,109 @@ describe("integrations store: auth modes (ADR-0139)", () => {
   });
 });
 
+describe("integrations store: status auth_method and outside-mode values (ADR-0139)", () => {
+  beforeEach(() => wipeAll());
+
+  const SITE = "https://a.atlassian.net";
+  const oauthApp = { client_id: "synthetic-client-id", client_secret: "synthetic-client-secret" };
+  const seedAtlassian = (auth_method: string, params: Record<string, string>): void => {
+    createCredential({ id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method: auth_method as "oauth", params });
+  };
+  const authMethodOf = (name: string): string | undefined =>
+    listCredentials({ type: "integration", provider: name })[0]?.auth_method;
+
+  it("S: an OAuth-only Atlassian row reports oauth with secrets masked and the rest plain", () => {
+    seedAtlassian("oauth", { ...oauthApp, refresh_token: "synthetic-refresh", url: SITE, cloud_id: "synthetic-cloud" });
+    const s = getIntegrationStatus("atlassian");
+    expect(s?.configured).toBe(true);
+    expect(s?.auth_method).toBe("oauth");
+    expect(s?.values.client_secret).toBe(SECRET_MASK);
+    expect(s?.values.refresh_token).toBe(SECRET_MASK);
+    expect(s?.values.client_id).toBe(oauthApp.client_id);
+    expect(s?.values.url).toBe(SITE);
+    expect(s?.values.cloud_id).toBe("synthetic-cloud");
+    expect(s?.values.email).toBeUndefined();
+    expect(s?.values.api_token).toBeUndefined();
+  });
+
+  it("S: an api_key row that also holds a refresh_token reports api_key", () => {
+    seedAtlassian("api_key", { url: SITE, email: "a@a", api_token: "ATATT-synthetic", refresh_token: "synthetic-refresh" });
+    expect(getIntegrationStatus("atlassian")?.auth_method).toBe("api_key");
+  });
+
+  it("S: with no row the status omits the auth_method key, in both getIntegrationStatus and listIntegrations", () => {
+    const s = getIntegrationStatus("atlassian");
+    expect(s?.configured).toBe(false);
+    expect(s).not.toHaveProperty("auth_method");
+    for (const entry of listIntegrations()) {
+      expect(entry.configured).toBe(false);
+      expect(entry).not.toHaveProperty("auth_method");
+    }
+  });
+
+  it("S: listIntegrations carries auth_method for configured integrations and omits it otherwise", () => {
+    seedAtlassian("api_key", { url: SITE, email: "a@a", api_token: "ATATT-synthetic" });
+    saveIntegration("anthropic", { api_key: "sk-ant-synthetic" });
+    const byName = new Map(listIntegrations().map((e) => [e.name, e]));
+    expect(byName.get("atlassian")?.auth_method).toBe("api_key");
+    expect(byName.get("anthropic")?.auth_method).toBe("api_key");
+    expect(byName.get("gmail")).not.toHaveProperty("auth_method");
+  });
+
+  it("S: a stored value other than api_key or oauth omits the key", () => {
+    seedAtlassian("bearer", { url: SITE, email: "a@a", api_token: "ATATT-synthetic" });
+    expect(getIntegrationStatus("atlassian")).not.toHaveProperty("auth_method");
+    expect(listIntegrations().find((e) => e.name === "atlassian")).not.toHaveProperty("auth_method");
+  });
+
+  it("S: the status returned by saveIntegration carries the saved mode", () => {
+    const r = saveIntegration("atlassian", { ...oauthApp }, "oauth");
+    expect("error" in r ? null : r.auth_method).toBe("oauth");
+  });
+
+  it("S: Gmail and Outlook statuses carry oauth once saved", () => {
+    saveIntegration("gmail", { client_id: "synthetic-gmail-client", client_secret: "synthetic-gmail-secret" });
+    saveIntegration("outlook", { client_id: "synthetic-outlook-client", client_secret: "synthetic-outlook-secret", refresh_token: "synthetic-outlook-refresh" });
+    expect(getIntegrationStatus("gmail")?.auth_method).toBe("oauth");
+    expect(getIntegrationStatus("outlook")?.auth_method).toBe("oauth");
+    const byName = new Map(listIntegrations().map((e) => [e.name, e]));
+    expect(byName.get("gmail")?.auth_method).toBe("oauth");
+    expect(byName.get("outlook")?.auth_method).toBe("oauth");
+  });
+
+  it("O: a non-blank value outside the oauth mode is stored and the mode stays oauth", () => {
+    const r = saveIntegration("atlassian", { ...oauthApp, email: "a@b.test", api_token: "tok" }, "oauth");
+    expect("error" in r).toBe(false);
+    const raw = getIntegrationRaw("atlassian");
+    expect(raw?.email).toBe("a@b.test");
+    expect(raw?.api_token).toBe("tok");
+    expect(authMethodOf("atlassian")).toBe("oauth");
+  });
+
+  it("O: a non-blank value outside the api_key mode is stored and the mode stays api_key", () => {
+    const r = saveIntegration(
+      "atlassian",
+      { url: SITE, email: "a@a", api_token: "ATATT-synthetic", client_id: "synthetic-client-id" },
+      "api_key",
+    );
+    expect("error" in r).toBe(false);
+    expect(getIntegrationRaw("atlassian")?.client_id).toBe("synthetic-client-id");
+    expect(authMethodOf("atlassian")).toBe("api_key");
+  });
+
+  it("L: a two-argument legacy call into an oauth row keeps the oauth label while storing API-token fields (known limitation, ADR-0139)", () => {
+    seedAtlassian("oauth", { ...oauthApp, refresh_token: "synthetic-refresh" });
+    const r = saveIntegration("atlassian", { client_id: oauthApp.client_id, client_secret: SECRET_MASK, url: SITE, email: "a@a", api_token: "ATATT-synthetic" });
+    expect("error" in r).toBe(false);
+    const raw = getIntegrationRaw("atlassian");
+    expect(raw?.email).toBe("a@a");
+    expect(raw?.api_token).toBe("ATATT-synthetic");
+    // Documented limitation: the label is not re-derived from the saved fields.
+    expect(authMethodOf("atlassian")).toBe("oauth");
+    expect(getIntegrationStatus("atlassian")?.auth_method).toBe("oauth");
+  });
+});
+
 describe("integrations store: multi-instance + ALS routing", () => {
   beforeEach(() => wipeAll());
 
