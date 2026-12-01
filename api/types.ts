@@ -1111,11 +1111,29 @@ export interface IntegrationField {
   required: boolean;
 }
 
+/**
+ * One way to authenticate an integration (ADR-0139). `fields` and `required`
+ * are keys into `IntegrationDefinition.fields`; the flat list stays the
+ * superset and each field's own `required` is the default-mode requirement.
+ */
+export interface IntegrationAuthMode {
+  id: "api_key" | "oauth";
+  label: string;
+  fields: string[];
+  required: string[];
+}
+
 export interface IntegrationDefinition {
   name: string;
   label: string;
   description: string;
   fields: IntegrationField[];
+  /**
+   * Present only for integrations with more than one way to authenticate
+   * (today: atlassian). The card shows a mode picker and the save path
+   * requires the selected mode's `required` fields. Absent = one flat form.
+   */
+  auth_modes?: IntegrationAuthMode[];
   /**
    * Persona-filter bucket. Drives whether the Credentials panel shows
    * this integration for the current Profile preset. Optional for
