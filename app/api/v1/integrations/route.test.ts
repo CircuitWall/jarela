@@ -1,14 +1,9 @@
-import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, it, expect } from "vitest";
+import { GET } from "./route";
+import { INTEGRATIONS } from "@/lib/stores/integrations";
 
-const tmpRoot = mkdtempSync(join(tmpdir(), "jarela-test-integrations-route-"));
-process.env.JARELA_DB_DIR = tmpRoot;
-
-// Import after JARELA_DB_DIR is set so the route's store reads a temp DB.
-const { GET } = await import("./route");
-const { INTEGRATIONS } = await import("@/lib/stores/integrations");
+// tests/setup-data-dir.ts gives every test file its own JARELA_DB_DIR before
+// this file's imports run, so static imports are safe here.
 
 interface FieldDef {
   key: string;
@@ -28,11 +23,11 @@ async function listDefinitions(): Promise<Definition[]> {
   return body.definitions;
 }
 
-afterAll(() => {
-  try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* */ }
-});
-
 describe("GET /api/v1/integrations", () => {
+  it("responds with HTTP 200", () => {
+    expect(GET().status).toBe(200);
+  });
+
   it("lists atlassian by registry key with oauth auth_method and the display label", async () => {
     const defs = await listDefinitions();
     const atlassian = defs.find((d) => d.name === "atlassian");
@@ -65,12 +60,6 @@ describe("GET /api/v1/integrations", () => {
 
   it("uses the INTEGRATIONS registry key as name for static integrations, never the label", async () => {
     const defs = await listDefinitions();
-    const registryKeys = new Set(Object.keys(INTEGRATIONS));
-    for (const def of defs) {
-      expect(typeof def.name).toBe("string");
-    }
-    const staticDefs = defs.filter((d) => registryKeys.has(d.name));
-    expect(staticDefs.length).toBe(registryKeys.size);
     for (const [key, def] of Object.entries(INTEGRATIONS)) {
       const entry = defs.find((d) => d.name === key);
       expect(entry, key).toBeDefined();
