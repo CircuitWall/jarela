@@ -24,6 +24,26 @@
       "owner": "api"
     },
     {
+      "decision": "Atlassian declares refresh_token as an optional secret field, and auth_method is derived from the saved params for definitions that also take an API token.",
+      "evidence": "Module review of the stores slice confirmed in code that saveIntegration drops undeclared keys, so re-saving the card after Connect removed refresh_token, which resolveAtlassianOAuthStoreAuth requires; and that deriveAuthMethod labelled every Atlassian save 'oauth'. Four new store tests failed with the production change removed and pass with it (52/52). Gmail and Outlook declare refresh_token and keep 'oauth'; a regression test pins both.",
+      "owner": "stores"
+    },
+    {
+      "decision": "Not done here, recorded as follow-ups: couple the button map and the route's oauth list through one shared constant, and let an OAuth-only user save the card without the API-token fields.",
+      "evidence": "The route test's hard-coded list protects only the API side (reviewer finding, route.test.ts). A shared constant under api/ changes production code and a public interface, and relaxing the required fields changes save validation; both are scope changes for the user to decide.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The components module review is recorded as not performed.",
+      "evidence": "The read-only reviewer's git diff on components/ paths was denied by a user permission rule; the reviewer stopped without retrying. Widening that permission is the user's decision, so no verdict is claimed for the module's Review checks beyond the lead's own test results (66/66 in components/credentials).",
+      "owner": "lead"
+    },
+    {
+      "decision": "The api module owns the unchanged route.ts so the interface it provides has an owner; only its test file changes.",
+      "evidence": "feature:contract --implemented failed with provide-not-owned for api/integration-list until route.ts was listed under the module's owns.",
+      "owner": "api"
+    },
+    {
       "decision": "lib/stores/Agent.md is not updated.",
       "evidence": "The guide names store files only (credentials/secrets row); no canonical file, pattern, or invariant moved.",
       "owner": "stores"
@@ -68,7 +88,7 @@
           "name": "atlassian-definition",
           "file": "lib/stores/integrations.ts",
           "symbol": "INTEGRATIONS",
-          "semantics": "INTEGRATIONS.atlassian declares optional client_id (plain) and client_secret (secret) next to the API-token fields; saveIntegration persists and masks them like any other declared field, and drops undeclared keys."
+          "semantics": "INTEGRATIONS.atlassian declares optional client_id (plain), client_secret (secret) and refresh_token (secret) next to the API-token fields; saveIntegration persists and masks them like any other declared field, and drops undeclared keys. The stored auth_method for a definition that also has an api_token field is 'oauth' only when a refresh_token is saved, otherwise 'api_key'; Gmail and Outlook stay 'oauth'."
         }
       ],
       "consumes": [],
@@ -80,6 +100,7 @@
       "id": "api",
       "guide": "app/api/Agent.md",
       "owns": [
+        "app/api/v1/integrations/route.ts",
         "app/api/v1/integrations/route.test.ts"
       ],
       "provides": [
