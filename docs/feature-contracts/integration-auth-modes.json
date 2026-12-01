@@ -41,6 +41,21 @@
       "owner": "hooks"
     },
     {
+      "decision": "A blank value for a field outside the selected mode keeps the stored value instead of dropping it.",
+      "evidence": "saveIntegration previously dropped a blank optional field from the stored row, so a card sending email: '' in OAuth mode would have wiped a saved email, contradicting 'never cleared'. The stores delegate made this change for modal definitions only; a test saves { client_id, client_secret, email: '', api_token: '' } and asserts the saved token and email survive.",
+      "owner": "stores"
+    },
+    {
+      "decision": "On update, a modal definition's named credential also sends the selected auth_method, so a mode switch persists.",
+      "evidence": "The hook sent no auth_method on update before; the credentials update schema accepts it. Non-modal updates still send none (test: non-modal named update sends no auth_method). A 'picked mode' ref stops a saved-mask refresh from resetting the user's choice (test).",
+      "owner": "hooks"
+    },
+    {
+      "decision": "The default mode is the first declared one (API token), so 'Connect Atlassian' is hidden until the user picks OAuth, except when a refresh token is already saved, which opens in OAuth mode.",
+      "evidence": "ADR-0139 inference order; component tests cover the default view (no Connect button), selecting OAuth (Connect appears), and a saved '********' refresh token opening in OAuth mode.",
+      "owner": "components"
+    },
+    {
       "decision": "The /api/v1/integrations routes stay documented as internal, so docs/api.md is not changed.",
       "evidence": "docs/api.md lists /api/v1/integrations/... under the internal routes 'subject to change without notice'; scripts/check-api-docs.mjs passes unchanged.",
       "owner": "lead"
@@ -50,6 +65,7 @@
     "api/types.ts",
     "api/client.ts",
     "docs/adr/0139-integration-auth-modes.md",
+    "docs/ui-hook-api.md",
     "docs/feature-contracts/integration-auth-modes.json"
   ],
   "modules": [
@@ -105,8 +121,14 @@
         }
       ],
       "consumes": [
-        { "module": "stores", "name": "auth-modes-definition" },
-        { "module": "stores", "name": "save-integration" }
+        {
+          "module": "stores",
+          "name": "auth-modes-definition"
+        },
+        {
+          "module": "stores",
+          "name": "save-integration"
+        }
       ],
       "validation": [
         "npx vitest run app/api/v1/integrations",
@@ -129,7 +151,10 @@
         }
       ],
       "consumes": [
-        { "module": "api", "name": "integration-save" }
+        {
+          "module": "api",
+          "name": "integration-save"
+        }
       ],
       "validation": [
         "npx vitest run hooks/useIntegrationCredential.test.ts hooks/useIntegrationOAuth.test.ts",
@@ -154,7 +179,10 @@
         }
       ],
       "consumes": [
-        { "module": "hooks", "name": "credential-controller" }
+        {
+          "module": "hooks",
+          "name": "credential-controller"
+        }
       ],
       "validation": [
         "npx vitest run components/credentials",
