@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "feature": "atlassian-cloud-id-validation",
+  "title": "Reject a malformed Atlassian Cloud ID on save and explain it in the health probe",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run lib/integrations/atlassian-cloud-id.test.ts lib/stores/integrations.test.ts lib/health/probes.test.ts"
+  ],
+  "decisions": [
+    {
+      "decision": "A non-blank Cloud ID that is not a UUID is rejected by saveIntegration with an actionable error; a blank one is allowed.",
+      "evidence": "Reported failure: Jira 404 from api.atlassian.com/ex/jira/VA6PEVKfHrZuzI6P6qyUlVQjh3a7ABzS/rest/api/3/myself during a PAT test. The probe uses the gateway whenever a Cloud ID is saved, and nothing validated the value. Atlassian Cloud IDs are UUIDs, so a non-UUID can never address a site.",
+      "owner": "stores"
+    },
+    {
+      "decision": "The health probe checks the saved Cloud ID format before any request and explains a gateway 404 or a gateway 401 for a Basic credential, instead of returning a bare status.",
+      "evidence": "Values saved before this validation, and named credentials (which have no server-side field validation), can still hold a bad Cloud ID; the probe is where the user sees it.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Tool credential resolution is not changed: a malformed Cloud ID is neither dropped nor silently ignored.",
+      "evidence": "Silently falling back to the site URL would hide a wrong value; the user is told instead. Resolution order is governed by ADR-0138 and ADR-0139 and is out of scope.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The format check lives in a dependency-free module under lib/integrations shared by the store and the probe.",
+      "evidence": "lib/integrations/atlassian-oauth.ts imports the integrations store, so importing it from the store would be circular.",
+      "owner": "lead"
+    },
+    {
+      "decision": "lib/health has no owning module guide, so the probe and its test are lead-owned shared files.",
+      "evidence": "scripts/check-agent-docs.mjs declares no guide for lib/health; the review gate reports it as an unguided-source warning, as it does for api/types.ts, which earlier contracts treated as shared.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "lib/integrations/atlassian-cloud-id.ts",
+    "lib/integrations/atlassian-cloud-id.test.ts",
+    "lib/health/probes.ts",
+    "lib/health/probes.test.ts",
+    "docs/feature-contracts/atlassian-cloud-id-validation.json"
+  ],
+  "modules": [
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/integrations.ts",
+        "lib/stores/integrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "cloud-id-validation",
+          "file": "lib/stores/integrations.ts",
+          "symbol": "saveIntegration",
+          "semantics": "saveIntegration('atlassian', incoming, ...) returns {error: invalidCloudIdMessage(value)} before any write when incoming.cloud_id is non-blank, is not the masked sentinel, and is not a UUID per isAtlassianCloudId; a blank or absent cloud_id is accepted and behaves as before. The check applies in both auth modes and does not affect any other integration or field."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/integrations.test.ts",
+        "npx tsc --noEmit"
+      ]
+    }
+  ]
+}
