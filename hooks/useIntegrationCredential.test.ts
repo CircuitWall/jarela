@@ -230,4 +230,154 @@ describe("useIntegrationCredential", () => {
     expect(result.current.state.testResult).toBeNull();
     expect(onChanged).not.toHaveBeenCalled();
   });
+
+  describe("auth modes", () => {
+    const modal: IntegrationDefinition = {
+      name: "atlassian", label: "Atlassian", description: "Synthetic modal integration",
+      fields: [
+        { key: "url", label: "URL", secret: false, required: true },
+        { key: "email", label: "Email", secret: false, required: true },
+        { key: "api_token", label: "API token", secret: true, required: true },
+        { key: "client_id", label: "Client ID", secret: false, required: false },
+        { key: "client_secret", label: "Client secret", secret: true, required: false },
+        { key: "refresh_token", label: "Refresh token", secret: true, required: false },
+      ],
+      auth_modes: [
+        { id: "api_key", label: "API token", fields: ["url", "email", "api_token"], required: ["url", "email", "api_token"] },
+        { id: "oauth", label: "OAuth", fields: ["client_id", "client_secret", "refresh_token", "url"], required: ["client_id", "client_secret"] },
+      ],
+    };
+    const modalStatus: IntegrationStatus = {
+      name: "atlassian", configured: false, values: {}, updated_at: "2026-01-01T00:00:00Z",
+    };
+    const modalCredential: Credential = {
+      ...credential, id: "integration-atlassian-work", provider: "atlassian", auth_method: "api_key",
+      params: { url: "https://example.invalid", api_token: "***" },
+    };
+
+    function modalEditor(
+      mode: CredentialEditorMode, current: IntegrationDefinition = modal, currentStatus: IntegrationStatus = modalStatus,
+    ) {
+      const onChanged = vi.fn();
+      const hook = renderHook(() => useIntegrationCredential({ definition: current, mode, status: currentStatus, onChanged }));
+      return { ...hook, onChanged };
+    }
+
+    it("has no selected mode and saves with exactly two arguments when the definition declares none", async () => {
+      const save = vi.spyOn(api.integrations, "save").mockResolvedValue(status);
+      const { result } = editor({ kind: "default" });
+      expect(result.current.state.authMethod).toBeNull();
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      expect(result.current.state.authMethod).toBeNull();
+      await act(async () => { await result.current.commands.save(); });
+      expect(save).toHaveBeenCalledOnce();
+      expect(save.mock.calls[0]).toHaveLength(2);
+      expect(save.mock.calls[0]).toEqual(["gmail", status.values]);
+    });
+
+    it("starts a default editor on the first declared mode, or oauth when a refresh token is saved", () => {
+      expect(modalEditor({ kind: "default" }).result.current.state.authMethod).toBe("api_key");
+      const saved = { ...modalStatus, values: { refresh_token: "********" } };
+      expect(modalEditor({ kind: "default" }, modal, saved).result.current.state.authMethod).toBe("oauth");
+      const empty = { ...modalStatus, values: { refresh_token: "" } };
+      expect(modalEditor({ kind: "default" }, modal, empty).result.current.state.authMethod).toBe("api_key");
+    });
+
+    it("initialises an edited credential from its own declared auth_method before inferring", () => {
+      const oauth = { ...modalCredential, auth_method: "oauth" as const, params: { client_id: "synthetic" } };
+      expect(modalEditor({ kind: "edit", credential: oauth }).result.current.state.authMethod).toBe("oauth");
+      const apiKeyWithRefresh = { ...modalCredential, params: { api_token: "***", refresh_token: "***" } };
+      expect(modalEditor({ kind: "edit", credential: apiKeyWithRefresh }).result.current.state.authMethod).toBe("api_key");
+      const legacy = "legacy" as unknown as Credential["auth_method"];
+      const undeclaredWithRefresh = { ...modalCredential, auth_method: legacy, params: { refresh_token: "***" } };
+      expect(modalEditor({ kind: "edit", credential: undeclaredWithRefresh }).result.current.state.authMethod).toBe("oauth");
+      const undeclaredBare = { ...modalCredential, auth_method: legacy, params: {} };
+      expect(modalEditor({ kind: "edit", credential: undeclaredBare }).result.current.state.authMethod).toBe("api_key");
+    });
+
+    it("changes the selected mode without touching values and ignores undeclared ids", () => {
+      const { result } = modalEditor({ kind: "default" });
+      act(() => { result.current.commands.setValues({ url: "https://example.invalid", email: "sample@example.com" }); });
+      const before = result.current.state.values;
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      expect(result.current.state.authMethod).toBe("oauth");
+      expect(result.current.state.values).toBe(before);
+      act(() => { result.current.commands.setAuthMethod("saml" as never); });
+      expect(result.current.state.authMethod).toBe("oauth");
+      expect(result.current.authMethod).toBe("oauth");
+    });
+
+    it("saves the default credential with the selected mode as the third argument", async () => {
+      const save = vi.spyOn(api.integrations, "save").mockResolvedValue(modalStatus);
+      const { result } = modalEditor({ kind: "default" });
+      act(() => { result.current.commands.setValues({ client_id: "synthetic-client" }); });
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      await act(async () => { await result.current.commands.save(); });
+      expect(save).toHaveBeenCalledWith("atlassian", { client_id: "synthetic-client" }, "oauth");
+    });
+
+    it("creates a modal named credential with the selected mode, not the client_id+client_secret guess", async () => {
+      const create = vi.spyOn(api.credentials, "create").mockResolvedValue(modalCredential);
+      const { result } = modalEditor({ kind: "create" });
+      expect(result.current.state.authMethod).toBe("api_key");
+      act(() => { result.current.commands.setValues({ url: "https://example.invalid", client_id: "c", client_secret: "s" }); });
+      await act(async () => { await result.current.commands.save(); });
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ provider: "atlassian", auth_method: "api_key" }));
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      await act(async () => { await result.current.commands.save(); });
+      expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ auth_method: "oauth" }));
+    });
+
+    it("sends the selected mode when updating a modal named credential so a switch persists", async () => {
+      const update = vi.spyOn(api.credentials, "update").mockResolvedValue(modalCredential);
+      const { result } = modalEditor({ kind: "edit", credential: modalCredential });
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      await act(async () => { await result.current.commands.save(); });
+      expect(update).toHaveBeenCalledWith(modalCredential.id, expect.objectContaining({ auth_method: "oauth" }));
+    });
+
+    it("keeps the client_id+client_secret guess for non-modal named creates", async () => {
+      const create = vi.spyOn(api.credentials, "create").mockResolvedValue(credential);
+      const { result } = editor({ kind: "create" });
+      await act(async () => { await result.current.commands.save(); });
+      expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ auth_method: "oauth" }));
+      const plain: IntegrationDefinition = {
+        name: "jira", label: "Jira", description: "Synthetic key-only integration",
+        fields: [{ key: "api_token", label: "API token", secret: true, required: true }],
+      };
+      const onChanged = vi.fn();
+      const key = renderHook(() => useIntegrationCredential({ definition: plain, mode: { kind: "create" }, onChanged }));
+      await act(async () => { await key.result.current.commands.save(); });
+      expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ auth_method: "api_key" }));
+    });
+
+    it("does not send auth_method when updating a non-modal named credential", async () => {
+      const update = vi.spyOn(api.credentials, "update").mockResolvedValue(credential);
+      const { result } = editor();
+      await act(async () => { await result.current.commands.save(); });
+      expect(update.mock.calls[0][1]).not.toHaveProperty("auth_method");
+    });
+
+    it("keeps a picked mode across a saved-mask refresh, and reseeds it when the credential changes", () => {
+      const props = (current: Credential, updated: string) => ({ current, updated });
+      const { result, rerender } = renderHook(({ current, updated }: { current: Credential; updated: string }) =>
+        useIntegrationCredential({
+          definition: modal, mode: { kind: "edit", credential: current },
+          status: { ...modalStatus, updated_at: updated }, onChanged: vi.fn(),
+        }), { initialProps: props(modalCredential, "t1") });
+      expect(result.current.state.authMethod).toBe("api_key");
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      rerender(props({ ...modalCredential, updated_at: "2026-01-02T00:00:00Z" }, "t2"));
+      expect(result.current.state.authMethod).toBe("oauth");
+      rerender(props({ ...modalCredential, id: "integration-atlassian-other" }, "t2"));
+      expect(result.current.state.authMethod).toBe("api_key");
+    });
+
+    it("does not recompute the initial mode on unrelated renders", () => {
+      const { result, rerender } = modalEditor({ kind: "default" });
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      rerender();
+      expect(result.current.state.authMethod).toBe("oauth");
+    });
+  });
 });

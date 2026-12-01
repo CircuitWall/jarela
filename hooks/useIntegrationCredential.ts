@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
-import type { Credential, IntegrationDefinition, IntegrationStatus } from "@/api/types";
+import type { Credential, IntegrationAuthMode, IntegrationDefinition, IntegrationStatus } from "@/api/types";
 import { confirmAction } from "@/lib/ui/confirm";
 import { errorMessage } from "@/lib/utils/error";
 import { isMaskedSecret } from "@/lib/utils/secret-mask";
@@ -10,6 +10,8 @@ export type CredentialEditorMode =
   | { kind: "default" }
   | { kind: "create" }
   | { kind: "edit"; credential: Credential };
+
+export type CredentialAuthModeId = IntegrationAuthMode["id"];
 
 export interface CredentialTestResult {
   ok: boolean;
@@ -35,13 +37,28 @@ function initialValues(def: IntegrationDefinition, mode: CredentialEditorMode, s
   return values;
 }
 
+/** Selected auth mode for a definition with `auth_modes` (ADR-0139); null for flat definitions. */
+function initialAuthMethod(
+  def: IntegrationDefinition, mode: CredentialEditorMode, status?: IntegrationStatus,
+): CredentialAuthModeId | null {
+  const modes = def.auth_modes;
+  if (!modes?.length) return null;
+  const declared = (id: unknown) => modes.some((entry) => entry.id === id);
+  if (mode.kind === "edit" && declared(mode.credential.auth_method)) return mode.credential.auth_method;
+  const refresh = mode.kind === "edit" ? mode.credential.params.refresh_token : status?.values?.refresh_token;
+  if (refresh != null && String(refresh).trim() !== "" && declared("oauth")) return "oauth";
+  return modes[0].id;
+}
+
 async function saveCredential(
   def: IntegrationDefinition, mode: CredentialEditorMode, values: Record<string, string>, label: string,
-  onDefaultSaved: (saved: IntegrationStatus) => void,
+  authMethod: CredentialAuthModeId | null, onDefaultSaved: (saved: IntegrationStatus) => void,
 ): Promise<void> {
   const name = label.trim();
   if (mode.kind === "default") {
-    const saved = await api.integrations.save(def.name, values);
+    const saved = authMethod
+      ? await api.integrations.save(def.name, values, authMethod)
+      : await api.integrations.save(def.name, values);
     onDefaultSaved(saved);
     if (name) {
       const rows = await api.credentials.list({ type: "integration", provider: def.name });
@@ -54,6 +71,8 @@ async function saveCredential(
   const data = {
     label: name || null,
     params: Object.fromEntries(Object.entries(values).filter(([, value]) => !isMaskedSecret(value))),
+    // Modal definitions persist the user's choice, including a switch on update.
+    ...(authMethod ? { auth_method: authMethod } : {}),
   };
   if (mode.kind === "edit") {
     await api.credentials.update(mode.credential.id, data);
@@ -62,7 +81,7 @@ async function saveCredential(
     await api.credentials.create({
       type: "integration", provider: def.name,
       auth_method: keys.has("client_id") && keys.has("client_secret") ? "oauth" : "api_key",
-      ...data,
+      ...data, // a modal definition's selected auth_method overrides the guess above
     });
   }
 }
@@ -83,6 +102,8 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
   const credential = mode.kind === "edit" ? mode.credential : null;
   const [values, setValues] = useState<Record<string, string>>(() => initialValues(def, mode, status));
   const [label, setLabel] = useState(credential?.label ?? "");
+  const [authMethod, setAuthMethodState] = useState<CredentialAuthModeId | null>(() => initialAuthMethod(def, mode, status));
+  const pickedModeRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<CredentialTestResult | null>(null);
@@ -100,7 +121,17 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
   }, [def.name, mode.kind, credential?.id]);
 
   useEffect(() => {
+    // A different integration or credential starts a fresh, unpicked selection.
+    pickedModeRef.current = false;
+    setAuthMethodState(initialAuthMethod(def, mode, status));
+    // Identity changes only; saved-mask refreshes are handled below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def.name, mode.kind, credential?.id]);
+
+  useEffect(() => {
     setValues(initialValues(def, mode, status));
+    // A saved refresh may re-infer an unpicked mode, never one the user chose.
+    if (!pickedModeRef.current) setAuthMethodState(initialAuthMethod(def, mode, status));
     // Refresh saved masks, not every new status object, to preserve unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [def.name, mode.kind, status?.updated_at, credential?.id, credential?.updated_at]);
@@ -111,12 +142,19 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [def.name, mode.kind, credential?.id, credential?.updated_at]);
 
+  const modes = def.auth_modes;
+  const setAuthMethod = useCallback((id: CredentialAuthModeId) => {
+    if (!modes?.some((entry) => entry.id === id)) return;
+    pickedModeRef.current = true;
+    setAuthMethodState(id);
+  }, [modes]);
+
   async function save() {
     const session = sessionRef.current;
     setError(null);
     setSaving(true);
     try {
-      await saveCredential(def, mode, values, label, (saved) => {
+      await saveCredential(def, mode, values, label, authMethod, (saved) => {
         if (session.active) {
           setValues({ ...saved.values });
           setTestResult(null);
@@ -181,7 +219,7 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
     }
   }
 
-  const state = { values, label, saving, testing, testResult, error };
-  const commands = { setValues, setLabel, setError, setTestResult, save, test, remove, promoteToDefault };
+  const state = { values, label, authMethod, saving, testing, testResult, error };
+  const commands = { setValues, setLabel, setAuthMethod, setError, setTestResult, save, test, remove, promoteToDefault };
   return { state, commands, ...state, ...commands };
 }
