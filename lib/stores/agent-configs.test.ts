@@ -22,6 +22,8 @@ const {
   compareAndSetAgentTools,
   parseDelegateTargets,
   deleteAgentConfig,
+  removeToolsFromAgentConfigs,
+  repairDanglingDelegateTargets,
   getDefaultAgentConfig,
   generateAgentId,
 } = await import("./agent-configs");
@@ -491,5 +493,83 @@ describe("agent list ordering", () => {
       "order-thread-recent",
       "order-config-recent",
     ]);
+  });
+});
+
+const seedAgentWith = (
+  id: string,
+  tools: string[],
+  extra: { tool_credentials?: Record<string, string>; delegate_targets?: string[] } = {},
+) => upsertAgentConfig({ id, name: id, identity: "", instructions: "", tools, ...extra });
+
+describe("removeToolsFromAgentConfigs", () => {
+  it("prunes a deleted tool id from every agent's allowlist", () => {
+    seedAgentWith("prune-tools-a", ["removed_tool", "kept_tool"]);
+    seedAgentWith("prune-tools-b", ["kept_tool", "removed_tool", "other_tool"]);
+
+    expect(removeToolsFromAgentConfigs(["removed_tool"])).toBe(2);
+    expect(getAgentTools(getAgentConfig("prune-tools-a"))).toEqual(["kept_tool"]);
+    expect(getAgentTools(getAgentConfig("prune-tools-b"))).toEqual(["kept_tool", "other_tool"]);
+    // Idempotent: nothing references the removed id anymore.
+    expect(removeToolsFromAgentConfigs(["removed_tool"])).toBe(0);
+  });
+
+  it("prunes credential overrides and writes NULL when the pruned map is empty", () => {
+    seedAgentWith("prune-cred-a", ["kept_tool"], {
+      tool_credentials: { removed_tool: "cred-1", kept_tool: "cred-2" },
+    });
+    seedAgentWith("prune-cred-b", [], { tool_credentials: { removed_tool: "cred-3" } });
+
+    expect(removeToolsFromAgentConfigs(["removed_tool"])).toBe(2);
+    expect(getAgentToolCredentials(getAgentConfig("prune-cred-a"))).toEqual({ kept_tool: "cred-2" });
+    expect(getAgentConfig("prune-cred-b")!.tool_credentials).toBeNull();
+  });
+
+  it("is a no-op for empty, blank-only and unknown input", () => {
+    seedAgentWith("prune-noop", ["kept_tool"], { tool_credentials: { kept_tool: "cred" } });
+    getDb()
+      .prepare("UPDATE agent_configs SET updated_at=? WHERE id=?")
+      .run("2000-01-01T00:00:00.000Z", "prune-noop");
+
+    expect(removeToolsFromAgentConfigs([])).toBe(0);
+    expect(removeToolsFromAgentConfigs(["", "   "])).toBe(0);
+    expect(removeToolsFromAgentConfigs(["unknown_tool"])).toBe(0);
+
+    const kept = getAgentConfig("prune-noop")!;
+    expect(kept.updated_at).toBe("2000-01-01T00:00:00.000Z");
+    expect(getAgentTools(kept)).toEqual(["kept_tool"]);
+    expect(getAgentToolCredentials(kept)).toEqual({ kept_tool: "cred" });
+  });
+});
+
+describe("deleteAgentConfig reference cleanup", () => {
+  it("strips the deleted agent from surviving delegate targets and leaves unrelated targets", () => {
+    seedAgent("del-ref-source");
+    seedAgentWith("del-ref-survivor", [], {
+      delegate_targets: ["del-ref-source", "del-ref-unrelated"],
+    });
+    seedAgentWith("del-ref-unrelated", [], { delegate_targets: ["del-ref-source"] });
+
+    expect(deleteAgentConfig("del-ref-source")).toBe(true);
+
+    expect(parseDelegateTargets(getAgentConfig("del-ref-survivor")!.delegate_targets)).toEqual([
+      "del-ref-unrelated",
+    ]);
+    expect(parseDelegateTargets(getAgentConfig("del-ref-unrelated")!.delegate_targets)).toEqual([]);
+  });
+});
+
+describe("repairDanglingDelegateTargets", () => {
+  it("drops targets for missing agents and is idempotent", () => {
+    seedAgent("repair-alive");
+    seedAgentWith("repair-holder", [], {
+      delegate_targets: ["repair-alive", "repair-ghost", "repair-ghost"],
+    });
+
+    expect(repairDanglingDelegateTargets()).toEqual({ agents: 1, targets: 1 });
+    expect(parseDelegateTargets(getAgentConfig("repair-holder")!.delegate_targets)).toEqual([
+      "repair-alive",
+    ]);
+    expect(repairDanglingDelegateTargets()).toEqual({ agents: 0, targets: 0 });
   });
 });

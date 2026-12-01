@@ -103,6 +103,15 @@ then the encrypted integration store, then a not-configured error) and
 dependency declarations. Declare binaries/packages with `DependencySpec` so the
 catalog marks the tool unavailable instead of failing mid-call (ADR-0121).
 
+Deleting a manifest through
+[package-manifests.ts](./packages/package-manifests.ts) reloads the loader and,
+when that reload reports no errors, prunes tool names that were registered
+before the delete and are gone after it from every agent's allowlist and
+`tool_credentials` via `removeToolsFromAgentConfigs`. Tool names come from the
+package instance (`instance.name`), not the manifest filename, so deletion
+diffs `registeredNames()` around the reload instead of guessing; a reload with
+errors skips cleanup so a transient load failure cannot revoke permissions.
+
 ### 4. Consume MCP tools
 
 `getMcpTools()` and `getMcpToolMeta()` in [lib/mcp/client.ts](../mcp/client.ts)
@@ -196,5 +205,7 @@ Tests are co-located with each tool module (for example
 - [ ] `list_tools` resolves its definition cap from the run's model config via
       `getEffectiveModelToolLimits()`, not the global `providerToolLimit`.
 - [ ] MCP tools are consumed, not re-registered.
+- [ ] Manifest deletion prunes vanished tool ids from agent configs only after
+      an error-free reload.
 - [ ] Registration, schema, behavior, and streaming tests pass.
 - [ ] `npx tsc --noEmit` and `npm run lint` pass.

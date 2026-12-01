@@ -148,6 +148,10 @@ export async function PATCH(req: NextRequest) {
   and repository-standard logging; helpers are not a substitute for this review.
 - Return empty responses without JSON for 204. Do not convert existing DELETE
   responses to 204 during cleanup.
+- Resource deletes that other rows reference clean those references in the same
+  request: `DELETE /mcp-servers/[name]` prunes the server's tools from agent
+  configs (`pruneMcpServerToolsFromAgents`) before invalidating the MCP cache,
+  and a 404 must not prune (`app/api/v1/mcp-servers/[name]/route.ts`).
 
 ## Anti-patterns
 
