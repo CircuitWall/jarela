@@ -156,6 +156,7 @@ Checkpoint writes belong in the same turn lifecycle as message persistence.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] Schema change has an ADR and a versioned, idempotent migration.
 - [ ] Migration tests cover fresh install, supported upgrade, and re-run.
 - [ ] Every value is bound; no interpolated SQL.

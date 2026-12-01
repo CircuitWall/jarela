@@ -7,6 +7,7 @@ import {
   extractInlinePathCodes,
   extractMarkdownLinks,
   parseFrontmatter,
+  reviewChecksSection,
   validateDocLinks,
   validateGuide,
 } from "./check-agent-docs.mjs";
@@ -40,6 +41,7 @@ Read [the contract](../AGENTS.md) and \`widgets/core.ts\`.
 
 ## Review checks
 
+- [ ] Root workflow followed: AGENTS.md Verified Workflows and Module review tier.
 - [ ] Reused \`widgets/core.ts\`.
 
 ## Testing Requirements
@@ -147,6 +149,61 @@ describe("agent doc references", () => {
     });
     const problems = validateGuide(repo, "widgets/Agent.md");
     expect(problems).toContain("widgets/Agent.md: needs a Review checks section");
+  });
+});
+
+describe("root workflow review check", () => {
+  const problem =
+    'widgets/Agent.md: Review checks must include a "Root workflow followed" check (see AGENT_MD_SYSTEM.md)';
+  const rootLine = "- [ ] Root workflow followed: AGENTS.md Verified Workflows and Module review tier.\n";
+
+  function widgetRepo(guide) {
+    return fixtureRepo({
+      "AGENTS.md": "# Root\n",
+      "widgets/Agent.md": guide,
+      "widgets/core.ts": "export {};\n",
+      "widgets/core.test.ts": "import { it } from \"vitest\";\n",
+    });
+  }
+
+  it("rejects a module guide whose Review checks lack the root workflow check", () => {
+    const repo = widgetRepo(validGuide.replace(rootLine, ""));
+    expect(validateGuide(repo, "widgets/Agent.md")).toEqual([problem]);
+  });
+
+  it("does not accept the root workflow line outside the Review checks section", () => {
+    const guide = validGuide.replace(rootLine, "").replace("## Review checks", `${rootLine}\n## Review checks`);
+    expect(guide).toContain("Root workflow followed");
+    expect(validateGuide(widgetRepo(guide), "widgets/Agent.md")).toEqual([problem]);
+  });
+
+  it("does not read past the next heading when looking for the check", () => {
+    const guide = validGuide.replace(rootLine, "").replace("Run \`widgets/core.test.ts\`.", `Run \`widgets/core.test.ts\`.\n\n${rootLine}`);
+    expect(validateGuide(widgetRepo(guide), "widgets/Agent.md")).toEqual([problem]);
+  });
+
+  it("accepts the checked form of the root workflow check", () => {
+    const guide = validGuide.replace("- [ ] Root workflow followed", "- [x] Root workflow followed");
+    expect(validateGuide(widgetRepo(guide), "widgets/Agent.md")).toEqual([]);
+  });
+
+  it("requires a checkbox list item, not bare text", () => {
+    const guide = validGuide.replace("- [ ] Root workflow followed", "Root workflow followed");
+    expect(validateGuide(widgetRepo(guide), "widgets/Agent.md")).toEqual([problem]);
+  });
+
+  it("does not apply to instructions-format guides", () => {
+    const repo = fixtureRepo({
+      "AGENTS.md": "# Root\n\n## Review checks\n\n- [ ] Something else.\n",
+    });
+    expect(validateGuide(repo, "AGENTS.md", { format: "instructions" })).toEqual([]);
+  });
+
+  it("extracts only the Review checks section body", () => {
+    const body = "# T\n\n## Review checks\n\n- [ ] a\n- [ ] b\n\n## Next\n\n- [ ] c\n";
+    expect(reviewChecksSection(body)).toContain("- [ ] b");
+    expect(reviewChecksSection(body)).not.toContain("- [ ] c");
+    expect(reviewChecksSection("# T\n\n## Notes\n")).toBeNull();
   });
 });
 

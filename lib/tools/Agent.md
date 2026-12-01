@@ -195,6 +195,7 @@ Tests are co-located with each tool module (for example
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] Tool name is unique, snake_case, and unchanged unless a rename was
       coordinated.
 - [ ] Typed Zod schema with bounds; strict where unknown keys must be rejected.

@@ -12,6 +12,9 @@
 //      code) still exists. Code fences are ignored — examples may be sketches.
 //   4. Every Agent.md found under a module root is declared here, so adding a
 //      module cannot silently ship without guidance.
+//   5. Every module guide's `## Review checks` section includes a "Root
+//      workflow followed" checkbox, so the root AGENTS.md workflow reaches
+//      every module and reviewer brief.
 //
 // This is a structural check, not a prose review. A passing run means the
 // guide points at real files and has the fields the loader expects; it does
@@ -181,6 +184,18 @@ export function validateFrontmatter(fields, problems, label) {
   }
 }
 
+// Body of the `## Review checks` section (up to the next `## ` heading), or
+// null when the guide has no such section.
+export function reviewChecksSection(body) {
+  const heading = body.match(/^##\s+Review checks\s*$/im);
+  if (!heading) return null;
+  const rest = body.slice(heading.index + heading[0].length);
+  const next = rest.search(/^##\s/m);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+const ROOT_WORKFLOW_CHECK = /^\s*- \[[ x]\] Root workflow followed/m;
+
 export function validateGuide(repoRoot, guide, { format = "module" } = {}) {
   const problems = [];
   const guidePath = path.join(repoRoot, guide);
@@ -228,6 +243,11 @@ export function validateGuide(repoRoot, guide, { format = "module" } = {}) {
 
   if (format === "module" && !/^##\s+Review checks\s*$/im.test(body)) {
     fail(problems, `${guide}: needs a Review checks section`);
+  } else if (format === "module" && !ROOT_WORKFLOW_CHECK.test(reviewChecksSection(body))) {
+    fail(
+      problems,
+      `${guide}: Review checks must include a "Root workflow followed" check (see AGENT_MD_SYSTEM.md)`,
+    );
   }
 
   return problems;

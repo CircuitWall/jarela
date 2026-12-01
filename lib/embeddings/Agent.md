@@ -189,6 +189,7 @@ test-only seams; production code must not call them.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] Client resolution precedence is unchanged; a missing provider returns
       `null` and callers degrade to keyword search.
 - [ ] Maintenance selects candidates in SQL on the read pool; no full message-

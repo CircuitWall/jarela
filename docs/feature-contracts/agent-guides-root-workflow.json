@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "feature": "agent-guides-root-workflow",
+  "title": "Every module guide carries the root AGENTS.md workflow as a required, gated review check",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run scripts/check-agent-docs.test.mjs --pool=vmForks",
+    "node scripts/check-agent-docs.mjs",
+    "node scripts/check-module-review.mjs --base origin/main --head HEAD"
+  ],
+  "decisions": [
+    {
+      "decision": "The root workflow is enforced as a required first Review check in every module guide, not as prose in AGENTS.md alone.",
+      "evidence": "Module guides auto-load when an agent edits that module, and `check-module-review --briefs` copies each guide's Review checks into every reviewer brief (the generated components.review.md shows the section verbatim). A check in the guide therefore reaches both the editor and the reviewer. Prose in AGENTS.md alone was loaded in the observed session and still not applied.",
+      "owner": "agent-docs-gate"
+    },
+    {
+      "decision": "check-agent-docs.mjs fails a module guide whose Review checks section lacks a checkbox beginning 'Root workflow followed'.",
+      "evidence": "The gate already requires the Review checks heading; the test file's fixtures show the same pattern for the existing structure checks. A guide that drops the line fails npm run lint, which CI runs.",
+      "owner": "agent-docs-gate"
+    },
+    {
+      "decision": "The guide edits are mechanical, identical, and lead-owned (shared), not delegated per guide.",
+      "evidence": "The same single line is inserted as the first checkbox in all 13 guides, matching the precedent in cos-framework-improvements.json where guides sit under shared and only the gate script is a module. Thirteen one-line delegates would add coordination cost with no judgment to review.",
+      "owner": "lead"
+    },
+    {
+      "decision": "No ADR: this changes documentation and a docs lint rule, not persistence, a provider, a process, or the data-directory layout.",
+      "evidence": "Changed files are markdown guides, docs/AGENT_MD_SYSTEM.md, scripts/check-agent-docs.mjs and its test.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "docs/AGENT_MD_SYSTEM.md",
+    "docs/feature-contracts/agent-guides-root-workflow.json",
+    "app/api/Agent.md",
+    "components/Agent.md",
+    "hooks/Agent.md",
+    "lib/agents/Agent.md",
+    "lib/db/Agent.md",
+    "lib/documents/Agent.md",
+    "lib/embeddings/Agent.md",
+    "lib/mcp/Agent.md",
+    "lib/providers/Agent.md",
+    "lib/stores/Agent.md",
+    "lib/tools/Agent.md",
+    "scripts/Agent.md",
+    "tests/Agent.md"
+  ],
+  "modules": [
+    {
+      "id": "agent-docs-gate",
+      "guide": "scripts/Agent.md",
+      "owns": [
+        "scripts/check-agent-docs.mjs",
+        "scripts/check-agent-docs.test.mjs"
+      ],
+      "provides": [
+        {
+          "name": "root-workflow-check",
+          "file": "scripts/check-agent-docs.mjs",
+          "symbol": "validateGuide",
+          "semantics": "For a module-format guide, validateGuide reports a problem when the Review checks section has no checkbox line whose text begins 'Root workflow followed'; guides that include it, non-module formats, and all existing checks behave as before."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run scripts/check-agent-docs.test.mjs --pool=vmForks"
+      ]
+    }
+  ]
+}

@@ -156,6 +156,7 @@ Run the narrowest layer that can fail for the change, then the gate:
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] Test lives in the correct layer and include glob.
 - [ ] Data directory, server port, and external state are isolated.
 - [ ] Selectors use role/label unless a test id is justified.

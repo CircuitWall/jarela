@@ -200,6 +200,7 @@ Consumers: `lib/tools/runtime/runtime.ts` and
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] No new adapter construction outside [client.ts](./client.ts).
 - [ ] Every mutation path invalidates the tool cache.
 - [ ] Failure isolation and cleanup cover success, failure, and invalidation.

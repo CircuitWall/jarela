@@ -232,6 +232,7 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] The turn is resumable and every state mutation is checkpointed.
 - [ ] Tool binding uses the permission map and catalog; credentials stay in the
       wrapper.

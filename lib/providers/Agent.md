@@ -216,6 +216,7 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] No secret appears in code, logs, errors, or prompts.
 - [ ] Message and content-part conversion is complete.
 - [ ] Auth, rate-limit, transient, and permanent failures are classified.

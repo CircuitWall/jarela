@@ -166,6 +166,7 @@ and review of the owning store's schema.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] The store owns its tables; cross-store access is listed in the exception table.
 - [ ] Row interfaces mirror SQL columns; domain conversion lives in named helpers.
 - [ ] Multi-statement writes use `withDbTransaction`; no network or filesystem IO inside.

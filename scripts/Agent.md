@@ -189,6 +189,7 @@ exit path directly with representative arguments.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] Repo root resolved from the module URL; no CWD assumptions.
 - [ ] Unknown args rejected; `--help` documents usage and exit codes.
 - [ ] Diagnostics tagged and sent to the right stream; machine stdout clean.
