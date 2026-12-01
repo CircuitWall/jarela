@@ -25,6 +25,7 @@ const {
 } = await import("./integrations");
 const { createCredential, listCredentials, setDefaultCredential } = await import("./credentials");
 const { runWithToolCredentialContext } = await import("@/lib/security/credential-context");
+const { invalidCloudIdMessage } = await import("@/lib/integrations/atlassian-cloud-id");
 
 function wipeAll(): void {
   const db = getDb();
@@ -453,6 +454,109 @@ describe("integrations store: auth modes (ADR-0139)", () => {
     expect(authMethodOf("anthropic")).toBe("api_key");
     // The field's own required flag still applies without modes.
     expect(err(saveIntegration("jira_align", { url: "https://j.example" }, "oauth"))).toContain("api_token");
+  });
+});
+
+describe("integrations store: Atlassian Cloud ID validation", () => {
+  beforeEach(() => wipeAll());
+
+  const SITE = "https://a.atlassian.net";
+  const apiKeyBody = { url: SITE, email: "a@a", api_token: "ATATT-synthetic" };
+  const oauthApp = { client_id: "synthetic-client-id", client_secret: "synthetic-client-secret" };
+  // Looks like an OAuth client ID, not a UUID (the reported failure shape).
+  const BAD = "VA6PEVKfHrZuzI6P6qyUlVQjh3a7ABzS";
+  const GOOD = "1324a887-45db-1bf4-1e99-ef0ff456d421";
+  const err = (r: unknown): string | null => (r && typeof r === "object" && "error" in r ? String((r as { error: string }).error) : null);
+  const rows = () => listCredentials({ type: "integration", provider: "atlassian" });
+  const metaRows = () =>
+    getDb().prepare("SELECT COUNT(*) AS n FROM memory_store WHERE namespace='integrations'").get() as { n: number };
+
+  const cases: Array<{ label: string; body: Record<string, string>; mode?: "api_key" | "oauth" }> = [
+    { label: "api_key mode", body: { ...apiKeyBody, cloud_id: BAD }, mode: "api_key" },
+    { label: "oauth mode", body: { ...oauthApp, cloud_id: BAD }, mode: "oauth" },
+    { label: "no authMethod (api_key fields)", body: { ...apiKeyBody, cloud_id: BAD } },
+    { label: "no authMethod (oauth fields)", body: { ...oauthApp, cloud_id: BAD } },
+  ];
+
+  for (const c of cases) {
+    it(`rejects a non-UUID cloud_id before any write: ${c.label}`, () => {
+      const r = saveIntegration("atlassian", c.body, c.mode);
+      expect(err(r)).toBe(invalidCloudIdMessage(BAD));
+      expect(rows()).toHaveLength(0);
+      expect(getIntegrationRaw("atlassian")).toBeNull();
+      expect(metaRows().n).toBe(0);
+    });
+
+    it(`leaves an existing row byte-for-byte unchanged on a bad cloud_id: ${c.label}`, () => {
+      expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: GOOD }, "api_key"))).toBeNull();
+      const before = JSON.stringify(rows());
+      const rawBefore = JSON.stringify(getIntegrationRaw("atlassian"));
+      const metaBefore = JSON.stringify(getDb().prepare("SELECT * FROM memory_store ORDER BY namespace, key").all());
+      const r = saveIntegration("atlassian", { ...c.body, email: "changed@a" }, c.mode);
+      expect(err(r)).toBe(invalidCloudIdMessage(BAD));
+      expect(JSON.stringify(rows())).toBe(before);
+      expect(JSON.stringify(getIntegrationRaw("atlassian"))).toBe(rawBefore);
+      expect(JSON.stringify(getDb().prepare("SELECT * FROM memory_store ORDER BY namespace, key").all())).toBe(metaBefore);
+    });
+  }
+
+  it("rejects other non-UUID shapes (too short, trailing text, hyphenless UUID)", () => {
+    for (const bad of ["synthetic-cloud", `${GOOD}-x`, GOOD.replaceAll("-", ""), "https://a.atlassian.net"]) {
+      expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: bad }, "api_key"))).toBe(invalidCloudIdMessage(bad));
+    }
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("accepts a valid UUID in both modes and returns it in the status values", () => {
+    const r = saveIntegration("atlassian", { ...apiKeyBody, cloud_id: GOOD }, "api_key");
+    expect(err(r)).toBeNull();
+    expect(getIntegrationStatus("atlassian")?.values.cloud_id).toBe(GOOD);
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBe(GOOD);
+    wipeAll();
+    const o = saveIntegration("atlassian", { ...oauthApp, cloud_id: GOOD }, "oauth");
+    expect(err(o)).toBeNull();
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBe(GOOD);
+    wipeAll();
+    expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: GOOD }))).toBeNull();
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBe(GOOD);
+  });
+
+  it("accepts an uppercase UUID and stores it as given", () => {
+    const upper = GOOD.toUpperCase();
+    expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: upper }, "api_key"))).toBeNull();
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBe(upper);
+  });
+
+  it("accepts a UUID with surrounding whitespace and stores it as given (mergeField does not trim values)", () => {
+    const padded = `  ${GOOD}\n`;
+    expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: padded }, "api_key"))).toBeNull();
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBe(padded);
+  });
+
+  it("accepts a blank, whitespace-only or omitted cloud_id as before", () => {
+    expect(err(saveIntegration("atlassian", { ...apiKeyBody }, "api_key"))).toBeNull();
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBeUndefined();
+    wipeAll();
+    for (const blank of ["", "   ", "\t\n"]) {
+      expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: blank }, "api_key"))).toBeNull();
+      expect(getIntegrationRaw("atlassian")?.cloud_id).toBeUndefined();
+      wipeAll();
+      expect(err(saveIntegration("atlassian", { ...oauthApp, cloud_id: blank }, "oauth"))).toBeNull();
+      wipeAll();
+    }
+  });
+
+  it("does not treat SECRET_MASK as a bad cloud_id (cloud_id is not a secret field)", () => {
+    // The check skips the masked sentinel. cloud_id is declared secret:false, so
+    // mergeField does not treat the mask as "keep existing" and stores it
+    // literally; the save is accepted, not rejected by the format check.
+    expect(err(saveIntegration("atlassian", { ...apiKeyBody, cloud_id: SECRET_MASK }, "api_key"))).toBeNull();
+    expect(getIntegrationRaw("atlassian")?.cloud_id).toBe(SECRET_MASK);
+  });
+
+  it("does not affect other integrations", () => {
+    expect(err(saveIntegration("gmail", { client_id: "synthetic-gmail-client", client_secret: "synthetic-gmail-secret" }))).toBeNull();
+    expect(err(saveIntegration("jira_align", { url: "https://j.example", api_token: "synthetic-token" }))).toBeNull();
   });
 });
 
