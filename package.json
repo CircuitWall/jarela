@@ -178,7 +178,7 @@
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "autoprefixer": "^10.6.1",
     "cron-parser": "^5.10.1",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.2",
     "dompurify": "^3.4.17",
     "highlight.js": "^11.12.0",
     "lucide-react": "^1.47.0",
@@ -222,8 +222,9 @@
     "@serwist/webpack-plugin": {
       "zod": "$zod"
     },
-    "glob": "14.0.3",
-    "minimatch": "11.0.3",
+    "glob": "14.0.7",
+    "minimatch": "11.0.10",
+    "tar": "7.5.21",
     "browserslist": "^4.28.8",
     "dompurify": "^3.4.17",
     "fast-uri": "^3.1.9",
