@@ -54,14 +54,21 @@ commands, but does not perform credential API calls.
 | Owner | Responsibility |
 | --- | --- |
 | [useIntegrationCredential](../hooks/useIntegrationCredential.ts) | Form values, label, feedback, save/test/remove/default actions, and mode-specific API dispatch. |
-| [IntegrationCredentialForm](../components/credentials/IntegrationCredentialForm.tsx) | Fields, shell provenance, mask clearing on focus, and Claude connection/launch groups. |
+| [IntegrationCredentialForm](../components/credentials/IntegrationCredentialForm.tsx) | Fields, shell provenance, mask clearing on focus, Claude connection/launch groups, and the auth-mode picker for definitions that declare `auth_modes` ([ADR-0139](adr/0139-integration-auth-modes.md)). |
 | [IntegrationCredentialActions](../components/credentials/IntegrationCredentialActions.tsx) | Mode-specific buttons, disabled states, and existing provider guidance. |
 | [IntegrationSetupGuides](../components/credentials/IntegrationSetupGuides.tsx) | Unchanged Gmail, Outlook, and Claude setup walkthroughs. |
 | [useIntegrationOAuth](../hooks/useIntegrationOAuth.ts) | Authorization session and popup/polling lifecycle. |
 
-The credential hook returns `state` (values, label, saving, testing, error, and
-testResult) and `commands` (form/feedback setters, save, test, remove, and
-promoteToDefault), with matching flat fields. Saved-version changes reseed
+The credential hook returns `state` (values, label, authMethod, saving, testing,
+error, and testResult) and `commands` (form/feedback setters, setAuthMethod,
+save, test, remove, and promoteToDefault), with matching flat fields.
+`state.authMethod` is `null` for a definition without `auth_modes`; otherwise it
+is the selected mode id (`api_key` or `oauth`), seeded from the credential's own
+`auth_method`, then from a saved refresh token, then the first declared mode. A
+mode the user picked survives saved-version refreshes, and switching modes never
+clears typed values. Default saves send the mode as `?auth_method=`; named
+credentials send it as `auth_method` on create and on update. Definitions
+without modes are unchanged. Saved-version changes reseed
 fields; ordinary rerenders preserve unsaved edits. Changing provider, mode, or
 credential identity invalidates pending UI updates and confirmations so an old
 operation cannot overwrite another editor. Already-issued API writes are not
