@@ -1147,6 +1147,12 @@ export interface IntegrationDefinition {
 export interface IntegrationStatus {
   name: string;
   configured: boolean;
+  /**
+   * Auth method stored on the default credential, when one exists. Lets the
+   * card open in the mode the server will use (ADR-0139). Optional for
+   * back-compat with older servers and for integrations without a row.
+   */
+  auth_method?: "api_key" | "oauth";
   values: Record<string, string>; // secrets masked as "********"
   updated_at: string | null;
   /**

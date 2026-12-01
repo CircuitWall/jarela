@@ -59,6 +59,36 @@
       "decision": "The /api/v1/integrations routes stay documented as internal, so docs/api.md is not changed.",
       "evidence": "docs/api.md lists /api/v1/integrations/... under the internal routes 'subject to change without notice'; scripts/check-api-docs.mjs passes unchanged.",
       "owner": "lead"
+    },
+    {
+      "decision": "The mode a client starts in is the stored one: IntegrationStatus carries the default credential's auth_method and the default editor seeds from it before falling back to the refresh-token hint.",
+      "evidence": "Hooks review: the client could not see the server's stored auth_method, so a user who chose the API token mode while an old refresh token remained saved saw OAuth selected after a reload, and the next save would silently flip the stored mode. ADR-0139 'Status' records the fix; tests cover a stored api_key credential that also holds a refresh_token.",
+      "owner": "stores"
+    },
+    {
+      "decision": "A non-blank value for a field outside the selected mode is still stored; outside-mode fields are never required and never cleared.",
+      "evidence": "Stores review: the ADR said such fields are never modified, but agent proposals call saveIntegration without a mode and rely on storing them. The ADR wording is corrected and a store test pins both sides.",
+      "owner": "stores"
+    },
+    {
+      "decision": "Legacy two-argument callers (lib/agents/proposals.ts) are not changed; the label can stay 'oauth' when they save an API token into an OAuth-labelled row.",
+      "evidence": "Stores review: nothing reads auth_method to decide behaviour and tools prefer the API token, so this is a wrong label, not wrong behaviour. Changing proposals.ts is a different module (lib/agents) and is recorded as a follow-up in ADR-0139.",
+      "owner": "lead"
+    },
+    {
+      "decision": "An empty auth_method query value is rejected with 400 like any other invalid value, and a repeated parameter uses its first value.",
+      "evidence": "API review: the behaviour was untested and undocumented. ADR-0139 'Selection' now states it and route tests pin both.",
+      "owner": "api"
+    },
+    {
+      "decision": "The Connect button also requires the definition's own oauth auth_method for modal definitions.",
+      "evidence": "Components review: modal definitions skipped the manifest-derived gate, so a future modal definition without OAuth routes but named like a known provider could show Connect.",
+      "owner": "components"
+    },
+    {
+      "decision": "The radio group is a fieldset with a legend, without a redundant role and aria-label, and its radio name is unique per card instance.",
+      "evidence": "Components review: role=radiogroup plus aria-label plus a legend was redundant, and two cards for one integration would share one radio group.",
+      "owner": "components"
     }
   ],
   "shared": [
@@ -89,6 +119,12 @@
           "symbol": "saveIntegration",
           "signature": "saveIntegration(name: string, incoming: Record<string,string>, authMethod?: 'api_key' | 'oauth'): IntegrationStatus | { error: string }",
           "semantics": "For a definition with auth_modes the mode is authMethod, else the existing default credential's auth_method, else 'oauth' when a refresh_token is saved, else the first declared mode; a mode the definition does not declare returns {error} without writing. The required set is that mode's required list (a field not listed there is optional even if its own required flag is true). Fields outside the mode are not required and are preserved, never cleared. The stored auth_method is the mode id. Definitions without auth_modes keep today's validation and the client_id+client_secret auth_method rule, and ignore authMethod."
+        },
+        {
+          "name": "status-auth-method",
+          "file": "lib/stores/integrations.ts",
+          "symbol": "getIntegrationStatus",
+          "semantics": "getIntegrationStatus(name) includes auth_method: the stored auth_method of the default credential when a row exists, and omits it when none exists. It is returned for every integration with a row (additive); secrets stay masked and configured is unchanged."
         }
       ],
       "consumes": [],
@@ -117,7 +153,7 @@
           "name": "integration-save",
           "file": "app/api/v1/integrations/[name]/route.ts",
           "symbol": "PUT",
-          "semantics": "Reads the optional query parameter auth_method (zod enum api_key|oauth); an invalid value returns 400 before anything is written. Passes it as the third argument to saveIntegration; the body stays a flat string record. A store error returns 400 {error}; success returns the integration status."
+          "semantics": "Reads the optional query parameter auth_method (zod enum api_key|oauth) before the provider refresh, the body read or any store call; any other value, including an empty one, returns 400 and a repeated parameter uses its first value. The 400 message is built from the enum. Passes a valid value as the third argument to saveIntegration; the body stays a flat string record. A store error returns 400 {error}; success returns the integration status, which includes auth_method."
         }
       ],
       "consumes": [
@@ -128,6 +164,10 @@
         {
           "module": "stores",
           "name": "save-integration"
+        },
+        {
+          "module": "stores",
+          "name": "status-auth-method"
         }
       ],
       "validation": [
@@ -147,13 +187,17 @@
           "name": "credential-controller",
           "file": "hooks/useIntegrationCredential.ts",
           "symbol": "useIntegrationCredential",
-          "semantics": "state.authMethod is null for a definition without auth_modes; otherwise the selected mode id, initialised from the edited credential's auth_method when it is a declared mode, else 'oauth' when the saved values include a refresh_token (masked or not), else the first declared mode. commands.setAuthMethod(id) changes it without clearing values. Default-credential save calls api.integrations.save(name, values, authMethod) with the selected mode (and no third argument when state.authMethod is null). Creating a named credential sends auth_method equal to the selected mode, replacing the client_id+client_secret guess for modal definitions only; non-modal definitions keep the guess."
+          "semantics": "state.authMethod is null for a definition without auth_modes; otherwise the selected mode id. Initial mode: the edited credential's auth_method when it is a declared mode; for the default editor, status.auth_method when it is a declared mode; otherwise 'oauth' when the saved values include a refresh_token (masked or not); otherwise the first declared mode. commands.setAuthMethod(id) changes it without clearing values, ignores an undeclared id, and keeps a stable identity across renders for the same definition id. Default-credential save calls api.integrations.save(name, values, authMethod) with the selected mode (and no third argument when state.authMethod is null). Named credentials send auth_method equal to the selected mode on create and update for modal definitions; non-modal definitions keep the client_id+client_secret guess on create and send none on update."
         }
       ],
       "consumes": [
         {
           "module": "api",
           "name": "integration-save"
+        },
+        {
+          "module": "stores",
+          "name": "status-auth-method"
         }
       ],
       "validation": [
@@ -175,7 +219,7 @@
           "name": "auth-mode-card",
           "file": "components/credentials/IntegrationCard.tsx",
           "symbol": "IntegrationCard",
-          "semantics": "When definition.auth_modes exists the card shows an 'Authentication' radiogroup with one radio per mode (accessible name is the mode label), renders only the selected mode's fields in definition order with required markers taken from that mode's required list, and shows 'Connect <Provider>' only while the selected mode is 'oauth'. Switching modes keeps typed values. A definition without auth_modes renders exactly as before."
+          "semantics": "When definition.auth_modes exists the card shows an 'Authentication' group (a fieldset with a legend, one real radio per mode named by the mode label, with a radio name unique to that card instance), renders only the selected mode's fields in definition order with required markers from that mode's required list, and shows 'Connect <Provider>' only while the selected mode is 'oauth' AND the definition still has auth_method 'oauth' and a known provider. Switching modes keeps typed values. A definition without auth_modes renders exactly as before. The test fixture for atlassian mirrors the real definition's field order and labels."
         }
       ],
       "consumes": [
