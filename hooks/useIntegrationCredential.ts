@@ -37,16 +37,25 @@ function initialValues(def: IntegrationDefinition, mode: CredentialEditorMode, s
   return values;
 }
 
-/** Selected auth mode for a definition with `auth_modes` (ADR-0139); null for flat definitions. */
+function hasValue(raw: unknown): boolean {
+  return raw != null && String(raw).trim() !== "";
+}
+
+/**
+ * Selected auth mode for a definition with `auth_modes` (ADR-0139); null for flat definitions.
+ * Edit: the credential's own mode. Default/create: the stored status mode. Then a saved
+ * refresh token implies oauth, then the first declared mode.
+ */
 function initialAuthMethod(
   def: IntegrationDefinition, mode: CredentialEditorMode, status?: IntegrationStatus,
 ): CredentialAuthModeId | null {
   const modes = def.auth_modes;
   if (!modes?.length) return null;
   const declared = (id: unknown) => modes.some((entry) => entry.id === id);
-  if (mode.kind === "edit" && declared(mode.credential.auth_method)) return mode.credential.auth_method;
+  const stored = mode.kind === "edit" ? mode.credential.auth_method : status?.auth_method;
+  if (declared(stored)) return stored as CredentialAuthModeId;
   const refresh = mode.kind === "edit" ? mode.credential.params.refresh_token : status?.values?.refresh_token;
-  if (refresh != null && String(refresh).trim() !== "" && declared("oauth")) return "oauth";
+  if (hasValue(refresh) && declared("oauth")) return "oauth";
   return modes[0].id;
 }
 
@@ -142,19 +151,23 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [def.name, mode.kind, credential?.id, credential?.updated_at]);
 
-  const modes = def.auth_modes;
+  // Depend on the declared ids, not the array identity, so the command stays stable.
+  const modeIds = def.auth_modes?.map((entry) => entry.id).join(",") ?? "";
   const setAuthMethod = useCallback((id: CredentialAuthModeId) => {
-    if (!modes?.some((entry) => entry.id === id)) return;
+    if (!modeIds.split(",").includes(id)) return;
     pickedModeRef.current = true;
     setAuthMethodState(id);
-  }, [modes]);
+  }, [modeIds]);
+  // A definition whose modes changed under the same name may no longer declare the pick.
+  const selectedStillDeclared = authMethod != null && modeIds.split(",").includes(authMethod);
+  const authMethodValue = !modeIds || selectedStillDeclared ? authMethod : initialAuthMethod(def, mode, status);
 
   async function save() {
     const session = sessionRef.current;
     setError(null);
     setSaving(true);
     try {
-      await saveCredential(def, mode, values, label, authMethod, (saved) => {
+      await saveCredential(def, mode, values, label, authMethodValue, (saved) => {
         if (session.active) {
           setValues({ ...saved.values });
           setTestResult(null);
@@ -219,7 +232,7 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
     }
   }
 
-  const state = { values, label, authMethod, saving, testing, testResult, error };
+  const state = { values, label, authMethod: authMethodValue, saving, testing, testResult, error };
   const commands = { setValues, setLabel, setAuthMethod, setError, setTestResult, save, test, remove, promoteToDefault };
   return { state, commands, ...state, ...commands };
 }

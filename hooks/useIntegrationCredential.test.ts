@@ -373,6 +373,90 @@ describe("useIntegrationCredential", () => {
       expect(result.current.state.authMethod).toBe("api_key");
     });
 
+    it("prefers the stored status auth_method over the refresh-token hint for the default editor", () => {
+      const mismatch: IntegrationStatus = { ...modalStatus, auth_method: "api_key", values: { refresh_token: "********" } };
+      expect(modalEditor({ kind: "default" }, modal, mismatch).result.current.state.authMethod).toBe("api_key");
+      expect(modalEditor({ kind: "create" }, modal, mismatch).result.current.state.authMethod).toBe("api_key");
+      const stored: IntegrationStatus = { ...modalStatus, auth_method: "oauth", values: { url: "https://example.invalid" } };
+      expect(modalEditor({ kind: "default" }, modal, stored).result.current.state.authMethod).toBe("oauth");
+      const undeclared = "saml" as unknown as IntegrationStatus["auth_method"];
+      const unknown: IntegrationStatus = { ...modalStatus, auth_method: undeclared, values: { refresh_token: "********" } };
+      expect(modalEditor({ kind: "default" }, modal, unknown).result.current.state.authMethod).toBe("oauth");
+      const unknownBare: IntegrationStatus = { ...modalStatus, auth_method: undeclared, values: {} };
+      expect(modalEditor({ kind: "default" }, modal, unknownBare).result.current.state.authMethod).toBe("api_key");
+    });
+
+    it("does not let status.auth_method override an edited credential's own mode", () => {
+      const stored: IntegrationStatus = { ...modalStatus, auth_method: "oauth" };
+      const result = modalEditor({ kind: "edit", credential: modalCredential }, modal, stored).result;
+      expect(result.current.state.authMethod).toBe("api_key");
+    });
+
+    it("keeps setAuthMethod identity for a new definition object with the same declared modes", () => {
+      const { result, rerender } = renderHook(({ current }: { current: IntegrationDefinition }) =>
+        useIntegrationCredential({ definition: current, mode: { kind: "default" }, status: modalStatus, onChanged: vi.fn() }),
+      { initialProps: { current: modal } });
+      const first = result.current.commands.setAuthMethod;
+      rerender({ current: { ...modal, auth_modes: modal.auth_modes?.map((entry) => ({ ...entry })) } });
+      expect(result.current.commands.setAuthMethod).toBe(first);
+      act(() => { first("saml" as never); });
+      expect(result.current.state.authMethod).toBe("api_key");
+      act(() => { first("oauth"); });
+      expect(result.current.state.authMethod).toBe("oauth");
+    });
+
+    it("reseeds a selected mode that the definition no longer declares", () => {
+      const { result, rerender } = renderHook(({ current }: { current: IntegrationDefinition }) =>
+        useIntegrationCredential({ definition: current, mode: { kind: "default" }, status: modalStatus, onChanged: vi.fn() }),
+      { initialProps: { current: modal } });
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      expect(result.current.state.authMethod).toBe("oauth");
+      rerender({ current: { ...modal, auth_modes: modal.auth_modes?.filter((entry) => entry.id === "api_key") } });
+      expect(result.current.state.authMethod).toBe("api_key");
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      expect(result.current.state.authMethod).toBe("api_key");
+    });
+
+    it("keeps the picked mode, reports the error, and resends the mode when a default save fails", async () => {
+      const save = vi.spyOn(api.integrations, "save").mockRejectedValueOnce(new Error("Synthetic save failure"));
+      save.mockResolvedValueOnce(modalStatus);
+      const { result, onChanged } = modalEditor({ kind: "default" });
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      await act(async () => { await result.current.commands.save(); });
+      expect(result.current.state.error).toBe("Synthetic save failure");
+      expect(result.current.state.authMethod).toBe("oauth");
+      expect(result.current.state.saving).toBe(false);
+      expect(onChanged).not.toHaveBeenCalled();
+      await act(async () => { await result.current.commands.save(); });
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(save.mock.calls[1][2]).toBe("oauth");
+      expect(result.current.state.error).toBeNull();
+      expect(result.current.state.authMethod).toBe("oauth");
+      expect(onChanged).toHaveBeenCalledOnce();
+    });
+
+    it.each(["create", "update"] as const)("keeps the picked mode and resends it when a named %s fails", async (operation) => {
+      const spy = operation === "create"
+        ? vi.spyOn(api.credentials, "create")
+        : vi.spyOn(api.credentials, "update");
+      spy.mockRejectedValueOnce(new Error("Synthetic named failure"));
+      spy.mockResolvedValueOnce(modalCredential);
+      const mode: CredentialEditorMode = operation === "create"
+        ? { kind: "create" } : { kind: "edit", credential: modalCredential };
+      const { result, onChanged } = modalEditor(mode);
+      act(() => { result.current.commands.setAuthMethod("oauth"); });
+      await act(async () => { await result.current.commands.save(); });
+      expect(result.current.state.error).toBe("Synthetic named failure");
+      expect(result.current.state.authMethod).toBe("oauth");
+      expect(result.current.state.saving).toBe(false);
+      expect(onChanged).not.toHaveBeenCalled();
+      await act(async () => { await result.current.commands.save(); });
+      expect(spy).toHaveBeenCalledTimes(2);
+      const sent = operation === "create" ? spy.mock.calls[1][0] : spy.mock.calls[1][1];
+      expect(sent).toEqual(expect.objectContaining({ auth_method: "oauth" }));
+      expect(onChanged).toHaveBeenCalledOnce();
+    });
+
     it("does not recompute the initial mode on unrelated renders", () => {
       const { result, rerender } = modalEditor({ kind: "default" });
       act(() => { result.current.commands.setAuthMethod("oauth"); });
