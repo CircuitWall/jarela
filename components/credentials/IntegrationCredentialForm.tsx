@@ -1,20 +1,23 @@
 "use client";
 import { Terminal } from "lucide-react";
-import type { IntegrationDefinition, IntegrationField, IntegrationStatus } from "@/api/types";
+import type { IntegrationAuthMode, IntegrationDefinition, IntegrationField, IntegrationStatus } from "@/api/types";
 import { isMaskedSecret } from "@/lib/utils/secret-mask";
 import type { CredentialEditorMode } from "@/hooks/useIntegrationCredential";
 import { ClaudeCodeSetupGuide, GmailSetupGuide, OutlookSetupGuide } from "./IntegrationSetupGuides";
 
 export function IntegrationCredentialForm({
-  definition: def, status, mode, values, label, setValues, setLabel,
+  definition: def, status, mode, values, label, authMethod, setValues, setLabel, setAuthMethod,
 }: {
   definition: IntegrationDefinition;
   status?: IntegrationStatus;
   mode: CredentialEditorMode;
   values: Record<string, string>;
   label: string;
+  /** Selected auth mode id; null when the definition declares no `auth_modes`. */
+  authMethod: IntegrationAuthMode["id"] | null;
   setValues: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   setLabel: (label: string) => void;
+  setAuthMethod: (id: IntegrationAuthMode["id"]) => void;
 }) {
   const isDefault = mode.kind !== "edit" || mode.credential.is_default;
   return (
@@ -27,7 +30,10 @@ export function IntegrationCredentialForm({
           placeholder={isDefault ? "Default credential" : "Untitled credential"}
           className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg" />
       </label>
-      {def.name === "claude-code" ? (
+      {def.auth_modes?.length ? (
+        <AuthModeFields def={def} authMethod={authMethod} values={values} setValues={setValues}
+          setAuthMethod={setAuthMethod} status={status} />
+      ) : def.name === "claude-code" ? (
         <ClaudeCodeFields def={def} values={values} setValues={setValues} status={status} />
       ) : def.name === "gmail" ? (
         <details className="rounded border border-border/60 bg-surface-3/30">
@@ -44,6 +50,43 @@ export function IntegrationCredentialForm({
   );
 }
 
+/**
+ * ADR-0139: pick one auth mode; only that mode's fields render, in the
+ * definition's field order, and the required marker follows the mode.
+ */
+function AuthModeFields({
+  def, authMethod, values, setValues, setAuthMethod, status,
+}: {
+  def: IntegrationDefinition;
+  authMethod: IntegrationAuthMode["id"] | null;
+  values: Record<string, string>;
+  setValues: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  setAuthMethod: (id: IntegrationAuthMode["id"]) => void;
+  status?: IntegrationStatus;
+}) {
+  const modes = def.auth_modes ?? [];
+  const selected = modes.find((m) => m.id === authMethod) ?? modes[0];
+  return (
+    <>
+      <fieldset role="radiogroup" aria-label="Authentication" className="space-y-1">
+        <legend className="text-xs text-fg-subtle">Authentication</legend>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {modes.map((m) => (
+            <label key={m.id} className="inline-flex items-center gap-1.5 text-xs text-fg-subtle cursor-pointer">
+              <input type="radio" name={`${def.name}-auth-mode`} value={m.id}
+                checked={m.id === selected.id} onChange={() => setAuthMethod(m.id)}
+                className="accent-accent" />
+              {m.label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {def.fields
+        .filter((f) => selected.fields.includes(f.key))
+        .map((f) => renderField(f, values, setValues, status, selected.required.includes(f.key)))}
+    </>
+  );
+}
 
 const CLAUDE_CONNECTION_FIELDS = new Set([
   "cli_path",
@@ -94,12 +137,13 @@ function renderField(
   values: Record<string, string>,
   setValues: React.Dispatch<React.SetStateAction<Record<string, string>>>,
   status?: IntegrationStatus,
+  required: boolean = f.required,
 ) {
   const fieldSource = status?.source?.[f.key];
   return (
     <label key={f.key} className="block text-xs text-fg-subtle">
       <span className="flex items-center gap-1.5">
-        {f.label}{f.required && <span className="text-rose-700 dark:text-rose-400 ml-0.5">*</span>}
+        {f.label}{required && <span className="text-rose-700 dark:text-rose-400 ml-0.5">*</span>}
         {fieldSource === "rc" && (
           <span
             title="Value pulled from your shell rc / Windows User env. Editing here will switch this field to manual mode."

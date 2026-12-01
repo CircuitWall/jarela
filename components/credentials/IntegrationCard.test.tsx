@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { IntegrationCard } from "./IntegrationCard";
 import { api } from "@/api/client";
-import type { Credential, IntegrationDefinition, IntegrationStatus } from "@/api/types";
+import type { Credential, IntegrationAuthMode, IntegrationDefinition, IntegrationStatus } from "@/api/types";
 import * as confirmation from "@/lib/ui/confirm";
 
 const claudeCodeDefinition: IntegrationDefinition = {
@@ -58,6 +58,27 @@ describe("IntegrationCard", () => {
     expect(screen.getByLabelText(/Run in background by default/)).toHaveProperty("value", "true");
   });
 
+  const atlassianAuthModes: IntegrationAuthMode[] = [
+    { id: "api_key", label: "API token", fields: ["url", "email", "api_token", "cloud_id"], required: ["url", "email", "api_token"] },
+    {
+      id: "oauth", label: "OAuth (Connect Atlassian)",
+      fields: ["client_id", "client_secret", "refresh_token", "url", "cloud_id"], required: ["client_id", "client_secret"],
+    },
+  ];
+
+  function selectAuthMode(name: string) {
+    fireEvent.click(screen.getByRole("radio", { name }));
+  }
+
+  /** The text input for a field label; skips the auth-mode radios, one of which is also named "API token". */
+  function fieldInput(fieldLabel: RegExp): HTMLElement | null {
+    return screen.queryAllByLabelText(fieldLabel).find((el) => el.getAttribute("type") !== "radio") ?? null;
+  }
+
+  function isMarkedRequired(fieldLabel: RegExp) {
+    return (fieldInput(fieldLabel)?.closest("label")?.textContent ?? "").includes("*");
+  }
+
   function mailDefinition(provider: "gmail" | "outlook" | "atlassian"): IntegrationDefinition {
     const isAtlassian = provider === "atlassian";
     return {
@@ -67,13 +88,15 @@ describe("IntegrationCard", () => {
       label: isAtlassian ? "Atlassian (Jira + Confluence)" : provider === "gmail" ? "Gmail" : "Outlook",
       description: "Synthetic mail integration",
       auth_method: "oauth",
+      // The real atlassian definition declares auth modes (ADR-0139); each
+      // field's own `required` stays the API-token default for old clients.
+      ...(isAtlassian ? { auth_modes: atlassianAuthModes } : {}),
       fields: [
-        // The real atlassian definition also requires the API-token fields;
-        // model them so tests cover an OAuth-only user who leaves them empty.
         ...(isAtlassian ? [
           { key: "url", label: "Site URL", secret: false, required: true },
           { key: "email", label: "Account email", secret: false, required: true },
           { key: "api_token", label: "API token", secret: true, required: true },
+          { key: "cloud_id", label: "Cloud ID", secret: false, required: false },
         ] : []),
         { key: "client_id", label: "Client ID", secret: false, required: false },
         { key: "client_secret", label: "Client secret", secret: true, required: false },
@@ -162,6 +185,7 @@ describe("IntegrationCard", () => {
         name: "atlassian", configured: true, values: {}, updated_at: null,
       };
       render(<IntegrationCard definition={mailDefinition("atlassian")} status={status} onChanged={onChanged} />);
+      selectAuthMode("OAuth (Connect Atlassian)");
       await connect("atlassian");
       expect(api.integrations.atlassianOauthStart).toHaveBeenCalledWith({
         client_id: undefined, client_secret: undefined, credential_id: undefined,
@@ -182,6 +206,7 @@ describe("IntegrationCard", () => {
 
     it("requires Atlassian app credentials for an unconfigured integration", async () => {
       render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+      selectAuthMode("OAuth (Connect Atlassian)");
       await connect("atlassian");
       expect(screen.getByText("Enter the OAuth client ID and client secret first.")).toBeTruthy();
       expect(api.integrations.atlassianOauthStart).not.toHaveBeenCalled();
@@ -451,24 +476,26 @@ describe("IntegrationCard", () => {
       const definition: IntegrationDefinition = { ...mailDefinition("atlassian"), name: "atlassian" };
       expect(definition.label).toBe("Atlassian (Jira + Confluence)");
       const { rerender } = render(<IntegrationCard definition={definition} onChanged={onChanged} />);
+      selectAuthMode("OAuth (Connect Atlassian)");
       const button = screen.getByRole("button", { name: "Connect Atlassian" });
       expect(button).toHaveProperty("disabled", false);
       expect(button).toHaveProperty(
         "title", "Authorize Atlassian (Jira + Confluence) via Atlassian OAuth — opens a browser window",
       );
       rerender(<IntegrationCard definition={definition} createNew onChanged={onChanged} />);
+      selectAuthMode("OAuth (Connect Atlassian)");
       const creating = screen.getByRole("button", { name: "Connect Atlassian" });
       expect(creating).toHaveProperty("disabled", true);
       expect(creating).toHaveProperty("title", "Save this credential first, then connect Atlassian");
     });
 
     it("lets an OAuth-only user connect Atlassian with just the OAuth app credentials typed", async () => {
-      // Site URL, email and API token are required to *save* the card, but the
-      // OAuth flow must not depend on them: the callback creates the credential.
+      // Site URL, email and API token belong to the API token mode; the OAuth
+      // flow must not depend on them: the callback creates the credential.
       render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
-      fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "synthetic-client-id" } });
-      fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "synthetic-client-secret" } });
-      expect(screen.getByLabelText(/Site URL/)).toHaveProperty("value", "");
+      selectAuthMode("OAuth (Connect Atlassian)");
+      fireEvent.change(screen.getByLabelText(/Client ID/), { target: { value: "synthetic-client-id" } });
+      fireEvent.change(screen.getByLabelText(/Client secret/), { target: { value: "synthetic-client-secret" } });
       await connect("atlassian");
       expect(api.integrations.atlassianOauthStart).toHaveBeenCalledWith({
         client_id: "synthetic-client-id", client_secret: "synthetic-client-secret", credential_id: undefined,
@@ -476,8 +503,100 @@ describe("IntegrationCard", () => {
       expect(window.open).toHaveBeenCalledWith(startResult.authorize_url, "jarela-atlassian-oauth", "width=560,height=720");
     });
 
+    describe("auth modes (ADR-0139)", () => {
+      it("shows the Authentication group with API token selected and only its fields", () => {
+        render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+        const group = screen.getByRole("radiogroup", { name: "Authentication" });
+        expect(within(group).getAllByRole("radio")).toHaveLength(2);
+        expect(screen.getByRole("radio", { name: "API token" })).toHaveProperty("checked", true);
+        expect(screen.getByRole("radio", { name: "OAuth (Connect Atlassian)" })).toHaveProperty("checked", false);
+        expect(screen.queryByRole("button", { name: "Connect Atlassian" })).toBeNull();
+        expect(screen.getByLabelText(/Site URL/)).toBeTruthy();
+        expect(screen.getByLabelText(/Account email/)).toBeTruthy();
+        expect(fieldInput(/^API token/)).toBeTruthy();
+        expect(screen.queryByLabelText(/Client ID/)).toBeNull();
+        expect(screen.queryByLabelText(/Client secret/)).toBeNull();
+        expect(screen.queryByLabelText(/Refresh token/)).toBeNull();
+      });
+
+      it("shows the OAuth fields and Connect button after selecting OAuth", () => {
+        render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+        selectAuthMode("OAuth (Connect Atlassian)");
+        expect(screen.getByRole("radio", { name: "OAuth (Connect Atlassian)" })).toHaveProperty("checked", true);
+        expect(screen.getByLabelText(/Client ID/)).toBeTruthy();
+        expect(screen.getByLabelText(/Client secret/)).toBeTruthy();
+        expect(screen.getByLabelText(/Refresh token/)).toBeTruthy();
+        expect(screen.getByLabelText(/Site URL/)).toBeTruthy();
+        expect(screen.queryByLabelText(/Account email/)).toBeNull();
+        expect(fieldInput(/^API token/)).toBeNull();
+        expect(screen.getByRole("button", { name: "Connect Atlassian" })).toBeTruthy();
+      });
+
+      it("marks required fields from the selected mode, not the field's own flag", () => {
+        render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+        expect(isMarkedRequired(/Site URL/)).toBe(true);
+        expect(isMarkedRequired(/Account email/)).toBe(true);
+        expect(isMarkedRequired(/^API token/)).toBe(true);
+        selectAuthMode("OAuth (Connect Atlassian)");
+        expect(isMarkedRequired(/Client ID/)).toBe(true);
+        expect(isMarkedRequired(/Client secret/)).toBe(true);
+        expect(isMarkedRequired(/Site URL/)).toBe(false);
+        expect(isMarkedRequired(/Refresh token/)).toBe(false);
+      });
+
+      it("keeps typed values when the mode changes", () => {
+        render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+        fireEvent.change(screen.getByLabelText(/Site URL/), { target: { value: "https://synthetic.example.test" } });
+        selectAuthMode("OAuth (Connect Atlassian)");
+        expect(screen.getByLabelText(/Site URL/)).toHaveProperty("value", "https://synthetic.example.test");
+        selectAuthMode("API token");
+        expect(screen.getByLabelText(/Site URL/)).toHaveProperty("value", "https://synthetic.example.test");
+      });
+
+      it("saves the selected mode", async () => {
+        const save = vi.spyOn(api.integrations, "save").mockResolvedValue({
+          name: "atlassian", configured: true, values: {}, updated_at: null,
+        });
+        render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+        selectAuthMode("OAuth (Connect Atlassian)");
+        fireEvent.change(screen.getByLabelText(/Client ID/), { target: { value: "synthetic-client-id" } });
+        fireEvent.change(screen.getByLabelText(/Client secret/), { target: { value: "synthetic-client-secret" } });
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+        expect(save).toHaveBeenCalledWith(
+          "atlassian",
+          expect.objectContaining({ client_id: "synthetic-client-id", client_secret: "synthetic-client-secret" }),
+          "oauth",
+        );
+      });
+
+      it("opens a saved OAuth connection in OAuth mode", () => {
+        const status: IntegrationStatus = {
+          name: "atlassian", configured: true, values: { refresh_token: "********" }, updated_at: null,
+        };
+        render(<IntegrationCard definition={mailDefinition("atlassian")} status={status} onChanged={onChanged} />);
+        expect(screen.getByRole("radio", { name: "OAuth (Connect Atlassian)" })).toHaveProperty("checked", true);
+        expect(screen.getByRole("button", { name: "Connect Atlassian" })).toBeTruthy();
+      });
+
+      it.each(["gmail", "outlook"] as const)("renders %s without an Authentication group", (provider) => {
+        render(<IntegrationCard definition={mailDefinition(provider)} onChanged={onChanged} />);
+        expect(screen.queryByRole("radiogroup")).toBeNull();
+        expect(screen.queryByRole("radio")).toBeNull();
+        expect(screen.getByRole("button", { name: `Connect ${provider === "gmail" ? "Gmail" : "Outlook"}` })).toBeTruthy();
+        expect(screen.getByLabelText(/Client ID/)).toBeTruthy();
+        expect(screen.getByLabelText(/Client secret/)).toBeTruthy();
+      });
+
+      it("still shows Connect for an OAuth definition without auth_modes", () => {
+        const definition: IntegrationDefinition = { ...mailDefinition("atlassian"), auth_modes: undefined };
+        render(<IntegrationCard definition={definition} onChanged={onChanged} />);
+        expect(screen.queryByRole("radiogroup")).toBeNull();
+        expect(screen.getByRole("button", { name: "Connect Atlassian" })).toBeTruthy();
+      });
+    });
+
     it("hides Connect Atlassian unless the integration declares OAuth auth", () => {
-      const definition: IntegrationDefinition = { ...mailDefinition("atlassian"), auth_method: undefined };
+      const definition: IntegrationDefinition = { ...mailDefinition("atlassian"), auth_method: undefined, auth_modes: undefined };
       render(<IntegrationCard definition={definition} onChanged={onChanged} />);
       expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
     });
