@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 1,
+  "feature": "integration-auth-modes",
+  "title": "Integrations declare auth modes; the card selects one and the required fields follow it (Atlassian first)",
+  "adrRequired": true,
+  "adr": "docs/adr/0139-integration-auth-modes.md",
+  "integration": [
+    "npx vitest run lib/stores/integrations.test.ts app/api/v1/integrations hooks/useIntegrationCredential.test.ts hooks/useIntegrationOAuth.test.ts components/credentials",
+    "node scripts/check-adr-registry.mjs",
+    "npx tsc --noEmit"
+  ],
+  "decisions": [
+    {
+      "decision": "Auth modes are declared on the integration definition (auth_modes) and the selected mode is sent as the query parameter auth_method on PUT /api/v1/integrations/{name}.",
+      "evidence": "ADR-0139 (accepted). The PUT body is a flat string record validated by z.record, so a body key could collide with a field name; a query parameter cannot. Old clients ignore auth_modes and omit the parameter, so the change is additive.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Only atlassian declares modes in this change; Gmail, Outlook and all other integrations behave exactly as before.",
+      "evidence": "Definitions without auth_modes take the existing code path in saveIntegration, the hook and the card; each module's validation includes a regression test for a modal-free integration.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Fields outside the selected mode are never required and are never cleared by a save.",
+      "evidence": "Switching modes must not destroy the other mode's saved secrets (ADR-0139). The stores slice tests that an OAuth-mode save keeps a saved api_token and an api_key-mode save keeps a saved refresh_token.",
+      "owner": "stores"
+    },
+    {
+      "decision": "The PR #1076 params-based deriveAuthMethod heuristic is replaced for modal definitions by the selected mode; the non-modal client_id+client_secret rule is kept.",
+      "evidence": "Gmail and Outlook rely on the existing rule and must keep auth_method 'oauth'; Atlassian needs the user's choice, not a guess (the same guess existed in hooks/useIntegrationCredential.ts for named credentials).",
+      "owner": "stores"
+    },
+    {
+      "decision": "Tool credential resolution order (env, API token, OAuth) is not changed here.",
+      "evidence": "ADR-0139 consequences: a user who switches to OAuth while an API token remains saved still sends Basic. Making resolution follow the selected mode is a separate change touching lib/tools.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Named credentials keep client-side-only validation; this change only fixes the auth_method they are created with.",
+      "evidence": "app/api/v1/credentials performs no required-field validation today; the hook sends the selected mode as auth_method instead of guessing from field keys.",
+      "owner": "hooks"
+    },
+    {
+      "decision": "The /api/v1/integrations routes stay documented as internal, so docs/api.md is not changed.",
+      "evidence": "docs/api.md lists /api/v1/integrations/... under the internal routes 'subject to change without notice'; scripts/check-api-docs.mjs passes unchanged.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "api/types.ts",
+    "api/client.ts",
+    "docs/adr/0139-integration-auth-modes.md",
+    "docs/feature-contracts/integration-auth-modes.json"
+  ],
+  "modules": [
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/integrations.ts",
+        "lib/stores/integrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "auth-modes-definition",
+          "file": "lib/stores/integrations.ts",
+          "symbol": "INTEGRATIONS",
+          "semantics": "INTEGRATIONS.atlassian.auth_modes is [{id:'api_key', fields:[url,email,api_token,cloud_id], required:[url,email,api_token]}, {id:'oauth', fields:[client_id,client_secret,refresh_token,url,cloud_id], required:[client_id,client_secret]}] with labels; every id and key refers to a declared field. No other integration declares auth_modes."
+        },
+        {
+          "name": "save-integration",
+          "file": "lib/stores/integrations.ts",
+          "symbol": "saveIntegration",
+          "signature": "saveIntegration(name: string, incoming: Record<string,string>, authMethod?: 'api_key' | 'oauth'): IntegrationStatus | { error: string }",
+          "semantics": "For a definition with auth_modes the mode is authMethod, else the existing default credential's auth_method, else 'oauth' when a refresh_token is saved, else the first declared mode; a mode the definition does not declare returns {error} without writing. The required set is that mode's required list (a field not listed there is optional even if its own required flag is true). Fields outside the mode are not required and are preserved, never cleared. The stored auth_method is the mode id. Definitions without auth_modes keep today's validation and the client_id+client_secret auth_method rule, and ignore authMethod."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/integrations.test.ts",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/integrations/route.ts",
+        "app/api/v1/integrations/route.test.ts",
+        "app/api/v1/integrations/[name]/route.ts",
+        "app/api/v1/integrations/[name]/route.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "integration-list",
+          "file": "app/api/v1/integrations/route.ts",
+          "symbol": "GET",
+          "semantics": "Each definition includes auth_modes exactly when the INTEGRATIONS entry declares it (atlassian only), copied unchanged; all other fields and the oauth auth_method gate are unchanged."
+        },
+        {
+          "name": "integration-save",
+          "file": "app/api/v1/integrations/[name]/route.ts",
+          "symbol": "PUT",
+          "semantics": "Reads the optional query parameter auth_method (zod enum api_key|oauth); an invalid value returns 400 before anything is written. Passes it as the third argument to saveIntegration; the body stays a flat string record. A store error returns 400 {error}; success returns the integration status."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "auth-modes-definition" },
+        { "module": "stores", "name": "save-integration" }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/integrations",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "id": "hooks",
+      "guide": "hooks/Agent.md",
+      "owns": [
+        "hooks/useIntegrationCredential.ts",
+        "hooks/useIntegrationCredential.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "credential-controller",
+          "file": "hooks/useIntegrationCredential.ts",
+          "symbol": "useIntegrationCredential",
+          "semantics": "state.authMethod is null for a definition without auth_modes; otherwise the selected mode id, initialised from the edited credential's auth_method when it is a declared mode, else 'oauth' when the saved values include a refresh_token (masked or not), else the first declared mode. commands.setAuthMethod(id) changes it without clearing values. Default-credential save calls api.integrations.save(name, values, authMethod) with the selected mode (and no third argument when state.authMethod is null). Creating a named credential sends auth_method equal to the selected mode, replacing the client_id+client_secret guess for modal definitions only; non-modal definitions keep the guess."
+        }
+      ],
+      "consumes": [
+        { "module": "api", "name": "integration-save" }
+      ],
+      "validation": [
+        "npx vitest run hooks/useIntegrationCredential.test.ts hooks/useIntegrationOAuth.test.ts",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/credentials/IntegrationCard.tsx",
+        "components/credentials/IntegrationCard.test.tsx",
+        "components/credentials/IntegrationCredentialForm.tsx",
+        "components/credentials/IntegrationCredentialActions.tsx"
+      ],
+      "provides": [
+        {
+          "name": "auth-mode-card",
+          "file": "components/credentials/IntegrationCard.tsx",
+          "symbol": "IntegrationCard",
+          "semantics": "When definition.auth_modes exists the card shows an 'Authentication' radiogroup with one radio per mode (accessible name is the mode label), renders only the selected mode's fields in definition order with required markers taken from that mode's required list, and shows 'Connect <Provider>' only while the selected mode is 'oauth'. Switching modes keeps typed values. A definition without auth_modes renders exactly as before."
+        }
+      ],
+      "consumes": [
+        { "module": "hooks", "name": "credential-controller" }
+      ],
+      "validation": [
+        "npx vitest run components/credentials",
+        "npx tsc --noEmit"
+      ]
+    }
+  ]
+}

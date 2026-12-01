@@ -1108,8 +1108,10 @@ export const api = {
 
   integrations: {
     list: () => cachedValue(integrationListCache, () => request<IntegrationsListResponse>("/integrations")),
-    save: async (name: string, values: Record<string, string>) => {
-      const result = await request<IntegrationStatus>(`/integrations/${encodeURIComponent(name)}`, {
+    /** `authMethod` selects the auth mode for integrations that declare `auth_modes` (ADR-0139). */
+    save: async (name: string, values: Record<string, string>, authMethod?: "api_key" | "oauth") => {
+      const query = authMethod ? `?auth_method=${authMethod}` : "";
+      const result = await request<IntegrationStatus>(`/integrations/${encodeURIComponent(name)}${query}`, {
         method: "PUT", body: JSON.stringify(values),
       });
       invalidateCache(integrationListCache);
