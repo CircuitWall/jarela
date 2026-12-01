@@ -1,4 +1,5 @@
 "use client";
+import { useId } from "react";
 import { Terminal } from "lucide-react";
 import type { IntegrationAuthMode, IntegrationDefinition, IntegrationField, IntegrationStatus } from "@/api/types";
 import { isMaskedSecret } from "@/lib/utils/secret-mask";
@@ -66,16 +67,18 @@ function AuthModeFields({
 }) {
   const modes = def.auth_modes ?? [];
   const selected = modes.find((m) => m.id === authMethod) ?? modes[0];
+  // Unique per card instance so two cards for one integration never share a radio group.
+  const radioName = `${useId()}-auth-mode`;
   return (
     <>
-      <fieldset role="radiogroup" aria-label="Authentication" className="space-y-1">
+      <fieldset className="space-y-1">
         <legend className="text-xs text-fg-subtle">Authentication</legend>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {modes.map((m) => (
             <label key={m.id} className="inline-flex items-center gap-1.5 text-xs text-fg-subtle cursor-pointer">
-              <input type="radio" name={`${def.name}-auth-mode`} value={m.id}
+              <input type="radio" name={radioName} value={m.id}
                 checked={m.id === selected.id} onChange={() => setAuthMethod(m.id)}
-                className="accent-accent" />
+                className="accent-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent" />
               {m.label}
             </label>
           ))}
