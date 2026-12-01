@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "feature": "atlassian-oauth-connect",
+  "title": "Connect Atlassian from the integration card: button, OAuth app fields, and the list-route seam",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run components/credentials/IntegrationCard.test.tsx lib/stores/integrations.test.ts app/api/v1/integrations/route.test.ts"
+  ],
+  "decisions": [
+    {
+      "decision": "No ADR: adding optional client_id/client_secret entries to the atlassian definition is not a persistence schema or data-directory change.",
+      "evidence": "No migration or table change; saveIntegration is unchanged and a store test saves Atlassian without the new fields. The check:impact persistence trigger is path-based and fired on lib/stores/integrations.ts only.",
+      "owner": "stores"
+    },
+    {
+      "decision": "The OAuth app fields are optional; the API-token fields (url, email, api_token) stay required.",
+      "evidence": "The store test 'does not require the Atlassian OAuth app fields for API-token setups' passes, and typed client credentials work without a prior save because the OAuth callback creates the credential row. Saving the card before connecting still needs the API-token fields; that gap is recorded in the PR, not changed here.",
+      "owner": "stores"
+    },
+    {
+      "decision": "The names the list route marks auth_method=oauth must equal the OAuth provider keys the button recognises, and a route test pins that set.",
+      "evidence": "The original bug was a key mismatch between the route's name (registry key) and the button's map (display label). Before this contract the list route had no test; the component fixture was shaped to match the buggy code.",
+      "owner": "api"
+    },
+    {
+      "decision": "lib/stores/Agent.md is not updated.",
+      "evidence": "The guide names store files only (credentials/secrets row); no canonical file, pattern, or invariant moved.",
+      "owner": "stores"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "docs/feature-contracts/atlassian-oauth-connect.json"
+  ],
+  "modules": [
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/credentials/IntegrationCard.test.tsx",
+        "components/credentials/IntegrationCredentialActions.tsx"
+      ],
+      "provides": [
+        {
+          "name": "connect-oauth-button",
+          "file": "components/credentials/IntegrationCredentialActions.tsx",
+          "symbol": "IntegrationCredentialActions",
+          "semantics": "Renders 'Connect <Provider>' only when definition.auth_method is 'oauth' and definition.name (the registry key, never the label) is one of gmail, outlook, atlassian."
+        }
+      ],
+      "consumes": [
+        { "module": "api", "name": "integration-list" }
+      ],
+      "validation": [
+        "npx vitest run components/credentials"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/integrations.ts",
+        "lib/stores/integrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "atlassian-definition",
+          "file": "lib/stores/integrations.ts",
+          "symbol": "INTEGRATIONS",
+          "semantics": "INTEGRATIONS.atlassian declares optional client_id (plain) and client_secret (secret) next to the API-token fields; saveIntegration persists and masks them like any other declared field, and drops undeclared keys."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/integrations.test.ts"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/integrations/route.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "integration-list",
+          "file": "app/api/v1/integrations/route.ts",
+          "symbol": "GET",
+          "semantics": "Returns one definition per registered integration with name set to the INTEGRATIONS registry key, label as the display string, fields from the definition, and auth_method 'oauth' only when its manifest declares a start_oauth step."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "atlassian-definition" }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/integrations/route.test.ts"
+      ]
+    }
+  ]
+}

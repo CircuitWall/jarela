@@ -66,6 +66,9 @@ Applies to every workflow Jarela ships and every workflow its agents create, fol
 
 A bug report names a symptom. A fix is done when the user can complete the flow, not when the named symptom is gone.
 
+- **Classify before editing.** List the modules the whole fix will touch (UI, store, API route, docs), load each owning `Agent.md`, and pick the tier below. Two or more modules means the chief-of-staff workflow, even for a "small" fix. Persistence or a public interface means Tier 2. A pasted plan or diagnosis does not replace this step.
+- **Act on `npm run check:impact` follow-ups** (ADR, guide update, release notes) or record in the PR why each does not apply. Do not leave them unmentioned.
+- **Check PR state before pushing.** Run `gh pr view <n> --json state` first: never push to, or describe work as part of, a PR that has already merged.
 - **Trace the whole flow before calling it fixed:** trigger → handler → API route → persistence → the next screen or step. For every input a step requires, find where the user supplies it. A control that now renders but leads to a dead end ("enter X first" with no field for X) is not a fix.
 - **Treat a prior diagnosis as a hypothesis.** Verify the claimed root cause and any "everything else is fine" claims in the code before building on them. Say what you verified and what you took on trust.
 - **Build test fixtures from real data shapes.** Take them from the API response or registry the code actually consumes (for example, registry key vs display label), not from the string the code under test happens to match. A fixture shaped to fit the code can hide the bug.
