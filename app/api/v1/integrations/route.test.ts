@@ -15,6 +15,7 @@ interface Definition {
   label: string;
   fields: FieldDef[];
   auth_method?: string;
+  auth_modes?: unknown;
 }
 
 async function listDefinitions(): Promise<Definition[]> {
@@ -65,5 +66,41 @@ describe("GET /api/v1/integrations", () => {
       expect(entry, key).toBeDefined();
       expect(entry!.label).toBe(def.label);
     }
+  });
+
+  it("exposes the atlassian auth_modes and no other definition declares any", async () => {
+    const defs = await listDefinitions();
+    const atlassian = defs.find((d) => d.name === "atlassian")!;
+    expect(atlassian.auth_modes).toEqual([
+      {
+        id: "api_key",
+        label: expect.any(String),
+        fields: ["url", "email", "api_token", "cloud_id"],
+        required: ["url", "email", "api_token"],
+      },
+      {
+        id: "oauth",
+        label: expect.any(String),
+        fields: ["client_id", "client_secret", "refresh_token", "url", "cloud_id"],
+        required: ["client_id", "client_secret"],
+      },
+    ]);
+    for (const def of defs.filter((d) => d.name !== "atlassian")) {
+      expect("auth_modes" in def, def.name).toBe(false);
+    }
+  });
+
+  it("returns auth_modes as a copy so mutating one response cannot change the next", async () => {
+    const first = (await listDefinitions()).find((d) => d.name === "atlassian")!;
+    const modes = first.auth_modes as { id: string; fields: string[]; required: string[] }[];
+    modes[0].required.push("mutated");
+    modes[0].fields.length = 0;
+    modes.pop();
+
+    const second = (await listDefinitions()).find((d) => d.name === "atlassian")!;
+    const secondModes = second.auth_modes as { id: string; fields: string[]; required: string[] }[];
+    expect(secondModes.map((m) => m.id)).toEqual(["api_key", "oauth"]);
+    expect(secondModes[0].required).toEqual(["url", "email", "api_token"]);
+    expect(secondModes[0].fields).toEqual(["url", "email", "api_token", "cloud_id"]);
   });
 });
