@@ -62,6 +62,17 @@ Applies to every workflow Jarela ships and every workflow its agents create, fol
 - Prefer executable, deterministic checks (tests, schemas, assertions, scripts), and record the observed evidence. Never mark a step complete without it.
 - Never present unchecked assumptions or inferred values as verified facts; preserve unknowns and report validation failures explicitly.
 
+### Fixing reported bugs
+
+A bug report names a symptom. A fix is done when the user can complete the flow, not when the named symptom is gone.
+
+- **Trace the whole flow before calling it fixed:** trigger → handler → API route → persistence → the next screen or step. For every input a step requires, find where the user supplies it. A control that now renders but leads to a dead end ("enter X first" with no field for X) is not a fix.
+- **Treat a prior diagnosis as a hypothesis.** Verify the claimed root cause and any "everything else is fine" claims in the code before building on them. Say what you verified and what you took on trust.
+- **Build test fixtures from real data shapes.** Take them from the API response or registry the code actually consumes (for example, registry key vs display label), not from the string the code under test happens to match. A fixture shaped to fit the code can hide the bug.
+- **Write the failing test first and confirm it fails for the stated reason** before changing production code.
+- **Check the neighbors.** When one provider or integration breaks, compare it with the working ones (Gmail, Outlook) across definition, fields, handlers, and tests, and list every difference you find in the PR.
+- **Say what you did not verify** (for example, not run in the live app) in the PR description instead of implying full coverage.
+
 ### Module review and feature contracts
 
 - **Execution ownership:** one module — a single agent executes the change end to end. Two or more modules, or more than one agent — use the chief-of-staff workflow: brief each module, dispatch exactly one implementation delegate per module with disjoint write scope, review the observed evidence, and consolidate ([docs/CHIEF_OF_STAFF.md](./docs/CHIEF_OF_STAFF.md)). The lead keeps cross-module interface and integration files. Do not hand one delegate a multi-module brief, and do not fan out single-module work.
