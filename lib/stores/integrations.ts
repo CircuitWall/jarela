@@ -16,6 +16,7 @@
 // nothing sensitive ends up in the UI / network logs / browser inspector.
 
 import type { IntegrationAuthMode } from "@/api/types";
+import { isAtlassianCloudId, invalidCloudIdMessage } from "@/lib/integrations/atlassian-cloud-id";
 import { deleteMemory } from "@/lib/stores/memory";
 import {
   createCredential,
@@ -634,6 +635,26 @@ function mergeField(
   return { value: v, touched: existing[f.key] !== v };
 }
 
+// Per-integration format checks on incoming values, run before any write.
+// Blank/absent values and the masked sentinel are not checked here (blank is a
+// valid "not set"; required-ness is mergeField's job). Add one entry per
+// integration field that has a verifiable shape.
+const FIELD_FORMAT_CHECKS: Record<string, Record<string, (value: string) => string | null>> = {
+  atlassian: {
+    cloud_id: (v) => (isAtlassianCloudId(v) ? null : invalidCloudIdMessage(v)),
+  },
+};
+
+function fieldFormatError(name: string, incoming: Record<string, string>): string | null {
+  for (const [key, check] of Object.entries(FIELD_FORMAT_CHECKS[name] ?? {})) {
+    const v = incoming[key];
+    if (typeof v !== "string" || !v.trim() || v === SECRET_MASK) continue;
+    const message = check(v);
+    if (message) return message;
+  }
+  return null;
+}
+
 // Save credentials. Any field whose value matches SECRET_MASK is preserved
 // from the existing record (so unchanged secret fields don't get blanked
 // when the UI sends back the masked form). `authMethod` only matters for
@@ -644,6 +665,8 @@ export function saveIntegration(
   authMethod?: "api_key" | "oauth",
 ): IntegrationStatus | { error: string } {
   if (!isAnyKnownIntegration(name)) return { error: `unknown integration "${name}"` };
+  const formatError = fieldFormatError(name, incoming);
+  if (formatError) return { error: formatError };
   const def = getAnyIntegrationDef(name)!;
   const existingCred = firstCredentialFor(name);
   const existing = existingCred ? paramsToStrings(getCredentialParams(existingCred)) : {};
