@@ -10,12 +10,16 @@ process.on("exit", () => {
 });
 
 const { saveIntegration, deleteIntegration, clearDynamicIntegrations } = await import("@/lib/stores/integrations");
+const { createCredential } = await import("@/lib/stores/credentials");
 const { storeOAuthToken, clearStoredOAuthToken } = await import("@/lib/providers/github-copilot-auth");
 const {
   probeAtlassian, probeJiraAlign, probeGmail,
   probeOutlook, probeICloud, probeGithubCopilot, probeClaudeCode, probeOpenAICodex, __testing,
   listProbes, probeLabel, probeCategory, isIntegrationProbe, runProbe,
 } = await import("./probes");
+
+// Atlassian Cloud IDs are UUIDs; the store and the probe both reject anything else.
+const CLOUD_ID = "1324a887-45db-1bf4-1e99-ef0ff456d421";
 
 const probeFirecrawl = () => runProbe("firecrawl");
 const probeGithub = () => runProbe("github");
@@ -145,7 +149,7 @@ describe("health probes", () => {
     });
     it("checks both products and routes scoped tokens to each product gateway", async () => {
       saveIntegration("atlassian", {
-        url: "https://example.atlassian.net", email: "a@b", api_token: "ok", cloud_id: "cloud-123",
+        url: "https://example.atlassian.net", email: "a@b", api_token: "ok", cloud_id: CLOUD_ID,
       });
       const urls: string[] = [];
       mockFetch((input) => {
@@ -158,8 +162,8 @@ describe("health probes", () => {
       expect(result.status).toBe("ok");
       expect(result.detail?.confluenceAccess).toBe(true);
       expect(urls).toEqual([
-        "https://api.atlassian.com/ex/jira/cloud-123/rest/api/3/myself",
-        "https://api.atlassian.com/ex/confluence/cloud-123/wiki/api/v2/spaces?limit=1",
+        `https://api.atlassian.com/ex/jira/${CLOUD_ID}/rest/api/3/myself`,
+        `https://api.atlassian.com/ex/confluence/${CLOUD_ID}/wiki/api/v2/spaces?limit=1`,
       ]);
     });
     it("does not report healthy when Confluence access is denied", async () => {
@@ -179,7 +183,7 @@ describe("health probes", () => {
         client_id: "cid",
         client_secret: "sec",
         refresh_token: "rt",
-        cloud_id: "cloud-123",
+        cloud_id: CLOUD_ID,
         url: "https://example.atlassian.net",
       });
       const urls: string[] = [];
@@ -198,12 +202,95 @@ describe("health probes", () => {
       expect(result.status).toBe("ok");
       expect(result.detail?.confluenceAccess).toBe(true);
       expect(urls.filter((u) => u.startsWith("https://api.atlassian.com/ex/"))).toEqual([
-        "https://api.atlassian.com/ex/jira/cloud-123/rest/api/3/myself",
-        "https://api.atlassian.com/ex/confluence/cloud-123/wiki/api/v2/spaces?limit=1",
+        `https://api.atlassian.com/ex/jira/${CLOUD_ID}/rest/api/3/myself`,
+        `https://api.atlassian.com/ex/confluence/${CLOUD_ID}/wiki/api/v2/spaces?limit=1`,
       ]);
       for (const h of authHeaders.filter((x) => x.startsWith("Bearer"))) {
         expect(h).toBe("Bearer tok-oauth");
       }
+    });
+
+    describe("cloud id handling", () => {
+      const JIRA_ME = `https://api.atlassian.com/ex/jira/${CLOUD_ID}/rest/api/3/myself`;
+
+      // Rows saved before the store validated Cloud IDs, and named credentials,
+      // can still hold any string, so seed the row directly.
+      function seedRow(params: Record<string, string>, authMethod: "api_key" | "oauth" = "api_key"): void {
+        deleteIntegration("atlassian");
+        createCredential({
+          id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method: authMethod,
+          params: { url: "https://example.atlassian.net", email: "a@b", api_token: "tok", ...params },
+        });
+      }
+
+      it("explains a Cloud ID that is not a UUID without calling Atlassian", async () => {
+        seedRow({ cloud_id: "VA6PEVKfHrZuzI6P6qyUlVQjh3a7ABzS" });
+        mockFetch(() => jsonResponse({}));
+        const r = await probeAtlassian();
+        expect(r.status).toBe("auth_failed");
+        expect(String(r.error)).toContain('"VA6PEVKfHrZuzI6P6qyUlVQjh3a7ABzS"');
+        expect(String(r.error)).toContain("UUID");
+        expect(String(r.error)).toContain("/_edge/tenant_info");
+        expect(String(r.error)).toContain("unless you use a scoped API token");
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      it("explains a gateway 404 for a PAT with a well-formed but unknown Cloud ID", async () => {
+        seedRow({ cloud_id: CLOUD_ID });
+        mockFetch(() => new Response('{"status":404,"error":"Not Found"}', { status: 404 }));
+        const r = await probeAtlassian();
+        expect(r.status).toBe("auth_failed");
+        expect(String(r.error)).toContain(`Jira could not find Cloud ID ${CLOUD_ID}`);
+        expect(String(r.error)).toContain("leave Cloud ID empty unless you use a scoped API token");
+        expect(String(r.error)).not.toContain("Jira 404");
+      });
+
+      it("tells a PAT user that the gateway only accepts scoped tokens when it returns 401", async () => {
+        seedRow({ cloud_id: CLOUD_ID });
+        mockFetch((input) => new Response("nope", { status: String(input) === JIRA_ME ? 401 : 200 }));
+        const r = await probeAtlassian();
+        expect(r.status).toBe("auth_failed");
+        expect(String(r.error)).toMatch(/API token/);
+        expect(String(r.error)).toContain("only accepts scoped API tokens");
+        expect(String(r.error)).toContain("leave Cloud ID empty");
+      });
+
+      it("names Confluence when the Confluence gateway call is the one that 404s", async () => {
+        seedRow({ cloud_id: CLOUD_ID });
+        mockFetch((input) => String(input) === JIRA_ME
+          ? jsonResponse({ displayName: "T", emailAddress: "a@b", accountId: "x" })
+          : new Response("", { status: 404 }));
+        const r = await probeAtlassian();
+        expect(r.status).toBe("auth_failed");
+        expect(String(r.error)).toContain(`Confluence could not find Cloud ID ${CLOUD_ID}`);
+      });
+
+      it("keeps the generic 404 and 401 messages when no Cloud ID is saved", async () => {
+        seedRow({});
+        mockFetch(() => new Response("missing", { status: 404 }));
+        expect(await probeAtlassian()).toMatchObject({ status: "error", error: "Jira 404: missing" });
+        mockFetch(() => new Response("nope", { status: 401 }));
+        const r = await probeAtlassian();
+        expect(r.status).toBe("auth_failed");
+        expect(String(r.error)).not.toMatch(/Cloud ID/);
+      });
+
+      it("suggests reconnecting, not clearing the Cloud ID, for an OAuth connection whose site is gone", async () => {
+        // An OAuth-only row: with an API token saved too, the API token wins (ADR-0138, ADR-0139).
+        deleteIntegration("atlassian");
+        createCredential({
+          id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method: "oauth",
+          params: { client_id: "cid", client_secret: "sec", refresh_token: "rt", cloud_id: CLOUD_ID, url: "https://example.atlassian.net" },
+        });
+        mockFetch((input) => String(input).startsWith("https://auth.atlassian.com/")
+          ? jsonResponse({ access_token: "tok-oauth-404", expires_in: 3600 })
+          : new Response("", { status: 404 }));
+        const r = await probeAtlassian();
+        expect(r.status).toBe("auth_failed");
+        expect(String(r.error)).toContain(`Jira could not find Cloud ID ${CLOUD_ID}`);
+        expect(String(r.error)).toContain("Connect Atlassian");
+        expect(String(r.error)).not.toContain("scoped API token");
+      });
     });
   });
 
