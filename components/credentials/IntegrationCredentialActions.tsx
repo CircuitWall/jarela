@@ -22,12 +22,13 @@ export function IntegrationCredentialActions({
   const credential = mode.kind === "edit" ? mode.credential : null;
   const configured = mode.kind !== "default" || status?.configured;
   const creating = mode.kind === "create";
-  // Map integration names to OAuth provider keys used by the OAuth hook.
+  // Map integration registry keys (def.name — not def.label) to OAuth provider
+  // keys used by the OAuth hook.
   // An integration supports OAuth if def.auth_method === "oauth".
   const oauthNameMap: Record<string, OAuthProvider> = {
     gmail: "gmail",
     outlook: "outlook",
-    "Atlassian (Jira + Confluence)": "atlassian",
+    atlassian: "atlassian",
   };
   const oauthProvider = def.auth_method === "oauth" ? (oauthNameMap[def.name] ?? null) : null;
   const oauthLabel = oauthProvider === "gmail" ? "Gmail"
