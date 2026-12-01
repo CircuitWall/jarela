@@ -161,6 +161,8 @@ export const INTEGRATIONS = {
       { key: "cloud_id", label: "Cloud ID (scoped API tokens only)", placeholder: "UUID from your Atlassian cloudId", secret: false, required: false },
       { key: "email", label: "Account email", placeholder: "you@company.com", secret: false, required: true },
       { key: "api_token", label: "API token", placeholder: "ATATT3xFfGF0…", secret: true, required: true },
+      { key: "client_id", label: "OAuth client ID (optional)", placeholder: "Client ID of your Atlassian OAuth 2.0 (3LO) app", secret: false, required: false },
+      { key: "client_secret", label: "OAuth client secret (optional)", placeholder: "Client secret of your Atlassian OAuth 2.0 (3LO) app", secret: true, required: false },
     ],
   },
   jira_align: {
