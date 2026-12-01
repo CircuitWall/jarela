@@ -63,8 +63,9 @@ The credential hook returns `state` (values, label, authMethod, saving, testing,
 error, and testResult) and `commands` (form/feedback setters, setAuthMethod,
 save, test, remove, and promoteToDefault), with matching flat fields.
 `state.authMethod` is `null` for a definition without `auth_modes`; otherwise it
-is the selected mode id (`api_key` or `oauth`), seeded from the credential's own
-`auth_method`, then from a saved refresh token, then the first declared mode. A
+is the selected mode id (`api_key` or `oauth`), seeded from the edited
+credential's own `auth_method` (or, for the default editor, the status's stored
+`auth_method`), then from a saved refresh token, then the first declared mode. A
 mode the user picked survives saved-version refreshes, and switching modes never
 clears typed values. Default saves send the mode as `?auth_method=`; named
 credentials send it as `auth_method` on create and on update. Definitions
