@@ -1,6 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { GET } from "./route";
-import { INTEGRATIONS } from "@/lib/stores/integrations";
+import { INTEGRATIONS, saveIntegration } from "@/lib/stores/integrations";
+import { deleteCredential, listCredentials } from "@/lib/stores/credentials";
 
 // tests/setup-data-dir.ts gives every test file its own JARELA_DB_DIR before
 // this file's imports run, so static imports are safe here.
@@ -102,5 +103,32 @@ describe("GET /api/v1/integrations", () => {
     expect(secondModes.map((m) => m.id)).toEqual(["api_key", "oauth"]);
     expect(secondModes[0].required).toEqual(["url", "email", "api_token"]);
     expect(secondModes[0].fields).toEqual(["url", "email", "api_token", "cloud_id"]);
+  });
+});
+
+describe("GET /api/v1/integrations statuses auth_method", () => {
+  afterEach(() => {
+    for (const row of listCredentials({ type: "integration" })) deleteCredential(row.id);
+  });
+
+  type StatusEntry = { name: string; auth_method?: string };
+  async function listStatuses(): Promise<StatusEntry[]> {
+    const body = (await GET().json()) as { statuses: StatusEntry[] };
+    return body.statuses;
+  }
+
+  it("includes the stored auth_method for a saved atlassian row and omits it for integrations with no row", async () => {
+    const saved = saveIntegration(
+      "atlassian",
+      { client_id: "synthetic-client-id", client_secret: "synthetic-client-secret" },
+      "oauth",
+    );
+    expect(saved).not.toHaveProperty("error");
+
+    const statuses = await listStatuses();
+    expect(statuses.find((s) => s.name === "atlassian")?.auth_method).toBe("oauth");
+    const gmail = statuses.find((s) => s.name === "gmail");
+    expect(gmail).toBeDefined();
+    expect(gmail).not.toHaveProperty("auth_method");
   });
 });
