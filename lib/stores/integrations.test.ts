@@ -91,6 +91,30 @@ describe("integrations store (credentials-backed)", () => {
     expect(status.values.api_token).toBe(SECRET_MASK);
   });
 
+  it("keeps the Atlassian OAuth app client id and secret next to the API-token fields", () => {
+    // Without these fields the card has nowhere to enter the OAuth app
+    // credentials and saveIntegration() would drop them.
+    const r = saveIntegration("atlassian", {
+      url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret",
+      client_id: "synthetic-client-id", client_secret: "synthetic-client-secret",
+    });
+    expect("error" in r ? r.error : null).toBeNull();
+    const status = getIntegrationStatus("atlassian")!;
+    expect(status.values.client_id).toBe("synthetic-client-id");
+    expect(status.values.client_secret).toBe(SECRET_MASK);
+    // Re-saving with the masked secret keeps the stored one.
+    saveIntegration("atlassian", {
+      url: "https://a.atlassian.net", email: "a@a", api_token: SECRET_MASK,
+      client_id: "synthetic-client-id", client_secret: SECRET_MASK,
+    });
+    expect(getIntegrationRaw("atlassian")?.client_secret).toBe("synthetic-client-secret");
+  });
+
+  it("does not require the Atlassian OAuth app fields for API-token setups", () => {
+    const r = saveIntegration("atlassian", { url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret" });
+    expect("error" in r ? r.error : null).toBeNull();
+  });
+
   it("keeps DeepSeek web credentials separate from the chat-model integration", () => {
     saveIntegration("deepseek-web", { api_key: "separate-test-value" });
     expect(getIntegrationRaw("deepseek-web")?.api_key).toBe("separate-test-value");
