@@ -61,7 +61,9 @@ describe("IntegrationCard", () => {
   function mailDefinition(provider: "gmail" | "outlook" | "atlassian"): IntegrationDefinition {
     const isAtlassian = provider === "atlassian";
     return {
-      name: isAtlassian ? "Atlassian (Jira + Confluence)" : provider,
+      // `name` is the INTEGRATIONS registry key (what /api/v1/integrations
+      // returns); `label` is the display string.
+      name: provider,
       label: isAtlassian ? "Atlassian (Jira + Confluence)" : provider === "gmail" ? "Gmail" : "Outlook",
       description: "Synthetic mail integration",
       auth_method: "oauth",
@@ -150,7 +152,7 @@ describe("IntegrationCard", () => {
 
     it("starts Atlassian OAuth with Connect Atlassian button and polls status", async () => {
       const status: IntegrationStatus = {
-        name: "Atlassian (Jira + Confluence)", configured: true, values: {}, updated_at: null,
+        name: "atlassian", configured: true, values: {}, updated_at: null,
       };
       render(<IntegrationCard definition={mailDefinition("atlassian")} status={status} onChanged={onChanged} />);
       await connect("atlassian");
@@ -434,6 +436,29 @@ describe("IntegrationCard", () => {
       const button = screen.getByRole("button", { name: `Connect ${label}` });
       expect(button).toHaveProperty("disabled", true);
       expect(button).toHaveProperty("title", `Save this credential first, then connect ${label}`);
+    });
+
+    it("shows Connect Atlassian for the definition shape the integrations API returns", () => {
+      // Regression: the button was keyed on the display label instead of the
+      // registry key, so it never rendered for Atlassian.
+      const definition: IntegrationDefinition = { ...mailDefinition("atlassian"), name: "atlassian" };
+      expect(definition.label).toBe("Atlassian (Jira + Confluence)");
+      const { rerender } = render(<IntegrationCard definition={definition} onChanged={onChanged} />);
+      const button = screen.getByRole("button", { name: "Connect Atlassian" });
+      expect(button).toHaveProperty("disabled", false);
+      expect(button).toHaveProperty(
+        "title", "Authorize Atlassian (Jira + Confluence) via Atlassian OAuth — opens a browser window",
+      );
+      rerender(<IntegrationCard definition={definition} createNew onChanged={onChanged} />);
+      const creating = screen.getByRole("button", { name: "Connect Atlassian" });
+      expect(creating).toHaveProperty("disabled", true);
+      expect(creating).toHaveProperty("title", "Save this credential first, then connect Atlassian");
+    });
+
+    it("hides Connect Atlassian unless the integration declares OAuth auth", () => {
+      const definition: IntegrationDefinition = { ...mailDefinition("atlassian"), auth_method: undefined };
+      render(<IntegrationCard definition={definition} onChanged={onChanged} />);
+      expect(screen.queryByRole("button", { name: /^Connect / })).toBeNull();
     });
 
     it("does not show OAuth controls for non-OAuth integrations", () => {
