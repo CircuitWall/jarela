@@ -30,8 +30,10 @@ export function IntegrationCredentialActions({
     outlook: "outlook",
     atlassian: "atlassian",
   };
-  // A definition with auth modes shows Connect only while the OAuth mode is selected (ADR-0139).
-  const oauthOffered = def.auth_modes?.length ? editor.state.authMethod === "oauth" : def.auth_method === "oauth";
+  // A definition with auth modes shows Connect only while the OAuth mode is
+  // selected and the definition itself still declares OAuth (ADR-0139).
+  const oauthOffered = def.auth_method === "oauth"
+    && (!def.auth_modes?.length || editor.state.authMethod === "oauth");
   const oauthProvider = oauthOffered ? (oauthNameMap[def.name] ?? null) : null;
   const oauthLabel = oauthProvider === "gmail" ? "Gmail"
     : oauthProvider === "outlook" ? "Outlook"
