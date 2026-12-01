@@ -8,7 +8,13 @@ const signalMocks = vi.hoisted(() => ({
   recordToolsetChangesForAgents: vi.fn(),
 }));
 
+const agentConfigMocks = vi.hoisted(() => ({
+  removeToolsFromAgentConfigs: vi.fn(),
+}));
+
 vi.mock("@/lib/lifecycle/system-signals", () => signalMocks);
+
+vi.mock("@/lib/stores/agent-configs", () => agentConfigMocks);
 
 vi.mock("@/lib/env/allowlist", () => ({
   getInjectedSubprocessEnv: vi.fn(() => ({})),
@@ -48,6 +54,7 @@ vi.mock("@langchain/mcp-adapters", () => ({
 
 import { getInjectedSubprocessEnv } from "@/lib/env/allowlist";
 import { recordToolsetChangesForAgents } from "@/lib/lifecycle/system-signals";
+import { removeToolsFromAgentConfigs } from "@/lib/stores/agent-configs";
 import { listMcpServers } from "@/lib/stores/mcp-servers";
 import { getFullShellEnv } from "@/lib/tools/security/subprocess-env";
 
@@ -55,6 +62,7 @@ const mockedGetInjected = vi.mocked(getInjectedSubprocessEnv);
 const mockedGetFullShellEnv = vi.mocked(getFullShellEnv);
 const mockedListMcpServers = vi.mocked(listMcpServers);
 const mockedRecordToolsetChanges = vi.mocked(recordToolsetChangesForAgents);
+const mockedRemoveTools = vi.mocked(removeToolsFromAgentConfigs);
 
 describe("buildSubprocessEnv", () => {
   const originalEnv = { ...process.env };
@@ -71,6 +79,8 @@ describe("buildSubprocessEnv", () => {
     mcpAdapterConfigs.length = 0;
     mcpFailuresByServer.clear();
     mockedRecordToolsetChanges.mockReset();
+    mockedRemoveTools.mockReset();
+    mockedRemoveTools.mockReturnValue(0);
     vi.resetModules();
   });
 
@@ -312,6 +322,54 @@ describe("buildSubprocessEnv", () => {
       } finally {
         consoleError.mockRestore();
       }
+    });
+  });
+
+  describe("pruneMcpServerToolsFromAgents", () => {
+    it("prunes the server's loaded tool names and clears the baseline", async () => {
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      mcpToolsByServer.set("filesystem", [
+        namedTool("read_file"),
+        namedTool("list_dir"),
+      ]);
+      const { getMcpTools, invalidateMcpTools, pruneMcpServerToolsFromAgents } =
+        await import("./client");
+
+      await getMcpTools(); // seeds the per-server baseline
+      mockedRemoveTools.mockReturnValue(2);
+
+      expect(pruneMcpServerToolsFromAgents("filesystem")).toBe(2);
+      expect(mockedRemoveTools).toHaveBeenCalledWith(["read_file", "list_dir"]);
+
+      // The baseline was cleared, so a server reusing the name seeds on its
+      // first load instead of diffing against the deleted server's tools.
+      mcpToolsByServer.set("filesystem", [
+        namedTool("write_file"),
+        namedTool("delete_file"),
+      ]);
+      invalidateMcpTools();
+      await getMcpTools();
+      expect(mockedRecordToolsetChanges).not.toHaveBeenCalled();
+    });
+
+    it("is a no-op when the server has no baseline", async () => {
+      const { pruneMcpServerToolsFromAgents } = await import("./client");
+
+      expect(pruneMcpServerToolsFromAgents("never-loaded")).toBe(0);
+      expect(mockedRemoveTools).not.toHaveBeenCalled();
+    });
+
+    it("does not call the store for an empty baseline", async () => {
+      // A successful load that exposed zero tools seeds an empty baseline;
+      // pruning it must not touch agent configs.
+      mockedListMcpServers.mockReturnValue([filesystemRow()]);
+      mcpToolsByServer.set("filesystem", []);
+      const { getMcpTools, pruneMcpServerToolsFromAgents } = await import("./client");
+
+      await getMcpTools();
+
+      expect(pruneMcpServerToolsFromAgents("filesystem")).toBe(0);
+      expect(mockedRemoveTools).not.toHaveBeenCalled();
     });
   });
 

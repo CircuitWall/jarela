@@ -29,10 +29,12 @@ import {
   type LangChainPackageManifest,
 } from "./langchain-packages";
 import { DependencySpecSchema } from "@/lib/dependencies/schema";
+import { removeToolsFromAgentConfigs } from "@/lib/stores/agent-configs";
 import {
   isPackageDisabled,
   setPackageDisabled,
 } from "@/lib/stores/disabled-packages";
+import { registeredNames } from "@/lib/tools/runtime/registry";
 
 // Key under which a manifest's disabled state is recorded in the
 // shared `disabled_packages` table. The `npm:` prefix keeps this
@@ -207,11 +209,24 @@ export async function deleteManifest(
   if (!existsSync(path)) {
     return { removed: false, load: await reloadLangChainPackages() };
   }
+  // Tool names come from the package instance, not the manifest filename,
+  // so snapshot the live registry around the reload to learn which ids
+  // this manifest was contributing. There is no persisted manifest-to-tool
+  // mapping by design (filesystem manifests stay the single source of truth).
+  const before = registeredNames();
   rmSync(path, { force: true });
   // Clean the disabled flag too so a future re-install with the same
   // name starts enabled by default.
   setPackageDisabled(manifestDisableKey(normalized), false);
   const load = await reloadLangChainPackages();
+  // Prune only after a clean reload: an error elsewhere in the scan may be a
+  // transient load failure, and pruning an id whose tool comes back would
+  // silently revoke agent permissions.
+  if (load.errors.length === 0) {
+    const after = registeredNames();
+    const vanished = [...before].filter((toolName) => !after.has(toolName));
+    if (vanished.length > 0) removeToolsFromAgentConfigs(vanished);
+  }
   return { removed: true, load };
 }
 

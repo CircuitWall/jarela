@@ -458,15 +458,100 @@ function serialiseToolCredentials(
 }
 
 
+/**
+ * Remove deleted tool ids from every agent's allowlist and per-tool credential
+ * overrides in one transaction. Blank ids and ids no agent references are
+ * ignored; the return value counts agent rows whose stored config changed.
+ * Empty (or blank-only) input is a no-op that does not touch the database.
+ */
+export function removeToolsFromAgentConfigs(names: readonly string[]): number {
+  const removed = new Set(names.filter((name) => typeof name === "string" && name.trim().length > 0));
+  if (removed.size === 0) return 0;
+  return withDbTransaction(() => {
+    const db = getDb();
+    const rows = db
+      .prepare("SELECT id, tools, tool_credentials FROM agent_configs")
+      .all() as Array<Pick<AgentConfigRow, "id" | "tools" | "tool_credentials">>;
+    const update = db.prepare("UPDATE agent_configs SET tools=?, tool_credentials=?, updated_at=? WHERE id=?");
+    const t = now();
+    let changed = 0;
+    for (const row of rows) {
+      const tools = getAgentTools(row);
+      const nextTools = tools.filter((tool) => !removed.has(tool));
+      const toolsChanged = nextTools.length !== tools.length;
+      const credentials = getAgentToolCredentials(row);
+      const nextCredentials: Record<string, string> = Object.fromEntries(
+        Object.entries(credentials).filter(([tool]) => !removed.has(tool)),
+      );
+      const credentialsChanged = Object.keys(nextCredentials).length !== Object.keys(credentials).length;
+      if (!toolsChanged && !credentialsChanged) continue;
+      update.run(
+        toolsChanged ? JSON.stringify(nextTools) : row.tools,
+        credentialsChanged
+          ? (Object.keys(nextCredentials).length === 0 ? null : JSON.stringify(nextCredentials))
+          : row.tool_credentials,
+        t,
+        row.id,
+      );
+      if (toolsChanged) notifyAdvertisementSourceChanged(row.id);
+      changed += 1;
+    }
+    return changed;
+  });
+}
+
+/**
+ * Drop `delegate_targets` entries that do not name an existing agent row.
+ * Runs at launch so a deleted agent cannot linger in a surviving agent's
+ * delegation allowlist. Idempotent: a second call finds nothing to repair.
+ * Returns the number of agent rows changed and the number of ids removed.
+ */
+export function repairDanglingDelegateTargets(): { agents: number; targets: number } {
+  return withDbTransaction(() => {
+    const db = getDb();
+    const rows = db
+      .prepare("SELECT id, delegate_targets FROM agent_configs")
+      .all() as Array<Pick<AgentConfigRow, "id" | "delegate_targets">>;
+    const existing = new Set(rows.map((row) => row.id));
+    const update = db.prepare("UPDATE agent_configs SET delegate_targets=?, updated_at=? WHERE id=?");
+    const t = now();
+    let agents = 0;
+    let targets = 0;
+    for (const row of rows) {
+      const current = parseDelegateTargets(row.delegate_targets);
+      const kept = current.filter((target) => existing.has(target));
+      if (kept.length === current.length) continue;
+      update.run(JSON.stringify(kept), t, row.id);
+      agents += 1;
+      targets += current.length - kept.length;
+    }
+    return { agents, targets };
+  });
+}
+
 export function deleteAgentConfig(id: string): boolean {
-  const deleted = (
-    (getDb().prepare("DELETE FROM agent_configs WHERE id=?").run(id) as { changes: number }).changes > 0
-  );
-  if (deleted) {
+  return withDbTransaction(() => {
+    const db = getDb();
+    const deleted = (
+      (db.prepare("DELETE FROM agent_configs WHERE id=?").run(id) as { changes: number }).changes > 0
+    );
+    if (!deleted) return false;
     deleteAdvertisement(id);
     notifyAdvertisementSourceChanged(id);
-  }
-  return deleted;
+    // Strip the deleted id from surviving agents' delegate allowlists so a
+    // stale target cannot be selected for delegation.
+    const rows = db
+      .prepare("SELECT id, delegate_targets FROM agent_configs WHERE delegate_targets IS NOT NULL")
+      .all() as Array<Pick<AgentConfigRow, "id" | "delegate_targets">>;
+    const update = db.prepare("UPDATE agent_configs SET delegate_targets=?, updated_at=? WHERE id=?");
+    const t = now();
+    for (const row of rows) {
+      const targets = parseDelegateTargets(row.delegate_targets);
+      if (!targets.includes(id)) continue;
+      update.run(JSON.stringify(targets.filter((target) => target !== id)), t, row.id);
+    }
+    return true;
+  });
 }
 
 export function generateAgentId(name: string): string {

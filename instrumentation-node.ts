@@ -93,6 +93,24 @@ export async function bootNode(): Promise<void> {
   const { recoverAbandonedMessageDrafts } = await import("@/lib/stores/threads");
   await recoverAbandonedMessageDrafts();
 
+  // Referential integrity for agent configs: drop delegate targets that name
+  // an agent deleted before this process started. Delete-time cleanup handles
+  // the live path; this heals configs written by older builds. Tool ids are
+  // deliberately not audited here — MCP tools register on demand, so a boot
+  // audit would false-positive on valid ids.
+  const { repairDanglingDelegateTargets } = await import("@/lib/stores/agent-configs");
+  try {
+    const repaired = repairDanglingDelegateTargets();
+    if (repaired.agents > 0) {
+      console.log(
+        `[agents] repaired ${repaired.targets} dangling delegate target(s) across ${repaired.agents} agent(s)`,
+      );
+    }
+  } catch (error) {
+    console.error("[agents] delegate-target repair failed:", error);
+  }
+
+
   const { processMessageEmbeddingJobs } = await import("@/lib/embeddings");
   void processMessageEmbeddingJobs().catch((err) =>
     console.warn("[embeddings] startup message queue failed:", err),

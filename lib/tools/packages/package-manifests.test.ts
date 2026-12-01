@@ -74,6 +74,15 @@ const {
   listDisabledPackages,
   setPackageDisabled,
 } = await import("@/lib/stores/disabled-packages");
+// Real store against the temp DB configured above (same DB the disabled
+// packages store uses) — asserts the observable config-pruning behavior
+// instead of a mock call shape.
+const {
+  getAgentConfig,
+  getAgentTools,
+  getAgentToolCredentials,
+  upsertAgentConfig,
+} = await import("@/lib/stores/agent-configs");
 
 beforeEach(() => {
   _wipeManifests();
@@ -225,6 +234,56 @@ describe("deleteManifest", () => {
   it("returns removed=false for unknown name", async () => {
     const { removed } = await deleteManifest("nope");
     expect(removed).toBe(false);
+  });
+
+  it("prunes its vanished registered tool name from agent configs", async () => {
+    await createManifest({
+      name: "prune-configs",
+      package: "fake-manifest-pkg",
+      export: "FakeManifestTool",
+      category: "Web",
+    });
+    upsertAgentConfig({
+      id: "prune-configs-agent",
+      name: "prune-configs-agent",
+      identity: "",
+      instructions: "",
+      tools: ["fake_manifest_tool", "kept_tool"],
+      tool_credentials: { fake_manifest_tool: "cred-1", kept_tool: "cred-2" },
+    });
+
+    const { removed, load } = await deleteManifest("prune-configs");
+    expect(removed).toBe(true);
+    expect(load.errors).toEqual([]);
+
+    const row = getAgentConfig("prune-configs-agent")!;
+    expect(getAgentTools(row)).toEqual(["kept_tool"]);
+    expect(getAgentToolCredentials(row)).toEqual({ kept_tool: "cred-2" });
+  });
+
+  it("does not prune agent configs when the reload reports errors", async () => {
+    await createManifest({
+      name: "prune-on-error",
+      package: "fake-manifest-pkg",
+      export: "FakeManifestTool",
+      category: "Web",
+    });
+    upsertAgentConfig({
+      id: "reload-error-agent",
+      name: "reload-error-agent",
+      identity: "",
+      instructions: "",
+      tools: ["fake_manifest_tool"],
+    });
+    // A malformed sibling manifest makes the delete-triggered reload fail.
+    // That failure may be transient, so the allowlist entry must survive.
+    writeFileSync(join(manifestsDir, "broken-sibling.json"), "{ not valid");
+
+    const { removed, load } = await deleteManifest("prune-on-error");
+    expect(removed).toBe(true);
+    expect(load.errors.length).toBeGreaterThan(0);
+    expect(getAgentTools(getAgentConfig("reload-error-agent")!))
+      .toEqual(["fake_manifest_tool"]);
   });
 
   it("clears the disabled flag so a re-install starts enabled", async () => {

@@ -172,6 +172,8 @@ and review of the owning store's schema.
 - [ ] Every value is bound; new filters and sorts are indexed.
 - [ ] Secrets are encrypted before binding and never logged.
 - [ ] Growth is bounded and invalidation hooks fire on derived-data writes.
+- [ ] Deleting a row clears references to it stored in other rows' JSON columns
+      (`tools`, `tool_credentials`, `delegate_targets`) inside the same transaction.
 - [ ] Tests cover round-trip, rollback, encryption, retention, and tolerant/strict decode.
 - [ ] Focused store tests, `npx tsc --noEmit`, and `npm run lint` pass.
 
@@ -187,6 +189,9 @@ and review of the owning store's schema.
   ([workflow-runs.test.ts](./workflow-runs.test.ts)).
 - Cover: row round-trip, null/missing rows, tolerant vs strict decode, encryption
   at rest, transaction rollback, cache invalidation, and retention bounds.
+- Cover deletion-time reference cleanup: tool ids and credential keys are pruned
+  across agents, surviving delegate targets are stripped, and the dangling-target
+  repair is idempotent.
 - Clean up temp directories in `afterAll`; Windows may hold SQLite handles, so
   cleanup is best effort.
 - Run the focused store tests, `npx tsc --noEmit`, and `npm run lint`.

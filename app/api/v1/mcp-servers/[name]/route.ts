@@ -6,7 +6,7 @@ import {
   upsertMcpServer,
   type McpServerInput,
 } from "@/lib/stores/mcp-servers";
-import { invalidateMcpTools } from "@/lib/mcp/client";
+import { invalidateMcpTools, pruneMcpServerToolsFromAgents } from "@/lib/mcp/client";
 import { normalizeMcpSpecInput } from "@/lib/mcp/spec-normalize";
 import { mcpServerToResponse } from "@/lib/api/serializers";
 import { notFoundResponse, validateBody } from "@/lib/api/responses";
@@ -54,6 +54,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const { name } = await params;
   const ok = deleteMcpServer(name);
   if (!ok) return notFoundResponse(NOT_FOUND_ERRORS.MCP_SERVER);
+  pruneMcpServerToolsFromAgents(name);
   invalidateMcpTools();
   return NextResponse.json({ deleted: true });
 }

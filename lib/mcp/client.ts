@@ -1,5 +1,6 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { MCPAdapterConfig } from "@langchain/mcp-adapters";
+import { removeToolsFromAgentConfigs } from "@/lib/stores/agent-configs";
 import {
   listMcpServers,
   setMcpServerError,
@@ -351,6 +352,31 @@ export async function getMcpTools(): Promise<StructuredToolInterface[]> {
   } finally {
     pending = null;
   }
+}
+
+/**
+ * Remove a deleted MCP server's last successfully loaded tool names from every
+ * agent's allowlist and per-tool credential overrides, then clear that server's
+ * baseline. Clearing the baseline makes a later server reusing the name seed on
+ * its first load instead of reporting a false toolset change against tools the
+ * old server exposed.
+ *
+ * The baseline is per process: a server deleted before this process loaded it
+ * has no baseline, so ids it exposed in an earlier process run are left
+ * untouched (documented limitation) and the call returns 0 without touching
+ * agent configs.
+ */
+export function pruneMcpServerToolsFromAgents(serverName: string): number {
+  const names = lastToolNamesByServer.get(serverName);
+  if (!names || names.size === 0) {
+    // An empty baseline cannot be referenced by any agent, but clear it so a
+    // later server reusing the name still starts from a clean baseline.
+    lastToolNamesByServer.delete(serverName);
+    return 0;
+  }
+  const changed = removeToolsFromAgentConfigs([...names]);
+  lastToolNamesByServer.delete(serverName);
+  return changed;
 }
 
 // Called by API endpoints when a server is added/edited/deleted/toggled so

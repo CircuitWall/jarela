@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "feature": "agent-config-reference-cleanup",
+  "title": "Delete-time reference cleanup and launch-time delegate repair",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run lib/stores/agent-configs.test.ts lib/tools/packages/package-manifests.test.ts lib/mcp/client.test.ts \"app/api/v1/mcp-servers/[name]/route.test.ts\" --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "Cleanup rewrites existing agent_configs columns only; no schema, migration, or data-directory change.",
+      "evidence": "Changes touch tools, tool_credentials, and delegate_targets values in place; no ADR-trigger file (migrations, app-config, provider builtins) is in the contract.",
+      "owner": "stores"
+    },
+    {
+      "decision": "Manifest deletion derives vanished tool names by diffing registeredNames() around the reload instead of persisting a manifest-to-tool map.",
+      "evidence": "Registered tool names come from the package instance (instance.name), not the manifest filename, so a filename heuristic is wrong; a persisted map would add a table for a cleanup-only concern. Reloads with errors skip cleanup to avoid pruning ids lost to a transient load failure.",
+      "owner": "tools"
+    },
+    {
+      "decision": "MCP server deletion prunes the last successful tool-name baseline for that server and clears it.",
+      "evidence": "lastToolNamesByServer holds the exact names from the server's last successful load; deleting the baseline prevents a later server reusing the name from reporting a false toolset change. Servers that never loaded in this process leave ids untouched (documented limitation).",
+      "owner": "mcp"
+    },
+    {
+      "decision": "The launch-time repair covers dangling delegate targets only.",
+      "evidence": "Agent rows are fully known at boot; MCP tools register on demand, so auditing tool allowlists at boot would false-positive on valid MCP ids. Tool cleanup stays at delete time.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "instrumentation-node.ts",
+    "docs/feature-contracts/agent-config-reference-cleanup.json"
+  ],
+  "modules": [
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/agent-configs.ts",
+        "lib/stores/agent-configs.test.ts",
+        "lib/stores/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "removeToolsFromAgentConfigs",
+          "file": "lib/stores/agent-configs.ts",
+          "symbol": "removeToolsFromAgentConfigs",
+          "signature": "removeToolsFromAgentConfigs(names: readonly string[]): number",
+          "semantics": "Removes each given tool id from every agent's tools list and tool_credentials map in one transaction. Ignores blank ids and ids no agent references; returns the number of agent rows changed. Empty input is a no-op returning 0."
+        },
+        {
+          "name": "repairDanglingDelegateTargets",
+          "file": "lib/stores/agent-configs.ts",
+          "symbol": "repairDanglingDelegateTargets",
+          "signature": "repairDanglingDelegateTargets(): { agents: number; targets: number }",
+          "semantics": "Drops delegate_targets entries that do not name an existing agent from every agent row in one transaction. Idempotent; returns the number of agent rows changed and the number of target ids removed."
+        },
+        {
+          "name": "deleteAgentConfig",
+          "file": "lib/stores/agent-configs.ts",
+          "symbol": "deleteAgentConfig",
+          "semantics": "Still deletes the row and advertisement, and now also removes the deleted id from every other agent's delegate_targets in the same transaction."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/agent-configs.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "tools",
+      "guide": "lib/tools/Agent.md",
+      "owns": [
+        "lib/tools/packages/package-manifests.ts",
+        "lib/tools/packages/package-manifests.test.ts",
+        "lib/tools/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "deleteManifest",
+          "file": "lib/tools/packages/package-manifests.ts",
+          "symbol": "deleteManifest",
+          "semantics": "Still removes the manifest file, clears its disabled flag, and reloads packages. When the reload reports no errors, tool names that were registered before the delete and are gone after it are removed from agent configs via removeToolsFromAgentConfigs. A reload with errors skips config cleanup."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "stores",
+          "name": "removeToolsFromAgentConfigs"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/tools/packages/package-manifests.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "mcp",
+      "guide": "lib/mcp/Agent.md",
+      "owns": [
+        "lib/mcp/client.ts",
+        "lib/mcp/client.test.ts",
+        "lib/mcp/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "pruneMcpServerToolsFromAgents",
+          "file": "lib/mcp/client.ts",
+          "symbol": "pruneMcpServerToolsFromAgents",
+          "signature": "pruneMcpServerToolsFromAgents(serverName: string): number",
+          "semantics": "Removes the server's last successfully loaded tool names from every agent's tools and tool_credentials via removeToolsFromAgentConfigs, then clears that server's baseline so a later server reusing the name starts clean. Returns the number of agent rows changed; no-op when the server has no baseline."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "stores",
+          "name": "removeToolsFromAgentConfigs"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/mcp/client.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/mcp-servers/[name]/route.ts",
+        "app/api/v1/mcp-servers/[name]/route.test.ts",
+        "app/api/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "DELETE",
+          "file": "app/api/v1/mcp-servers/[name]/route.ts",
+          "symbol": "DELETE",
+          "semantics": "Deletes the MCP server row, prunes that server's tools from agent configs, invalidates the MCP cache, and returns { deleted: true }. Returns 404 when the server does not exist and does not prune."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "mcp",
+          "name": "pruneMcpServerToolsFromAgents"
+        }
+      ],
+      "validation": [
+        "npx vitest run \"app/api/v1/mcp-servers/[name]/route.test.ts\" --pool=vmForks"
+      ]
+    }
+  ]
+}

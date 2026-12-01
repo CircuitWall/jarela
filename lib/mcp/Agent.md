@@ -99,6 +99,15 @@ could not be recorded.
   nothing for unchanged sets; `recordToolsetChangesForAgents` owns agent
   matching and persistence (`lib/lifecycle/system-signals.ts`).
 - The baseline is per process; a restart re-seeds without notification.
+- Deleting a server calls `pruneMcpServerToolsFromAgents(serverName)` in
+  [client.ts](./client.ts). It removes the server's last successfully loaded
+  tool names from every agent's `tools` and `tool_credentials`
+  (`removeToolsFromAgentConfigs` in
+  [agent-configs.ts](../stores/agent-configs.ts)), then clears the baseline so
+  a later server reusing the name starts clean instead of reporting a false
+  change. A server with no baseline (never loaded in this process) is a no-op
+  returning 0 that leaves agent configs untouched; `mcpToolMeta` is not
+  cleared here — `invalidateMcpTools()` owns that policy.
 
 ## Configuration and result contract
 
@@ -156,7 +165,7 @@ them.
 
 | File | Responsibility |
 | --- | --- |
-| [client.ts](./client.ts) | Connection manager, cache, invalidation, environment |
+| [client.ts](./client.ts) | Connection manager, cache, invalidation, environment, delete-time tool pruning |
 | [environment.ts](./environment.ts) | Stdio environment validation and merge |
 | [registry.ts](./registry.ts) | Public registry contract and variable substitution |
 | [tool-results.ts](./tool-results.ts) | `afterToolCall` structured-content bridge |
@@ -166,8 +175,8 @@ them.
 Consumers: `lib/tools/runtime/runtime.ts` and
 `lib/tools/runtime/catalog.ts` (merge and policy), `lib/agents/proposals.ts`
 (install/toggle), `app/api/v1/mcp-servers/route.ts` and the `[name]` route
-(CRUD + invalidation), `components/mcp/MCPPanel.tsx` (editor), and
-`lib/tools/system/mcp-servers-info.ts` (introspection).
+(CRUD + invalidation, delete-time tool pruning), `components/mcp/MCPPanel.tsx`
+(editor), and `lib/tools/system/mcp-servers-info.ts` (introspection).
 
 ## Testing requirements
 
@@ -199,6 +208,8 @@ Consumers: `lib/tools/runtime/runtime.ts` and
 - [ ] Cache identity covers transport + spec changes; every mutation invalidates.
 - [ ] Toolset diffs use successful loads only: first load seeds, failed and
       stale loads neither move the baseline nor notify.
+- [ ] Server deletion prunes agents against the last successful tool-name
+      baseline and then clears it; no baseline means no store call.
 - [ ] Tool-name collisions are surfaced, not silently overwritten.
 - [ ] Capability remains `execute`; no permission bypass.
 
