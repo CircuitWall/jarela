@@ -68,6 +68,13 @@ describe("IntegrationCard", () => {
       description: "Synthetic mail integration",
       auth_method: "oauth",
       fields: [
+        // The real atlassian definition also requires the API-token fields;
+        // model them so tests cover an OAuth-only user who leaves them empty.
+        ...(isAtlassian ? [
+          { key: "url", label: "Site URL", secret: false, required: true },
+          { key: "email", label: "Account email", secret: false, required: true },
+          { key: "api_token", label: "API token", secret: true, required: true },
+        ] : []),
         { key: "client_id", label: "Client ID", secret: false, required: false },
         { key: "client_secret", label: "Client secret", secret: true, required: false },
         { key: "refresh_token", label: "Refresh token", secret: true, required: false },
@@ -453,6 +460,20 @@ describe("IntegrationCard", () => {
       const creating = screen.getByRole("button", { name: "Connect Atlassian" });
       expect(creating).toHaveProperty("disabled", true);
       expect(creating).toHaveProperty("title", "Save this credential first, then connect Atlassian");
+    });
+
+    it("lets an OAuth-only user connect Atlassian with just the OAuth app credentials typed", async () => {
+      // Site URL, email and API token are required to *save* the card, but the
+      // OAuth flow must not depend on them: the callback creates the credential.
+      render(<IntegrationCard definition={mailDefinition("atlassian")} onChanged={onChanged} />);
+      fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "synthetic-client-id" } });
+      fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "synthetic-client-secret" } });
+      expect(screen.getByLabelText(/Site URL/)).toHaveProperty("value", "");
+      await connect("atlassian");
+      expect(api.integrations.atlassianOauthStart).toHaveBeenCalledWith({
+        client_id: "synthetic-client-id", client_secret: "synthetic-client-secret", credential_id: undefined,
+      });
+      expect(window.open).toHaveBeenCalledWith(startResult.authorize_url, "jarela-atlassian-oauth", "width=560,height=720");
     });
 
     it("hides Connect Atlassian unless the integration declares OAuth auth", () => {

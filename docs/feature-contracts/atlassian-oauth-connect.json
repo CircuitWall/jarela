@@ -34,9 +34,9 @@
       "owner": "lead"
     },
     {
-      "decision": "The components module review is recorded as not performed.",
-      "evidence": "The read-only reviewer's git diff on components/ paths was denied by a user permission rule; the reviewer stopped without retrying. Widening that permission is the user's decision, so no verdict is claimed for the module's Review checks beyond the lead's own test results (66/66 in components/credentials).",
-      "owner": "lead"
+      "decision": "The components review was done read-only from the current files, not from a diff, and its one nit was fixed: the test fixture now models the real required API-token fields.",
+      "evidence": "git diff on components/ paths stays denied by a user permission rule, so the reviewer used the Read tool plus a description of the changed lines (verdict: clean-with-nit, 55/55 then). The nit was that the fixture omitted url, email and api_token, which hid whether an OAuth-only user can connect. A new test now types only the client ID and secret, leaves those fields empty, and asserts the OAuth start is called with them (67/67 in components/credentials). The reviewer could not confirm the new tests fail on the old code; the lead did earlier (3 failures before the fix).",
+      "owner": "components"
     },
     {
       "decision": "The api module owns the unchanged route.ts so the interface it provides has an owner; only its test file changes.",
