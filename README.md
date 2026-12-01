@@ -43,6 +43,9 @@ The main architectural boundaries are:
   context, tool policy, and model-provider calls.
 - **Adapters and registries:** providers, tools, MCP servers, and integrations
   connect through explicit extension points.
+- **Inbound channels:** bridges (WhatsApp, system events, and webhooks with
+  callback replies) route external messages and events to agents through
+  explicit per-chat routes.
 - **Local persistence:** application-owned state is managed locally, including
   SQLite-backed records and files.
 - **Explicit capabilities:** agent tool permissions and user-configured

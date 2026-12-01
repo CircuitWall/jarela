@@ -35,6 +35,7 @@ export const GUIDES = [
   { guide: "components/Agent.md", scope: "components" },
   { guide: "hooks/Agent.md", scope: "hooks" },
   { guide: "lib/agents/Agent.md", scope: "lib/agents" },
+  { guide: "lib/bridges/Agent.md", scope: "lib/bridges" },
   { guide: "lib/db/Agent.md", scope: "lib/db" },
   { guide: "lib/documents/Agent.md", scope: "lib/documents" },
   { guide: "lib/embeddings/Agent.md", scope: "lib/embeddings" },

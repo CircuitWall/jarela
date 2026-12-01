@@ -121,6 +121,7 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 | Module | Guide |
 | --- | --- |
 | Agent orchestration | [lib/agents/Agent.md](./lib/agents/Agent.md) |
+| Bridges | [lib/bridges/Agent.md](./lib/bridges/Agent.md) |
 | LLM providers | [lib/providers/Agent.md](./lib/providers/Agent.md) |
 | Database | [lib/db/Agent.md](./lib/db/Agent.md) |
 | Document RAG | [lib/documents/Agent.md](./lib/documents/Agent.md) |

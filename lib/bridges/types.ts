@@ -27,6 +27,58 @@ export interface InboundEvent {
   subtype: string;
 }
 
+/**
+ * Per-delivery callback target for the `webhook` bridge. The HTTP receiver
+ * reads it from the delivery's `X-Jarela-Reply-Url`, `X-Jarela-Reply-Token`,
+ * and `X-Jarela-Device-Name` headers; the adapter holds it in memory keyed
+ * by remote id. It is transport metadata only — never persisted, logged, or
+ * placed in the agent prompt.
+ */
+export interface WebhookReplyTarget {
+  /** Validated loopback http(s) URL that receives reply and typing POSTs. */
+  url: string;
+  /** Optional bearer token sent verbatim on every reply/typing POST. */
+  token?: string | null;
+  /** Optional paired-device label used as the sender name in the prompt and chat card. */
+  deviceName?: string | null;
+}
+
+/**
+ * A validated inbound event delivered over the webhook bridge. An external
+ * system POSTs this shape to the bridge's webhook endpoint; `type` is the
+ * routing key (matched against the bridge's routes), `data` is the payload
+ * the agent receives as JSON text, `role` lets the sender label who authored
+ * the event, and `id` is an optional sender-assigned delivery id used to
+ * drop replayed deliveries.
+ */
+export interface WebhookEvent {
+  /** Routing key matched against bridge routes (exact id, comma list, or `*`). */
+  type: string;
+  /** Structured payload; serialized into the agent prompt as JSON text. */
+  data: Record<string, unknown>;
+  /** Who authored the event from the agent's perspective. Defaults to "system". */
+  role?: MessageRole;
+  /** Optional sender-assigned delivery id used to de-duplicate replays. */
+  id?: string | null;
+  /**
+   * In-memory reply target supplied by the transport. Present only when the
+   * sender expects the agent to answer; a routed delivery without it clears
+   * the chat's stored target and sends nothing back. Never persisted or
+   * included in the prompt.
+   */
+  reply?: WebhookReplyTarget | null;
+}
+
+/** Outcome of one webhook delivery attempt. */
+export interface WebhookDeliveryResult {
+  /** The event passed validation and reached a running adapter. */
+  accepted: boolean;
+  /** The delivery id matched a recent event, so nothing was dispatched. */
+  duplicate: boolean;
+  /** A route matched and the inbound handler was invoked (fire-and-forget). */
+  routed: boolean;
+}
+
 export interface InboundMessage {
   /** The remote chat identifier the adapter speaks (Baileys JID for WhatsApp). */
   remote_jid: string;
@@ -150,6 +202,17 @@ export interface BridgeAdapter {
    * The dispatcher stamps it on the agent prompt so replies can link back.
    */
   chatLink?(remote_jid: string): string | null;
+}
+
+/**
+ * Optional adapter extension for HTTP-delivered push channels (the `webhook`
+ * module). `deliverWebhookEvent` is called from the HTTP receiver, not from
+ * a platform event loop: it validates the delivery against the route table
+ * and reports accepted/duplicate/routed without awaiting the agent run, so
+ * the caller returns as soon as the event is handed to the dispatcher.
+ */
+export interface InboundWebhookAdapter extends BridgeAdapter {
+  deliverWebhookEvent(event: WebhookEvent): Promise<WebhookDeliveryResult>;
 }
 
 export interface BridgeModule extends BridgeModuleInfo {

@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "feature": "webhook-bridge-replies",
+  "title": "Webhook bridge replies via callback URL and the device role",
+  "adrRequired": true,
+  "adr": "docs/adr/0142-webhook-bridge-replies.md",
+  "integration": [
+    "npx vitest run lib/bridges/modules/webhook/adapter.test.ts lib/bridges/modules/webhook/reply-target.test.ts lib/bridges/message-role.test.ts lib/stores/bridges.test.ts \"app/api/v1/bridges/[id]/webhook/route.test.ts\" \"app/api/v1/bridges/[id]/routes/route.test.ts\" components/bridges/BridgeEditor.test.tsx --pool=vmForks",
+    "npx vitest run components/chat/MessageBubble.test.tsx --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "The webhook kind is bidirectional; ADR-0140's inbound-only clause is superseded.",
+      "evidence": "The maintainer wants the webhook treated like every other bridge, with the agent replying through sendText; a separate companion kind was rejected for v1.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Reply targets are per-delivery headers held in adapter memory, never persisted or prompted.",
+      "evidence": "A device restart sends its next message with a fresh target; no schema column or registration table is needed, and the target has no value in the transcript.",
+      "owner": "bridges"
+    },
+    {
+      "decision": "Reply URLs are loopback http(s) only in v1, with redirects disabled and a 5 s timeout.",
+      "evidence": "The target is caller-supplied; loopback keeps the outbound SSRF surface local until a tailnet/public allow-list is designed.",
+      "owner": "api"
+    },
+    {
+      "decision": "Add MessageRole 'device' and respond_to 'device'; webhook events default to 'system'.",
+      "evidence": "A paired user talking through their own device is neither 'counterpart' (answer in the user's voice) nor 'user' (not addressed to the agent) nor 'system' (do not answer); telemetry keeps the system default.",
+      "owner": "bridges"
+    },
+    {
+      "decision": "Final reply only; no streaming deltas in v1.",
+      "evidence": "The dispatcher's sendText path already covers the delivery; live streaming needs a separate bridge capability and throttling.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The MessageBubble Mermaid tests use the same mocked renderer as MessageContent.mermaid.test.tsx.",
+      "evidence": "The real Mermaid renderer's khroma ESM graph is mis-resolved by Vite's dependency optimizer on Windows (Cannot find module .../khroma/dist/channels/utils/index.js) and fails at clean HEAD; the renderer contract is covered with the mock in MessageContent.mermaid.test.tsx, and the bubble path now asserts the same preview deterministically.",
+      "owner": "components"
+    }
+  ],
+  "shared": [
+    "README.md",
+    "api/types.ts",
+    "docs/ARCHITECTURE.md",
+    "docs/EXTENDING.md",
+    "docs/adr/0140-inbound-webhook-bridge.md",
+    "docs/adr/0142-webhook-bridge-replies.md",
+    "docs/feature-contracts/webhook-bridge-replies.json",
+    "lib/bridges/Agent.md"
+  ],
+  "modules": [
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/bridges.test.ts",
+        "lib/stores/bridges.ts"
+      ],
+      "provides": [
+        {
+          "name": "BridgeRouteRow",
+          "file": "lib/stores/bridges.ts",
+          "symbol": "BridgeRouteRow",
+          "semantics": "The route row's respond_to union accepts 'device' alongside 'user' and 'counterpart'; the column stays free TEXT, so no migration is needed."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/bridges.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "bridges",
+      "guide": "lib/bridges/Agent.md",
+      "owns": [
+        "lib/bridges/message-role.test.ts",
+        "lib/bridges/message-role.ts",
+        "lib/bridges/modules/webhook/adapter.test.ts",
+        "lib/bridges/modules/webhook/adapter.ts",
+        "lib/bridges/modules/webhook/index.ts",
+        "lib/bridges/modules/webhook/reply-target.test.ts",
+        "lib/bridges/modules/webhook/reply-target.ts",
+        "lib/bridges/types.ts"
+      ],
+      "provides": [
+        {
+          "name": "MessageRole",
+          "file": "lib/bridges/message-role.ts",
+          "symbol": "MessageRole",
+          "semantics": "Adds 'device': the paired user speaking through their own device; formatBridgePrompt emits [message_role:device] with direct-answer framing and parseBridgePrompt accepts it."
+        },
+        {
+          "name": "WebhookEvent",
+          "file": "lib/bridges/types.ts",
+          "symbol": "WebhookEvent",
+          "semantics": "Adds an optional in-memory reply target (url, optional token, optional device name) read from the delivery headers and never persisted or prompted."
+        },
+        {
+          "name": "parseWebhookReplyUrl",
+          "file": "lib/bridges/modules/webhook/reply-target.ts",
+          "symbol": "parseWebhookReplyUrl",
+          "signature": "parseWebhookReplyUrl(raw: string): string | null",
+          "semantics": "Normalizes and validates a caller-supplied reply URL: http(s), no credentials, loopback host only, at most 2048 characters; returns null when invalid."
+        },
+        {
+          "name": "WebhookBridgeAdapter",
+          "file": "lib/bridges/modules/webhook/adapter.ts",
+          "symbol": "WebhookBridgeAdapter",
+          "semantics": "Stores the reply target per remote id (bounded memory), sendText POSTs {type:'reply', bridge_id, remote_jid, text} with a 5 s timeout, disabled redirects and an optional Bearer token, and sendTyping posts a best-effort typing event."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/bridges/modules/webhook/adapter.test.ts lib/bridges/modules/webhook/reply-target.test.ts lib/bridges/message-role.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/Agent.md",
+        "app/api/v1/bridges/[id]/routes/[route_id]/route.ts",
+        "app/api/v1/bridges/[id]/routes/route.test.ts",
+        "app/api/v1/bridges/[id]/routes/route.ts",
+        "app/api/v1/bridges/[id]/webhook/route.test.ts",
+        "app/api/v1/bridges/[id]/webhook/route.ts",
+        "docs/api.md"
+      ],
+      "provides": [
+        {
+          "name": "POST",
+          "file": "app/api/v1/bridges/[id]/webhook/route.ts",
+          "symbol": "POST",
+          "semantics": "Accepts role 'device' and reads X-Jarela-Reply-Url/-Token/-Device-Name; an invalid reply URL returns 400, and the validated target rides the event into the adapter."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "bridges",
+          "name": "parseWebhookReplyUrl"
+        }
+      ],
+      "validation": [
+        "npx vitest run \"app/api/v1/bridges/[id]/webhook/route.test.ts\" \"app/api/v1/bridges/[id]/routes/route.test.ts\" --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/Agent.md",
+        "components/bridges/BridgeEditor.test.tsx",
+        "components/bridges/BridgeEditor.tsx",
+        "components/chat/MessageBubble.test.tsx",
+        "components/chat/MessageBubble.tsx"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "bridges",
+          "name": "MessageRole"
+        }
+      ],
+      "validation": [
+        "npx vitest run components/bridges/BridgeEditor.test.tsx components/chat/MessageBubble.test.tsx --pool=vmForks"
+      ]
+    }
+  ]
+}

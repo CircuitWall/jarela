@@ -49,6 +49,12 @@ test both a baseline upgrade and a second idempotent run. Destructive rebuilds,
 data rewrites, and new data directories need an ADR. Key-dependent work stays in
 the deferred migration path until unlock.
 
+SQLite cannot drop a table constraint in place. Rebuild instead: create the
+replacement, copy every column, drop the old table, rename, and recreate its
+indexes in the same migration transaction. Guard the rebuild on the stored
+`sqlite_schema.sql` (for example, the presence of the constraint being removed)
+so a re-run is a no-op.
+
 ### Read path
 
 Keep writes and small reads on the synchronous writer. When a read can grow with

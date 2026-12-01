@@ -40,9 +40,11 @@ export interface BridgeRouteRow {
   //   (the typical "auto-responder on my behalf" case; default).
   // - 'user': agent only reacts to the user's own messages (expand /
   //   translate-my-draft assistants).
+  // - 'device': the user talking through a paired device (e.g. a webhook
+  //   bridge) — neither a chat partner nor a message the user typed here.
   // The agent always RUNS on every inbound message (so it sees the full
   // conversation context) — this only gates whether the reply is sent.
-  respond_to: "user" | "counterpart";
+  respond_to: "user" | "counterpart" | "device";
   // Catch-up watermark: epoch-ms of the most recent inbound message that
   // reached the agent on this route. The WhatsApp adapter uses it on
   // reconnect to (a) skip backlog upserts older than the watermark and
@@ -190,7 +192,7 @@ export function createRoute(input: {
   agent_id: string;
   label?: string | null;
   silent_mode?: boolean;
-  respond_to?: "user" | "counterpart";
+  respond_to?: "user" | "counterpart" | "device";
 }): BridgeRouteRow {
   const id = randomUUID();
   const t = now();
@@ -223,7 +225,7 @@ export function updateRoute(
     agent_id?: string;
     label?: string | null;
     silent_mode?: boolean;
-    respond_to?: "user" | "counterpart";
+    respond_to?: "user" | "counterpart" | "device";
   },
 ): BridgeRouteRow | null {
   const existing = getRoute(id);

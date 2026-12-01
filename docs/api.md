@@ -436,6 +436,75 @@ both without executing or replaying retained source.
 
 ---
 
+## Bridges
+
+### `POST /api/v1/bridges/[id]/webhook`
+
+Inbound receiver for a `webhook` bridge. The caller posts one JSON event;
+`type` is the routing key matched against the bridge's routes (exact id,
+comma-separated list, or `*`), so routes are the subscription rather than a
+payload property. Authentication is the existing proxy gate: loopback or a
+whitelisted Tailscale identity only, and locked requests return 423.
+
+Request body (strict JSON, 64 KiB maximum): `{ type, data, role?, id? }`.
+
+- `type` — required lowercase slug matching `[a-z0-9][a-z0-9._-]{0,119}`.
+- `data` — required JSON object, at most 32 KiB serialized.
+- `role` — optional `user`, `counterpart`, `device`, or `system` (defaults to
+  `system`). Use `device` when the paired user is speaking through their own
+  companion device: the agent answers directly, in its own voice, instead of
+  role-playing the user or a chat participant. `system` events stay
+  operational context and are not answered.
+- `id` — optional sender-assigned delivery id, at most 200 characters. When
+  the body omits it, an `Idempotency-Key` header supplies it. A repeated id
+  is acknowledged with `202` and `duplicate: true` without dispatching again
+  (per process).
+
+Optional reply target headers (transport metadata, held in adapter memory
+only — never persisted or logged). A delivery without `X-Jarela-Reply-Url`
+receives no outbound reply (telemetry behavior):
+
+- `X-Jarela-Reply-Url` — loopback `http(s)` URL only (`localhost`,
+  `127.0.0.0/8`, or `[::1]`), with no embedded credentials and at most 2048
+  characters. The agent posts its final reply there.
+- `X-Jarela-Reply-Token` — optional bearer token, at most 512 characters,
+  sent verbatim as `Authorization: Bearer <token>` on reply and typing posts.
+- `X-Jarela-Device-Name` — optional sender label, flattened to one line and
+  truncated to 80 characters; used as the sender name in the prompt and chat
+  card.
+
+The outbound reply is one `POST` with a 5 s timeout and redirects disabled:
+
+```http
+POST <reply url>
+Authorization: Bearer <reply token>        # only when supplied
+Content-Type: application/json
+```
+
+```json
+{ "type": "reply", "bridge_id": "…", "remote_jid": "…", "text": "…" }
+```
+
+A non-2xx or network failure marks the send failed; there is no retry or
+durable outbox. Typing indicators post
+`{ "type": "typing", "bridge_id", "remote_jid", "typing": boolean }`
+best-effort with a 2 s timeout and swallow failures.
+
+Returns `202 { accepted: true, routed, duplicate }` once the event is handed
+to the bridge adapter; the agent run is never awaited. `routed: false` means
+no route matched, so no thread or run was created.
+
+Errors: `400` malformed JSON, a schema violation (including unknown top-level
+fields), oversized `data`, an invalid `X-Jarela-Reply-Url` (not a loopback
+http(s) URL), an over-long `X-Jarela-Reply-Token`, or an over-long
+`Idempotency-Key`; `404` unknown, wrong-kind, or disabled bridge; `413` body
+over 64 KiB; `415` non-JSON content type; `423` while the master key is
+locked; `503` when the bridge is enabled but not running.
+
+- **Source:** [`app/api/v1/bridges/[id]/webhook/route.ts`](../app/api/v1/bridges/[id]/webhook/route.ts)
+
+---
+
 ## Models
 
 ### `GET /api/v1/models`

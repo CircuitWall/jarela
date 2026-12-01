@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "feature": "bridge-multi-route",
+  "title": "Agents serve multiple bridge routes; wildcard remote-id patterns",
+  "adrRequired": true,
+  "adr": "docs/adr/0141-bridge-multi-route-and-wildcards.md",
+  "integration": [
+    "npx vitest run lib/bridges/router.test.ts lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts \"app/api/v1/bridges/[id]/routes/route.test.ts\" components/bridges/BridgeEditor.test.tsx --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "One thread per agent stays; per-channel history is scoped by history_bridge_key.",
+      "evidence": "Bridge turns resolve BRIDGE_PROFILE with history_scope 'bridge', and the dispatcher stamps history_bridge_key = bridge_id:remote_jid on inbound and reply messages; the history window filters by that key.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Route identity stays (bridge_id, remote_jid); UNIQUE(agent_id) is removed by a copy-only table rebuild.",
+      "evidence": "A chat must still map to exactly one route; agent reuse is a routing policy change, not a route-key change. The migration copies every row and recreates idx_bridge_routes_bridge.",
+      "owner": "db"
+    },
+    {
+      "decision": "Comma-separated route parts may be globs where * matches any characters.",
+      "evidence": "Synthetic-id bridges (webhook, system-events) need family subscriptions such as github.*; exact ids and the bridge catch-all still resolve first, and comma/glob routes follow creation order.",
+      "owner": "bridges"
+    },
+    {
+      "decision": "The API conflict message covers only a duplicate (bridge_id, remote_jid).",
+      "evidence": "With UNIQUE(agent_id) gone, the only remaining route uniqueness violation is the same chat routed twice.",
+      "owner": "api"
+    },
+    {
+      "decision": "The route editor offers every agent on every route.",
+      "evidence": "The server now permits one agent across routes; keeping the usedAgents filter would make the capability unreachable from the UI.",
+      "owner": "components"
+    }
+  ],
+  "shared": [
+    "docs/EXTENDING.md",
+    "docs/adr/0141-bridge-multi-route-and-wildcards.md",
+    "docs/feature-contracts/bridge-multi-route.json",
+    "lib/bridges/Agent.md"
+  ],
+  "modules": [
+    {
+      "id": "db",
+      "guide": "lib/db/Agent.md",
+      "owns": [
+        "lib/db/Agent.md",
+        "lib/db/deferred-migrations.test.ts",
+        "lib/db/migrations.ts",
+        "lib/db/versioned-migrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "runMigrations",
+          "file": "lib/db/migrations.ts",
+          "symbol": "runMigrations",
+          "semantics": "Applies the 3.12.1-bridge-multi-route migration, which rebuilds bridge_routes without UNIQUE(agent_id), copies all rows, and recreates idx_bridge_routes_bridge. Idempotent skip when the constraint is already absent."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "bridges",
+      "guide": "lib/bridges/Agent.md",
+      "owns": [
+        "lib/bridges/dispatcher.ts",
+        "lib/bridges/modules/webhook/index.ts",
+        "lib/bridges/registry.test.ts",
+        "lib/bridges/router.test.ts",
+        "lib/bridges/router.ts"
+      ],
+      "provides": [
+        {
+          "name": "resolveRoute",
+          "file": "lib/bridges/router.ts",
+          "symbol": "resolveRoute",
+          "semantics": "Resolves exact id, then the bridge catch-all '*', then comma-separated parts where each part is exact or a glob with '*' matching any characters; first matching route in creation order wins."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/bridges/router.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/Agent.md",
+        "app/api/v1/bridges/[id]/routes/[route_id]/route.ts",
+        "app/api/v1/bridges/[id]/routes/route.test.ts",
+        "app/api/v1/bridges/[id]/routes/route.ts"
+      ],
+      "provides": [
+        {
+          "name": "POST",
+          "file": "app/api/v1/bridges/[id]/routes/route.ts",
+          "symbol": "POST",
+          "semantics": "Creates a route and maps the only remaining uniqueness conflict, a duplicate (bridge_id, remote_jid), to 409 'That chat is already routed.'"
+        },
+        {
+          "name": "PATCH",
+          "file": "app/api/v1/bridges/[id]/routes/[route_id]/route.ts",
+          "symbol": "PATCH",
+          "semantics": "Updates a route; an agent change no longer conflicts with other routes, only a duplicate (bridge_id, remote_jid) does."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run \"app/api/v1/bridges/[id]/routes/route.test.ts\" --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/Agent.md",
+        "components/bridges/BridgeEditor.test.tsx",
+        "components/bridges/BridgeEditor.tsx"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run components/bridges/BridgeEditor.test.tsx --pool=vmForks"
+      ]
+    }
+  ]
+}

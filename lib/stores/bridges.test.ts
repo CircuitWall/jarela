@@ -78,4 +78,30 @@ describe("bridges store", () => {
     expect(store.updateRoute(route.id, { silent_mode: false, label: null })).toMatchObject({ label: null, silent_mode: 0 });
     expect(store.findRoute(b.id, "a@s.whatsapp.net")).toMatchObject({ silent_mode: 0, respond_to: "user", label: null });
   });
+
+  it("round-trips the device respond_to role through createRoute, getRoute, and updateRoute", () => {
+    const b = store.createBridge({ kind: "webhook", name: "hook" });
+    const route = store.createRoute({
+      bridge_id: b.id,
+      remote_jid: "*",
+      agent_id: "agent-7",
+      respond_to: "device",
+    });
+    expect(route.respond_to).toBe("device");
+    expect(store.getRoute(route.id)).toMatchObject({ respond_to: "device" });
+
+    expect(store.updateRoute(route.id, { respond_to: "counterpart" })).toMatchObject({ respond_to: "counterpart" });
+    expect(store.getRoute(route.id)).toMatchObject({ respond_to: "counterpart" });
+    expect(store.updateRoute(route.id, { respond_to: "user" })).toMatchObject({ respond_to: "user" });
+    expect(store.getRoute(route.id)).toMatchObject({ respond_to: "user" });
+    expect(store.updateRoute(route.id, { respond_to: "device" })).toMatchObject({ respond_to: "device" });
+    expect(store.getRoute(route.id)).toMatchObject({ respond_to: "device" });
+  });
+
+  it("keeps counterpart as the default respond_to when omitted", () => {
+    const b = store.createBridge({ kind: "webhook", name: "hook" });
+    const route = store.createRoute({ bridge_id: b.id, remote_jid: "x@s.whatsapp.net", agent_id: "agent-8" });
+    expect(route.respond_to).toBe("counterpart");
+    expect(store.getRoute(route.id)?.respond_to).toBe("counterpart");
+  });
 });

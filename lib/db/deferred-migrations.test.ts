@@ -33,6 +33,7 @@ it("keeps credential migration pending while locked and completes it after unloc
   expect(isMasterKeyLocked()).toBe(true);
   expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([
     { id: "3.0.0-baseline" },
+    { id: "3.12.1-bridge-multi-route" },
     { id: "3.5.8-message-full-text" },
     { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },
@@ -43,6 +44,7 @@ it("keeps credential migration pending while locked and completes it after unloc
     { id: "3.0.0-baseline" },
     { id: "3.0.0-deferred-credentials" },
     { id: "3.0.0-deferred-crypto" },
+    { id: "3.12.1-bridge-multi-route" },
     { id: "3.5.8-message-full-text" },
     { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },

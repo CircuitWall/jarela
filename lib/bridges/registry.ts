@@ -2,8 +2,13 @@ import type { BridgeModule } from "./types";
 import type { BridgeModuleInfo } from "@/api/types";
 import { whatsappBridgeModule } from "./modules/whatsapp";
 import { systemEventsBridgeModule } from "./modules/system-events";
+import { webhookBridgeModule } from "./modules/webhook";
 
-const BRIDGE_MODULES: readonly BridgeModule[] = [whatsappBridgeModule, systemEventsBridgeModule];
+const BRIDGE_MODULES: readonly BridgeModule[] = [
+  whatsappBridgeModule,
+  systemEventsBridgeModule,
+  webhookBridgeModule,
+];
 const MODULES_BY_KIND = new Map(BRIDGE_MODULES.map((module) => [module.kind, module]));
 
 if (MODULES_BY_KIND.size !== BRIDGE_MODULES.length) {
