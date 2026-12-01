@@ -115,6 +115,65 @@ describe("integrations store (credentials-backed)", () => {
     expect("error" in r ? r.error : null).toBeNull();
   });
 
+  it("stores an API-token-only Atlassian save as api_key, not oauth", () => {
+    const r = saveIntegration("atlassian", { url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret" });
+    expect("error" in r ? r.error : null).toBeNull();
+    const rows = listCredentials({ type: "integration", provider: "atlassian" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].auth_method).toBe("api_key");
+  });
+
+  it("preserves the Atlassian OAuth refresh token and app credentials when the card re-saves masked secrets", () => {
+    createCredential({
+      id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method: "oauth",
+      params: {
+        url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret",
+        client_id: "synthetic-client-id", client_secret: "synthetic-client-secret", refresh_token: "synthetic-refresh-token",
+      },
+    });
+    const r = saveIntegration("atlassian", {
+      url: "https://a.atlassian.net", email: "a@a", api_token: SECRET_MASK,
+      client_id: "synthetic-client-id", client_secret: SECRET_MASK, refresh_token: SECRET_MASK,
+    });
+    expect("error" in r ? r.error : null).toBeNull();
+    const raw = getIntegrationRaw("atlassian");
+    expect(raw?.refresh_token).toBe("synthetic-refresh-token");
+    expect(raw?.client_id).toBe("synthetic-client-id");
+    expect(raw?.client_secret).toBe("synthetic-client-secret");
+    expect(listCredentials({ type: "integration", provider: "atlassian" })[0].auth_method).toBe("oauth");
+  });
+
+  it("preserves the Atlassian refresh token when the card omits it entirely", () => {
+    createCredential({
+      id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method: "oauth",
+      params: {
+        url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret",
+        client_id: "synthetic-client-id", client_secret: "synthetic-client-secret", refresh_token: "synthetic-refresh-token",
+      },
+    });
+    saveIntegration("atlassian", { url: "https://a.atlassian.net", email: "a@a", api_token: SECRET_MASK });
+    expect(getIntegrationRaw("atlassian")?.refresh_token).toBe("synthetic-refresh-token");
+    expect(listCredentials({ type: "integration", provider: "atlassian" })[0].auth_method).toBe("oauth");
+  });
+
+  it("masks the Atlassian refresh token in the status values", () => {
+    saveIntegration("atlassian", {
+      url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret",
+      client_id: "synthetic-client-id", client_secret: "synthetic-client-secret", refresh_token: "synthetic-refresh-token",
+    });
+    expect(getIntegrationStatus("atlassian")?.values.refresh_token).toBe(SECRET_MASK);
+  });
+
+  it("keeps Gmail and Outlook saves derived as oauth", () => {
+    // Outlook requires all three fields, so save the full set for both.
+    const gmail = saveIntegration("gmail", { client_id: "synthetic-gmail-client", client_secret: "synthetic-gmail-secret", refresh_token: "synthetic-gmail-refresh" });
+    const outlook = saveIntegration("outlook", { client_id: "synthetic-outlook-client", client_secret: "synthetic-outlook-secret", refresh_token: "synthetic-outlook-refresh" });
+    expect("error" in gmail ? gmail.error : null).toBeNull();
+    expect("error" in outlook ? outlook.error : null).toBeNull();
+    expect(listCredentials({ type: "integration", provider: "gmail" })[0].auth_method).toBe("oauth");
+    expect(listCredentials({ type: "integration", provider: "outlook" })[0].auth_method).toBe("oauth");
+  });
+
   it("keeps DeepSeek web credentials separate from the chat-model integration", () => {
     saveIntegration("deepseek-web", { api_key: "separate-test-value" });
     expect(getIntegrationRaw("deepseek-web")?.api_key).toBe("separate-test-value");

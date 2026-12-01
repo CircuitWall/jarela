@@ -163,6 +163,9 @@ export const INTEGRATIONS = {
       { key: "api_token", label: "API token", placeholder: "ATATT3xFfGF0…", secret: true, required: true },
       { key: "client_id", label: "OAuth client ID (optional)", placeholder: "Client ID of your Atlassian OAuth 2.0 (3LO) app", secret: false, required: false },
       { key: "client_secret", label: "OAuth client secret (optional)", placeholder: "Client secret of your Atlassian OAuth 2.0 (3LO) app", secret: true, required: false },
+      // Written by the OAuth callback; declared so saveIntegration() keeps it
+      // when the card re-saves (undeclared keys are dropped).
+      { key: "refresh_token", label: "OAuth refresh token (optional)", placeholder: "Filled in when you connect with OAuth", secret: true, required: false },
     ],
   },
   jira_align: {
@@ -599,7 +602,7 @@ export function saveIntegration(name: string, incoming: Record<string, string>):
   if (Object.keys(merged).length === 0) {
     return { error: `add at least one field for "${def.label}" or clear the integration instead` };
   }
-  const auth_method = deriveAuthMethod(name);
+  const auth_method = deriveAuthMethod(name, merged);
   if (existingCred) {
     updateCredential(existingCred.id, { auth_method, params: merged });
   } else {
@@ -641,11 +644,15 @@ function firstCredentialFor(name: string) {
   return getDefaultCredential("integration", name);
 }
 
-function deriveAuthMethod(name: string): "api_key" | "oauth" {
+function deriveAuthMethod(name: string, params: Record<string, string>): "api_key" | "oauth" {
   const def = getAnyIntegrationDef(name);
   if (!def) return "api_key";
   const keys = new Set(def.fields.map((f) => f.key));
-  return keys.has("client_id") && keys.has("client_secret") ? "oauth" : "api_key";
+  if (!(keys.has("client_id") && keys.has("client_secret"))) return "api_key";
+  // Integrations that also take an API token (Atlassian) are OAuth only once
+  // a refresh token exists; an API-token-only save stays api_key.
+  if (keys.has("api_token")) return params.refresh_token?.trim() ? "oauth" : "api_key";
+  return "oauth";
 }
 
 function paramsToStrings(params: Record<string, unknown>): Record<string, string> {
