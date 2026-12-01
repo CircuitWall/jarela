@@ -29,6 +29,7 @@ vi.mock("@whiskeysockets/baileys", () => ({
   }),
   useMultiFileAuthState: async () => ({ state: {}, saveCreds: async () => {} }),
   fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 0] }),
+  fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 0] }),
   DisconnectReason: { loggedOut: 401 },
   downloadMediaMessage: (...args: unknown[]) => downloadMediaMessage(...args),
   Browsers: { ubuntu: () => ["Ubuntu", "Chrome", "1"] },

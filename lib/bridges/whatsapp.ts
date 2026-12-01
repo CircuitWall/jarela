@@ -66,6 +66,7 @@ interface UnsafeBaileys {
   default: (opts: Record<string, unknown>) => WASocket;
   useMultiFileAuthState: (dir: string) => Promise<{ state: unknown; saveCreds: () => Promise<void> }>;
   fetchLatestBaileysVersion: () => Promise<{ version: [number, number, number] }>;
+  fetchLatestWaWebVersion?: () => Promise<{ version: [number, number, number] }>;
   DisconnectReason: Record<string, number>;
   downloadMediaMessage: (
     message: unknown,
@@ -169,16 +170,32 @@ export class WhatsAppBridgeAdapter implements BridgeAdapter {
 
     let version: [number, number, number] | undefined;
     try {
-      const v = await baileys.fetchLatestBaileysVersion();
+      // Prefer WhatsApp's live web client revision (from `sw.js`) over
+      // Baileys' shipped constant. `fetchLatestBaileysVersion` reads the
+      // version from Baileys' GitHub master, which lags WhatsApp's actual
+      // client revision by months; registration with a stale revision is
+      // rejected with a `<failure reason="405">` before any QR is emitted.
+      const fetchLive = baileys.fetchLatestWaWebVersion ?? baileys.fetchLatestBaileysVersion;
+      const v = await fetchLive();
       version = v.version;
     } catch {
-      // Network blip during boot — Baileys will fall back to its bundled
-      // version constant. Not fatal.
+      // The live probe rejected (it normally resolves to the bundled
+      // constant instead). Try Baileys' GitHub constant, then let Baileys
+      // fall back to the version it ships with.
+      try {
+        const v = await baileys.fetchLatestBaileysVersion();
+        version = v.version;
+      } catch {
+        // Both probes failed — Baileys will use its bundled version constant.
+      }
     }
 
     const sock = baileys.default({
       auth: state,
-      version,
+      // Only set the version when a probe resolved. An explicit
+      // `version: undefined` would override Baileys' bundled default
+      // (its config merge is a plain object spread) and crash registration.
+      ...(version ? { version } : {}),
       // Quiet the embedded pino logger — we surface the meaningful events
       // (status, errors) via our own logging.
       logger: makeSilentLogger(),
@@ -271,6 +288,10 @@ export class WhatsAppBridgeAdapter implements BridgeAdapter {
       } else if (conn === "close") {
         const code = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = code === baileys.DisconnectReason?.loggedOut;
+        const reason = lastDisconnect?.error?.message ?? "Connection Closed";
+        // Include the numeric status so terminal rejections stay diagnosable
+        // from the persisted `last_error` (e.g. "Connection Failure (405)").
+        const detail = typeof code === "number" ? `${reason} (${code})` : reason;
 
         if (this.stopping) {
           this.pushStatus({ status: "disconnected", qr_data_url: null, error: null });
@@ -286,9 +307,21 @@ export class WhatsAppBridgeAdapter implements BridgeAdapter {
           this.sock = null;
           return;
         }
+        if (code === 403 || code === 405) {
+          // Forbidden / client revision rejected. Retrying the same build can
+          // never succeed, and hammering WhatsApp's registration endpoint can
+          // prolong a temporary block — surface it and wait for the user.
+          console.error(`[bridge ${this.bridge_id}] terminal connection failure: ${detail}`);
+          this.pushStatus({
+            status: "error",
+            qr_data_url: null,
+            error: `Disconnected: ${detail} — WhatsApp rejected this client. Update Jarela and re-pair.`,
+          });
+          this.sock = null;
+          return;
+        }
         // Otherwise: transient disconnect. Reconnect with simple backoff.
-        const reason = lastDisconnect?.error?.message ?? `code=${code}`;
-        this.pushStatus({ status: "error", qr_data_url: null, error: `Disconnected: ${reason}` });
+        this.pushStatus({ status: "error", qr_data_url: null, error: `Disconnected: ${detail}` });
         this.sock = null;
         setTimeout(() => {
           if (!this.stopping) {
