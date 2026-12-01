@@ -12,6 +12,7 @@
 import { resolvePackageAuth } from "@/lib/tools/runtime/auth-registry";
 import { spawnSync } from "node:child_process";
 import { errorMessageWithCause as describeError } from "@/lib/utils/error";
+import { invalidCloudIdMessage, isAtlassianCloudId } from "@/lib/integrations/atlassian-cloud-id";
 
 type AtlassianAuth = { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string };
 type JiraAlignAuth = { url: string; apiToken: string };
@@ -99,10 +100,34 @@ function probeSignal(timeoutMs: number): AbortSignal {
 // Integration probes
 // ────────────────────────────────────────────────────────────────────
 
+// A saved Cloud ID sends the request through the api.atlassian.com gateway,
+// which only knows real site UUIDs and, for Basic auth, only accepts scoped API
+// tokens. Turn the two confusing gateway answers into guidance; every other
+// status falls through to the normal handling.
+function atlassianGatewayFailure(product: "Jira" | "Confluence", status: number, auth: AtlassianAuth): HealthResult | null {
+  if (!auth.cloudId) return null;
+  if (status === 404) {
+    return authFailed(
+      `${product} could not find Cloud ID ${auth.cloudId}. ` + (auth.accessToken
+        ? "Reconnect with Connect Atlassian so the saved site is refreshed."
+        : "Check it at https://<your-site>.atlassian.net/_edge/tenant_info, or leave Cloud ID empty unless you use a scoped API token."),
+    );
+  }
+  if (status === 401 && !auth.accessToken) {
+    return authFailed(
+      `${product} rejected the Atlassian API token. Check the email, token, and token expiry. ` +
+      "This request went through the Cloud ID gateway, which only accepts scoped API tokens; if your token is not scoped, leave Cloud ID empty.",
+    );
+  }
+  return null;
+}
+
 export async function probeAtlassian(): Promise<HealthResult> {
   const resolved = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in resolved) return unconfigured(resolved.error);
   const auth = resolved;
+  // A malformed Cloud ID can never address a site; say so without a request.
+  if (auth.cloudId && !isAtlassianCloudId(auth.cloudId)) return authFailed(invalidCloudIdMessage(auth.cloudId));
   try {
     const authHeaders = {
       Authorization: auth.accessToken
@@ -117,6 +142,8 @@ export async function probeAtlassian(): Promise<HealthResult> {
       headers: authHeaders,
       signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
+    const jiraGateway = atlassianGatewayFailure("Jira", jiraRes.status, auth);
+    if (jiraGateway) return jiraGateway;
     if (jiraRes.status === 401) return authFailed("Jira rejected the Atlassian API token. Check the email, token, and token expiry.");
     if (jiraRes.status === 403) return authFailed("Jira API access is forbidden. Check the token's Jira scopes and the account's site access.");
     if (jiraRes.status === 429) return transient("Jira rate-limited the Atlassian probe (429).");
@@ -130,6 +157,8 @@ export async function probeAtlassian(): Promise<HealthResult> {
       headers: authHeaders,
       signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
+    const confluenceGateway = atlassianGatewayFailure("Confluence", confluenceRes.status, auth);
+    if (confluenceGateway) return confluenceGateway;
     if (confluenceRes.status === 401) return authFailed("Confluence rejected the Atlassian API token. Check the token's Confluence scopes and expiry.");
     if (confluenceRes.status === 403) return authFailed("Confluence API access is forbidden. Check the token's Confluence scopes and the account's site access.");
     if (confluenceRes.status === 429) return transient("Confluence rate-limited the Atlassian probe (429).");
