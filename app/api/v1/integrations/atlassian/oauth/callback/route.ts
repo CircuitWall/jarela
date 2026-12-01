@@ -6,13 +6,14 @@ import {
   getUserInfo,
   updateFlow,
 } from "@/lib/integrations/atlassian-oauth";
-import { saveIntegration } from "@/lib/stores/integrations";
 import {
+  createCredential,
   getCredential,
   getCredentialParams,
+  getDefaultCredential,
   updateCredential,
 } from "@/lib/stores/credentials";
-import { escapeHtml, oauthHtmlResponse } from "@/app/api/v1/integrations/oauth-callback";
+import { oauthHtmlResponse } from "@/app/api/v1/integrations/oauth-callback";
 import { errorMessage } from "@/lib/utils/error";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
@@ -38,7 +39,7 @@ export async function GET(req: NextRequest) {
   if (errParam) {
     updateFlow(state, { status: "error", error: errParam });
     return oauthHtmlResponse(
-      `Atlassian reported an error: ${escapeHtml(errParam)}. You can close this tab.`,
+      `Atlassian reported an error: ${errParam}. You can close this tab.`,
       true,
     );
   }
@@ -98,21 +99,27 @@ export async function GET(req: NextRequest) {
     });
     if ("error" in saved) {
       updateFlow(state, { status: "error", error: saved.error });
-      return oauthHtmlResponse(`Failed to save: ${escapeHtml(saved.error)}`, true);
+      return oauthHtmlResponse(`Failed to save: ${saved.error}`, true);
     }
     updateFlow(state, { status: "done" });
     return oauthHtmlResponse(
-      `Atlassian connected${userDisplay}.${siteName ? ` Default site: ${escapeHtml(siteName)}.` : ""} ` +
+      `Atlassian connected${userDisplay}.${siteName ? ` Default site: ${siteName}.` : ""} ` +
         "You can close this tab and return to Jarela.",
       false,
     );
   } catch (e) {
     const msg = errorMessage(e);
     updateFlow(state, { status: "error", error: msg });
-    return oauthHtmlResponse(`Token exchange failed: ${escapeHtml(msg)}`, true);
+    return oauthHtmlResponse(`Token exchange failed: ${msg}`, true);
   }
 }
 
+// Writes the OAuth tokens onto the targeted credential row, else the default
+// atlassian row, else a new `integration-atlassian` row. Goes through the
+// credentials store directly: saveIntegration() only keeps the API-token
+// fields (url/email/api_token) and would drop client_id/client_secret/
+// refresh_token while demanding email + api_token. Existing params (e.g. a
+// saved API token) are preserved.
 function persistTokens(input: {
   credentialId?: string;
   clientId: string;
@@ -121,30 +128,30 @@ function persistTokens(input: {
   cloudId?: string;
   siteUrl?: string;
 }): { error: string } | { ok: true } {
-  if (input.credentialId) {
-    const cred = getCredential(input.credentialId);
-    if (!cred || cred.provider !== "atlassian") {
-      return { error: NOT_FOUND_ERRORS.CREDENTIAL };
-    }
-    const merged: Record<string, unknown> = {
-      ...getCredentialParams(cred),
-      client_id: input.clientId,
-      client_secret: input.clientSecret,
-      refresh_token: input.refreshToken,
-    };
-    if (input.cloudId) merged.cloud_id = input.cloudId;
-    if (input.siteUrl) merged.url = input.siteUrl;
-    updateCredential(input.credentialId, { auth_method: "oauth", params: merged });
-    return { ok: true };
+  const target = input.credentialId
+    ? getCredential(input.credentialId)
+    : getDefaultCredential("integration", "atlassian");
+  if (input.credentialId && (!target || target.provider !== "atlassian")) {
+    return { error: NOT_FOUND_ERRORS.CREDENTIAL };
   }
-  const incoming: Record<string, string> = {
+  const params: Record<string, unknown> = {
+    ...(target ? getCredentialParams(target) : {}),
     client_id: input.clientId,
     client_secret: input.clientSecret,
     refresh_token: input.refreshToken,
   };
-  if (input.cloudId) incoming.cloud_id = input.cloudId;
-  if (input.siteUrl) incoming.url = input.siteUrl;
-  const saved = saveIntegration("atlassian", incoming);
-  if ("error" in saved) return saved;
+  if (input.cloudId) params.cloud_id = input.cloudId;
+  if (input.siteUrl) params.url = input.siteUrl;
+  if (target) {
+    updateCredential(target.id, { auth_method: "oauth", params });
+  } else {
+    createCredential({
+      id: "integration-atlassian",
+      type: "integration",
+      provider: "atlassian",
+      auth_method: "oauth",
+      params,
+    });
+  }
   return { ok: true };
 }
