@@ -15,6 +15,7 @@
 // Secret fields are echoed back to clients as a fixed sentinel string so
 // nothing sensitive ends up in the UI / network logs / browser inspector.
 
+import type { IntegrationAuthMode } from "@/api/types";
 import { deleteMemory } from "@/lib/stores/memory";
 import {
   createCredential,
@@ -108,6 +109,25 @@ export function isValidHttpCredentialProbe(value: unknown): value is HttpCredent
   return true;
 }
 
+// Atlassian's two ways to authenticate (ADR-0138, ADR-0139). `fields` on the
+// definition stays the flat superset; the selected mode decides what is
+// required. Kept out of the `as const` block so it keeps the mutable
+// IntegrationAuthMode shape shared with the API types.
+const ATLASSIAN_AUTH_MODES: IntegrationAuthMode[] = [
+  {
+    id: "api_key",
+    label: "API token",
+    fields: ["url", "email", "api_token", "cloud_id"],
+    required: ["url", "email", "api_token"],
+  },
+  {
+    id: "oauth",
+    label: "OAuth (Connect Atlassian)",
+    fields: ["client_id", "client_secret", "refresh_token", "url", "cloud_id"],
+    required: ["client_id", "client_secret"],
+  },
+];
+
 // Per-integration shape. Adding a new integration means:
 //   1. Add an entry here naming its fields and which are secrets.
 //   2. The Atlassian tool (or a future tool) reads via getIntegration().
@@ -167,6 +187,7 @@ export const INTEGRATIONS = {
       // when the card re-saves (undeclared keys are dropped).
       { key: "refresh_token", label: "OAuth refresh token (optional)", placeholder: "Filled in when you connect with OAuth", secret: true, required: false },
     ],
+    auth_modes: ATLASSIAN_AUTH_MODES,
   },
   jira_align: {
     label: "Jira Align",
@@ -440,10 +461,13 @@ export function DYNAMIC_INTEGRATIONS_SNAPSHOT(): Array<[string, DynamicIntegrati
   return [...DYNAMIC_INTEGRATIONS.entries()];
 }
 
-function getAnyIntegrationDef(name: string): DynamicIntegrationDef | undefined {
+type AnyIntegrationDef = DynamicIntegrationDef & { auth_modes?: readonly IntegrationAuthMode[] };
+
+function getAnyIntegrationDef(name: string): AnyIntegrationDef | undefined {
   if (isKnownIntegration(name)) {
     const s = INTEGRATIONS[name];
-    return { label: s.label, category: s.category, description: s.description, fields: s.fields };
+    const auth_modes = "auth_modes" in s ? s.auth_modes : undefined;
+    return { label: s.label, category: s.category, description: s.description, fields: s.fields, auth_modes };
   }
   return DYNAMIC_INTEGRATIONS.get(name);
 }
@@ -568,41 +592,90 @@ function resolveIntegrationCredential(name: string) {
   return getDefaultCredential("integration", name);
 }
 
+// Pick the auth mode for a definition that declares `auth_modes`. Order:
+// the caller's explicit choice (null when undeclared), the existing
+// default credential's auth_method when it is a declared mode, "oauth" when a
+// refresh token is saved or being saved, then the first declared mode.
+function resolveAuthMode(
+  modes: readonly IntegrationAuthMode[],
+  authMethod: string | undefined,
+  existingAuth: string | undefined,
+  existing: Record<string, string>,
+  incoming: Record<string, string>,
+): IntegrationAuthMode | null {
+  const byId = (id: string | undefined) => modes.find((m) => m.id === id);
+  if (authMethod !== undefined) return byId(authMethod) ?? null;
+  const fromExisting = byId(existingAuth);
+  if (fromExisting) return fromExisting;
+  const incomingToken = incoming.refresh_token;
+  const hasRefresh = Boolean(existing.refresh_token) ||
+    (typeof incomingToken === "string" && incomingToken.trim() !== "" && incomingToken !== SECRET_MASK);
+  return (hasRefresh ? byId("oauth") : undefined) ?? modes[0] ?? null;
+}
+
+type FieldDef = DynamicIntegrationDef["fields"][number];
+type FieldMerge = { error: string } | { value?: string; touched?: boolean };
+
+// Merge one declared field. `required` is the effective requirement (the
+// selected mode's list for modal definitions, the field's own flag otherwise).
+// `outsideMode` fields are preserved when the card sends them blank, so
+// switching modes never clears the other mode's saved values.
+function mergeField(
+  f: FieldDef,
+  v: string | undefined,
+  existing: Record<string, string>,
+  required: boolean,
+  outsideMode: boolean,
+): FieldMerge {
+  const kept = existing[f.key] ? { value: existing[f.key] } : null;
+  if (v === undefined) return kept ?? (required ? { error: `missing required field "${f.key}"` } : {});
+  if (f.secret && v === SECRET_MASK) {
+    // UI returned masked sentinel — keep existing secret untouched.
+    return kept ?? (required ? { error: `missing required secret "${f.key}"` } : {});
+  }
+  if (!v.trim()) {
+    if (outsideMode && kept) return kept;
+    return required ? { error: `"${f.key}" cannot be empty` } : {};
+  }
+  return { value: v, touched: existing[f.key] !== v };
+}
+
 // Save credentials. Any field whose value matches SECRET_MASK is preserved
 // from the existing record (so unchanged secret fields don't get blanked
-// when the UI sends back the masked form).
-export function saveIntegration(name: string, incoming: Record<string, string>): IntegrationStatus | { error: string } {
+// when the UI sends back the masked form). `authMethod` only matters for
+// definitions that declare `auth_modes`; others ignore it.
+export function saveIntegration(
+  name: string,
+  incoming: Record<string, string>,
+  authMethod?: "api_key" | "oauth",
+): IntegrationStatus | { error: string } {
   if (!isAnyKnownIntegration(name)) return { error: `unknown integration "${name}"` };
   const def = getAnyIntegrationDef(name)!;
   const existingCred = firstCredentialFor(name);
   const existing = existingCred ? paramsToStrings(getCredentialParams(existingCred)) : {};
+  let mode: IntegrationAuthMode | undefined;
+  if (def.auth_modes?.length) {
+    const resolved = resolveAuthMode(def.auth_modes, authMethod, existingCred?.auth_method, existing, incoming);
+    if (!resolved) return { error: `unknown auth method "${authMethod}" for "${name}"` };
+    mode = resolved;
+  }
   const merged: Record<string, string> = {};
   // Track which fields the user actually changed (vs preserved via SECRET_MASK).
   // Only changed fields flip source to "user" — if they re-saved without
   // touching the secret, it stays whatever it was (rc or user).
   const touched: string[] = [];
   for (const f of def.fields) {
-    const v = incoming[f.key];
-    if (v === undefined) {
-      if (existing[f.key]) merged[f.key] = existing[f.key];
-      else if (f.required) return { error: `missing required field "${f.key}"` };
-      continue;
-    }
-    if (f.secret && v === SECRET_MASK) {
-      // UI returned masked sentinel — keep existing secret untouched.
-      if (existing[f.key]) merged[f.key] = existing[f.key];
-      else if (f.required) return { error: `missing required secret "${f.key}"` };
-    } else {
-      if (f.required && !v.trim()) return { error: `"${f.key}" cannot be empty` };
-      if (!v.trim()) continue;
-      merged[f.key] = v;
-      if (existing[f.key] !== v) touched.push(f.key);
-    }
+    const required = mode ? mode.required.includes(f.key) : f.required;
+    const outsideMode = mode ? !mode.fields.includes(f.key) : false;
+    const r = mergeField(f, incoming[f.key], existing, required, outsideMode);
+    if ("error" in r) return r;
+    if (r.value !== undefined) merged[f.key] = r.value;
+    if (r.touched) touched.push(f.key);
   }
   if (Object.keys(merged).length === 0) {
     return { error: `add at least one field for "${def.label}" or clear the integration instead` };
   }
-  const auth_method = deriveAuthMethod(name, merged);
+  const auth_method = mode ? mode.id : deriveAuthMethod(name, merged);
   if (existingCred) {
     updateCredential(existingCred.id, { auth_method, params: merged });
   } else {

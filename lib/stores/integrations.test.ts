@@ -21,6 +21,7 @@ const {
   registerDynamicIntegration,
   clearDynamicIntegrations,
   SECRET_MASK,
+  INTEGRATIONS,
 } = await import("./integrations");
 const { createCredential, listCredentials, setDefaultCredential } = await import("./credentials");
 const { runWithToolCredentialContext } = await import("@/lib/security/credential-context");
@@ -284,6 +285,174 @@ describe("integrations store (credentials-backed)", () => {
     expect("error" in result).toBe(true);
     expect(getIntegrationStatus("github-copilot")?.configured).toBe(false);
     expect(listCredentials({ type: "integration", provider: "github-copilot" })).toHaveLength(0);
+  });
+});
+
+describe("integrations store: auth modes (ADR-0139)", () => {
+  beforeEach(() => wipeAll());
+
+  const SITE = "https://a.atlassian.net";
+  const apiKeyBody = { url: SITE, email: "a@a", api_token: "ATATT-synthetic" };
+  const oauthApp = { client_id: "synthetic-client-id", client_secret: "synthetic-client-secret" };
+  const err = (r: unknown): string | null => (r && typeof r === "object" && "error" in r ? String((r as { error: string }).error) : null);
+  const authMethodOf = (name: string): string | undefined =>
+    listCredentials({ type: "integration", provider: name })[0]?.auth_method;
+  const seedAtlassian = (auth_method: "api_key" | "oauth", params: Record<string, string>): void => {
+    createCredential({ id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method, params });
+  };
+
+  it("A: Atlassian declares exactly the api_key and oauth modes, over declared fields only", () => {
+    const modes = (INTEGRATIONS.atlassian as { auth_modes?: Array<{ id: string; label: string; fields: string[]; required: string[] }> }).auth_modes;
+    expect(modes?.map((m) => m.id)).toEqual(["api_key", "oauth"]);
+    expect(modes?.[0]).toEqual({
+      id: "api_key", label: "API token",
+      fields: ["url", "email", "api_token", "cloud_id"], required: ["url", "email", "api_token"],
+    });
+    expect(modes?.[1]).toEqual({
+      id: "oauth", label: "OAuth (Connect Atlassian)",
+      fields: ["client_id", "client_secret", "refresh_token", "url", "cloud_id"], required: ["client_id", "client_secret"],
+    });
+    const declared = new Set(INTEGRATIONS.atlassian.fields.map((f) => f.key));
+    for (const m of modes ?? []) {
+      for (const k of [...m.fields, ...m.required]) expect(declared.has(k)).toBe(true);
+      for (const k of m.required) expect(m.fields).toContain(k);
+    }
+    const modal = Object.entries(INTEGRATIONS).filter(([, d]) => "auth_modes" in d).map(([n]) => n);
+    expect(modal).toEqual(["atlassian"]);
+  });
+
+  it("B: api_key mode requires url, email and api_token, and not the OAuth app", () => {
+    for (const missing of ["url", "email", "api_token"] as const) {
+      const body: Record<string, string> = { ...apiKeyBody };
+      delete body[missing];
+      const r = saveIntegration("atlassian", body, "api_key");
+      expect(err(r)).toContain(`"${missing}"`);
+    }
+    expect(listCredentials({ type: "integration", provider: "atlassian" })).toHaveLength(0);
+    const ok = saveIntegration("atlassian", apiKeyBody, "api_key");
+    expect(err(ok)).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("api_key");
+    expect(getIntegrationRaw("atlassian")?.client_id).toBeUndefined();
+  });
+
+  it("C: oauth mode needs only the OAuth app, and rejects a missing client secret", () => {
+    const ok = saveIntegration("atlassian", { ...oauthApp }, "oauth");
+    expect(err(ok)).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("oauth");
+    expect(getIntegrationRaw("atlassian")).toEqual(oauthApp);
+    wipeAll();
+    const bad = saveIntegration("atlassian", { client_id: "synthetic-client-id" }, "oauth");
+    expect(err(bad)).toContain("client_secret");
+    expect(listCredentials({ type: "integration", provider: "atlassian" })).toHaveLength(0);
+  });
+
+  it("C: oauth mode also accepts a connected row re-saved with url/cloud_id and masked secrets", () => {
+    seedAtlassian("oauth", { ...oauthApp, refresh_token: "synthetic-refresh", url: SITE, cloud_id: "synthetic-cloud" });
+    const r = saveIntegration("atlassian", { client_id: oauthApp.client_id, client_secret: SECRET_MASK, refresh_token: SECRET_MASK, url: "https://b.atlassian.net" }, "oauth");
+    expect(err(r)).toBeNull();
+    const raw = getIntegrationRaw("atlassian");
+    expect(raw?.url).toBe("https://b.atlassian.net");
+    expect(raw?.cloud_id).toBe("synthetic-cloud");
+    expect(raw?.refresh_token).toBe("synthetic-refresh");
+  });
+
+  it("D: an oauth-mode save keeps a previously saved api_token and email", () => {
+    seedAtlassian("api_key", { ...apiKeyBody });
+    for (const body of [
+      { ...oauthApp },
+      { ...oauthApp, email: "", api_token: "" },
+      { ...oauthApp, api_token: SECRET_MASK },
+    ]) {
+      expect(err(saveIntegration("atlassian", body, "oauth"))).toBeNull();
+      const raw = getIntegrationRaw("atlassian");
+      expect(raw?.api_token).toBe("ATATT-synthetic");
+      expect(raw?.email).toBe("a@a");
+      expect(raw?.client_id).toBe(oauthApp.client_id);
+      expect(authMethodOf("atlassian")).toBe("oauth");
+    }
+  });
+
+  it("D: an api_key-mode save keeps a previously saved refresh_token, client_id and client_secret", () => {
+    seedAtlassian("oauth", { ...oauthApp, refresh_token: "synthetic-refresh" });
+    for (const body of [
+      { ...apiKeyBody },
+      { ...apiKeyBody, client_id: "", client_secret: SECRET_MASK, refresh_token: SECRET_MASK },
+    ]) {
+      expect(err(saveIntegration("atlassian", body, "api_key"))).toBeNull();
+      const raw = getIntegrationRaw("atlassian");
+      expect(raw?.refresh_token).toBe("synthetic-refresh");
+      expect(raw?.client_id).toBe(oauthApp.client_id);
+      expect(raw?.client_secret).toBe(oauthApp.client_secret);
+      expect(raw?.api_token).toBe("ATATT-synthetic");
+      expect(authMethodOf("atlassian")).toBe("api_key");
+    }
+  });
+
+  it("E: an undeclared auth method returns an error and writes nothing", () => {
+    const bogus = "bogus" as unknown as "oauth";
+    const r = saveIntegration("atlassian", apiKeyBody, bogus);
+    expect(err(r)).toBe('unknown auth method "bogus" for "atlassian"');
+    expect(listCredentials({ type: "integration", provider: "atlassian" })).toHaveLength(0);
+    seedAtlassian("api_key", { ...apiKeyBody });
+    const r2 = saveIntegration("atlassian", { ...apiKeyBody, email: "changed@a" }, bogus);
+    expect(err(r2)).toContain("unknown auth method");
+    expect(getIntegrationRaw("atlassian")?.email).toBe("a@a");
+    expect(authMethodOf("atlassian")).toBe("api_key");
+  });
+
+  it("F: with no authMethod an existing oauth credential selects oauth", () => {
+    seedAtlassian("oauth", { ...oauthApp, refresh_token: "synthetic-refresh" });
+    expect(err(saveIntegration("atlassian", { client_id: oauthApp.client_id, client_secret: SECRET_MASK }))).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("oauth");
+  });
+
+  it("F: an existing api_key credential wins over a saved refresh_token", () => {
+    seedAtlassian("api_key", { ...apiKeyBody, refresh_token: "synthetic-refresh" });
+    expect(err(saveIntegration("atlassian", { url: SITE, email: "a@a", api_token: SECRET_MASK }))).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("api_key");
+    expect(getIntegrationRaw("atlassian")?.refresh_token).toBe("synthetic-refresh");
+  });
+
+  it("F: a first save without a refresh_token defaults to the first mode, api_key", () => {
+    expect(err(saveIntegration("atlassian", apiKeyBody))).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("api_key");
+    wipeAll();
+    // OAuth-only fields do not satisfy the api_key requirements.
+    expect(err(saveIntegration("atlassian", { ...oauthApp }))).toContain("\"url\"");
+  });
+
+  it("F: a first save that includes a refresh_token infers oauth", () => {
+    expect(err(saveIntegration("atlassian", { ...oauthApp, refresh_token: "synthetic-refresh" }))).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("oauth");
+  });
+
+  it("F: a masked refresh_token does not by itself infer oauth", () => {
+    expect(err(saveIntegration("atlassian", { ...apiKeyBody, refresh_token: SECRET_MASK }))).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("api_key");
+  });
+
+  it("F: an existing credential with an undeclared auth_method falls back to refresh_token inference", () => {
+    createCredential({ id: "integration-atlassian", type: "integration", provider: "atlassian", auth_method: "bearer", params: { ...oauthApp, refresh_token: "synthetic-refresh" } });
+    expect(err(saveIntegration("atlassian", { client_id: oauthApp.client_id, client_secret: SECRET_MASK }))).toBeNull();
+    expect(authMethodOf("atlassian")).toBe("oauth");
+  });
+
+  it("G: Gmail and Outlook still store oauth and ignore a passed authMethod", () => {
+    const gmail = saveIntegration("gmail", { client_id: "synthetic-gmail-client", client_secret: "synthetic-gmail-secret" }, "api_key");
+    const outlook = saveIntegration("outlook", { client_id: "synthetic-outlook-client", client_secret: "synthetic-outlook-secret", refresh_token: "synthetic-outlook-refresh" }, "api_key");
+    const bogus = saveIntegration("gmail", { client_id: "synthetic-gmail-client", client_secret: SECRET_MASK }, "bogus" as unknown as "oauth");
+    expect(err(gmail)).toBeNull();
+    expect(err(outlook)).toBeNull();
+    expect(err(bogus)).toBeNull();
+    expect(authMethodOf("gmail")).toBe("oauth");
+    expect(authMethodOf("outlook")).toBe("oauth");
+  });
+
+  it("G: an integration without client_id/client_secret still stores api_key, whatever authMethod is passed", () => {
+    expect(err(saveIntegration("anthropic", { api_key: "sk-ant-synthetic" }, "oauth"))).toBeNull();
+    expect(authMethodOf("anthropic")).toBe("api_key");
+    // The field's own required flag still applies without modes.
+    expect(err(saveIntegration("jira_align", { url: "https://j.example" }, "oauth"))).toContain("api_token");
   });
 });
 
