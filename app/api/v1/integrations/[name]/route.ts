@@ -8,6 +8,8 @@ import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 type Params = { params: Promise<{ name: string }> };
 
 const PutBody = z.record(z.string(), z.string());
+// ADR-0139: optional query selector for integrations that declare auth_modes.
+const AuthMethodQuery = z.enum(["api_key", "oauth"]);
 
 export async function GET(_req: NextRequest, { params }: Params) {
   const { name } = await params;
@@ -19,10 +21,17 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
 export async function PUT(req: NextRequest, { params }: Params) {
   const { name } = await params;
+  const rawAuthMethod = req.nextUrl.searchParams.get("auth_method");
+  const authMethod = rawAuthMethod === null ? undefined : AuthMethodQuery.safeParse(rawAuthMethod);
+  if (authMethod && !authMethod.success) {
+    return errorResponse("auth_method must be one of: api_key, oauth", 400);
+  }
   refreshExternalProviderIntegrations();
   const body = await validateBody(req, PutBody);
   if (body instanceof NextResponse) return body;
-  const result = saveIntegration(name, body);
+  const result = authMethod
+    ? saveIntegration(name, body, authMethod.data)
+    : saveIntegration(name, body);
   if ("error" in result) return NextResponse.json(result, { status: 400 });
   return NextResponse.json(result);
 }

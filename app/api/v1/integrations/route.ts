@@ -15,6 +15,10 @@ export function GET() {
     const authMethod = manifest?.steps?.some(
       (s: { proposes?: string }) => s.proposes === "start_oauth",
     ) ? "oauth" as const : undefined;
+    // Copy each mode (and its arrays) so a response can never alias the registry.
+    const authModes = "auth_modes" in def
+      ? def.auth_modes.map((m) => ({ ...m, fields: [...m.fields], required: [...m.required] }))
+      : undefined;
     return {
       name,
       label: def.label,
@@ -22,6 +26,7 @@ export function GET() {
       fields: def.fields,
       category: def.category,
       auth_method: authMethod,
+      ...(authModes ? { auth_modes: authModes } : {}),
     };
   });
   const dynamicDefs = DYNAMIC_INTEGRATIONS_SNAPSHOT().map(([name, def]) => ({
