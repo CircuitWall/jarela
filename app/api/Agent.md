@@ -168,6 +168,7 @@ export async function PATCH(req: NextRequest) {
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] The route only orchestrates: validate, gate, call a typed store/runtime function, serialize.
 - [ ] No SQL, `.prepare`, UI imports, or undocumented `getDb()` bootstrap.
 - [ ] Shared response builders, statuses, cache headers, and transport rules are preserved.

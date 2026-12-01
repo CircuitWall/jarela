@@ -153,6 +153,7 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] The sweep and the single-file watcher use the same imported filters;
       excluded files evict existing rows.
 - [ ] Truncated sweeps never delete; deleted files are removed only after a

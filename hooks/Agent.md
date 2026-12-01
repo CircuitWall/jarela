@@ -219,6 +219,7 @@ fields explicitly — preserve the module's existing contract per hook.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] No store/SQLite/server imports and no new inline `fetch`.
 - [ ] Every subscription, timer, listener, and request has a cleanup or
       supersede guard.

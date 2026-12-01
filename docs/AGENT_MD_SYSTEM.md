@@ -80,11 +80,24 @@ Defines test structure:
 
 ### Review checks (required)
 
-Every module guide has a `## Review checks` section with 5-10 checkboxes. Each
-item states a review obligation that can be verified with evidence: a file and
-line, a test, or a named command. Separate automated checks from judgment calls.
+Every module guide has a `## Review checks` section with 5-10 module-specific
+checkboxes, plus one required root-workflow check as its first item:
 
-`scripts/check-agent-docs.mjs` requires the heading, and
+```markdown
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
+```
+
+The root check exists because a guide is the one document an agent is sure to
+load when it edits a module, and `check-module-review --briefs` copies it into
+every reviewer brief. It carries the root `AGENTS.md` workflow into each module
+instead of relying on the agent to remember it. Keep the wording identical
+across guides; the gate matches the `Root workflow followed` prefix.
+
+Each module-specific item states a review obligation that can be verified with
+evidence: a file and line, a test, or a named command. Separate automated checks
+from judgment calls.
+
+`scripts/check-agent-docs.mjs` requires the heading and the root-workflow check, and
 `node scripts/check-module-review.mjs --staged` prints the section for every
 touched module while running the mechanical checks.
 
@@ -241,6 +254,7 @@ A guide must stay accurate, complete, current, consistent, and
 evidence-backed. `npm run lint` runs `node scripts/check-agent-docs.mjs`, which enforces the structural contract for module guidance:
 
 - Every declared guide exists; each module `Agent.md` has loader frontmatter (`description` starting with `Use when:`, `tools`, `reasoning-effort`).
+- Every module `Agent.md` has a `## Review checks` section that includes the `Root workflow followed` check, so the root `AGENTS.md` workflow reaches every module and every reviewer brief.
 - Every markdown link and inline repository path resolves. Fenced code examples are exempt because they may be sketches.
 - `AGENTS.md` links every declared module guide, and its own links and paths resolve.
 - Relative links in `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/API_DESIGN_STANDARD.md`, `docs/EXTENDING.md`, `docs/ui-hook-api.md`, `packages/README.md`, and `packages/AGENTS.md` resolve.

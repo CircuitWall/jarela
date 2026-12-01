@@ -270,6 +270,7 @@ post-success notification.
 
 ## Review checks
 
+- [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] No persistence/server imports and no new direct `fetch`.
 - [ ] Controller owns async work; view stays presentational.
 - [ ] All four states render, including failed requests.
