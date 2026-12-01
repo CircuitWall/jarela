@@ -61,7 +61,8 @@ export function IntegrationCard({
       </div>
       <div className="px-3 py-3 space-y-2">
         <IntegrationCredentialForm definition={definition} status={status} mode={mode}
-          values={state.values} label={state.label} setValues={commands.setValues} setLabel={commands.setLabel} />
+          values={state.values} label={state.label} authMethod={state.authMethod}
+          setValues={commands.setValues} setLabel={commands.setLabel} setAuthMethod={commands.setAuthMethod} />
         {state.error && (
           <div className="px-2 py-1.5 rounded bg-rose-950/40 border border-rose-800 text-xs text-rose-700 dark:text-rose-300">
             {state.error}
