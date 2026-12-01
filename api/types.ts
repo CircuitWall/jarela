@@ -1758,7 +1758,7 @@ export interface BridgeRoute {
   //   group members but stays quiet on the user's own messages.
   // - 'user': agent only reacts to the paired user's own messages.
   // silent_mode overrides — when set, nothing goes out regardless.
-  respond_to: "user" | "counterpart";
+  respond_to: "user" | "counterpart" | "device";
   created_at: string;
   updated_at: string;
 }
@@ -1768,7 +1768,7 @@ export interface BridgeRouteIn {
   agent_id: string;
   label?: string | null;
   silent_mode?: boolean;
-  respond_to?: "user" | "counterpart";
+  respond_to?: "user" | "counterpart" | "device";
 }
 
 export interface BridgeRoutePatch {
@@ -1776,7 +1776,7 @@ export interface BridgeRoutePatch {
   agent_id?: string;
   label?: string | null;
   silent_mode?: boolean;
-  respond_to?: "user" | "counterpart";
+  respond_to?: "user" | "counterpart" | "device";
 }
 
 export interface BridgeChat {

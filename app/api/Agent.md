@@ -144,6 +144,17 @@ export async function PATCH(req: NextRequest) {
 - Preserve operation ordering, approvals, credential isolation, capability gates,
   notifications, cancellation, and persistence semantics.
 - Never return a success-shaped fallback for failed work.
+- The inbound webhook receiver ([webhook route](./v1/bridges/[id]/webhook/route.ts))
+  validates a strict JSON event (64 KiB body, 32 KiB serialized `data`),
+  accepts `role: "device"` alongside `user`/`counterpart`/`system`, and reads
+  the optional `X-Jarela-Reply-Url`/`X-Jarela-Reply-Token`/
+  `X-Jarela-Device-Name` headers as per-delivery reply metadata: an invalid
+  loopback-only URL or an over-long token is 400, the validated target rides
+  the event into the adapter, and header values are never logged or
+  persisted. It maps unknown, wrong-kind, or disabled bridges to 404 and
+  non-JSON bodies to 415, leaves network authentication to
+  [proxy.ts](../../proxy.ts), returns 202 without awaiting the agent run, and
+  answers 503 when the bridge is enabled but not running.
 - Do not expose stack traces, secrets, or raw provider payloads. Use safe messages
   and repository-standard logging; helpers are not a substitute for this review.
 - Return empty responses without JSON for 204. Do not convert existing DELETE

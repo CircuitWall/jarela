@@ -1005,11 +1005,44 @@ Bridge remote IDs are opaque channel identifiers. The current route store and
 wire contract retain the legacy `remote_jid` field name for compatibility, so
 adapters should place their native chat ID there without relying on WhatsApp
 JID syntax in shared routing logic. A route's `remote_jid` may also be a
-comma-separated list of IDs; the router treats it as an OR filter, which lets
-an adapter with synthetic IDs route several of them to one agent (the
-system-events bridge uses event-type slugs this way). For an OAuth or
-credential-entry flow, extend the module capability contract rather than
-adding kind checks to the runtime or editor.
+comma-separated list of IDs; the router treats it as an OR filter, and each part
+may be a glob where `*` matches any characters (`github.*`, `pet.*,*.message`).
+Exact ids and the bridge catch-all `*` win before the list. This lets an adapter
+with synthetic IDs route several of them to one agent (the system-events and
+webhook bridges use event-type slugs this way). An agent may be the target of
+several routes across bridges (ADR-0141): bridge turns still share the agent's
+one thread, but history is scoped by `bridge_id:remote_jid` so channels do not
+bleed into each other. For an OAuth or credential-entry flow, extend the module
+capability contract rather than adding kind checks to the runtime or editor.
+
+### Receiving inbound webhooks
+
+The `webhook` bridge kind is a push channel
+([lib/bridges/modules/webhook](../lib/bridges/modules/webhook/index.ts)): no
+connection or pairing, event-type slugs as remote ids, and routes as the
+subscription. Create a Webhook bridge, enable it, add a route whose remote id is
+the event `type` (exact, comma-separated list, or `*`), then POST:
+
+```json
+{ "type": "example.user_message", "data": { "text": "hi" }, "role": "device", "id": "evt-1" }
+```
+
+to `/api/v1/bridges/<bridge id>/webhook`. The receiver rejects malformed JSON,
+unknown top-level fields, an invalid `type` slug, a body over 64 KiB, or `data`
+over 32 KiB, and answers `202 { accepted, routed, duplicate }` without waiting
+for the agent run. Authentication is the existing loopback or Tailscale identity
+gate; there is no per-bridge token.
+
+The bridge is bidirectional (ADR-0142): include `X-Jarela-Reply-Url` (loopback
+`http(s)` in v1), optionally `X-Jarela-Reply-Token` and
+`X-Jarela-Device-Name`, and the agent's `sendText` POSTs
+`{ "type": "reply", "bridge_id", "remote_jid", "text" }` back to that URL
+(5 s timeout, redirects disabled, Bearer token when supplied). Use
+`role: "device"` for a chat where the paired user is talking to their own
+assistant; the default `system` is for telemetry and does not answer
+conversationally. A delivery without a reply URL sends nothing back. Full
+status table: [docs/api.md](./api.md); design:
+[ADR-0142](./adr/0142-webhook-bridge-replies.md).
 
 ### Message content and attachments
 

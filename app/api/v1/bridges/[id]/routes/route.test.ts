@@ -5,9 +5,10 @@ import type { BridgeRouteRow } from "@/lib/stores/bridges";
 const store = vi.hoisted(() => ({
   getBridge: vi.fn(), listRoutes: vi.fn(), createRoute: vi.fn(), getRoute: vi.fn(), updateRoute: vi.fn(),
 }));
+const agentConfigs = vi.hoisted(() => ({ getAgentConfig: vi.fn(() => ({ id: "agent" })) }));
 
 vi.mock("@/lib/stores/bridges", () => store);
-vi.mock("@/lib/stores/agent-configs", () => ({ getAgentConfig: vi.fn(() => ({ id: "agent" })) }));
+vi.mock("@/lib/stores/agent-configs", () => agentConfigs);
 
 import { GET, POST } from "./route";
 import { PATCH } from "./[route_id]/route";
@@ -34,6 +35,7 @@ beforeEach(() => {
   store.createRoute.mockReturnValue(row);
   store.getRoute.mockReturnValue(row);
   store.updateRoute.mockReturnValue(row);
+  agentConfigs.getAgentConfig.mockReturnValue({ id: "agent" });
 });
 
 it("keeps list, create and patch response fields identical and the watermark private", async () => {
@@ -56,14 +58,43 @@ it("retains missing-resource errors instead of trying to serialize absent rows",
   await expect(patch.json()).resolves.toEqual({ error: "not found" });
 });
 
-it("retains distinct create and patch conflict messages", async () => {
-  store.createRoute.mockImplementation(() => { throw new Error("UNIQUE agent_id"); });
-  store.updateRoute.mockImplementation(() => { throw new Error("UNIQUE agent_id"); });
+it("retains the unknown-agent validation on create and patch", async () => {
+  agentConfigs.getAgentConfig.mockReturnValue(null);
+  const create = await POST(request("POST", { remote_jid: "*", agent_id: "missing" }), context());
+  const patch = await PATCH(request("PATCH", { agent_id: "missing" }), context());
+  expect([create.status, patch.status]).toEqual([400, 400]);
+  await expect(create.json()).resolves.toEqual({ error: "agent missing not found" });
+  await expect(patch.json()).resolves.toEqual({ error: "agent missing not found" });
+});
+
+it("accepts the device reply gate on create and patch and forwards it to the store", async () => {
+  const deviceRow: BridgeRouteRow = { ...row, respond_to: "device" };
+  store.createRoute.mockReturnValue(deviceRow);
+  store.updateRoute.mockReturnValue(deviceRow);
+  const create = await POST(
+    request("POST", { remote_jid: "*", agent_id: "agent", respond_to: "device" }),
+    context(),
+  );
+  const patch = await PATCH(request("PATCH", { respond_to: "device" }), context());
+  expect([create.status, patch.status]).toEqual([201, 200]);
+  expect(store.createRoute).toHaveBeenCalledWith(
+    expect.objectContaining({ respond_to: "device" }),
+  );
+  expect(store.updateRoute).toHaveBeenCalledWith(
+    "route",
+    expect.objectContaining({ respond_to: "device" }),
+  );
+  await expect(create.json()).resolves.toEqual({ ...expected, respond_to: "device" });
+  await expect(patch.json()).resolves.toEqual({ ...expected, respond_to: "device" });
+});
+
+it("maps a duplicate-chat UNIQUE violation on create and patch to the same 409", async () => {
+  const duplicateChat = () => new Error("UNIQUE constraint failed: bridge_routes.bridge_id, bridge_routes.remote_jid");
+  store.createRoute.mockImplementation(() => { throw duplicateChat(); });
+  store.updateRoute.mockImplementation(() => { throw duplicateChat(); });
   const create = await POST(request("POST", { remote_jid: "*", agent_id: "agent" }), context());
   const patch = await PATCH(request("PATCH", { label: "Synthetic" }), context());
   expect([create.status, patch.status]).toEqual([409, 409]);
-  await expect(create.json()).resolves.toEqual({
-    error: "That agent is already the target of another route. Each agent can serve at most one chat.",
-  });
-  await expect(patch.json()).resolves.toEqual({ error: "That agent is already the target of another route." });
+  await expect(create.json()).resolves.toEqual({ error: "That chat is already routed." });
+  await expect(patch.json()).resolves.toEqual({ error: "That chat is already routed." });
 });

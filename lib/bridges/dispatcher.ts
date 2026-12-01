@@ -59,9 +59,12 @@ async function sendBridgeReply(adapter: BridgeAdapter, remoteJid: string, reply:
  * Handle one inbound message from a bridge adapter:
  *   1. Resolve the chat → agent route. Unrouted → publish an advisory
  *      event and drop. No thread created, no reply sent.
- *   2. Use `getOrCreateAgentThread(agent_id)` (one-thread-per-agent
- *      invariant — `UNIQUE(agent_id)` on bridge_routes ensures no chat
- *      interleaving).
+ *   2. Use `getOrCreateAgentThread(agent_id)` — one thread per agent stays
+ *      (ADR-0141). An agent may serve several routes and one thread: the
+ *      per-channel history window is scoped by `history_bridge_key`
+ *      (`bridge_id:remote_jid`) stamped below on both the inbound and reply
+ *      messages, and the reply goes back through the triggering route's
+ *      adapter and remote id.
  *   3. Drive the agent via the canonical `runAgentTurn` helper used by
  *      every external context turn.
  *   4. Persist the assistant message and send the reply back through the

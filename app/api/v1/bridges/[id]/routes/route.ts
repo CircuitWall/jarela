@@ -22,7 +22,7 @@ const CreateSchema = z.object({
   agent_id: z.string().trim().min(1),
   label: z.string().trim().max(120).optional().nullable(),
   silent_mode: z.boolean().optional(),
-  respond_to: z.enum(["user", "counterpart"]).optional(),
+  respond_to: z.enum(["user", "counterpart", "device"]).optional(),
 });
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -47,14 +47,10 @@ export async function POST(req: NextRequest, { params }: Params) {
     return NextResponse.json(bridgeRouteToResponse(row), { status: 201 });
   } catch (err) {
     const m = errorMessage(err);
-    // UNIQUE violations: either (bridge_id, remote_jid) already routed, or
-    // the agent is already the target of another route. The error message
-    // from SQLite tells us which.
+    // The only remaining route uniqueness conflict is a duplicate
+    // (bridge_id, remote_jid): the same chat routed twice.
     if (/UNIQUE/.test(m)) {
-      const reason = /agent_id/.test(m)
-        ? "That agent is already the target of another route. Each agent can serve at most one chat."
-        : "That chat is already routed.";
-      return errorResponse(reason, 409);
+      return errorResponse("That chat is already routed.", 409);
     }
     throw err;
   }

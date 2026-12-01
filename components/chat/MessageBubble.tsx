@@ -640,7 +640,7 @@ function BridgeMessageCard({ ctx, activity }: {
   const chips = (
     <>
       <span className="px-1.5 py-0.5 rounded-full bg-white/15 text-[9.5px] uppercase tracking-wide shrink-0">
-        {ctx.role === "system" ? "system" : ctx.isGroup ? "group" : "dm"}
+        {ctx.role === "system" ? "system" : ctx.role === "device" ? "device" : ctx.isGroup ? "group" : "dm"}
       </span>
       {activity ? (
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/15 text-[9.5px] shrink-0">

@@ -17,10 +17,12 @@ import { confirmAction } from "@/lib/ui/confirm";
  * Single-bridge editor: shows connection status and module-declared controls,
  * then routes remote chat identifiers to agents.
  *
- * Routes have a `UNIQUE(agent_id)` constraint server-side — each agent is
- * the target of at most one route across all bridges. A route can be a
- * specific remote chat ID or `*` (catch-all for otherwise-unrouted chats). In both
- * cases inbound text is enqueued into that agent's existing thread.
+ * An agent may be the target of several routes across bridges. Bridge turns
+ * share the agent's one thread, and history is scoped per bridge conversation
+ * (`bridge_id:remote_jid`), so each routed chat keeps its own context. A route
+ * can be a specific remote chat ID or `*` (catch-all for otherwise-unrouted
+ * chats); in both cases inbound text is enqueued into that agent's existing
+ * thread.
  */
 export function BridgeEditor({
   bridge, module, onBack, onRename, onToggleEnabled, onPatch,
@@ -93,8 +95,9 @@ export function BridgeEditor({
           <p>
             <strong className="text-fg-muted">Unrouted messages are ignored (unless catch-all exists).</strong>{" "}
             If a {module.label} chat isn&apos;t mapped to an agent below, incoming messages are silently dropped
-            unless you add a <em>catch-all</em> route (`*`). Each agent can still have only one route,
-            but a catch-all route can intentionally aggregate many chats into one agent thread.
+            unless you add a <em>catch-all</em> route (`*`). The same agent can serve several routes, and a
+            catch-all route can intentionally aggregate many chats into one agent thread; per-chat history
+            stays scoped to each bridge conversation.
           </p>
           <p>
             <strong className="text-fg-muted">Carve chats out of the catch-all.</strong>{" "}
@@ -142,7 +145,6 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
     agents,
     chats,
     update,
-    usedAgents,
     remove,
   } = useBridgeRouteDraft({ bridge_id, module });
 
@@ -238,7 +240,7 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
                 });
               }
             }}
-            agents={agents.filter((x) => x.id === r.agent_id || !usedAgents.has(x.id))}
+            agents={agents}
             visionForAgent={(x) => agentVisionState(x)}
             onDelete={async () => {
               if (!(await confirmAction({ message: "Delete this route? Incoming messages from this chat will be ignored.", destructive: true }))) return;
@@ -251,6 +253,17 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
   );
 }
 
+// Reply-trigger copy for the closed `respond_to` set declared on BridgeRoute
+// (api/types.ts). "device" is the paired user speaking through their own
+// device or companion chat — addressed to the agent directly — which is
+// distinct from "counterpart" (answer in the user's voice) and "user" (the
+// paired user's own messages, not addressed to the agent).
+const REPLY_TRIGGER_HINTS: Record<BridgeRoute["respond_to"], string> = {
+  counterpart: "Another participant sends a message. The agent stays quiet on your own messages.",
+  user: "You send a message yourself (e.g. expand-my-draft assistant). The agent stays quiet on others'.",
+  device: "The paired user speaks through their own device or companion chat. The agent answers them directly, not in the user's voice.",
+};
+
 function RouteRow({
   route, chatName, agent, agentVision, agents, visionForAgent, onChangeAgent, onToggleSilent, onChangeRespondTo, onDelete,
 }: {
@@ -262,7 +275,7 @@ function RouteRow({
   visionForAgent: (a: AgentConfig) => { supported: boolean; classified: boolean; modelLabel: string | null };
   onChangeAgent: (id: string) => Promise<void>;
   onToggleSilent: (silent: boolean) => Promise<void>;
-  onChangeRespondTo: (respond_to: "user" | "counterpart") => Promise<void>;
+  onChangeRespondTo: (respond_to: BridgeRoute["respond_to"]) => Promise<void>;
   onDelete: () => Promise<void> | void;
 }) {
   // Prefer the route's user-set label, then the live chat name, then the
@@ -342,19 +355,18 @@ function RouteRow({
         <span className="text-[11px] text-fg-subtle leading-snug flex-1">
           <span className="text-fg-muted font-medium">Reply trigger</span> — auto-reply when…
           <span className="block text-[10px] text-fg-faint">
-            {route.respond_to === "counterpart"
-              ? "Another participant sends a message. The agent stays quiet on your own messages."
-              : "You send a message yourself (e.g. expand-my-draft assistant). The agent stays quiet on others'."}
+            {REPLY_TRIGGER_HINTS[route.respond_to]}
           </span>
         </span>
         <select
           value={route.respond_to}
           disabled={route.silent_mode}
-          onChange={(e) => void onChangeRespondTo(e.target.value as "user" | "counterpart")}
+          onChange={(e) => void onChangeRespondTo(e.target.value as BridgeRoute["respond_to"])}
           className="px-1.5 py-0.5 text-[11px] bg-surface-3 rounded border border-border focus:border-accent outline-none disabled:cursor-not-allowed"
         >
           <option value="counterpart">Other participants</option>
           <option value="user">Me</option>
+          <option value="device">Device / companion chat</option>
         </select>
       </div>
     </div>
@@ -850,9 +862,9 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
   // alongside the synced list. Keeps a hit visible even if the bridge's
   // chat cache drops it later.
   const [extraChats, setExtraChats] = useState<BridgeChat[]>([]);
-  // Agents already targeted by other routes are unavailable in the picker.
-  const usedAgents = new Set(routes.map((r) => r.agent_id));
-  const availableAgents = agents.filter((a) => !usedAgents.has(a.id));
+  // Any agent can serve any number of routes; the picker always lists every
+  // agent, including agents that already serve another route.
+  const availableAgents = agents;
   const hasCatchAll = routes.some((r) => r.remote_jid === "*");
   const creatingCatchAll = draft.remote_jid === "*";
 
@@ -962,7 +974,6 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
     agents,
     chats,
     update,
-    usedAgents,
     remove,
   };
 }

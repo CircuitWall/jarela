@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "feature": "inbound-webhook-bridge",
+  "title": "Inbound webhook bridge for push events",
+  "adrRequired": true,
+  "adr": "docs/adr/0140-inbound-webhook-bridge.md",
+  "integration": [
+    "npx vitest run lib/bridges/modules/webhook/adapter.test.ts lib/bridges/registry.test.ts \"app/api/v1/bridges/[id]/webhook/route.test.ts\" api/bridges-modules.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "v1 authenticates through the existing proxy gate rather than a per-bridge token.",
+      "evidence": "proxy.ts already requires loopback or a whitelisted Tailscale identity for every API route; the receiver therefore serves local and tailnet callers only, and public SaaS senders stay out of scope.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The event type is the bridge remote id, so bridge_routes is the subscription.",
+      "evidence": "router.ts resolves exact ids, comma lists, and '*', and checks the ignore list first; the system-events adapter already uses synthetic remote ids as event types.",
+      "owner": "bridges"
+    },
+    {
+      "decision": "The bridge is inbound-only and never holds the HTTP request for an agent run.",
+      "evidence": "The system-events adapter's sendText is a no-op and its handler is fire-and-forget; awaiting the dispatcher in the route would hold the request for the whole run.",
+      "owner": "bridges"
+    },
+    {
+      "decision": "Dedupe is a bounded in-process ring keyed by the optional delivery id.",
+      "evidence": "The adapter contract already dedupes replayed platform events in process (WhatsApp, system-events); persisting delivery ids would add a table for a v1 cleanup-only concern.",
+      "owner": "bridges"
+    },
+    {
+      "decision": "Strict schema validation returns specific 4xx statuses and accepts unrouted events with 202.",
+      "evidence": "A route table is a subscription, not a payload property; rejecting unrouted types would make configuration state look like a client error.",
+      "owner": "api"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "README.md",
+    "docs/ARCHITECTURE.md",
+    "docs/EXTENDING.md",
+    "docs/adr/0140-inbound-webhook-bridge.md",
+    "docs/feature-contracts/inbound-webhook-bridge.json",
+    "lib/bridges/Agent.md",
+    "scripts/check-agent-docs.mjs"
+  ],
+  "modules": [
+    {
+      "id": "bridges",
+      "guide": "lib/bridges/Agent.md",
+      "owns": [
+        "lib/bridges/modules/webhook/adapter.ts",
+        "lib/bridges/modules/webhook/adapter.test.ts",
+        "lib/bridges/modules/webhook/index.ts",
+        "lib/bridges/registry.ts",
+        "lib/bridges/registry.test.ts",
+        "lib/bridges/runtime.ts",
+        "lib/bridges/types.ts"
+      ],
+      "provides": [
+        {
+          "name": "WebhookEvent",
+          "file": "lib/bridges/types.ts",
+          "symbol": "WebhookEvent",
+          "semantics": "The validated inbound event shape: type (routing key), bounded data, optional role, optional delivery id."
+        },
+        {
+          "name": "InboundWebhookAdapter",
+          "file": "lib/bridges/types.ts",
+          "symbol": "InboundWebhookAdapter",
+          "semantics": "Optional adapter extension with deliverWebhookEvent(event), returning accepted/duplicate/routed without awaiting the agent run."
+        },
+        {
+          "name": "deliverInboundWebhook",
+          "file": "lib/bridges/runtime.ts",
+          "symbol": "deliverInboundWebhook",
+          "signature": "deliverInboundWebhook(bridge_id: string, event: WebhookEvent): Promise<WebhookDeliveryResult | null>",
+          "semantics": "Returns null when the bridge is not running or its adapter is not a webhook adapter; otherwise delegates to the adapter and returns its result."
+        },
+        {
+          "name": "webhookBridgeModule",
+          "file": "lib/bridges/modules/webhook/index.ts",
+          "symbol": "webhookBridgeModule",
+          "semantics": "Module descriptor for kind 'webhook': inbound-only, chatDirectory true, remote ids are event type slugs, no pairing."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/bridges/modules/webhook/adapter.test.ts lib/bridges/registry.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/Agent.md",
+        "app/api/v1/bridges/[id]/webhook/route.ts",
+        "app/api/v1/bridges/[id]/webhook/route.test.ts",
+        "docs/api.md"
+      ],
+      "provides": [
+        {
+          "name": "POST",
+          "file": "app/api/v1/bridges/[id]/webhook/route.ts",
+          "symbol": "POST",
+          "semantics": "Accepts a strict JSON event for an enabled webhook bridge, returns 202 with routed/duplicate flags, and maps malformed input to 400/404/413/415/503 without awaiting the agent run."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "bridges",
+          "name": "deliverInboundWebhook"
+        }
+      ],
+      "validation": [
+        "npx vitest run \"app/api/v1/bridges/[id]/webhook/route.test.ts\" --pool=vmForks"
+      ]
+    }
+  ]
+}

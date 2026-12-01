@@ -85,4 +85,72 @@ describe("resolveRoute", () => {
     isIgnoredMock.mockImplementation((_b: string, j: string) => j === "muted@c.us");
     expect(resolveRoute("b", "muted@c.us")).toBeNull();
   });
+
+  it("matches a single glob route where * spans any characters", () => {
+    const glob = route({ remote_jid: "pet.*", agent_id: "pets" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([glob]);
+    expect(resolveRoute("b", "pet.user_message")).toBe(glob);
+    expect(resolveRoute("b", "pet.activity.idle")).toBe(glob);
+    expect(resolveRoute("b", "github.push")).toBeNull();
+  });
+
+  it("matches a leading-glob route (*.message)", () => {
+    const glob = route({ remote_jid: "*.message", agent_id: "messages" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([glob]);
+    expect(resolveRoute("b", "github.message")).toBe(glob);
+    expect(resolveRoute("b", "pet.message")).toBe(glob);
+    expect(resolveRoute("b", "github.push")).toBeNull();
+  });
+
+  it("matches a comma list that mixes exact ids and globs", () => {
+    const mixed = route({ remote_jid: "task_failed, pet.*", agent_id: "watcher" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([mixed]);
+    expect(resolveRoute("b", "task_failed")).toBe(mixed);
+    expect(resolveRoute("b", "pet.activity.idle")).toBe(mixed);
+    expect(resolveRoute("b", "github.push")).toBeNull();
+  });
+
+  it("prefers an exact route over a matching glob", () => {
+    const exact = route({ remote_jid: "pet.user_message", agent_id: "exact" });
+    const glob = route({ remote_jid: "pet.*", agent_id: "glob" });
+    findRouteMock.mockImplementation((_b: string, j: string) => (j === "pet.user_message" ? exact : null));
+    listRoutesMock.mockReturnValue([glob]);
+    expect(resolveRoute("b", "pet.user_message")).toBe(exact);
+  });
+
+  it("prefers the catch-all over a matching glob", () => {
+    const star = route({ remote_jid: "*", agent_id: "fallback" });
+    const glob = route({ remote_jid: "pet.*", agent_id: "glob" });
+    findRouteMock.mockImplementation((_b: string, j: string) => (j === "*" ? star : null));
+    listRoutesMock.mockReturnValue([glob]);
+    expect(resolveRoute("b", "pet.user_message")).toBe(star);
+  });
+
+  it("treats regex metacharacters in a glob as literals", () => {
+    const glob = route({ remote_jid: "a.b*", agent_id: "literal-dot" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([glob]);
+    expect(resolveRoute("b", "a.b")).toBe(glob);
+    expect(resolveRoute("b", "a.bc")).toBe(glob);
+    expect(resolveRoute("b", "axb")).toBeNull();
+  });
+
+  it("resolves multiple matching globs to the first route in listRoutes order", () => {
+    const first = route({ remote_jid: "pet.*", agent_id: "first" });
+    const second = route({ remote_jid: "*.user_message", agent_id: "second" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([first, second]);
+    expect(resolveRoute("b", "pet.user_message")).toBe(first);
+  });
+
+  it("ignores empty parts in a comma list", () => {
+    const grouped = route({ remote_jid: ", pet.*, ,", agent_id: "pets" });
+    findRouteMock.mockReturnValue(null);
+    listRoutesMock.mockReturnValue([grouped]);
+    expect(resolveRoute("b", "pet.user_message")).toBe(grouped);
+    expect(resolveRoute("b", "")).toBeNull();
+  });
 });

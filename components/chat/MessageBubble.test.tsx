@@ -5,6 +5,14 @@ import { AppProvider } from "@/contexts/AppContext";
 import { MessageBubble } from "./MessageBubble";
 import type { Message } from "@/api/types";
 
+// The real Mermaid renderer pulls khroma's ESM graph through Vite's dependency
+// optimizer, which mis-resolves a khroma relative import on Windows. The
+// renderer contract (sanitization, controls, failure fallback) is covered with
+// the same mock in MessageContent.mermaid.test.tsx; here the bubble path only
+// needs a deterministic diagram preview.
+const mermaidRenderer = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
+vi.mock("mermaid", () => ({ default: mermaidRenderer }));
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -140,23 +148,12 @@ describe("MessageBubble image attachments", () => {
 });
 
 describe("MessageBubble Mermaid diagrams", () => {
-  const getBBoxDescriptor = Object.getOwnPropertyDescriptor(SVGElement.prototype, "getBBox");
-
   beforeEach(() => {
-    // jsdom lacks the browser SVG APIs Mermaid uses to measure labels.
-    vi.stubGlobal("CSSStyleSheet", window.CSSStyleSheet);
-    Object.defineProperty(SVGElement.prototype, "getBBox", {
-      configurable: true,
-      value: () => ({ x: 0, y: 0, width: 40, height: 20 }),
+    mermaidRenderer.initialize.mockReset();
+    mermaidRenderer.render.mockReset();
+    mermaidRenderer.render.mockResolvedValue({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><text>Diagram</text></svg>',
     });
-  });
-
-  afterEach(() => {
-    if (getBBoxDescriptor) {
-      Object.defineProperty(SVGElement.prototype, "getBBox", getBBoxDescriptor);
-    } else {
-      Reflect.deleteProperty(SVGElement.prototype, "getBBox");
-    }
   });
 
   it.each([
@@ -177,8 +174,8 @@ describe("MessageBubble Mermaid diagrams", () => {
       </AppProvider>,
     );
 
-    expect(await screen.findByRole("img", { name: "Mermaid diagram" }, { timeout: 30000 })).toBeTruthy();
-  }, 45000);
+    expect(await screen.findByRole("img", { name: "Mermaid diagram" })).toBeTruthy();
+  });
 });
 
 describe("MessageBubble transcript status", () => {
@@ -422,6 +419,30 @@ describe("MessageBubble automation activity", () => {
     expect(screen.getByText("No matching messages.")).toBeTruthy();
     expect(screen.getByText("One mailbox was unavailable.")).toBeTruthy();
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("MessageBubble bridge device role", () => {
+  it("renders a device chip for a paired user speaking through their own device", () => {
+    const message: Message = {
+      id: "bridge-device-1",
+      role: "user",
+      category: "bridge",
+      content: "[bridge:b1]\n[chat_id:device-chat]\n[chat_name:Companion]\n[chat_type:dm]\n[message_role:device]\n[sender_id:user-1]\n[sender_name:Paired User]\n\nAre you there?",
+      created_at: "2026-08-16T12:34:00.000Z",
+      status: "confirmed",
+    };
+
+    render(
+      <AppProvider>
+        <MessageBubble message={message} showAvatar={false} />
+      </AppProvider>,
+    );
+
+    expect(screen.getByText("device")).toBeTruthy();
+    expect(screen.queryByText("dm")).toBeNull();
+    expect(screen.getByText("Paired User")).toBeTruthy();
+    expect(screen.getByText("Are you there?")).toBeTruthy();
   });
 });
 

@@ -21,7 +21,7 @@ C4Container
       Container(voice, "Voice", "lib/voice", "Per-agent STT engines — Gemini multimodal, browser Web Speech API, or local Whisper tiny ONNX (ADR-0017, ADR-0131) — with hands-free pause/auto-end, a continuous conversation loop after spoken replies, and sentence-by-sentence reading of a reply that is still streaming, plus spoken replies that follow the engine: Gemini TTS for Gemini input and the generate_voice tool, device voices for Browser/Whisper input; reply-level tone directives never reach the visible message")
       Container(mcp, "MCP Adapter", "@langchain/mcp-adapters", "Discovers & invokes external MCP tool servers")
       Container(sched, "Scheduler", "cron-parser", "Runs scheduled tasks + polls event-driven watchers; persists in DB (ADR-0022, ADR-0025, ADR-0027)")
-      Container(bridges, "Bridges", "lib/bridges", "Inbound transports (WhatsApp/Baileys, Jarela system events) routed to agents")
+      Container(bridges, "Bridges", "lib/bridges", "Channel transports (WhatsApp/Baileys, Jarela system events, webhook events with callback replies) routed to agents through explicit bridge routes")
       Container(registry, "Run Registry", "lib/agents/run-registry", "In-memory pub/sub of in-flight agent chunks; replay buffer for reattaching EventSource clients")
       Container(notifications, "App Event Bus", "lib/notifications/bus", "Replayable app notifications and transient run activity updates")
       Container(crypto, "Crypto Envelope", "lib/crypto", "AES-GCM-at-rest for sensitive memory + OAuth tokens; OS keychain or .secret-key fallback")
@@ -48,6 +48,7 @@ C4Container
     System_Ext(atlassian, "Atlassian Cloud", "Jira REST + Confluence REST (tools + document-RAG ingest, ADR-0026)")
     System_Ext(mailproviders, "Mail Providers", "Gmail, Microsoft Graph, and iCloud Mail (remote document indexing)")
     System_Ext(whatsapp, "WhatsApp Web", "Baileys-paired endpoint")
+    System_Ext(pushsources, "Local tools / tailnet services", "POST JSON events to a webhook bridge (ADR-0140)")
     System_Ext(usershell, "User shell rc / Windows User env", "Credential/env source for general subprocess tools; deliberately excluded from checked skill execution")
     System_Ext(browserext, "Jarela Browser Extension", "Chrome MV3 — element picker + agent-driven tab control through scripting, with opt-in CDP for dialogs, trusted input and background capture (ADR-0018, ADR-0123)")
     System_Ext(skillowner, "Skill Process Owner", "Transient Windows Job / Linux delegated cgroup broker; full-trust, not a sandbox (Unreleased)")
@@ -82,6 +83,7 @@ C4Container
     Rel(sched, agents, "run scheduled job")
     Rel(wa_user, whatsapp, "message")
     Rel(whatsapp, bridges, "stream events")
+    Rel(pushsources, bridges, "POST /api/v1/bridges/{id}/webhook")
     Rel(bridges, agents, "deliver as user turn")
     Rel(agents, db, "checkpoint / memory (via crypto)")
     Rel(agents, crypto, "encrypt sensitive at rest")
@@ -642,6 +644,38 @@ sequenceDiagram
     BR-->>WA: deliver to peer
     AG->>N: SSE push to any open UI
 ```
+
+## Key Flow — Webhook event with callback reply (ADR-0140, ADR-0142)
+
+```mermaid
+sequenceDiagram
+    actor S as Local tool / tailnet service
+    participant PX as proxy.ts access gate
+    participant API as Webhook receiver
+    participant BR as Bridges (webhook)
+    participant DSP as bridges/dispatcher
+    participant AG as Agent Runtime
+
+    S->>PX: POST /api/v1/bridges/{id}/webhook (+ X-Jarela-Reply-Url)
+    PX->>API: allow loopback or whitelisted Tailscale identity
+    API->>API: validate schema, size caps, reply headers
+    API->>BR: deliverInboundWebhook(type, data, role, reply)
+    BR->>BR: dedupe + resolveRoute + remember reply target
+    alt no route
+        BR-->>API: accepted, routed=false
+        API-->>S: 202
+    else routed
+        BR->>DSP: InboundMessage (fire-and-forget)
+        API-->>S: 202 before the agent run finishes
+        DSP->>AG: deliver as user turn
+        AG-->>DSP: reply text
+        DSP->>BR: sendText
+        BR->>S: POST {type:"reply",…} to the callback URL
+    end
+```
+
+A delivery without `X-Jarela-Reply-Url` keeps telemetry behavior: the turn runs,
+but no outbound reply is posted.
 
 ## Key Flow — Agent-led integration setup (ADR-0010)
 

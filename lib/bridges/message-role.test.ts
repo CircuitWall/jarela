@@ -118,6 +118,47 @@ describe("bridge prompt envelope", () => {
     expect(raw).not.toContain("Report only to the paired user");
   });
 
+  it("frames a companion-device message as a direct message and round-trips the role", () => {
+    const raw = formatBridgePrompt({
+      bridge_id: "b1",
+      chat_id: "example.user_message",
+      chat_name: "example.user_message",
+      is_group: false,
+      role: "device",
+      sender_id: "webhook",
+      sender_name: "Jarela Pet",
+      text: "what's on my calendar?",
+    });
+
+    expect(raw).toContain("[message_role:device]");
+    expect(raw).toContain("speaking to you directly through their companion device");
+    expect(raw).toContain("answer normally, in your own voice");
+    expect(raw).toContain("Do not role-play as the user or as another chat participant");
+    expect(raw).not.toContain("Respond on the user's behalf");
+
+    const parsed = parseBridgePrompt(raw);
+    expect(parsed?.role).toBe("device");
+    expect(parsed?.senderName).toBe("Jarela Pet");
+    expect(parsed?.body).toBe("what's on my calendar?");
+  });
+
+  it("parses a device role header in a hand-built envelope", () => {
+    const raw = [
+      "[bridge:b1]",
+      "[chat_id:example.user_message]",
+      "[chat_name:example.user_message]",
+      "[chat_type:dm]",
+      "[message_role:device]",
+      "[sender_id:webhook]",
+      "[sender_name:Jarela Pet]",
+      "",
+      "hello",
+    ].join("\n");
+    const parsed = parseBridgePrompt(raw);
+    expect(parsed?.role).toBe("device");
+    expect(parsed?.body).toBe("hello");
+  });
+
   it("frames system events as internal notifications, not chat messages", () => {
     const raw = formatBridgePrompt({
       bridge_id: "system-events",

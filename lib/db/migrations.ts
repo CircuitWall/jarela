@@ -121,6 +121,36 @@ const SCHEMA_MIGRATIONS: readonly Migration[] = [{
       db.exec("CREATE INDEX idx_agent_dream_runs_started ON agent_dream_runs(started_at)");
     }
   },
+}, {
+  // ADR-0141. One agent may now serve several bridge routes; route identity
+  // stays (bridge_id, remote_jid). SQLite cannot drop a table constraint in
+  // place, so rebuild the table, copy every column, and recreate the index.
+  // Idempotent: skip when the table is absent or already rebuilt.
+  id: "3.12.1-bridge-multi-route",
+  apply(db) {
+    const table = db.prepare(
+      "SELECT sql FROM sqlite_schema WHERE type='table' AND name='bridge_routes'",
+    ).get();
+    if (typeof table?.sql !== "string" || !/UNIQUE\s*\(\s*agent_id\s*\)/i.test(table.sql)) return;
+    db.exec(`CREATE TABLE bridge_routes_multi_route (
+  id            TEXT PRIMARY KEY,
+  bridge_id     TEXT NOT NULL,
+  remote_jid    TEXT NOT NULL,
+  agent_id      TEXT NOT NULL,
+  label         TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  silent_mode   INTEGER NOT NULL DEFAULT 0,
+  respond_to    TEXT NOT NULL DEFAULT 'counterpart',
+  last_seen_ts  INTEGER,
+  UNIQUE(bridge_id, remote_jid)
+)`);
+    db.exec(`INSERT INTO bridge_routes_multi_route (id, bridge_id, remote_jid, agent_id, label, created_at, updated_at, silent_mode, respond_to, last_seen_ts)
+  SELECT id, bridge_id, remote_jid, agent_id, label, created_at, updated_at, silent_mode, respond_to, last_seen_ts FROM bridge_routes`);
+    db.exec("DROP TABLE bridge_routes");
+    db.exec("ALTER TABLE bridge_routes_multi_route RENAME TO bridge_routes");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_routes_bridge ON bridge_routes(bridge_id)");
+  },
 }];
 // Encryption commits as its own migration, separate from credential
 // reshaping below. Reshaping reads already-encrypted `memory_store` rows

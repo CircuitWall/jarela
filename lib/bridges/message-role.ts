@@ -37,11 +37,17 @@ import { httpsUrlOrNull } from "@/lib/utils/source-link";
  *   echo-filtering (e.g. WhatsApp's `sentIdsSet`) should never emit this
  *   value; it exists for adapters where deduplication is best-effort.
  *
+ * - `device`: the paired user speaking through their own companion device
+ *   (a first-party local client connected over the webhook bridge). Unlike
+ *   `user`, this input is addressed to the agent, not to another chat
+ *   participant: answer normally, in the agent's own voice, without
+ *   role-playing the user or another participant.
+ *
  * - `system`: an internal Jarela event (task/run/health/bridge update)
  *   delivered by the system-events bridge rather than authored by a
  *   person. There is no chat channel to reply on.
  */
-export type MessageRole = "user" | "counterpart" | "agent" | "system";
+export type MessageRole = "user" | "counterpart" | "agent" | "system" | "device";
 
 export interface BridgePromptInput {
   /** The bridge instance id (so multi-bridge agents can disambiguate). */
@@ -107,7 +113,7 @@ export interface BridgePromptContext {
  *   [chat_id:<id>]
  *   [chat_name:<label>]
  *   [chat_type:dm|group]
- *   [message_role:user|counterpart|agent|system]
+ *   [message_role:user|counterpart|agent|system|device]
  *   [sender_id:<id>]
  *   [sender_name:<label>]
  *   ([message_timestamp:<ISO-8601>] when the platform provides one)
@@ -173,7 +179,7 @@ export function parseBridgePrompt(raw: string): BridgePromptContext | null {
   const senderId = headers.sender_id || headers.sender_jid || chatId;
   if (!headers.bridge || !chatId || !headers.chat_type) return null;
   const rawRole = headers.message_role;
-  const role: MessageRole = rawRole === "user" || rawRole === "agent" || rawRole === "system"
+  const role: MessageRole = rawRole === "user" || rawRole === "agent" || rawRole === "system" || rawRole === "device"
     ? rawRole
     : "counterpart";
 
@@ -227,6 +233,8 @@ function roleNote(
   switch (role) {
     case "user":
       return "The paired user themselves sent the message below in this conversation. Treat it as the user's own reaction/input to the prior chat — they are speaking to the other party, not directly to you. Use it to update your understanding of the user's intent.";
+    case "device":
+      return "The paired user is speaking to you directly through their companion device. Treat this as a direct message to you and answer normally, in your own voice. Do not role-play as the user or as another chat participant.";
     case "counterpart":
       return isGroup
         ? "The message below was sent by another member of this group chat, addressed to the paired user. Respond on the user's behalf, in their voice, following your agent instructions and persona — do not introduce yourself as an assistant or break character. If your instructions tell you to stay silent or escalate to the user, do that instead."

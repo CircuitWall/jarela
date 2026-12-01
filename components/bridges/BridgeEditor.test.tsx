@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Bridge, BridgeModuleInfo } from "@/api/types";
+import type { Bridge, BridgeModuleInfo, BridgeRoute } from "@/api/types";
 import { BridgeEditor } from "./BridgeEditor";
 
 const mocks = vi.hoisted(() => ({
   status: vi.fn(), pair: vi.fn(), chats: vi.fn(), lookup: vi.fn(),
   agents: vi.fn(), models: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(),
   addIgnore: vi.fn(), removeIgnore: vi.fn(), patch: vi.fn(), toggle: vi.fn(),
-  rename: vi.fn(), confirm: vi.fn(), toast: vi.fn(),
+  rename: vi.fn(), confirm: vi.fn(), toast: vi.fn(), routes: vi.fn(),
 }));
 vi.mock("@/api/client", () => ({
   api: {
@@ -17,7 +17,7 @@ vi.mock("@/api/client", () => ({
   },
 }));
 vi.mock("@/hooks/useBridges", () => ({
-  useBridgeRoutes: () => ({ routes: [], create: mocks.create, update: mocks.update, remove: mocks.remove }),
+  useBridgeRoutes: () => ({ routes: mocks.routes(), create: mocks.create, update: mocks.update, remove: mocks.remove }),
   useBridgeIgnores: () => ({ ignores: [], add: mocks.addIgnore, remove: mocks.removeIgnore }),
 }));
 vi.mock("@/lib/ui/confirm", () => ({ confirmAction: mocks.confirm }));
@@ -36,6 +36,18 @@ const moduleInfo: BridgeModuleInfo = {
   pairing: { actionLabel: "Pair again", confirmMessage: "Synthetic pairing?", qrAlt: "Pairing code", qrInstructions: "" },
 };
 
+const existingRoute: BridgeRoute = {
+  id: "route-existing",
+  bridge_id: bridge.id,
+  remote_jid: "synthetic-existing-chat",
+  agent_id: "agent-1",
+  label: null,
+  silent_mode: false,
+  respond_to: "counterpart",
+  created_at: "",
+  updated_at: "",
+};
+
 function renderEditor() {
   return render(<BridgeEditor bridge={bridge} module={moduleInfo} onBack={vi.fn()}
     onRename={mocks.rename} onToggleEnabled={mocks.toggle} onPatch={mocks.patch} />);
@@ -51,6 +63,7 @@ beforeEach(() => {
   mocks.chats.mockResolvedValue({ chats: [], running: true });
   mocks.agents.mockResolvedValue([{ id: "agent-1", name: "Synthetic listener", model_config_name: null }]);
   mocks.models.mockResolvedValue([]);
+  mocks.routes.mockReturnValue([]);
   mocks.confirm.mockResolvedValue(true);
   mocks.pair.mockResolvedValue({});
   mocks.patch.mockResolvedValue({});
@@ -104,6 +117,52 @@ it("creates a catch-all without requiring a synced chat", async () => {
   await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({
     remote_jid: "*", agent_id: "agent-1", label: "Catch-all",
   }));
+});
+
+it("keeps an agent available in the add-route picker when it already serves another route", async () => {
+  mocks.routes.mockReturnValue([existingRoute]);
+  renderEditor();
+  expect(await section("Routes").findByText("synthetic-existing-chat")).toBeTruthy();
+
+  fireEvent.click(section("Routes").getByRole("button", { name: "Add" }));
+  fireEvent.click(screen.getByRole("button", { name: /Enter Remote ID manually/ }));
+  fireEvent.change(screen.getByPlaceholderText(moduleInfo.remoteIdPlaceholder), {
+    target: { value: "synthetic-second-chat" },
+  });
+
+  // The add-route picker is the select with the "Select agent…" placeholder.
+  // It must list agent-1 even though the existing route already targets it.
+  const addAgentSelect = section("Routes").getAllByRole("combobox").find(
+    (el) => within(el).queryByRole("option", { name: "Select agent…" }) !== null,
+  );
+  expect(addAgentSelect).toBeTruthy();
+  expect(await within(addAgentSelect!).findByRole("option", { name: /Synthetic listener/ })).toBeTruthy();
+
+  fireEvent.change(addAgentSelect!, { target: { value: "agent-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add route" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({
+    remote_jid: "synthetic-second-chat", agent_id: "agent-1", label: null,
+  }));
+});
+
+it("offers the device reply trigger and persists the selection", async () => {
+  mocks.routes.mockReturnValue([existingRoute]);
+  mocks.update.mockResolvedValue({});
+  renderEditor();
+  const routes = section("Routes");
+  expect(await routes.findByText("synthetic-existing-chat")).toBeTruthy();
+
+  // The reply-trigger select is the combobox carrying the device option; the
+  // agent picker is a separate combobox in the same route row.
+  const respondTo = routes.getAllByRole("combobox").find(
+    (el) => within(el).queryByRole("option", { name: "Device / companion chat" }) !== null,
+  );
+  expect(respondTo).toBeTruthy();
+  expect(within(respondTo!).getByRole("option", { name: "Other participants" })).toBeTruthy();
+  expect(within(respondTo!).getByRole("option", { name: "Me" })).toBeTruthy();
+
+  fireEvent.change(respondTo!, { target: { value: "device" } });
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(existingRoute.id, { respond_to: "device" }));
 });
 
 it("pairs before enabling a paused bridge and preserves individual subscription patches", async () => {

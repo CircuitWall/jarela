@@ -16,7 +16,7 @@ const PatchSchema = z.object({
   agent_id: z.string().trim().min(1).optional(),
   label: z.string().trim().max(120).nullable().optional(),
   silent_mode: z.boolean().optional(),
-  respond_to: z.enum(["user", "counterpart"]).optional(),
+  respond_to: z.enum(["user", "counterpart", "device"]).optional(),
 });
 
 export async function PATCH(req: NextRequest, { params }: Params) {
@@ -39,10 +39,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   } catch (err) {
     const m = errorMessage(err);
     if (/UNIQUE/.test(m)) {
-      const reason = /agent_id/.test(m)
-        ? "That agent is already the target of another route."
-        : "That chat is already routed.";
-      return errorResponse(reason, 409);
+      return errorResponse("That chat is already routed.", 409);
     }
     throw err;
   }

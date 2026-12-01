@@ -19,7 +19,13 @@ import { publish as publishNotification } from "@/lib/notifications/bus";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { handleInboundMessage } from "./dispatcher";
 import { getBridgeModule } from "./registry";
-import type { BridgeAdapter, StatusUpdate } from "./types";
+import type {
+  BridgeAdapter,
+  InboundWebhookAdapter,
+  StatusUpdate,
+  WebhookDeliveryResult,
+  WebhookEvent,
+} from "./types";
 import { errorMessage } from "@/lib/utils/error";
 
 interface RuntimeState {
@@ -146,6 +152,29 @@ export async function lookupBridgeChat(bridge_id: string, input: string) {
   const adapter = state.adapters.get(bridge_id);
   if (!adapter?.lookupChat) return null;
   return adapter.lookupChat(input);
+}
+
+function isInboundWebhookAdapter(adapter: BridgeAdapter): adapter is InboundWebhookAdapter {
+  return typeof (adapter as Partial<InboundWebhookAdapter>).deliverWebhookEvent === "function";
+}
+
+/**
+ * Deliver one validated webhook event to a running bridge's adapter.
+ *
+ * Returns null when the bridge is not running (no adapter in the lifecycle
+ * map) or its module does not implement the inbound webhook extension, so
+ * the HTTP receiver can answer without channel-specific knowledge.
+ * Otherwise delegates to the adapter, which dedupes and dispatches
+ * fire-and-forget; the returned accepted/duplicate/routed flags never wait
+ * on an agent run.
+ */
+export async function deliverInboundWebhook(
+  bridge_id: string,
+  event: WebhookEvent,
+): Promise<WebhookDeliveryResult | null> {
+  const adapter = state.adapters.get(bridge_id);
+  if (!adapter || !isInboundWebhookAdapter(adapter)) return null;
+  return adapter.deliverWebhookEvent(event);
 }
 
 /**
