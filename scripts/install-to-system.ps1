@@ -27,6 +27,14 @@
 # Note: if you've set an encryption PIN (lib/crypto/pin-wrap.ts) the server
 # will boot but stay locked until you visit the UI and enter it. With no PIN,
 # the master key is protected only by NTFS ACLs on %LOCALAPPDATA%\Jarela.
+#
+# Reinstalls launched from inside the running app re-exec themselves detached
+# (outside the scheduled task's job) before stopping the service, so the
+# install is not killed along with the app. Every attempt writes install.json
+# (state=installing|complete|failed) and appends to
+# %LOCALAPPDATA%\Jarela\logs\install.log. A completed install records the
+# BUILD_ID it verified; a failed one leaves state=failed with the error and
+# no installed identity.
 
 [CmdletBinding()]
 param(
@@ -35,7 +43,9 @@ param(
   [switch]$SkipOptionalPackages,
   [switch]$NoStart,
   [switch]$SkipTailscale,
-  [switch]$Boot
+  [switch]$Boot,
+  # Internal: set on the detached re-exec so it never hands off again.
+  [switch]$DetachedChild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,14 +62,19 @@ if ($Boot) {
   }
 }
 
-function Step([string]$msg) { Write-Host ("==> " + $msg) -ForegroundColor Cyan }
-function Info([string]$msg) { Write-Host ("    " + $msg) -ForegroundColor DarkGray }
+$InstallLog = Join-Path $env:LOCALAPPDATA 'Jarela\logs\install.log'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $InstallLog) | Out-Null
+
+# Every step goes to the console (when attached) and to a durable install log,
+# so a detached run and a killed wrapper both leave the same evidence trail.
+function InstallLog([string]$msg) {
+  $line = "{0}  {1}" -f (Get-Date -Format 'o'), $msg
+  try { Add-Content -LiteralPath $InstallLog -Value $line -Encoding UTF8 } catch {}
+}
+function Step([string]$msg) { Write-Host ("==> " + $msg) -ForegroundColor Cyan; InstallLog ("==> " + $msg) }
+function Info([string]$msg) { Write-Host ("    " + $msg) -ForegroundColor DarkGray; InstallLog ("    " + $msg) }
 
 # ── Sanity checks ──────────────────────────────────────────────────────────
-if (-not (Test-Path (Join-Path $RepoRoot 'package.json'))) {
-  throw "package.json not found at $RepoRoot - run this from the jarela repo."
-}
-
 $npmCmd  = Get-Command npm.cmd  -ErrorAction SilentlyContinue
 if (-not $npmCmd) { $npmCmd = Get-Command npm -ErrorAction SilentlyContinue }
 if (-not $npmCmd) { throw "npm not found on PATH. Install Node.js first." }
@@ -72,6 +87,166 @@ Info ("node: " + $nodeCmd.Source)
 Info ("npm:  " + $npm)
 Info ("repo: " + $RepoRoot)
 Info ("dest: " + $InstallDir)
+
+$InstallRecordScript = Join-Path $PSScriptRoot 'install-record.mjs'
+$nodeExe = $nodeCmd.Source
+
+function Invoke-InstallRecord([string[]]$RecordArgs) {
+  & $nodeExe $InstallRecordScript @RecordArgs
+  if ($LASTEXITCODE -ne 0) { throw "install-record $($RecordArgs[0]) failed (exit $LASTEXITCODE)" }
+}
+
+# Always builds the working tree as it is on disk — committed or not — so
+# `make install-service` installs exactly the code you are looking at.
+function Get-SourceState {
+  try {
+    $head = (& git -C $RepoRoot rev-parse --short HEAD 2>$null)
+    if (-not $head) { return 'unknown' }
+    $head = $head.Trim()
+    $dirty = (& git -C $RepoRoot status --porcelain --untracked-files=normal 2>$null)
+    if ($dirty) { "$head-dirty" } else { $head }
+  } catch { 'unknown' }
+}
+$commit = Get-SourceState
+
+$installCompleted = $false
+$handedOff = $false
+
+# A terminating error after the start record must leave a failed record and a
+# terminal line instead of vanishing silently with the parent process.
+trap {
+  $message = "$($_.Exception.Message)"
+  if (-not $handedOff -and -not $installCompleted) {
+    try { Invoke-InstallRecord @('fail','--install-dir',$InstallDir,'--error',$message) } catch {}
+  }
+  InstallLog ("[install] FAILED: " + $message)
+  Write-Host ("=== install FAILED: " + $message + " (record: " + (Join-Path $InstallDir 'install.json') + ")") -ForegroundColor Red
+  exit 1
+}
+
+if (-not (Test-Path (Join-Path $RepoRoot 'package.json'))) {
+  throw "package.json not found at $RepoRoot - run this from the jarela repo."
+}
+
+# True when this process descends from the installed launcher or server. The
+# scheduled-task stop below terminates that whole job, so a child installer
+# would die before it can copy anything.
+function Test-InsideInstallTree([string]$dir) {
+  if (-not $dir) { return $false }
+  $escaped = [Regex]::Escape($dir.TrimEnd('\'))
+  $currentPid = $PID
+  for ($depth = 0; $depth -lt 16; $depth++) {
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $currentPid" -ErrorAction SilentlyContinue
+    if (-not $proc -or -not $proc.ParentProcessId) { return $false }
+    $currentPid = [int]$proc.ParentProcessId
+    if ($currentPid -le 0) { return $false }
+    $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $currentPid" -ErrorAction SilentlyContinue
+    if (-not $parent) { return $false }
+    if ("$($parent.CommandLine)" -match $escaped -and "$($parent.CommandLine)" -match '(server\.js|launcher\.(ps1|vbs))') {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Write-BeginRecord([bool]$handedOffRun) {
+  $recordArgs = @('begin','--install-dir',$InstallDir,'--commit',$commit,
+    '--source-repo',$RepoRoot,'--node',$nodeExe,'--port','4312',
+    '--db-dir',(Join-Path $env:LOCALAPPDATA 'Jarela'))
+  if ($handedOffRun) { $recordArgs += '--handed-off' }
+  Invoke-InstallRecord $recordArgs
+}
+
+# ── 0. Hand off before anything kills this process tree ───────────────────
+# A reinstall launched from inside the app is a descendant of the scheduled
+# task. Stop-ScheduledTask terminates the whole job, so the installer must
+# continue outside it. A one-off scheduled task runs in the user's context,
+# in its own job, and survives the Jarela task being stopped.
+if (-not $DetachedChild -and (Test-InsideInstallTree $InstallDir)) {
+  Step "Installer is inside the Jarela process tree; re-executing detached"
+  Write-BeginRecord $true
+  $handoffName = 'JarelaInstall-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+  $childArgs = @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass',
+                 '-File',('"' + $PSCommandPath + '"'),
+                 '-InstallDir',('"' + $InstallDir + '"'))
+  if ($SkipBuild) { $childArgs += '-SkipBuild' }
+  if ($SkipOptionalPackages) { $childArgs += '-SkipOptionalPackages' }
+  if ($NoStart) { $childArgs += '-NoStart' }
+  if ($SkipTailscale) { $childArgs += '-SkipTailscale' }
+  if ($Boot) { $childArgs += '-Boot' }
+  $childArgs += '-DetachedChild'
+  $hostExe = $null
+  try { $hostExe = (Get-Process -Id $PID).Path } catch {}
+  if (-not $hostExe) { $hostExe = Join-Path $PSHOME 'powershell.exe' }
+  $handoffAction = New-ScheduledTaskAction -Execute $hostExe -Argument ($childArgs -join ' ') -WorkingDirectory $RepoRoot
+  if ($Boot) {
+    $handoffPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+  } else {
+    $handoffPrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+  }
+  $handoffSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable -Hidden -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew
+  try {
+    Register-ScheduledTask -TaskName $handoffName -Action $handoffAction -Principal $handoffPrincipal -Settings $handoffSettings -Force | Out-Null
+    Start-ScheduledTask -TaskName $handoffName
+  } catch {
+    try { Unregister-ScheduledTask -TaskName $handoffName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    throw
+  }
+  $handedOff = $true
+  InstallLog ("[install] HANDED OFF task=" + $handoffName)
+  Info ("detached installer task " + $handoffName + "; log: " + $InstallLog)
+
+  # Wait for the detached installer's terminal record so this wrapper keeps a
+  # useful exit code. If this process is killed with the job, the child and
+  # install.json remain authoritative.
+  $waitStarted = Get-Date
+  $deadline = $waitStarted.AddMinutes(30)
+  $finalState = $null
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 2
+    $record = $null
+    try { $record = Get-Content -Raw (Join-Path $InstallDir 'install.json') | ConvertFrom-Json } catch {}
+    if ($record -and $record.state -eq 'complete') { $finalState = 'complete'; break }
+    if ($record -and $record.state -eq 'failed') { $finalState = 'failed'; break }
+    # Give Task Scheduler a grace period to move the task from Ready to Running.
+    if (((Get-Date) - $waitStarted).TotalSeconds -gt 10) {
+      $handoffTask = Get-ScheduledTask -TaskName $handoffName -ErrorAction SilentlyContinue
+      if (-not $handoffTask -or $handoffTask.State -ne 'Running') {
+        Start-Sleep -Seconds 1
+        $record = $null
+        try { $record = Get-Content -Raw (Join-Path $InstallDir 'install.json') | ConvertFrom-Json } catch {}
+        if ($record -and $record.state -eq 'complete') { $finalState = 'complete' }
+        elseif ($record -and $record.state -eq 'failed') { $finalState = 'failed' }
+        else { $finalState = 'vanished' }
+        break
+      }
+    }
+  }
+  # On timeout the task may still be running: leave it registered rather than
+  # terminate the install it is performing.
+  if ($finalState -in @('complete','failed','vanished')) {
+    try { Unregister-ScheduledTask -TaskName $handoffName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+  }
+  if ($finalState -eq 'complete') {
+    InstallLog "[install] COMPLETE (detached)"
+    Write-Host "=== install COMPLETE (detached) ===" -ForegroundColor Green
+    exit 0
+  }
+  if ($finalState -eq 'failed') {
+    InstallLog "[install] FAILED (detached); see install.json"
+    Write-Host "=== install FAILED (detached); see $InstallDir\install.json ===" -ForegroundColor Red
+    exit 1
+  }
+  Write-Host "=== detached installer did not reach a terminal state; see $InstallLog ===" -ForegroundColor Red
+  try { Invoke-InstallRecord @('fail','--install-dir',$InstallDir,'--error','detached installer did not reach a terminal state') } catch {}
+  exit 1
+}
+
+# ── Start record ───────────────────────────────────────────────────────────
+# Written before the first kill so a failure at any later point is visible on
+# disk without comparing timestamps.
+Write-BeginRecord $false
 
 $OptionalPackagesDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Jarela') 'packages'
 $OptionalPackages = @(
@@ -97,19 +272,6 @@ foreach ($c in $busy) {
 Start-Sleep -Milliseconds 500
 
 # ── 2. Build (standalone) ──────────────────────────────────────────────────
-# Always builds the working tree as it is on disk — committed or not — so
-# `make install-service` installs exactly the code you are looking at.
-function Get-SourceState {
-  try {
-    $head = (& git -C $RepoRoot rev-parse --short HEAD 2>$null)
-    if (-not $head) { return 'unknown' }
-    $head = $head.Trim()
-    $dirty = (& git -C $RepoRoot status --porcelain --untracked-files=normal 2>$null)
-    if ($dirty) { "$head-dirty" } else { $head }
-  } catch { 'unknown' }
-}
-$commit = Get-SourceState
-
 if (-not $SkipBuild) {
   Push-Location $RepoRoot
   try {
@@ -193,13 +355,15 @@ foreach ($v in $victims) {
   try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
 }
 # Belt-and-suspenders: kill any process still running from the install dir,
-# excluding this installer process itself.
+# excluding this installer and the detached child it re-executed (which
+# carries -InstallDir in its command line and must survive this step).
 $selfPid = $PID
 $extraVictims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
   Where-Object {
     $_.ProcessId -ne $selfPid -and
     $_.CommandLine -and
-    $_.CommandLine -match $installDirEsc
+    $_.CommandLine -match $installDirEsc -and
+    $_.CommandLine -notmatch 'install-to-system\.ps1'
   }
 foreach ($v in $extraVictims) {
   Info ("  killing stray PID " + $v.ProcessId + " (" + $v.Name + ")")
@@ -274,15 +438,20 @@ Copy-Item -Path (Join-Path $RepoRoot 'scripts\installed-launcher.ps1') `
 Copy-Item -Path (Join-Path $RepoRoot 'scripts\installed-launcher.vbs') `
           -Destination (Join-Path $InstallDir 'launcher.vbs') -Force
 
-# Stamp a version marker so we know which commit produced this install.
-@{
-  installedAt   = (Get-Date).ToString('o')
-  commit        = $commit
-  sourceRepo    = $RepoRoot
-  node          = $nodeCmd.Source
-  port          = 4312
-  dbDir         = (Join-Path $env:LOCALAPPDATA 'Jarela')
-} | ConvertTo-Json | Set-Content -Path (Join-Path $InstallDir 'install.json') -Encoding UTF8
+# The install record was begun before any kill; complete it only after the
+# copied bundle's BUILD_ID matches the tree we built. A mismatch means the
+# copy is incomplete or stale, and the attempt is recorded as failed.
+$sourceBuildFile = Join-Path $RepoRoot '.next\BUILD_ID'
+$installedBuildFile = Join-Path $InstallDir '.next\BUILD_ID'
+if (-not (Test-Path $sourceBuildFile)) { throw "source .next\BUILD_ID missing at $sourceBuildFile" }
+if (-not (Test-Path $installedBuildFile)) { throw "installed .next\BUILD_ID missing at $installedBuildFile" }
+$sourceBuildId = (Get-Content -Raw $sourceBuildFile).Trim()
+$installedBuildId = (Get-Content -Raw $installedBuildFile).Trim()
+& $nodeExe $InstallRecordScript verify --source-build-id $sourceBuildId --installed-build-id $installedBuildId
+if ($LASTEXITCODE -ne 0) {
+  throw "build id verification failed: source $sourceBuildId, installed $installedBuildId"
+}
+Info ("build id: " + $installedBuildId)
 
 Info "files copied:"
 Get-ChildItem $InstallDir | ForEach-Object { Info ("  " + $_.Name) }
@@ -343,6 +512,12 @@ if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
 }
 Register-ScheduledTask -TaskName $TaskName -InputObject $task | Out-Null
 
+# The bundle is copied, verified, and supervised: record the terminal success
+# state before the best-effort start below.
+Invoke-InstallRecord @('complete','--install-dir',$InstallDir,'--commit',$commit,'--build-id',$installedBuildId,'--source-build-id',$sourceBuildId)
+$installCompleted = $true
+InstallLog ("[install] COMPLETE commit=" + $commit + " build_id=" + $installedBuildId)
+
 # ── 6. Quick verification: data dir + run ──────────────────────────────────
 $dbDir  = Join-Path $env:LOCALAPPDATA 'Jarela'
 $dbFile = Join-Path $dbDir 'jarela.db'
@@ -357,10 +532,17 @@ if (Test-Path $dbFile) {
 
 if (-not $NoStart) {
   Step "Starting Jarela now"
-  Start-ScheduledTask -TaskName $TaskName
-  Start-Sleep -Seconds 2
-  Info "Tail the log to watch boot:"
-  Info ("  Get-Content `"" + (Join-Path $env:LOCALAPPDATA 'Jarela\logs\app.log') + "`" -Tail 30 -Wait")
+  try {
+    Start-ScheduledTask -TaskName $TaskName
+    Start-Sleep -Seconds 2
+    Info "Tail the log to watch boot:"
+    Info ("  Get-Content `"" + (Join-Path $env:LOCALAPPDATA 'Jarela\logs\app.log') + "`" -Tail 30 -Wait")
+  } catch {
+    # The install is already recorded complete; a failed start must not turn
+    # it into a failed install.
+    Info ("WARNING: install is complete but the service did not start: " + $_.Exception.Message)
+    InstallLog ("[install] WARNING: service start failed: " + $_.Exception.Message)
+  }
 }
 
 # ── 7. Optional: configure tailscale serve for remote access ─────────────────
@@ -377,7 +559,10 @@ if (-not $SkipTailscale) {
 }
 
 Write-Host ""
+Write-Host "=== install COMPLETE commit $commit build $installedBuildId ===" -ForegroundColor Green
 Write-Host "Installed Jarela commit $commit at $InstallDir" -ForegroundColor Green
+Write-Host "  Record: $InstallDir\install.json (state=complete)"
+Write-Host "  Log:    $InstallLog"
 Write-Host "  URL:    http://localhost:4312"
 Write-Host "  Data:   $env:LOCALAPPDATA\Jarela  (Windows default, see ADR-0006)"
 Write-Host "  Logs:   $env:LOCALAPPDATA\Jarela\logs\app.log"
