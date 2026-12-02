@@ -1,7 +1,7 @@
 // Disabled-state for in-tree default LangChain packages.
 //
 // Default packages (Atlassian, GitHub, Jira Align — see
-// lib/tools/default-packages.ts) ship with Jarela and are registered at
+// lib/tools/packages/default-packages.ts) ship with Jarela and are registered at
 // process boot. Operators may want to silence one without uninstalling
 // the npm dependency: this table records that intent.
 //

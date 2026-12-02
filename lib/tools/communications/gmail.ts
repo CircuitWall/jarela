@@ -1,7 +1,7 @@
 /**
  * Native Gmail tools — direct REST API calls to gmail.googleapis.com, no MCP.
  *
- * Why native: same reasoning as lib/tools/atlassian.ts. The MCP servers that
+ * Why native: same reasoning as lib/tools/packages/default-packages/atlassian.ts. The MCP servers that
  * wrap Gmail OAuth bring an opaque token cache + extra subprocess; doing it
  * inline keeps a single source of credential truth (the Integrations panel)
  * and surfaces clean error messages to the agent.

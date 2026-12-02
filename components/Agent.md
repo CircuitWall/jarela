@@ -243,7 +243,7 @@ Common mappings:
 | [credentials/](./credentials/), [integrations/](./integrations/), [mcp/](./mcp/) | Credential and integration surfaces |
 | [skills/](./skills/), [proposals/](./proposals/), [scheduled-tasks/](./scheduled-tasks/), [triggers/](./triggers/) | Workflow and automation surfaces |
 | [setup/](./setup/), [profile/](./profile/), [settings/](./settings/), [env/](./env/) | Onboarding and settings |
-| [harness/](./harness/), [bridges/](./bridges/), [logs/](./logs/) | Runtime and integration surfaces |
+| [harness/](./harness/), [bridges/](./bridges/), [logs/](./logs/) | Runtime and integration surfaces; the bridges panel and editor share connection state through [StatusPill.tsx](./bridges/StatusPill.tsx) |
 
 Naming: PascalCase `.tsx` for components, lowercase modules for helpers,
 kebab-case subdirectories (`components/agents/agent-editor/`,

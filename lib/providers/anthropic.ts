@@ -7,7 +7,6 @@ export const CACHE_SHARED_SPLIT_SENTINEL = "<!-- jarela:agent-static -->";
 export const CACHE_SPLIT_SENTINEL = "<!-- jarela:dynamic -->";
 import type {
   ModelProvider,
-  ProviderMessage,
   ProviderParams,
   ProviderStreamResult,
   ProviderStreamEvent,

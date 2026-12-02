@@ -427,7 +427,7 @@ export async function compactThreadWarmContext(
  */
 async function buildSummaryBefore(
   threadId: string,
-  boundary: string,
+  _boundary: string,
   boundarySeq: number,
   providerOverride?: WarmContextCompactionOptions["providerOverride"],
 ): Promise<BuiltSummary | null> {

@@ -431,7 +431,7 @@ interface LightOutcome extends FinishDreamRunInput {
 }
 
 async function executeLightDream(candidate: LightDreamCandidate): Promise<LightOutcome> {
-  const { agent, thread, boundarySeq } = candidate;
+  const { thread, boundarySeq } = candidate;
   const basePin = getThread(thread.thread_id)?.hot_since_seq ?? null;
   const committed = await runTrackedCompaction(
     thread.thread_id,

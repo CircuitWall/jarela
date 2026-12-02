@@ -375,13 +375,6 @@ export function resolveLocator(input: LocatorInput): LocatorResolution {
   return { ok: false, error: "provide one of `selector`, `ref`, or `role` + `name`." };
 }
 
-function describeLocator(locator: TargetLocator): string {
-  if (locator.selector) return `selector \`${locator.selector}\``;
-  if (locator.role && locator.name) return `${locator.role} "${locator.name}"`;
-  if (typeof locator.ref === "number") return `ref ${locator.ref}`;
-  return "target";
-}
-
 export interface SnapshotItemRef {
   ref: number;
   role: string;

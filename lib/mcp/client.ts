@@ -441,7 +441,7 @@ export function buildSubprocessEnv(userEnv: Record<string, string>): Record<stri
     out[k] = v;
   }
 
-  // 1b. Merge in the env-sync full shell-env snapshot (lib/tools/subprocess-env.ts).
+  // 1b. Merge in the env-sync full shell-env snapshot (lib/tools/security/subprocess-env.ts).
   //    Covers vars the user's rc files export that never made it into
   //    Jarela's own process.env — e.g. running as a launchd/systemd service.
   for (const [k, v] of Object.entries(getFullShellEnv())) {

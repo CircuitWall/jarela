@@ -13,7 +13,6 @@ import { filterIntegrationsForProfile } from "@/lib/integrations/categories";
 import { USAGE_PROFILES, type UsageProfile } from "@/lib/agents/usage-profile";
 import { pushErrorToast } from "@/lib/ui/error-report";
 import { AddCredentialDialog } from "./AddCredentialDialog";
-import { IntegrationCard } from "./IntegrationCard";
 import { ProviderLogo } from "@/components/models/ProviderLogo";
 import { errorMessage } from "@/lib/utils/error";
 import { SubTabBar, type SubTabItem } from "@/components/ui/SubTabBar";

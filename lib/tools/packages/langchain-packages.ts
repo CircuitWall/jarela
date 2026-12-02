@@ -67,7 +67,7 @@ export const MANIFEST_SCHEMA = z.object({
   export: z.string().min(1).default("default"),
   category: z.enum(BUILTIN_CATEGORIES),
   // Optional: when omitted, the loader derives the capability from the
-  // tool's verb (see lib/tools/categorize-by-verb.ts). Operators can
+  // tool's verb (see lib/tools/runtime/categorize-by-verb.ts). Operators can
   // pin a value here when the verb is genuinely ambiguous.
   capability: z.enum(["read", "write", "execute"]).optional(),
   args: z.record(z.string(), z.unknown()).optional(),
@@ -162,7 +162,7 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
   }
 
   // Resolve modules from inside the operator's packages dir so its
-  // node_modules wins over Jarela's. Same trick as lib/tools/external.ts.
+  // node_modules wins over Jarela's. Same trick as lib/tools/runtime/external.ts.
   const { createRequire } = (
     process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
   ).getBuiltinModule("node:module");
@@ -180,7 +180,7 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
     }
 
     // Honor the operator's per-manifest disable flag (set via
-    // `setManifestEnabled` in lib/tools/package-manifests.ts). Skip
+    // `setManifestEnabled` in lib/tools/packages/package-manifests.ts). Skip
     // here rather than after parsing so a malformed manifest the user
     // already turned off doesn't get reported as a load error.
     const manifestName = entry.slice(0, -".json".length);

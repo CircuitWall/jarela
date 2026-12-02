@@ -95,7 +95,7 @@ interface ConfigWithWriter {
 
 /**
  * Wrap `config.writer` (LangGraph's custom-stream channel, see
- * reportToolProgress in lib/tools/workspace-context.ts) so that any call a
+ * reportToolProgress in lib/tools/filesystem/workspace-context.ts) so that any call a
  * tool makes to report progress also resets an activity timer, before
  * forwarding the chunk to the caller's own writer unchanged. This is the
  * generic hook that lets ANY tool's wall-clock budget become idle-based

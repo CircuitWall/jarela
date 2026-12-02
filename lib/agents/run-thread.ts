@@ -773,7 +773,7 @@ function configureTurnModel(
 ): ConfiguredTurnModel {
   const { baseToolPermissionMap, requestedAllowedTools, agentCfg, trimmed } = admission;
   const { agentTierProportions } = boundary;
-  const { modelCfg, usageProfile, usageStrategy } = model;
+  const { modelCfg, usageProfile } = model;
   // Resolve the routed model's tool limits once per turn. Both the bind budget
   // and the provider definition cap come from this single resolution; do not
   // recompute either from global config elsewhere in the turn.
@@ -959,12 +959,11 @@ async function prepareTurnContext(
   model: TurnModel,
   configured: ConfiguredTurnModel,
   historyWindow: TurnHistory,
-  input: TurnInput,
+  _input: TurnInput,
 ): Promise<TurnContext> {
   const { agentCfg, trimmed, baseToolPermissionMap } = admission;
   const { autoRecallEnabled } = model;
   const { toolPermissionMap } = configured;
-  const { content } = input;
   const { buildDelegateCatalog } = await import("@/lib/agents/delegate-catalog");
   const delegateRosterLines = await buildDelegateCatalog(agentCfg, toolPermissionMap, baseToolPermissionMap);
 
@@ -1351,7 +1350,7 @@ export function persistAssistantMessage(
   category: string | null = null,
   usage?: AssistantUsageSnapshot | null,
   contextSnapshot?: ContextUsageSnapshot | null,
-  sourceManifest?: readonly SourceManifestEntry[] | null,
+  _sourceManifest?: readonly SourceManifestEntry[] | null,
   routeDecision?: RouteDecisionMetadata | null,
   messageMetadata?: Record<string, unknown> | null,
   signalDelivery?: SystemSignalBatch,

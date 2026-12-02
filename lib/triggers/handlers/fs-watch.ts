@@ -11,7 +11,7 @@
 // and Windows this gives sub-second propagation from save-to-search.
 
 import { promises as fs, type FSWatcher, watch as fsWatch } from "node:fs";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { listEnabledDocumentSources } from "@/lib/stores/document-sources";
 import { ALLOWED_EXT, SKIP_DIRS, lowerExt } from "@/lib/documents/indexer";

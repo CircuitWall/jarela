@@ -4,7 +4,6 @@ import type { ContentPart } from "@/lib/tools/runtime/types";
 import { resolveProviderApiKey } from "./credentials";
 import type {
   ModelProvider,
-  ProviderMessage,
   ProviderParams,
   ProviderStreamResult,
   ProviderStreamEvent,

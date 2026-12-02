@@ -45,7 +45,7 @@ const SENTINEL_CLOSE = "__JARELA_ENV_END__";
  * Discover the FULL shell environment — every var the user's interactive
  * shell exports, not just an allowlisted subset. Used to seed subprocess
  * env for every child process Jarela spawns (see
- * lib/tools/subprocess-env.ts, lib/mcp/client.ts) so tools, MCP servers,
+ * lib/tools/security/subprocess-env.ts, lib/mcp/client.ts) so tools, MCP servers,
  * and terminal sessions see the same environment a real terminal would.
  */
 export async function discoverAllShellEnv(): Promise<DiscoveredEnv> {

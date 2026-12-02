@@ -26,7 +26,6 @@ import { promisify } from "node:util";
 import {
   Agent,
   EnvHttpProxyAgent,
-  ProxyAgent,
   getGlobalDispatcher,
   setGlobalDispatcher,
   type Dispatcher,

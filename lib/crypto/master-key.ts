@@ -87,8 +87,8 @@ const _globals: MasterKeyGlobals =
 //      authoritative once present: the on-disk rows were encrypted
 //      with that key, and silently switching to a different key
 //      source would orphan them. To migrate to the keychain, decrypt
-//      with the keyfile + re-encrypt + delete the keyfile (see
-//      scripts/rekey-to-keychain.mjs â€” TODO).
+//      with the keyfile + re-encrypt + delete the keyfile (no
+//      migration script ships yet â€” TODO).
 //   3. Otherwise try the OS keychain via keytar (child process).
 //   4. Otherwise generate a fresh keyfile and warn the user.
 export function initMasterKey(dataDir: string): { source: MasterKeySource; state: MasterKeyState } {

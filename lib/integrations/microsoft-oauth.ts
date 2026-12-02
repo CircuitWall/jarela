@@ -239,8 +239,8 @@ function backoffFor(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 4000);
 }
 
-// Shared Graph fetch helper. Used by lib/tools/outlook.ts,
-// lib/tools/outlook-calendar.ts, lib/tools/ms-todo.ts, lib/tools/ms-graph.ts.
+// Shared Graph fetch helper. Used by lib/tools/communications/outlook.ts,
+// lib/tools/communications/outlook-calendar.ts, lib/tools/communications/ms-todo.ts, lib/tools/communications/ms-graph.ts.
 // Returns parsed JSON or { error: string, url? }. 204 No Content returns
 // { ok: true }.
 //

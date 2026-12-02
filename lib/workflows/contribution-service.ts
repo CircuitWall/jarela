@@ -214,7 +214,6 @@ async function repositoryRoot(workspace: string) {
 }
 
 function safeReadRepoFile(root: string, path: string, maxBytes: number): Buffer | null {
-  const full = join(root, ...path.split("/"));
   let cursor = root;
   const segments = path.split("/");
   try {

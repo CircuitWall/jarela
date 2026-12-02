@@ -5,8 +5,6 @@ import { registerLangChainPackage } from "../packages/langchain-package";
 import { webSearchTool } from "./search";
 import { errorMessage } from "@/lib/utils/error";
 
-type ShoppingProvider = "prisjakt";
-
 interface WebSearchResult {
   title: string;
   url: string;

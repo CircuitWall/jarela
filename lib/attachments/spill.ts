@@ -94,7 +94,7 @@ export async function spillImageBuffer(
   const shrunk = await shrinkImage(raw, media_type, opts?.shrink);
   const buf = shrunk.buf;
   const storedMediaType = shrunk.media_type;
-  const { name, path, sha256 } = await writeContentAddressedFile(buf, extForMime(storedMediaType));
+  const { name, sha256 } = await writeContentAddressedFile(buf, extForMime(storedMediaType));
   const ref: Extract<ContentPart, { type: "image_ref" }> = {
     type: "image_ref",
     media_type: storedMediaType,

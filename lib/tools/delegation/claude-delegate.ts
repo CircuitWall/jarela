@@ -15,7 +15,7 @@
 // Sessions persist per project (`lib/stores/claude-delegate-sessions.ts`)
 // so the sub-agent accumulates long-term context for that project across
 // many separate delegate calls. Memory sync
-// (`lib/tools/claude-memory-bridge.ts`) round-trips Claude's own
+// (`lib/tools/delegation/claude-memory-bridge.ts`) round-trips Claude's own
 // `~/.claude/projects/.../memory/*.md` files against a
 // `claude-sync:<hash>` namespace in this app's own `memory_store`.
 //
