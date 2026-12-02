@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "3.12.0",
+  "version": "3.13.0",
   "prompts": {
     "static.agent-advertisement": {
       "source": "lib/agents/advertisement-prompt.ts",
@@ -13235,7 +13235,7 @@
                 "type": "null"
               }
             ],
-            "description": "Schema-derived value options: JARELA_RUN_IDLE_MS: Idle watchdog: force-finish a run if no chunk has broadcasted for this long.; JARELA_MAX_STALL_RETRIES: Retry budget for runs killed by the idle watchdog.; JARELA_MAX_TRANSIENT_RETRIES: Retry budget for transient provider failures (network/5xx/rate-limit).; JARELA_PROVIDER_TOOL_LIMIT: Maximum number of tool definitions sent to the LLM provider in one agent turn, still clamped by provider hard limits such as OpenAI-compatible APIs' 128-tool maximum. If an agent has more enabled tools than the effective limit, explicitly selected and self-configuration tools are prioritized; omitted tools appear with reason=provider_tool_limit.; JARELA_LOG_LEVEL: Minimum level captured into the Logs panel ring (terminal output is never filtered). Pass null to clear the override."
+            "description": "Schema-derived value options: JARELA_RUN_IDLE_MS: Idle watchdog: force-finish a run if no chunk has broadcasted for this long.; JARELA_MAX_STALL_RETRIES: Retry budget for runs killed by the idle watchdog.; JARELA_MAX_TRANSIENT_RETRIES: Retry budget for transient provider failures (network/5xx/rate-limit).; JARELA_PROVIDER_TOOL_LIMIT: Maximum number of tool definitions sent to the LLM provider in one agent turn, still clamped by provider hard limits such as OpenAI-compatible APIs' 128-tool maximum. A model config may narrow this with params.max_tools; the effective limit is min(the global value, the provider hard limit, the model value). If an agent has more enabled tools than the effective limit, explicitly selected and self-configuration tools are prioritized; omitted tools appear with reason=provider_tool_limit.; JARELA_LOG_LEVEL: Minimum level captured into the Logs panel ring (terminal output is never filtered). Pass null to clear the override."
           },
           "reason": {
             "description": "Short note explaining the change — logged for postmortems.",
