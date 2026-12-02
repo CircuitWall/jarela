@@ -61,8 +61,18 @@ policy/config response is not a claim that generation succeeded.
 
 ### `GET /api/v1/health`
 
-Runtime readiness diagnostics. Returns `{ status, agents, crypto, db_path? }`.
+Runtime readiness diagnostics. Returns
+`{ status, agents, crypto, build_id, commit, installed_at, process_started_at, installed_build_id, db_path? }`.
 The filesystem path is only included for loopback requests.
+
+The build fields identify which build the server is executing.
+`build_id`, `commit`, and `installed_at` describe the bundle this process
+booted from (captured once at startup); `installed_build_id` is the bundle
+currently on disk. Those four are `null` when unknown (for example a dev tree
+with no `install.json`); `process_started_at` is always an ISO 8601 timestamp.
+A `build_id` that differs from `installed_build_id`
+means the running process predates the installed build and needs a restart;
+the Web UI surfaces that mismatch as a banner.
 
 - **Source:** [`app/api/v1/health/route.ts`](../app/api/v1/health/route.ts)
 - **Used by:** browser extension heartbeat, external uptime monitors

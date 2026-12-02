@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "feature": "health-build-identity",
+  "title": "Report build identity in health and surface a stale-build banner",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run api/health.integration.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "The running build identity is captured once at process boot, not read from disk per request.",
+      "evidence": "lib/lifecycle/build-info.test.ts asserts a second capture still reports the boot-time BUILD_ID after the on-disk files change; instrumentation-node.ts captures before the server accepts requests.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The installed identity is read live from the bundle on disk, preferring .next/BUILD_ID over install.json.",
+      "evidence": "getInstalledBuildRecord reflects a replaced BUILD_ID while the captured identity stays unchanged, which is the mismatch the banner reports.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Build fields are optional in the client parser so a UI served by an older server keeps working.",
+      "evidence": "api/health.test.ts keeps the legacy payload green and adds strict typing for present fields.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Health stays unauthenticated alongside status; build ids and timestamps are not secrets.",
+      "evidence": "docs/api.md documents the fields next to the existing health contract; no auth or cache behavior changes.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "api/health.ts",
+    "api/health.test.ts",
+    "api/health.integration.test.ts",
+    "docs/api.md",
+    "docs/feature-contracts/health-build-identity.json",
+    "instrumentation-node.ts",
+    "lib/lifecycle/build-info.ts",
+    "lib/lifecycle/build-info.test.ts"
+  ],
+  "modules": [
+    {
+      "id": "app-api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/health/route.ts",
+        "app/api/v1/health/route.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "healthBuildIdentity",
+          "file": "app/api/v1/health/route.ts",
+          "symbol": "GET",
+          "signature": "GET(req: Request): NextResponse",
+          "semantics": "Every 200 response includes build_id, commit, installed_at, process_started_at, and installed_build_id (string or null; process_started_at is an ISO timestamp). build_id/commit/installed_at come from the captured running identity; installed_build_id comes from the bundle currently on disk. status, agents, crypto, and the loopback-only db_path keep their existing shape and behavior."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run app/api/v1/health/route.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/Agent.md",
+        "components/ui/BuildMismatchBanner.tsx",
+        "components/ui/BuildMismatchBanner.test.tsx",
+        "components/ui/TopStatusBanners.tsx",
+        "components/ui/TopStatusBanners.test.tsx"
+      ],
+      "provides": [
+        {
+          "name": "buildMismatchBanner",
+          "file": "components/ui/BuildMismatchBanner.tsx",
+          "symbol": "BuildMismatchBanner",
+          "semantics": "Renders a top status banner only when the typed health payload reports both build_id and installed_build_id and they differ. It names both ids (shortened) and tells the operator to restart Jarela. It renders nothing when they match, when either value is null or absent (older/dev server), or when the health request fails."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "app-api",
+          "name": "healthBuildIdentity"
+        }
+      ],
+      "validation": [
+        "npx vitest run components/ui/BuildMismatchBanner.test.tsx components/ui/TopStatusBanners.test.tsx --pool=vmForks"
+      ]
+    }
+  ]
+}
