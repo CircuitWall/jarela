@@ -6,14 +6,17 @@ vi.mock("../support/async-results", () => ({
   completeAsyncCall: vi.fn(),
   failAsyncCall: vi.fn(),
   consumeAsyncResult: vi.fn(),
+  appendAsyncProgress: vi.fn(),
 }));
 
 const jobs = await import("./claude-delegate-jobs");
+const asyncResults = await import("../support/async-results");
 
 const start = (id: string, provider: "claude" | "codex" = "claude") =>
   jobs.createJob(id, { provider, projectKey: "p", sessionId: "s", parentMessage: "task", resumed: false });
 
 beforeEach(() => {
+  vi.clearAllMocks();
   jobs._resetDelegateJobs();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -109,5 +112,38 @@ describe("delegate job registry on the agent path", () => {
 
   it("leaves taskName absent when no label is supplied", () => {
     expect(start("plain")).not.toHaveProperty("taskName");
+  });
+
+  it("feeds owned result progress as steps arrive", () => {
+    const job = jobs.createJob(
+      "owned",
+      { provider: "claude", projectKey: "p", sessionId: "s", parentMessage: "task", resumed: false },
+      { configurable: { thread_id: "thread-a" } },
+    );
+    expect(job.resultKey).toBe("result-key");
+
+    jobs.appendStep("owned", "→ Read: lib/security/screen-lock.ts");
+
+    expect(asyncResults.appendAsyncProgress).toHaveBeenCalledWith(
+      "result-key",
+      "→ Read: lib/security/screen-lock.ts\n",
+    );
+  });
+
+  it("does not write contentless progress for an unowned job", () => {
+    start("plain");
+    jobs.appendStep("plain", "→ Read: a.ts");
+    expect(asyncResults.appendAsyncProgress).not.toHaveBeenCalled();
+  });
+
+  it("does not feed a cancelled job's late steps", () => {
+    jobs.createJob(
+      "owned-cancelled",
+      { provider: "claude", projectKey: "p", sessionId: "s", parentMessage: "task", resumed: false },
+      { configurable: { thread_id: "thread-a" } },
+    );
+    jobs.cancelJob("owned-cancelled", "claude");
+    jobs.appendStep("owned-cancelled", "late step");
+    expect(asyncResults.appendAsyncProgress).not.toHaveBeenCalled();
   });
 });

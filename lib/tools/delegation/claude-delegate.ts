@@ -671,6 +671,22 @@ export const claudeDelegateTool = withStreamDefault(tool(
 
 // ── claude_delegate_status ─────────────────────────────────────────────────
 
+// An owned job's full step list is withheld while it runs (output is
+// encrypted until settlement), but a supervisor needs direction, not just
+// cadence. The tail is bounded in count and per-entry length so polling it
+// cannot inflate context, and every entry is a line the terminal result will
+// also carry.
+export const OWNED_STATUS_TAIL_STEPS = 8;
+export const OWNED_STATUS_TAIL_CHARS = 200;
+
+function ownedStatusTail(steps: string[]): string[] {
+  return steps.slice(-OWNED_STATUS_TAIL_STEPS).map((step) =>
+    step.length > OWNED_STATUS_TAIL_CHARS
+      ? `${step.slice(0, OWNED_STATUS_TAIL_CHARS - 1)}…`
+      : step,
+  );
+}
+
 export const claudeDelegateStatusTool = tool(
   ({ job_id, last_step_index, action }: { job_id: string; last_step_index?: number; action?: "poll" | "cancel" }, config) => {
     const threadId = config?.configurable?.thread_id;
@@ -686,7 +702,9 @@ export const claudeDelegateStatusTool = tool(
       task_name: job.taskName ?? null,
       elapsed_ms: (job.finishedAt ?? Date.now()) - job.startedAt, step_count: job.steps.length,
       next_step_index: job.steps.length, steps: [], new_steps: [],
-      hint: "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success." });
+      tail: ownedStatusTail(job.steps),
+      tail_truncated: job.steps.length > OWNED_STATUS_TAIL_STEPS,
+      hint: "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success. tail lists the most recent steps only." });
 
     const idx = Math.max(0, Math.floor(last_step_index ?? 0) || 0);
     const newSteps = job.steps.slice(idx);
@@ -712,7 +730,7 @@ export const claudeDelegateStatusTool = tool(
   {
     name: "claude_delegate_status",
     description:
-      "Poll or cancel a background claude_delegate job. Agent-owned jobs return bounded status/step counts and result_key; use tool_result_get for encrypted terminal output. Legacy unowned jobs return steps/new_steps and the synchronous result shape. Use action: 'cancel' to terminate a running job; external effects may already have occurred.",
+      "Poll or cancel a background claude_delegate job. Agent-owned jobs return bounded status/step counts, a bounded recent-step `tail` (last few steps, truncated per entry; `tail_truncated` says more exist), and result_key; use tool_result_get for encrypted terminal output. Legacy unowned jobs return steps/new_steps and the synchronous result shape. Use action: 'cancel' to terminate a running job; external effects may already have occurred.",
     schema: z.object({
       job_id: z.string().describe("Job ID returned by claude_delegate when called with background: true."),
       last_step_index: z.number().optional().describe("Index of the last step already seen. Pass next_step_index from the previous call. Defaults to 0."),
