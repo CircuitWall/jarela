@@ -928,7 +928,7 @@ test("recall infra: agent system prompt receives memory context (informational)"
 test("web_search: DDG endpoint returns parsed results through proxy", async () => {
   // Verify the search backend directly — the LLM may or may not choose to call
   // the tool, but the underlying surface must work for the agent to use it.
-  // Mimics what lib/tools/search.ts does; exercises the same proxy/SSE path.
+  // Mimics what lib/tools/web/search.ts does; exercises the same proxy/SSE path.
   // DDG aggressively rate-limits / blocks CI / cloud IPs and occasionally
   // shuffles its HTML — treat an empty parse as a soft pass rather than a
   // regression.

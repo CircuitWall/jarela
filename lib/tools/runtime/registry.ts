@@ -106,7 +106,7 @@ export function registerTools<T extends StructuredToolInterface>(
     }
     // Every built-in tool gets the agent-controlled wall-clock wrap so a
     // single stuck call (network hang, fs on a wedged cloud-sync drive,
-    // runaway shell) can't pin the turn — see lib/tools/wallclock.ts. The
+    // runaway shell) can't pin the turn — see lib/tools/support/wallclock.ts. The
     // integration id lets the wrapper record credential health from the
     // tool's outcome.
     const w = wrapWithWallclock(t, integration);
@@ -147,7 +147,7 @@ export function registeredTools(): StructuredToolInterface[] {
 /**
  * Remove previously-registered tools by name. Returns the number of entries
  * actually removed. Used by the hot-load path
- * (`lib/tools/langchain-packages.ts`) when a package is reloaded or removed
+ * (`lib/tools/packages/langchain-packages.ts`) when a package is reloaded or removed
  * — the in-tree side-effect-imported tools never call this.
  */
 export function unregisterTools(names: Iterable<string>): number {

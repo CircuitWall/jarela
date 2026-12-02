@@ -12,8 +12,8 @@
 //
 // Adding a new mapping is one line. The integration name MUST exist in
 // `INTEGRATIONS` (lib/stores/integrations.ts) and the field key MUST
-// match — there is a build-time check in scripts/check-env-allowlist.mjs
-// that fails the lint step otherwise.
+// match — no build-time check enforces this today, so keep the static
+// list in sync by hand (lib/env/allowlist.test.ts checks its shape).
 
 import { getMemory, listMemory, putMemory, deleteMemory } from "@/lib/stores/memory";
 import { INTEGRATIONS, getIntegrationRaw, isKnownIntegration, type IntegrationName } from "@/lib/stores/integrations";

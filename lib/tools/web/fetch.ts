@@ -32,7 +32,7 @@ function ssrfBypassedForUrl(url: string): boolean {
 // JARELA_FETCH_TOOL_MAX_BYTES overrides the byte cap.
 function maxBytes(): number { return getConfig().fetchToolMaxBytes; }
 // Internal cap on a single fetch. The agent's wall-clock budget on the
-// tool call (see lib/tools/wallclock.ts) is the primary deadline; this is
+// tool call (see lib/tools/support/wallclock.ts) is the primary deadline; this is
 // a leak backstop that actually closes the socket via AbortController so a
 // stuck server can't tie up an fd indefinitely.
 const FETCH_INTERNAL_TIMEOUT_MS = 120_000;

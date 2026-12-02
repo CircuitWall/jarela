@@ -41,7 +41,7 @@ const MAX_LIST_JSON_BYTES = 24_000;
 // agent (and the user) which path stalled.
 //
 // This is a hardcoded leak-prevention backstop. The agent-controlled
-// wall-clock budget on every tool call (see lib/tools/wallclock.ts) is
+// wall-clock budget on every tool call (see lib/tools/support/wallclock.ts) is
 // the primary deadline; this only fires when the wallclock is even
 // longer than the backstop (e.g. a 10-minute build that includes a
 // stuck file op).

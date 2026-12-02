@@ -1,6 +1,5 @@
 import type React from "react";
 import { Dialog } from "@/components/ui/Dialog";
-import { Button } from "@/components/ui/Button";
 
 interface ChromeProps {
   title: string;

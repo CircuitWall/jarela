@@ -1,5 +1,5 @@
 /**
- * Native Outlook / Microsoft Graph mail tools. Mirrors lib/tools/gmail.ts
+ * Native Outlook / Microsoft Graph mail tools. Mirrors lib/tools/communications/gmail.ts
  * one-for-one (search/get/list_folders/modify/create_draft/trash) but
  * targets graph.microsoft.com/v1.0/me/messages and uses the shared
  * Microsoft auth helpers from lib/integrations/microsoft-oauth.ts.

@@ -46,7 +46,6 @@ const KEK_LENGTH = 32;
 
 const SALT_LENGTH = 16;
 const NONCE_LENGTH = 12;
-const TAG_LENGTH = 16;
 const MASTER_KEY_LENGTH = 32;
 
 // scrypt's working-set memory is ~ 128 * r * N bytes. At N=2^17, r=8

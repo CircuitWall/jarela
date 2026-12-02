@@ -4,7 +4,7 @@
 //   - lib/env/config.ts       — typed snapshot via getConfig()
 //   - lib/env/overrides.ts    — boot-time injection of persisted overrides
 //   - app/api/v1/env/route.ts — REST surface for the EnvVarsPanel UI
-//   - lib/tools/set_env_var.ts — agent-callable env edit (gated)
+//   - lib/tools/system/system_config.ts — agent-callable env edit (gated)
 //
 // Adding a new knob is a single edit here: append an entry to ENV_SCHEMA
 // with name/type/default/description/tier and the rest of the system
@@ -421,7 +421,7 @@ export const ENV_SCHEMA: readonly EnvVarDef[] = [
 
   // ─── tools ─────────────────────────────────────────────────────────
   // Per-tool wall-clock deadlines are agent-controlled via the
-  // `deadline_ms` field on every tool's schema (see lib/tools/wallclock.ts).
+  // `deadline_ms` field on every tool's schema (see lib/tools/support/wallclock.ts).
   // No operator knob to clamp them — the model picks per call.
   {
     name: "JARELA_TOOL_RESULT_MAX_BYTES",

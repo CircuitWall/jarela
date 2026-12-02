@@ -15,7 +15,7 @@ export function ToolsSection({ form, advancedMode }: { form: AgentEditorForm; ad
   );
 }
 
-function ToolsBody({ form, advancedMode }: { form: AgentEditorForm; advancedMode: boolean }) {
+function ToolsBody({ form, advancedMode: _advancedMode }: { form: AgentEditorForm; advancedMode: boolean }) {
   const [filterText, setFilterText] = useState("");
 
   // Filter tools and their groups/categories based on search text

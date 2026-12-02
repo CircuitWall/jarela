@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import {
   extractEmbeddableText, isStructuredMemoryEligible, memoryRecallText, memorySearchText, parseStructuredMemory,
 } from "@/lib/memory/record";
-import { LOCAL_EMBEDDING_CONFIG_NAME, LOCAL_EMBEDDING_MODEL_ID } from "./constants";
+import { LOCAL_EMBEDDING_MODEL_ID } from "./constants";
 import { embedLocally, type LocalEmbeddingTask } from "./local";
 import { LocalModelNotReadyError } from "./local-model";
 

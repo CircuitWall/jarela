@@ -2,7 +2,7 @@
 // feeding inline audio bytes to a multimodal Gemini model. Both call the
 // native REST API (the OpenAI-compat proxy doesn't expose AUDIO modality
 // or inline_data parts). API key is resolved from the "google" integration,
-// same source as lib/tools/generate_image.ts.
+// same source as lib/tools/web/generate_image.ts.
 
 import { getConfig } from "@/lib/env/config";
 import { maskOutboundText } from "@/lib/redaction/mask-provider";

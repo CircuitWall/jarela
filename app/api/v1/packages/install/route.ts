@@ -11,7 +11,7 @@ import { errorMessage } from "@/lib/utils/error";
 
 // Strict character sets so a malicious request can never reach
 // `child_process.spawn` with shell metacharacters. The publisher
-// allowlist in `lib/tools/package-allowlist.ts` is the trust check;
+// allowlist in `lib/tools/packages/package-allowlist.ts` is the trust check;
 // these regexes are the syntactic guard that any reachable string is a
 // real npm package spec / version, not a shell injection vector.
 //

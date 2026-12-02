@@ -128,7 +128,7 @@ export interface ToolEvent {
   payload: unknown;
 }
 
-// Default per-tool wallclock budget (mirrors lib/tools/wallclock.ts).
+// Default per-tool wallclock budget (mirrors lib/tools/support/wallclock.ts).
 // Used as the progress-bar denominator when the agent didn't set
 // `deadline_ms` on the call.
 const DEFAULT_DEADLINE_MS = 120_000;
@@ -359,7 +359,7 @@ function groupByCallId(events: ToolEvent[]): ToolCallGroup[] {
     if (g.name !== "tool_result_get") continue;
     // Prefer the args key (available even while the call is pending),
     // but fall back to the RESULT key. The reaper result always echoes
-    // `key` and `tool` (see `serialize` in lib/tools/async-results-tool.ts),
+    // `key` and `tool` (see `serialize` in lib/tools/support/async-results-tool.ts),
     // so even when the LLM stream lost the args mid-flight we can still
     // pair the reaper to its handoff after it finishes.
     const targetKey = readKeyArg(g.args) ?? readKeyFromReaperResult(g.result);
@@ -380,7 +380,7 @@ function groupByCallId(events: ToolEvent[]): ToolCallGroup[] {
       const unwrapped = unwrapReaperResult(g.result);
       if (unwrapped.kind === "done") {
         // The inner result coming back from the wallclock async store is
-        // a *stringified* `ToolMessage` (lib/tools/wallclock.ts persists
+        // a *stringified* `ToolMessage` (lib/tools/support/wallclock.ts persists
         // `JSON.stringify(result)` and tool.invoke now returns a
         // ToolMessage object, not a raw string). Unwrap that second
         // layer so KV / args extractors see the actual tool output.
@@ -764,7 +764,7 @@ function workflowItemsFrom(value: unknown): WorkflowChecklistItemView[] {
   });
 }
 
-// Marker prefixes are set by extractSteps in lib/tools/claude-delegate.ts
+// Marker prefixes are set by extractSteps in lib/tools/delegation/claude-delegate.ts
 // ("Claude: ...", "→ Name: detail", "✓ Name: result", "✗ Name: error") —
 // parsed here only to pick a per-row icon/tone; the wire format (SSE
 // tool_progress payload) stays a plain string, so any tool can adopt the
@@ -1479,7 +1479,7 @@ function readDeadlineMs(args: unknown): number | null {
   return null;
 }
 
-// `invoke_tool` is a dispatcher (lib/tools/invoke-tool.ts): the tool the user
+// `invoke_tool` is a dispatcher (lib/tools/system/invoke-tool.ts): the tool the user
 // cares about is named in `name`, with its arguments in `args_json` (or the
 // deprecated `args`). Resolve it so the card carries the target's icon, label
 // and argument summary instead of an undifferentiated `invoke_tool` wrench.

@@ -24,7 +24,6 @@ export function useModels(): UnifiedHookResult<
 > {
   const {
     items: models,
-    setItems: setModels,
     loading: modelsLoading,
     error: modelsError,
     refresh: refreshModels,

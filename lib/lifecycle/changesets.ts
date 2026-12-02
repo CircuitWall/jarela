@@ -60,10 +60,14 @@ export const changesetFileSchema = z.object({
 export type ReleaseChangeset = z.infer<typeof releaseChangesetSchema>;
 export type ChangesetFile = z.infer<typeof changesetFileSchema>;
 
-// Compile-time guard: the bundled schema must stay in sync with the diff types.
+// Compile-time guard: the bundled schema must stay in sync with the diff
+// types. Type-only exports keep the check evaluated (an unused local alias is
+// dropped by the noUnusedLocals gate); they add nothing to the runtime.
 type Assert<T extends true> = T;
-type _PromptShape = Assert<PromptChange extends z.infer<typeof promptChangeSchema> ? true : false>;
-type _ToolShape = Assert<ToolChange extends z.infer<typeof toolChangeSchema> ? true : false>;
+/** @internal */
+export type PromptChangeSchemaSync = Assert<PromptChange extends z.infer<typeof promptChangeSchema> ? true : false>;
+/** @internal */
+export type ToolChangeSchemaSync = Assert<ToolChange extends z.infer<typeof toolChangeSchema> ? true : false>;
 
 export function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map((part) => Number.parseInt(part, 10) || 0);

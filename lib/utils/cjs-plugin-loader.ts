@@ -2,7 +2,7 @@
  * Shared CommonJS plugin loader.
  *
  * Both `lib/providers/external.ts` (drop-in `ModelProvider` files) and
- * `lib/tools/external.ts` (drop-in `ExternalToolDef` files) used to
+ * `lib/tools/runtime/external.ts` (drop-in `ExternalToolDef` files) used to
  * implement the same scan-a-directory-of-`.cjs`-files dance by hand:
  *
  *   - resolve `node:module.createRequire` via `process.getBuiltinModule`

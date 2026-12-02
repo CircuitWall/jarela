@@ -133,7 +133,7 @@ export function memorySearchText(namespace: string, key: string, value: unknown)
   ].filter(Boolean).join(": ");
 }
 
-export function memoryRecallText(namespace: string, key: string, value: unknown): string | null {
+export function memoryRecallText(_namespace: string, _key: string, value: unknown): string | null {
   const record = parseStructuredMemory(value);
   if (!record) return stringifyMemoryValue(value);
   if (!isStructuredMemoryActive(record) || record.status === "archived") return null;

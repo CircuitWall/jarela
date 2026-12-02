@@ -1,5 +1,5 @@
 // Watcher tools (ADR-0027). Agent-facing CRUD for event-driven tasks.
-// Mirrors lib/tools/schedule.ts in shape so agents have a familiar
+// Mirrors lib/tools/general/schedule.ts in shape so agents have a familiar
 // surface area: schedule_task ↔ schedule_watcher, list_scheduled_tasks
 // ↔ list_watchers, cancel_scheduled_task ↔ cancel_watcher.
 import { tool } from "@langchain/core/tools";

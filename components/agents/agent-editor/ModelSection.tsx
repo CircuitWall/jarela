@@ -3,7 +3,6 @@ import { isModelEnabled } from "@/lib/agents/effective-model";
 import { isProviderClassified, modelSupportsImages } from "@/lib/providers/capabilities";
 import { CapBadges } from "@/components/models/CapBadges";
 import { ProviderLogo } from "@/components/models/ProviderLogo";
-import { Select } from "@/components/ui/Select";
 import { Notice } from "@/components/ui/Notice";
 import { useAppContext } from "@/contexts/AppContext";
 import { computeFeatureReadiness } from "@/lib/ui/feature-readiness";

@@ -1,7 +1,6 @@
 import { getDb } from "@/lib/db";
 
 export const WORKSPACE_SCAN_CACHE_TTL_MS = 15 * 60 * 1000;
-const RETAIN_FOR_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface WorkspaceTreeScan {
   entries: Array<{ path: string; kind: "file" | "dir"; size?: number }>;

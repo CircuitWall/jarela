@@ -9,10 +9,10 @@
 //      `"rc"` (or absent) gets the rc value written through. This is what
 //      makes rotation flow through automatically — the user updates
 //      `.zshrc`, the next sync picks it up, the encrypted DB row updates,
-//      and the existing env-then-store fallback in `lib/tools/atlassian.ts`
-//      / `lib/tools/github.ts` reads the fresh value on the next tool call.
+//      and the existing env-then-store fallback in `lib/tools/packages/default-packages/atlassian.ts`
+//      / `lib/tools/packages/default-packages/github.ts` reads the fresh value on the next tool call.
 //   2. Refreshes the full shell-env snapshot cached by
-//      `lib/tools/subprocess-env.ts` (`setFullShellEnv`), which every
+//      `lib/tools/security/subprocess-env.ts` (`setFullShellEnv`), which every
 //      subprocess Jarela spawns (exec, terminal, claude_delegate, MCP
 //      servers) merges into its own env — not just the allowlisted vars.
 //      This is what lets tools that shell out to other CLIs (gh, aws,

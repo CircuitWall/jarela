@@ -265,7 +265,6 @@ function updateAt(
   current: TierValue,
 ): TierValue {
   const hot = current.hot;
-  const warm = current.warm;
   const facts = current.facts;
   if (handle === "hot-warm") {
     const minHot = MIN_SEGMENT;

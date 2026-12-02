@@ -82,7 +82,7 @@ function parseSkill(id: string, content: string, source: Skill["source"]): Skill
 // listSkills() readdirs every skill repo and reads each SKILL.md, and the
 // system prompt calls it on every turn — measured at 1.85 ms for 3 skills,
 // ~60% of prompt assembly, because the cost is disk rather than row count.
-// Same shape as the drop-in tool cache in lib/tools/external.ts: a short TTL
+// Same shape as the drop-in tool cache in lib/tools/runtime/external.ts: a short TTL
 // so hand-edited files still appear promptly, plus explicit invalidation from
 // the in-process write paths so write_skill is visible on the very next turn.
 // listSkills() readdirs every skill repo and reads each SKILL.md, and the

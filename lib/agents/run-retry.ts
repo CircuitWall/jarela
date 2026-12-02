@@ -297,7 +297,7 @@ async function assessRetryAttempt(
   observation: RetryObservation,
   originalReq: ThreadRunRequest,
   allowedTools: readonly string[],
-  retriesLeft: number,
+  _retriesLeft: number,
 ): Promise<RetryAssessment> {
   const { textBuf, toolNames, toolResultSummaries, toolEvents, toolOutcomes, loopedToolName } = observation;
   const succeededToolNames = toolOutcomes.successfulNames();

@@ -14,7 +14,7 @@ import { useAppContext, type Tab } from "@/contexts/AppContext";
 const HIGHLIGHT_CLASS = "jarela-deep-link-flash";
 const HIGHLIGHT_MS = 1600;
 
-export function useDeepLinkScroll(tab: Tab, idPrefix: string, containerRef: RefObject<HTMLElement | null>) {
+export function useDeepLinkScroll(tab: Tab, _idPrefix: string, containerRef: RefObject<HTMLElement | null>) {
   const { state } = useAppContext();
   const item = state.selectedItem[tab];
   const lastSeenRef = useRef<string | null>(null);

@@ -58,7 +58,7 @@ export interface ActiveRun {
   // `effectiveElapsedMs()`. The agent's wall-clock bounds *agent +
   // provider* time; long-running tools (a big shell exec, a slow MCP
   // call) shouldn't burn it. Each tool already enforces its own
-  // per-call timeout (lib/tools/exec.ts, lib/tools/fetch.ts, MCP SDKs)
+  // per-call timeout (lib/tools/general/exec.ts, lib/tools/web/fetch.ts, MCP SDKs)
   // so a hung tool still terminates — it just doesn't pull the agent
   // loop down with it.
   tool_started_at: Map<string, number>;

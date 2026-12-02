@@ -21,7 +21,6 @@ import { errorResponse, cachedJson, createdResponse, errorJson } from "@/lib/api
 import { parseJsonSafe } from "@/lib/utils/json";
 import { probeCredentialAfterSave } from "@/lib/health/credential-probe";
 import { withKeyedMutation } from "@/lib/utils/keyed-mutation";
-import { NextResponse } from "next/server";
 const VALID_TYPES = new Set<CredentialType>(["model", "tts", "integration", "bridge"]);
 const VALID_AUTH = new Set<CredentialAuthMethod>(["api_key", "oauth"]);
 

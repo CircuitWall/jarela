@@ -8,7 +8,7 @@ import { modelSupportsImages, isProviderClassified } from "@/lib/providers/capab
 import { resolveAgentModel } from "@/lib/agents/effective-model";
 import { formatRelativeOrDate } from "@/lib/utils/time";
 import { pushErrorToast } from "@/lib/ui/error-report";
-import { StatusPill } from "./BridgesPanel";
+import { StatusPill } from "./StatusPill";
 import { errorMessage } from "@/lib/utils/error";
 
 import { confirmAction } from "@/lib/ui/confirm";

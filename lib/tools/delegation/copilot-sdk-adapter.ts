@@ -76,7 +76,7 @@ function capped(text: string): string {
 }
 
 /** One line describing a tool invocation argument set, for the step feed. */
-export function summarizeToolArguments(toolName: string, args: unknown): string {
+export function summarizeToolArguments(_toolName: string, args: unknown): string {
   if (!args || typeof args !== "object") return "";
   const record = args as Record<string, unknown>;
   const preferred = ["command", "filePath", "file_path", "path", "fileName", "url", "pattern", "query", "prompt", "description"];

@@ -1,5 +1,5 @@
 /**
- * Outlook Calendar tools via Microsoft Graph. Mirrors lib/tools/calendar.ts
+ * Outlook Calendar tools via Microsoft Graph. Mirrors lib/tools/communications/calendar.ts
  * (the Google Calendar set) one-for-one so the agent's mental model
  * carries over between providers.
  *

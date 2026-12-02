@@ -17,7 +17,7 @@
 // scoping here is a *convention* surfaced through `ctx.getSecret`, not a
 // sandbox boundary.
 
-import { getMemory, putMemory, deleteMemory, listMemory } from "@/lib/stores/memory";
+import { getMemory, putMemory, deleteMemory } from "@/lib/stores/memory";
 
 const NAMESPACE = "tool-secrets";
 const NAME_RE = /^[a-z0-9_-]+$/i;

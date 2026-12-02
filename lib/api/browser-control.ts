@@ -1,5 +1,5 @@
 // Browser-control command queue. The agent-side tools in
-// `lib/tools/browser-control.ts` enqueue a command here; the browser
+// `lib/tools/web/browser-control.ts` enqueue a command here; the browser
 // extension long-polls `/api/v1/extension/browser/poll` to pick one up,
 // executes it in the user's active tab, then POSTs the outcome to
 // `/api/v1/extension/browser/result` which resolves the awaiting tool.
