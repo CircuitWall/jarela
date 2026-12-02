@@ -14,7 +14,10 @@
 // live install) or vacuuming a 3 GB file on it would freeze every handler and
 // stream. Maintenance writes therefore run on a dedicated writer worker pool,
 // one action at a time, and incremental reclaim yields between batches so app
-// writes can interleave.
+// writes can interleave. The one-time full VACUUM is the exception: it runs in
+// a `node:sqlite` child process (ADR-0143), because opening the same file
+// through a second SQLite build in this process is the mixed-build corruption
+// hazard reported in issue #1090.
 
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
@@ -37,6 +40,7 @@ import type {
 } from "@/api/document-lifecycle";
 import { decodeEmbedding, encodeEmbedding } from "./embedding-codec";
 import { refreshDocumentSourceStats } from "./source-stats-cache";
+import { runVacuumChild } from "./vacuum-child";
 
 type MaintenancePool = Awaited<ReturnType<typeof sqlite3Type.pool>>;
 
@@ -412,13 +416,18 @@ export interface VacuumIndexDatabaseResult {
  * takes effect across a VACUUM). Needs disk space for the compacted copy and
  * holds SQLite's write lock for the rewrite; callers must treat it as an
  * explicit, warned maintenance action.
+ *
+ * The rewrite runs in a child process on `node:sqlite` — the app's own SQLite
+ * build — instead of the in-process `@appthreat/sqlite3` pool, and the child
+ * verifies the result with `PRAGMA quick_check` before this resolves
+ * (ADR-0143, amending ADR-0133). A rewrite that fails or leaves a malformed
+ * file is reported as an error, never as success.
  */
 export async function vacuumIndexDatabase(): Promise<VacuumIndexDatabaseResult> {
   const pool = await maintenancePool();
   const pageSize = await poolPragma(pool, "page_size");
   const pagesBefore = await poolPragma(pool, "page_count");
   const freelistBefore = await poolPragma(pool, "freelist_count");
-  const sizeBefore = pagesBefore * pageSize;
   const required = Math.max(0, pagesBefore - freelistBefore) * pageSize;
   const available = await availableBytes(dirname(DB_PATH));
   if (available !== null && available < required) {
@@ -426,15 +435,13 @@ export async function vacuumIndexDatabase(): Promise<VacuumIndexDatabaseResult> 
       `Not enough free disk space to compact the database: ${formatBytes(available)} available, ${formatBytes(required)} required.`,
     );
   }
-  await pool.exec("PRAGMA auto_vacuum = INCREMENTAL");
-  await pool.exec("VACUUM");
-  runtime.autoVacuumOverride = "incremental";
-  const sizeAfter = (await poolPragma(pool, "page_count")) * pageSize;
+  const result = await runVacuumChild(DB_PATH);
+  runtime.autoVacuumOverride = result.auto_vacuum;
   return {
-    size_bytes_before: sizeBefore,
-    size_bytes_after: sizeAfter,
-    reclaimed_bytes: Math.max(0, sizeBefore - sizeAfter),
-    auto_vacuum: "incremental",
+    size_bytes_before: result.size_bytes_before,
+    size_bytes_after: result.size_bytes_after,
+    reclaimed_bytes: result.reclaimed_bytes,
+    auto_vacuum: result.auto_vacuum,
   };
 }
 
