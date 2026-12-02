@@ -622,8 +622,9 @@ inspection. The initial version does not expose a UI dead-letter replay button.
 - After workspace dependency changes, run `npm run packages:build` and
   `npm run packages:test`; package manifests can pass root tests while their
   generated declarations drift.
-- Dependency advisories gate CI through `npm run security:audit`, which runs
-  `npm audit --omit=dev --audit-level=high`. The one reviewed exception is the
+- Dependency advisories gate CI and publication through
+  `npm run security:audit`, which runs `npm audit --omit=dev --audit-level=high`.
+  The one reviewed exception is the
   optional `@appthreat/sqlite3 -> node-gyp -> tar` source-build fallback in
   [audit-production.mjs](../scripts/audit-production.mjs); any other high or
   critical advisory fails, and the exception fails closed if the chain stops

@@ -73,7 +73,11 @@ jobs:
         run: npm run release:changeset -- --check
 
       - name: Audit runtime dependency CVEs
-        run: npm audit --omit=dev --audit-level=high
+        # Uses the reviewed production gate: the optional
+        # @appthreat/sqlite3 -> node-gyp -> tar source-build fallback is
+        # accepted by scripts/audit-production.mjs; any other high or
+        # critical advisory fails.
+        run: npm run security:audit
 
       - name: Audit full dependency graph
         run: |
@@ -82,13 +86,12 @@ jobs:
           # and by id, so the gate still fails on anything new. Each entry is a
           # dated risk acceptance — remove it once the GHSA shows a patched
           # version and re-run `npm audit` to confirm it's gone.
-          #   GHSA-vfj7-8cjw-p6xm braces (high, dev-only via eslint-config-next)
-          #     — reviewed 2026-10-09, "Patched versions: None" upstream.
-          #   GHSA-f94x-6692-553q music-metadata (moderate, via
-          #     @whiskeysockets/baileys) — reviewed 2026-10-09, unreleased fix.
-          #   GHSA-5gfj-9q3v-qfp3 music-metadata (moderate, via
-          #     @whiskeysockets/baileys) — reviewed 2026-10-09, unreleased fix.
-          allowed="GHSA-vfj7-8cjw-p6xm GHSA-f94x-6692-553q GHSA-5gfj-9q3v-qfp3"
+          #   node-tar advisories (high, optional source-build fallback via
+          #     @appthreat/sqlite3 -> node-gyp; node-gyp requires tar ^7.5.7
+          #     and the fixes are tar >=8.0.2) — reviewed 2026-12-02, no
+          #     in-range fix. The production gate accepts only this optional
+          #     chain; see scripts/audit-production.mjs.
+          allowed="GHSA-3wwj-8j6r-q339 GHSA-4pf9-5fpx-xmr6 GHSA-7c32-79xj-j3jp GHSA-ffhw-4r4q-5cwv GHSA-gvrf-jx37-rjv5 GHSA-hqgx-p3r3-2cfg GHSA-jmj2-9c5q-vw73 GHSA-mhqm-9wj8-w7r4 GHSA-mpg7-vg3p-wc3m GHSA-p96f-8xj2-g85p GHSA-ph3c-p786-j4rp GHSA-qv2w-fc3h-pm27 GHSA-rgjp-p5j7-w36x GHSA-wpwg-r92p-fjjh"
           report="$(npm audit --audit-level=moderate --json || true)"
           unexpected="$(echo "$report" | jq -r --arg allowed "$allowed" '
             ($allowed | split(" ")) as $allow
