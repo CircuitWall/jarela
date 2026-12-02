@@ -51,13 +51,13 @@ describe("recordCredentialFailure", () => {
     const result = health.recordCredentialFailure("github", {
       source: "tool",
       statusCode: 401,
-      message: "GitHub 401: Bad credentials token=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      message: "GitHub 401: Bad credentials token=ghp_syntheticcredential123",
     });
 
     expect(result.state).toBe("invalid");
     expect(result.source).toBe("tool");
     expect(result.status_code).toBe(401);
-    expect(result.message).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(result.message).not.toContain("ghp_syntheticcredential123");
     expect(result.message).toContain("[redacted]");
     expect(result.message.length).toBeLessThanOrEqual(200);
     expect(typeof result.checked_at).toBe("string");
