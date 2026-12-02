@@ -10299,6 +10299,66 @@
         }
       ],
       "tools": []
+    },
+    {
+      "version": "3.13.0",
+      "previous_version": "3.12.0",
+      "date": "2026-12-02",
+      "hints": [],
+      "commits": [
+        "feat(bridges): add event type multi-select to bridge routes",
+        "fix(security): update audit gate for the optional tar fallback",
+        "fix(deps): update vulnerable dependency pins",
+        "feat(bridges): add webhook channels, multi-route agents, and replies",
+        "docs(integrations): add the cloud id validation contract",
+        "fix(health): add cloud id guidance to the atlassian probe",
+        "fix(integrations): validate the atlassian cloud id on save",
+        "feat(integrations): add an atlassian cloud id check",
+        "docs(integrations): document the stored auth mode seed in the hook spec",
+        "fix(integrations): require the oauth flag and unique radios on cards",
+        "test(integrations): verify auth method validation runs first",
+        "fix(integrations): use the stored auth mode as the hook default",
+        "fix(integrations): expose the stored auth method on integration status",
+        "fix(integrations): add the stored auth method to integration status",
+        "docs(integrations): document auth modes in the hook spec and contract",
+        "feat(integrations): render an auth mode picker on integration cards",
+        "feat(integrations): expose auth modes through the integration routes",
+        "feat(integrations): keep the selected auth mode in the credential hook",
+        "feat(integrations): validate saves by selected auth mode",
+        "feat(integrations): add auth mode types and decision record",
+        "docs(agents): require root workflow check in module guides",
+        "test(integrations): update card fixture to the real atlassian shape",
+        "docs(agents): update atlassian contract after module review",
+        "test(integrations): update list route test after review",
+        "fix(integrations): keep atlassian oauth refresh token on card save",
+        "docs(agents): add feature contract and tier guardrails",
+        "test(integrations): add list route contract test",
+        "docs(agents): add bug fixing guardrails",
+        "fix(integrations): expose atlassian oauth app credentials",
+        "fix(integrations): render connect atlassian button",
+        "fix(atlassian): keep oauth tokens on first-time connect",
+        "fix(agents): remove stale config references on delete",
+        "fix(bridges): use the live whatsapp client revision for pairing",
+        "feat(models): add per-model tool caps and bind budgets",
+        "feat(embeddings): run local inference in a worker thread",
+        "feat(cos): add unguided module warnings and guides",
+        "fix(embeddings): prevent event-loop stalls in embedding maintenance"
+      ],
+      "prompts": [],
+      "tools": [
+        {
+          "name": "set_env_var",
+          "change": "changed",
+          "description_changed": false,
+          "params_added": [],
+          "params_removed": [],
+          "params_changed": [
+            "value"
+          ],
+          "required_added": [],
+          "required_removed": []
+        }
+      ]
     }
   ]
 }
