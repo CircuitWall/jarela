@@ -107,6 +107,32 @@ bash scripts/install-to-system.sh --skip-build
 
 These warnings exist because we don't yet pay for an Apple Developer ID or an Authenticode cert. See [ADR-0011](adr/0011-distribute-via-portable-archives-and-npm.md) for the trade-off.
 
+### Install records, logs, and verification
+
+Both archive installers write a durable record and log:
+
+- `install.json` in the install directory: `state` is `installing`, `complete`,
+  or `failed`; `commit` is the source commit (`-dirty` when the working tree
+  had local changes); `buildId` and `installedAt` are set only when an install
+  completed; `error` carries the failure message; `previous` keeps the prior
+  complete record.
+- `%LOCALAPPDATA%\Jarela\logs\install.log` on Windows and
+  `~/Library/Logs/Jarela/install.log` on macOS: every step plus a terminal
+  `[install] COMPLETE` or `[install] FAILED` line.
+- A completed install verifies that the copied `.next/BUILD_ID` matches the
+  built tree, so a partial copy is recorded as failed instead of reported as
+  success.
+
+If the installer is launched from inside the running app, it re-executes
+itself detached (a one-off scheduled task on Windows, `setsid`/`nohup` on
+macOS) before stopping the service, so stopping the app cannot kill the
+install. The original process waits for the detached installer's terminal
+record and exits with its outcome.
+
+`GET /api/v1/health` reports the running and installed build ids (`build_id`
+and `installed_build_id`); a mismatch means the process predates the installed
+bundle and needs a restart, which the Web UI surfaces as a banner.
+
 ---
 
 ## Path 3 — npm (recommended)

@@ -25,6 +25,13 @@
 #   - Secrets (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY — they embed creds) live
 #     in ~/.jarela/proxy.env (mode 600). A launcher.sh shim sources that
 #     file before exec'ing node, keeping the world-readable plist clean.
+#
+# Reinstalls launched from inside the running service re-exec themselves
+# detached (setsid/nohup) before stopping the LaunchAgent, so the install is
+# not killed with the app. Every attempt writes install.json
+# (state=installing|complete|failed) and appends to
+# ~/Library/Logs/Jarela/install.log. A completed install records the BUILD_ID
+# it verified; a failed one leaves state=failed with the error.
 
 set -euo pipefail
 
@@ -32,6 +39,8 @@ INSTALL_DIR="$HOME/Library/Application Support/Jarela"
 SKIP_BUILD=0
 SKIP_OPTIONAL_PACKAGES=0
 NO_START=0
+# Internal: set on the detached re-exec so it never hands off again.
+DETACHED_CHILD=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -39,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --skip-build)  SKIP_BUILD=1; shift ;;
     --skip-optional-packages) SKIP_OPTIONAL_PACKAGES=1; shift ;;
     --no-start)    NO_START=1; shift ;;
+    --detached-child) DETACHED_CHILD=1; shift ;;
     -h|--help)
       sed -n '2,18p' "$0"
       exit 0
@@ -48,14 +58,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 LABEL="com.jarela.app"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DB_DIR="$HOME/.jarela"
 LOG_DIR="$HOME/Library/Logs/Jarela"
 PORT=4312
 
-step() { printf '\033[36m==> %s\033[0m\n' "$*"; }
-info() { printf '    %s\n' "$*"; }
+INSTALL_LOG="$LOG_DIR/install.log"
+mkdir -p "$LOG_DIR"
+log_line() { printf '%s  %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$INSTALL_LOG" 2>/dev/null || true; }
+step() { printf '\033[36m==> %s\033[0m\n' "$*"; log_line "==> $*"; }
+info() { printf '    %s\n' "$*"; log_line "    $*"; }
 
 # ── Sanity checks ──────────────────────────────────────────────────────────
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -72,6 +86,115 @@ info "node: $NODE_BIN"
 info "npm:  $(command -v npm)"
 info "repo: $REPO_ROOT"
 info "dest: $INSTALL_DIR"
+
+RECORD_SCRIPT="$REPO_ROOT/scripts/install-record.mjs"
+record() { "$NODE_BIN" "$RECORD_SCRIPT" "$@"; }
+export INSTALL_LOG
+
+COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [[ "$COMMIT" != unknown && -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+  COMMIT="$COMMIT-dirty"
+fi
+
+INSTALL_COMPLETED=0
+INSTALL_HANDED_OFF=0
+INSTALL_FAIL_RECORDED=0
+
+# A terminating error after the start record must leave a failed record and a
+# terminal line instead of vanishing silently with the parent process.
+on_exit() {
+  local code=$?
+  if [[ $code -ne 0 && $INSTALL_COMPLETED -eq 0 && $INSTALL_HANDED_OFF -eq 0 && $INSTALL_FAIL_RECORDED -eq 0 ]]; then
+    record fail --install-dir "$INSTALL_DIR" --error "installer exited $code" 2>/dev/null || true
+    log_line "[install] FAILED (exit $code)"
+    printf '=== install FAILED (exit %s); record: %s/install.json ===\n' "$code" "$INSTALL_DIR" >&2
+  fi
+}
+trap on_exit EXIT
+
+# Record a specific failure once; the EXIT trap stays out of the way.
+fail_install() {
+  record fail --install-dir "$INSTALL_DIR" --error "$1" 2>/dev/null || true
+  INSTALL_FAIL_RECORDED=1
+  log_line "[install] FAILED: $1"
+  printf '=== install FAILED: %s; record: %s/install.json ===\n' "$1" "$INSTALL_DIR" >&2
+  exit 1
+}
+
+# True when this process descends from the installed launcher or server. The
+# LaunchAgent stop below terminates that service, so a child installer could
+# be killed before it copies anything.
+running_inside_install() {
+  local pid=$$ depth=0 cmd
+  while [[ $depth -lt 16 ]]; do
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+    [[ -z "$pid" || "$pid" == "0" || "$pid" == "1" ]] && return 1
+    cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+    if [[ "$cmd" == *"$INSTALL_DIR"* ]]; then
+      if [[ "$cmd" == *server.js* || "$cmd" == *launcher.sh* ]]; then
+        return 0
+      fi
+    fi
+    depth=$((depth + 1))
+  done
+  return 1
+}
+
+# ── 0. Hand off before anything kills this process tree ───────────────────
+# A reinstall launched from inside the app descends from the LaunchAgent.
+# Re-exec detached first so `launchctl bootout` cannot kill the installer.
+if [[ $DETACHED_CHILD -eq 0 ]] && running_inside_install; then
+  step "Installer is inside the Jarela process tree; re-executing detached"
+  record begin --install-dir "$INSTALL_DIR" --commit "$COMMIT" \
+    --source-repo "$REPO_ROOT" --node "$NODE_BIN" --port "$PORT" --db-dir "$DB_DIR" --handed-off
+  child_args=(--install-dir "$INSTALL_DIR" --detached-child)
+  [[ $SKIP_BUILD -eq 1 ]] && child_args+=(--skip-build)
+  [[ $SKIP_OPTIONAL_PACKAGES -eq 1 ]] && child_args+=(--skip-optional-packages)
+  [[ $NO_START -eq 1 ]] && child_args+=(--no-start)
+  if command -v setsid >/dev/null 2>&1; then
+    nohup setsid "$SELF" "${child_args[@]}" >> "$INSTALL_LOG" 2>&1 &
+  else
+    nohup "$SELF" "${child_args[@]}" >> "$INSTALL_LOG" 2>&1 &
+  fi
+  child=$!
+  INSTALL_HANDED_OFF=1
+  log_line "[install] HANDED OFF pid=$child"
+  echo "=== install handed off to detached PID $child; waiting for terminal state (log: $INSTALL_LOG) ==="
+
+  detached_state() {
+    "$NODE_BIN" -e 'try{const r=require(process.argv[1]);process.stdout.write(String(r.state||""))}catch{}' \
+      "$INSTALL_DIR/install.json" 2>/dev/null || true
+  }
+  deadline=$(( $(date +%s) + 1800 ))
+  while [[ $(date +%s) -lt $deadline ]]; do
+    sleep 2
+    state="$(detached_state)"
+    case "$state" in
+      complete) echo "=== install COMPLETE (detached) ==="; exit 0 ;;
+      failed) echo "=== install FAILED (detached); see $INSTALL_DIR/install.json ===" >&2; exit 1 ;;
+    esac
+    if ! kill -0 "$child" 2>/dev/null; then
+      sleep 1
+      state="$(detached_state)"
+      case "$state" in
+        complete) echo "=== install COMPLETE (detached) ==="; exit 0 ;;
+        failed) echo "=== install FAILED (detached); see $INSTALL_DIR/install.json ===" >&2; exit 1 ;;
+      esac
+      echo "=== detached installer exited without a terminal state; see $INSTALL_LOG ===" >&2
+      record fail --install-dir "$INSTALL_DIR" --error "detached installer exited without a terminal state" || true
+      exit 1
+    fi
+  done
+  echo "=== timed out waiting for the detached installer; see $INSTALL_LOG ===" >&2
+  record fail --install-dir "$INSTALL_DIR" --error "timed out waiting for detached installer" || true
+  exit 1
+fi
+
+# ── Start record ───────────────────────────────────────────────────────────
+# Written before the first stop so a failure at any later point is visible on
+# disk without comparing timestamps.
+record begin --install-dir "$INSTALL_DIR" --commit "$COMMIT" \
+  --source-repo "$REPO_ROOT" --node "$NODE_BIN" --port "$PORT" --db-dir "$DB_DIR"
 
 # ── 1. Stop existing service ──────────────────────────────────────────────
 step "Stopping existing LaunchAgent (if loaded)"
@@ -92,11 +215,6 @@ sleep 1
 # ── 2. Build ──────────────────────────────────────────────────────────────
 # Always builds the working tree as it is on disk — committed or not — so
 # `make install-service` installs exactly the code you are looking at.
-COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-if [[ "$COMMIT" != unknown && -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
-  COMMIT="$COMMIT-dirty"
-fi
-
 if [[ $SKIP_BUILD -eq 0 ]]; then
   pushd "$REPO_ROOT" >/dev/null
   info "source: working tree at $COMMIT"
@@ -159,18 +277,19 @@ mkdir -p "$INSTALL_DIR/.next"
 cp -R "$STATIC_SRC" "$INSTALL_DIR/.next/static"
 cp -R "$PUBLIC_SRC" "$INSTALL_DIR/public"
 
-# ── 5. Stamp install.json ─────────────────────────────────────────────────
-INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-cat > "$INSTALL_DIR/install.json" <<JSON
-{
-  "installedAt": "$INSTALLED_AT",
-  "commit": "$COMMIT",
-  "sourceRepo": "$REPO_ROOT",
-  "node": "$NODE_BIN",
-  "port": $PORT,
-  "dbDir": "$DB_DIR"
-}
-JSON
+# ── 5. Verify the copied bundle ───────────────────────────────────────────
+# install.json was begun before the stop; complete it only after the copied
+# bundle's BUILD_ID matches the tree we built.
+SOURCE_BUILD_FILE="$REPO_ROOT/.next/BUILD_ID"
+INSTALLED_BUILD_FILE="$INSTALL_DIR/.next/BUILD_ID"
+[[ -f "$SOURCE_BUILD_FILE" ]] || { echo "source .next/BUILD_ID missing at $SOURCE_BUILD_FILE" >&2; exit 1; }
+[[ -f "$INSTALLED_BUILD_FILE" ]] || { echo "installed .next/BUILD_ID missing at $INSTALLED_BUILD_FILE" >&2; exit 1; }
+SOURCE_BUILD_ID="$(tr -d '[:space:]' < "$SOURCE_BUILD_FILE")"
+INSTALLED_BUILD_ID="$(tr -d '[:space:]' < "$INSTALLED_BUILD_FILE")"
+if ! verify_output="$(record verify --source-build-id "$SOURCE_BUILD_ID" --installed-build-id "$INSTALLED_BUILD_ID" 2>&1)"; then
+  fail_install "build id verification failed: $(printf '%s' "$verify_output" | tail -n 1)"
+fi
+info "build id: $INSTALLED_BUILD_ID"
 
 # ── 6. Drop launcher.sh next to server.js ─────────────────────────────────
 # Plist runs this shim, which sources ~/.jarela/proxy.env (if present, mode
@@ -271,12 +390,21 @@ XML
 
 plutil -lint "$PLIST" >/dev/null
 
+# The bundle is copied, verified, and the agent is written: record terminal
+# success before the best-effort start below.
+record complete --install-dir "$INSTALL_DIR" --commit "$COMMIT" \
+  --build-id "$INSTALLED_BUILD_ID" --source-build-id "$SOURCE_BUILD_ID"
+INSTALL_COMPLETED=1
+log_line "[install] COMPLETE commit=$COMMIT build_id=$INSTALLED_BUILD_ID"
+
 # ── 9. Load + start ───────────────────────────────────────────────────────
 if [[ $NO_START -eq 0 ]]; then
   step "Loading LaunchAgent"
   # Modern bootstrap API; the legacy `launchctl load` is flaky on
   # Darwin 25+ (returns EIO even with a valid plist).
-  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  if ! launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
+    info "WARNING — LaunchAgent bootstrap failed; the install is complete, load it manually after fixing the error"
+  fi
   sleep 2
   if launchctl list | grep -q "$LABEL"; then
     info "OK — LaunchAgent loaded"
@@ -286,7 +414,10 @@ if [[ $NO_START -eq 0 ]]; then
 fi
 
 echo
+echo "=== install COMPLETE commit $COMMIT build $INSTALLED_BUILD_ID ==="
 echo "Installed Jarela commit $COMMIT at $INSTALL_DIR"
+echo "  Record: $INSTALL_DIR/install.json (state=complete)"
+echo "  Log:    $INSTALL_LOG"
 echo "  URL:    http://localhost:$PORT"
 echo "  Data:   $DB_DIR"
 echo "  Logs:   $LOG_DIR/app.log"

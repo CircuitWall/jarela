@@ -89,6 +89,7 @@
     "scripts/prune-npm-source-maps.mjs",
     "scripts/install-to-system.sh",
     "scripts/install-to-system.ps1",
+    "scripts/install-record.mjs",
     "scripts/installed-launcher.ps1",
     "scripts/installed-launcher.vbs",
     "scripts/install-tailscale-serve.ps1",
