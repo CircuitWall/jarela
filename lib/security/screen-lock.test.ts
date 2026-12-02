@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { join } from "node:path";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { wrapMasterKey } from "@/lib/crypto/pin-wrap";
 
 // Each test resets module state via globalThis cleanup (cheaper than
 // re-importing — the module is small and side-effect-free aside from
@@ -9,8 +10,30 @@ import { tmpdir } from "node:os";
 const tmpRoot = mkdtempSync(join(tmpdir(), "jarela-test-screen-lock-"));
 process.env.JARELA_DB_DIR = tmpRoot;
 
+// The idle lock only exists on PIN-protected installs, so the lock
+// behaviour tests need a PIN-wrapped (and unlocked) master key.
+const PIN = "424242";
+const masterKey = Buffer.alloc(32, 0x5a);
+writeFileSync(join(tmpRoot, ".secret-key.enc"), wrapMasterKey(masterKey, PIN));
+
+// Plain-keyfile install used by the no-PIN tests.
+const plainRoot = mkdtempSync(join(tmpdir(), "jarela-test-screen-lock-plain-"));
+writeFileSync(join(plainRoot, ".secret-key"), Buffer.alloc(32, 0x11));
+
 const screenLock = await import("@/lib/security/screen-lock");
+const masterKeyModule = await import("@/lib/crypto/master-key");
 const { getDb } = await import("@/lib/db");
+
+function usePinWrappedKey(): void {
+  masterKeyModule.__resetMasterKeyForTests();
+  masterKeyModule.initMasterKey(tmpRoot);
+  masterKeyModule.unlockMasterKey(PIN);
+}
+
+function usePlainKeyfile(): void {
+  masterKeyModule.__resetMasterKeyForTests();
+  masterKeyModule.initMasterKey(plainRoot);
+}
 
 const g = globalThis as unknown as {
   __jarelaScreenLock?: {
@@ -43,6 +66,9 @@ function resetState(idleTimeoutMs = 60 * 60 * 1000) {
 }
 
 beforeEach(() => {
+  // Most tests exercise the PIN-protected path; the no-PIN suite swaps
+  // the master-key source with usePlainKeyfile() after this.
+  usePinWrappedKey();
   // Force the DB into existence so the persistence calls in
   // setIdleTimeoutMs have a place to write. Cheap (in-memory).
   getDb();
@@ -50,7 +76,9 @@ beforeEach(() => {
 });
 
 afterAll(() => {
+  masterKeyModule.__resetMasterKeyForTests();
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  try { rmSync(plainRoot, { recursive: true, force: true }); } catch {}
 });
 
 describe("recordUserActivity + isScreenLocked", () => {
@@ -85,6 +113,30 @@ describe("recordUserActivity + isScreenLocked", () => {
     resetState(0);
     g.__jarelaScreenLock!.lastActivity = Date.now() - 1_000_000_000;
     expect(screenLock.isScreenLocked()).toBe(false);
+  });
+});
+
+describe("PIN presence gating", () => {
+  it("never engages the idle lock when no PIN is configured", () => {
+    usePlainKeyfile();
+    resetState(50);
+    g.__jarelaScreenLock!.lastActivity = Date.now() - 200;
+    expect(screenLock.isScreenLocked()).toBe(false);
+    expect(g.__jarelaScreenLock!.locked).toBe(false);
+  });
+
+  it("clears a stale lock flag when no PIN is configured", () => {
+    usePlainKeyfile();
+    g.__jarelaScreenLock!.locked = true;
+    expect(screenLock.isScreenLocked()).toBe(false);
+    expect(g.__jarelaScreenLock!.locked).toBe(false);
+  });
+
+  it("still engages the idle lock when a PIN is configured", () => {
+    // beforeEach selected the PIN-wrapped key.
+    resetState(50);
+    g.__jarelaScreenLock!.lastActivity = Date.now() - 200;
+    expect(screenLock.isScreenLocked()).toBe(true);
   });
 });
 

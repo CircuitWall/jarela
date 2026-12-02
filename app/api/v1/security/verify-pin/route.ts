@@ -16,7 +16,7 @@
  *   200 `{ ok: true }`              — pin matched, screen unlocked
  *   400 `{ error: "bad-pin" }`      — wrong shape (not 6 digits)
  *   401 `{ error: "invalid-pin" }`  — PIN didn't decrypt the blob
- *   409 `{ error: "no-pin" }`       — no PIN-wrapped keyfile configured
+ *   409 `{ error: "no-pin" }`       — no PIN configured; any screen lock is cleared
  *   429 `{ error: "rate-limited", retry_after_ms }`
  */
 
@@ -47,6 +47,11 @@ export async function POST(req: Request) {
   // Ensure master-key bootstrap has run so getMasterKeySource() is meaningful.
   getDb();
   if (getMasterKeySource() !== "pin-wrapped-keyfile") {
+    // No PIN exists, so no PIN can release the screen lock. Clear any
+    // flag left over from an earlier PIN-enabled session (or an older
+    // build) before answering: callers treat 409 `no-pin` as the goal
+    // state, so the server must actually be in it.
+    unlockScreen();
     return errorResponse("no-pin", 409);
   }
 
