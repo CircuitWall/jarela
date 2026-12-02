@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.13.0] - 2026-12-02
+
+### Added
+
+- cos: Add unguided module warnings and guides
+- embeddings: Run local inference in a worker thread
+- models: Add per-model tool caps and bind budgets
+- integrations: Add auth mode types and decision record
+- integrations: Validate saves by selected auth mode
+- integrations: Keep the selected auth mode in the credential hook
+- integrations: Expose auth modes through the integration routes
+- integrations: Render an auth mode picker on integration cards
+- integrations: Add an atlassian cloud id check
+- bridges: Add webhook channels, multi-route agents, and replies
+- bridges: Add event type multi-select to bridge routes
+
+### Fixed
+
+- embeddings: Prevent event-loop stalls in embedding maintenance
+- bridges: Use the live whatsapp client revision for pairing
+- agents: Remove stale config references on delete
+- atlassian: Keep oauth tokens on first-time connect
+- integrations: Render connect atlassian button
+- integrations: Expose atlassian oauth app credentials
+- integrations: Keep atlassian oauth refresh token on card save
+- integrations: Add the stored auth method to integration status
+- integrations: Expose the stored auth method on integration status
+- integrations: Use the stored auth mode as the hook default
+- integrations: Require the oauth flag and unique radios on cards
+- integrations: Validate the atlassian cloud id on save
+- health: Add cloud id guidance to the atlassian probe
+- deps: Update vulnerable dependency pins
+- security: Update audit gate for the optional tar fallback
+
+### Changed
+
+- agents: Add bug fixing guardrails
+- integrations: Add list route contract test
+- agents: Add feature contract and tier guardrails
+- integrations: Update list route test after review
+- agents: Update atlassian contract after module review
+- integrations: Update card fixture to the real atlassian shape
+- agents: Require root workflow check in module guides
+- integrations: Document auth modes in the hook spec and contract
+- integrations: Verify auth method validation runs first
+- integrations: Document the stored auth mode seed in the hook spec
+- integrations: Add the cloud id validation contract
+
 ## [3.12.0] - 2026-11-30
 
 ### Added
