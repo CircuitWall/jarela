@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "feature": "out-of-process-compaction",
+  "title": "Run the one-time database compaction out-of-process on node:sqlite",
+  "adrRequired": true,
+  "adr": "docs/adr/0143-database-compaction-out-of-process.md",
+  "integration": [
+    "npx vitest run lib/documents/vacuum-child.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "The full VACUUM runs in a short-lived child process using node:sqlite, the app's SQLite build, instead of the in-process @appthreat/sqlite3 maintenance pool.",
+      "evidence": "Issue #1090 hypothesized the mixed-build hazard; lib/documents/lifecycle.ts previously ran VACUUM on the pool while the app held the file open through node:sqlite. lib/documents/vacuum-child.test.ts spawns the real child and verifies the rewritten file.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The child carries its SQL as a source string, so standalone installs (which ship only the server bundle and node_modules) do not need an extra file on disk.",
+      "evidence": "The integration test spawns process.execPath with the inline source against a temp database; no script path is read at runtime.",
+      "owner": "lead"
+    },
+    {
+      "decision": "A compaction reports success only after PRAGMA quick_check passes and auto_vacuum is incremental; non-zero exits, invalid JSON, spawn errors, and a 30-minute stall are failures.",
+      "evidence": "lib/documents/vacuum-child.test.ts covers a corrupt file, invalid child output, and the timeout kill in addition to the successful rewrite.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The maintenance pool keeps purge, retention, incremental reclaim, and embedding rewrites; only the full VACUUM moves.",
+      "evidence": "lib/documents/lifecycle.test.ts still passes the purge, reclaim, rewrite, and serialized-runner cases.",
+      "owner": "lead"
+    },
+    {
+      "decision": "No automatic pre-compaction backup is added in this change; docs/OPERATIONS.md points operators at jarela backup, and the residual risk is recorded in ADR-0143.",
+      "evidence": "ADR-0143 Consequences names the recovery path and the decision to defer an automatic backup.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "docs/OPERATIONS.md",
+    "docs/adr/0133-document-index-lifecycle.md",
+    "docs/adr/0143-database-compaction-out-of-process.md",
+    "docs/feature-contracts/out-of-process-compaction.json"
+  ],
+  "modules": [
+    {
+      "id": "documents",
+      "guide": "lib/documents/Agent.md",
+      "owns": [
+        "lib/documents/Agent.md",
+        "lib/documents/lifecycle.test.ts",
+        "lib/documents/lifecycle.ts",
+        "lib/documents/vacuum-child.test.ts",
+        "lib/documents/vacuum-child.ts"
+      ],
+      "provides": [
+        {
+          "name": "vacuumChild",
+          "file": "lib/documents/vacuum-child.ts",
+          "symbol": "runVacuumChild",
+          "signature": "runVacuumChild(dbPath: string, options?: { timeoutMs?: number; spawnImpl?: SpawnImpl }): Promise<VacuumChildResult>",
+          "semantics": "Compacts dbPath in a child process on node:sqlite, runs PRAGMA quick_check and requires auto_vacuum=incremental, and resolves only with finite before/after sizes. Rejects on a non-zero child exit, invalid output, spawn failure, or timeout; never reports an unverified rewrite as success."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/documents/vacuum-child.test.ts lib/documents/lifecycle.test.ts --pool=vmForks"
+      ]
+    }
+  ]
+}

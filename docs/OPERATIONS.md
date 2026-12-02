@@ -661,7 +661,12 @@ and any error.
 Database auto-vacuum is a file setting rather than a dreaming setting. A
 database still on `auto_vacuum = none` needs the one-time **Compact database**
 action in **Documents → Index maintenance**; until then the deep dream records
-its reclaim phase as skipped.
+its reclaim phase as skipped. The compaction runs in a separate Node process
+using the app's own SQLite build and verifies the rewritten file with
+`PRAGMA quick_check`; a failed or malformed rewrite is reported as an error.
+Back up the database first (`jarela backup [dest]`, or a `VACUUM INTO` copy)
+if the data matters — the action does not take a backup automatically
+(ADR-0143).
 
 The scheduler evaluates dreaming every five minutes and starts at most one
 dream globally. A deep dream is a not-before weekly slot: it runs at the next

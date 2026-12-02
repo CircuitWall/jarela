@@ -17,7 +17,8 @@ Follow [AGENTS.md](../../AGENTS.md), [the stores guide](../stores/Agent.md), and
 [ADR-0024](../../docs/adr/0024-document-rag.md),
 [ADR-0026](../../docs/adr/0026-remote-document-sources.md),
 [ADR-0110](../../docs/adr/0110-consistent-mail-indexing.md), and
-[ADR-0133](../../docs/adr/0133-document-index-lifecycle.md).
+[ADR-0133](../../docs/adr/0133-document-index-lifecycle.md), and
+[ADR-0143](../../docs/adr/0143-database-compaction-out-of-process.md).
 
 ## Contracts and patterns
 
@@ -94,7 +95,11 @@ scan `documents` or `document_chunks` on the writer inside a request path.
 [lifecycle.ts](./lifecycle.ts) runs the scheduler's document-index lifecycle
 sweep: disabled sources are purged after their retention window, and freed pages
 are reclaimed incrementally ([ADR-0133](../../docs/adr/0133-document-index-lifecycle.md)).
-A disabled source keeps its indexed content until that sweep; queued watcher
+The one-time full compaction is different: it runs in a `node:sqlite` child
+process and is verified with `PRAGMA quick_check`, never on the second-build
+maintenance pool ([vacuum-child.ts](./vacuum-child.ts),
+[ADR-0143](../../docs/adr/0143-database-compaction-out-of-process.md)). A
+disabled source keeps its indexed content until that sweep; queued watcher
 events must not reindex or delete it. [source-stats-cache.ts](./source-stats-cache.ts)
 bounds the source counts shown in the UI and is invalidated by corpus writes.
 
@@ -126,7 +131,7 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
 | Single-file watcher path | [reindex-local-file.ts](./reindex-local-file.ts), [reindex-local-file.test.ts](./reindex-local-file.test.ts) |
 | Chunking and vector codec | [chunker.ts](./chunker.ts), [embedding-codec.ts](./embedding-codec.ts), [embedding-codec.test.ts](./embedding-codec.test.ts) |
 | Search and exclusion policy | [search.ts](./search.ts), [search.test.ts](./search.test.ts), [recall-policy.ts](./recall-policy.ts) |
-| Retention and stats | [lifecycle.ts](./lifecycle.ts), [lifecycle.test.ts](./lifecycle.test.ts), [source-stats-cache.ts](./source-stats-cache.ts), [source-stats-cache.test.ts](./source-stats-cache.test.ts) |
+| Retention and stats | [lifecycle.ts](./lifecycle.ts), [lifecycle.test.ts](./lifecycle.test.ts), [vacuum-child.ts](./vacuum-child.ts), [vacuum-child.test.ts](./vacuum-child.test.ts), [source-stats-cache.ts](./source-stats-cache.ts), [source-stats-cache.test.ts](./source-stats-cache.test.ts) |
 | Remote indexers | [remote/index.ts](./remote/index.ts), [remote/github.ts](./remote/github.ts), [remote/mail.ts](./remote/mail.ts), [remote/icloud.ts](./remote/icloud.ts), [remote/jira.ts](./remote/jira.ts), [remote/confluence.ts](./remote/confluence.ts), [remote/upsert.ts](./remote/upsert.ts), [remote/flatten.ts](./remote/flatten.ts) |
 | Mail normalization | [mail-source-config.ts](./mail-source-config.ts) |
 

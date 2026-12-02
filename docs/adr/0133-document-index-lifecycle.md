@@ -1,6 +1,8 @@
 # ADR-0133: Document index lifecycle — purge, retention, and live space reclamation
 
-Status: **Accepted**
+Status: **Accepted** — amended by
+[ADR-0143](./0143-database-compaction-out-of-process.md): the one-time full
+VACUUM runs in a `node:sqlite` child process, not the maintenance pool.
 
 Date: 2026-11-26
 
