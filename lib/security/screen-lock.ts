@@ -21,6 +21,7 @@
  * level `let`s wouldn't share state). Same pattern as master-key.ts.
  */
 
+import { getMasterKeySource } from "@/lib/crypto/master-key";
 import {
   getScreenLockIdleTimeoutMs,
   setScreenLockIdleTimeoutMs,
@@ -46,6 +47,14 @@ const _g: ScreenLockGlobals =
     locked: false,
     hydrated: false,
   });
+
+// The presence lock only exists where a PIN exists to release it. A
+// plain keyfile / keychain install has no credential the overlay could
+// accept, so engaging the lock there would 423 every API call and leave
+// the client behind a prompt it can never answer.
+function pinConfigured(): boolean {
+  return getMasterKeySource() === "pin-wrapped-keyfile";
+}
 
 // Pull the user-configured timeout off disk the first time we're asked
 // after a process start. Done lazily so importing this module doesn't
@@ -78,9 +87,17 @@ export function recordUserActivity(): void {
  * Returns true if the screen should be considered locked right now.
  * Lazily flips the flag when the idle timeout has elapsed so we don't
  * need a background timer.
+ *
+ * Only PIN-protected installs can ever lock: without a PIN there is no
+ * credential to release the lock, so a stale flag (PIN disabled this
+ * session, or set by an older build) is cleared instead of reported.
  */
 export function isScreenLocked(): boolean {
   hydrateOnce();
+  if (!pinConfigured()) {
+    _g.locked = false;
+    return false;
+  }
   if (_g.locked) return true;
   if (_g.idleTimeoutMs <= 0) return false; // disabled
   if (Date.now() - _g.lastActivity > _g.idleTimeoutMs) {
