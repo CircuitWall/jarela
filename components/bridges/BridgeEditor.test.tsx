@@ -53,6 +53,18 @@ function renderEditor() {
     onRename={mocks.rename} onToggleEnabled={mocks.toggle} onPatch={mocks.patch} />);
 }
 
+const webhookModule: BridgeModuleInfo = {
+  kind: "webhook", label: "Webhook", description: "", setupInstructions: "",
+  remoteIdLabel: "Event type(s)", remoteIdPlaceholder: "example.user_message,example.*",
+  chatDirectory: true, groupEventSubscriptions: false,
+};
+const webhookBridge: Bridge = { ...bridge, id: "webhook-bridge", kind: "webhook", name: "Webhook bridge" };
+
+function renderWebhookEditor() {
+  return render(<BridgeEditor bridge={webhookBridge} module={webhookModule} onBack={vi.fn()}
+    onRename={mocks.rename} onToggleEnabled={mocks.toggle} onPatch={mocks.patch} />);
+}
+
 function section(title: string) {
   return within(screen.getByText(title, { selector: "h3" }).closest("section")!);
 }
@@ -200,4 +212,86 @@ it("does not enable the bridge when pairing fails", async () => {
   })));
   expect(mocks.toggle).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Pair again" })).toHaveProperty("disabled", false);
+});
+
+it("multi-selects event types for a webhook route", async () => {
+  mocks.chats.mockResolvedValue({
+    chats: [
+      { remote_jid: "pet.user_message", name: "User message" },
+      { remote_jid: "pet.activity", name: "Activity" },
+    ],
+    running: true,
+  });
+  renderWebhookEditor();
+  fireEvent.click(section("Routes").getByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: /User message/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+
+  expect(screen.getByRole("button", { name: /User message/, pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Activity/, pressed: true })).toBeTruthy();
+
+  fireEvent.change(section("Routes").getByRole("combobox"), { target: { value: "agent-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add route" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({
+    remote_jid: "pet.user_message,pet.activity",
+    agent_id: "agent-1",
+    label: "User message",
+  }));
+});
+
+it("deselects an event type when it is clicked again", async () => {
+  mocks.chats.mockResolvedValue({
+    chats: [{ remote_jid: "pet.user_message", name: "User message" }],
+    running: true,
+  });
+  renderWebhookEditor();
+  fireEvent.click(section("Routes").getByRole("button", { name: "Add" }));
+  const eventType = await screen.findByRole("button", { name: /User message/ });
+  fireEvent.click(eventType);
+  expect(eventType.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(eventType);
+  expect(eventType.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("button", { name: "Add route" })).toHaveProperty("disabled", true);
+});
+
+it("hides event types already covered by a comma-list route", async () => {
+  mocks.routes.mockReturnValue([{ ...existingRoute, remote_jid: "pet.user_message,pet.activity" }]);
+  mocks.chats.mockResolvedValue({
+    chats: [
+      { remote_jid: "pet.user_message", name: "User message" },
+      { remote_jid: "pet.activity", name: "Activity" },
+      { remote_jid: "pet.other", name: "Other event" },
+    ],
+    running: true,
+  });
+  renderWebhookEditor();
+  fireEvent.click(section("Routes").getByRole("button", { name: "Add" }));
+  expect(await screen.findByRole("button", { name: /Other event/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /User message/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Activity/ })).toBeNull();
+});
+
+it("replaces the selection for chat channels", async () => {
+  mocks.chats.mockResolvedValue({
+    chats: [
+      { remote_jid: "chat-a", name: "Chat A" },
+      { remote_jid: "chat-b", name: "Chat B" },
+    ],
+    running: true,
+  });
+  renderEditor();
+  fireEvent.click(section("Routes").getByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Chat A/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Chat B/ }));
+  expect(screen.getByRole("button", { name: /Chat B/, pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Chat A/, pressed: false })).toBeTruthy();
+
+  fireEvent.change(section("Routes").getByRole("combobox"), { target: { value: "agent-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add route" }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({
+    remote_jid: "chat-b",
+    agent_id: "agent-1",
+    // The label is only auto-filled once; switching chats keeps the first name.
+    label: "Chat A",
+  }));
 });

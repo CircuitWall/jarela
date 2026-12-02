@@ -1,5 +1,5 @@
 "use client";
-import { ArrowLeft, Camera, Plus, QrCode, RefreshCw, Search, Trash2, Users, VolumeX } from "lucide-react";
+import { ArrowLeft, Camera, Check, Plus, QrCode, RefreshCw, Search, Trash2, Users, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/api/client";
 import type { AgentConfig, Bridge, BridgeChat, BridgeLiveStatus, BridgeModuleInfo, BridgeRoute, ModelConfig } from "@/api/types";
@@ -12,6 +12,10 @@ import { StatusPill } from "./BridgesPanel";
 import { errorMessage } from "@/lib/utils/error";
 
 import { confirmAction } from "@/lib/ui/confirm";
+
+// Event-type channels can subscribe one route to several event types at once;
+// chat channels keep one conversation per route.
+const MULTI_SELECT_KINDS: ReadonlySet<BridgeModuleInfo["kind"]> = new Set(["webhook", "system-events"]);
 
 /**
  * Single-bridge editor: shows connection status and module-declared controls,
@@ -137,6 +141,7 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
     searchMsg,
     availableChats,
     selectChat,
+    multiSelect,
     draft,
     availableAgents,
     agentVisionState,
@@ -180,6 +185,7 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
           searchMsg={searchMsg}
           availableChats={availableChats}
           selectChat={selectChat}
+          multiSelect={multiSelect}
           draft={draft}
           availableAgents={availableAgents}
           agentVisionState={agentVisionState}
@@ -724,6 +730,7 @@ function RouteChatPicker({
   chatsLoading,
   setManualMode,
   module,
+  multiSelect,
   chatsRunning,
   searchQuery,
   setSearchQuery,
@@ -738,6 +745,7 @@ function RouteChatPicker({
   chatsLoading: boolean;
   setManualMode: React.Dispatch<React.SetStateAction<boolean>>;
   module: BridgeModuleInfo;
+  multiSelect: boolean;
   chatsRunning: boolean;
   searchQuery: string;
   setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
@@ -749,10 +757,15 @@ function RouteChatPicker({
   selectChat: (jid: string) => void;
   draft: { remote_jid: string; agent_id: string; label: string; };
 }) {
+  const selectedJids = multiSelect
+    ? draft.remote_jid.split(",").map((part) => part.trim()).filter(Boolean)
+    : [];
   return (
     <>
     <div className="flex items-center gap-2">
-      <label className="text-[10px] uppercase tracking-wide text-fg-faint font-semibold">Chat</label>
+      <label className="text-[10px] uppercase tracking-wide text-fg-faint font-semibold">
+        {multiSelect ? module.remoteIdLabel : "Chat"}
+      </label>
       {chatsLoading && <RefreshCw size={10} className="animate-spin text-fg-faint" />}
       <button
         type="button"
@@ -762,9 +775,14 @@ function RouteChatPicker({
         Enter {module.remoteIdLabel} manually
       </button>
     </div>
+    {multiSelect && (
+      <p className="text-[10px] text-fg-faint leading-snug">
+        Select one or more event types; the route subscribes to all of them.
+      </p>
+    )}
     {!chatsRunning && (
       <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
-        Bridge isn&apos;t running — enable it to load chats.
+        Bridge isn&apos;t running — enable it to load {multiSelect ? "event types" : "chats"}.
       </p>
     )}
     {chatsRunning && (
@@ -800,7 +818,10 @@ function RouteChatPicker({
     )}
     {chatsRunning && availableChats.length === 0 && !chatsLoading && (
       <p className="text-[11px] text-fg-faint px-1 py-2 leading-relaxed">
-        No chats synced yet. Recent chats appear after the bridge connects. If you can&apos;t wait, you can{" "}
+        {multiSelect
+          ? "No event types observed yet. Types appear here after the first delivery. If you can"
+          : "No chats synced yet. Recent chats appear after the bridge connects. If you can"}
+        &apos;t wait, you can{" "}
         <button
           type="button"
           onClick={() => setManualMode(true)}
@@ -812,35 +833,77 @@ function RouteChatPicker({
     )}
     {availableChats.length > 0 && (
       <div className="max-h-56 overflow-y-auto rounded border border-border bg-surface-3/40 divide-y divide-border">
-        {availableChats.map((c) => (
-          <button
-            key={c.remote_jid}
-            type="button"
-            onClick={() => selectChat(c.remote_jid)}
-            className={`w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs transition-colors ${
-              draft.remote_jid === c.remote_jid
-                ? "bg-accent/20 text-fg"
-                : "hover:bg-surface-3 text-fg"
-            }`}
-          >
-            <span className={`w-5 h-5 rounded shrink-0 flex items-center justify-center ${
-              c.is_group ? "bg-violet-500/20 text-violet-700 dark:text-violet-300" : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-            }`}>
-              {c.is_group ? <Users size={10} /> : <span className="text-[10px] font-bold">{(c.name ?? "?").charAt(0).toUpperCase()}</span>}
-            </span>
-            <div className="flex-1 min-w-0">
-              <div className="truncate">{c.name ?? <span className="text-fg-faint italic">Unnamed</span>}</div>
-              <div className="text-[10px] text-fg-faint truncate font-mono">{c.remote_jid}</div>
-            </div>
-            {c.last_message_at && (
-              <span className="text-[9px] text-fg-faint shrink-0">{formatRelative(c.last_message_at)}</span>
-            )}
-          </button>
-        ))}
+        {availableChats.map((c) => {
+          const selected = multiSelect
+            ? selectedJids.includes(c.remote_jid)
+            : draft.remote_jid === c.remote_jid;
+          return (
+            <button
+              key={c.remote_jid}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => selectChat(c.remote_jid)}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs transition-colors ${
+                selected ? "bg-accent/20 text-fg" : "hover:bg-surface-3 text-fg"
+              }`}
+            >
+              {multiSelect ? (
+                <span
+                  aria-hidden="true"
+                  className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center ${
+                    selected ? "bg-accent border-accent text-white" : "border-border bg-surface-2"
+                  }`}
+                >
+                  {selected && <Check size={10} />}
+                </span>
+              ) : (
+                <span className={`w-5 h-5 rounded shrink-0 flex items-center justify-center ${
+                  c.is_group ? "bg-violet-500/20 text-violet-700 dark:text-violet-300" : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                }`}>
+                  {c.is_group ? <Users size={10} /> : <span className="text-[10px] font-bold">{(c.name ?? "?").charAt(0).toUpperCase()}</span>}
+                </span>
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="truncate">{c.name ?? <span className="text-fg-faint italic">Unnamed</span>}</div>
+                <div className="text-[10px] text-fg-faint truncate font-mono">{c.remote_jid}</div>
+              </div>
+              {c.last_message_at && (
+                <span className="text-[9px] text-fg-faint shrink-0">{formatRelative(c.last_message_at)}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
     )}
     </>
   );
+}
+
+type RouteDraft = { remote_jid: string; agent_id: string; label: string };
+
+function nextRouteDraftForChat(
+  draft: RouteDraft,
+  jid: string,
+  chatName: string | null | undefined,
+  multiSelect: boolean,
+): RouteDraft {
+  // Chat channels replace the one remote id; event-type channels toggle a
+  // comma-separated subscription list on the same route.
+  if (!multiSelect) {
+    return {
+      remote_jid: jid,
+      agent_id: draft.agent_id,
+      label: draft.label.trim() ? draft.label : (chatName ?? draft.label),
+    };
+  }
+  const parts = draft.remote_jid.split(",").map((part) => part.trim()).filter(Boolean);
+  const selected = parts.includes(jid);
+  const next = selected ? parts.filter((part) => part !== jid) : [...parts, jid];
+  return {
+    ...draft,
+    remote_jid: next.join(","),
+    label: draft.label.trim() ? draft.label : (selected ? draft.label : (chatName ?? draft.label)),
+  };
 }
 
 function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module: BridgeModuleInfo }) {
@@ -849,7 +912,7 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
   const [manualMode, setManualMode] = useState(false);
   const [adding, setAdding] = useState(false);
   const { chats, chatsRunning, chatsLoading } = useBridgeChatDirectory(bridge_id, adding && Boolean(module.chatDirectory));
-  const [draft, setDraft] = useState<{ remote_jid: string; agent_id: string; label: string }>({
+  const [draft, setDraft] = useState<RouteDraft>({
     remote_jid: "", agent_id: "", label: "",
   });
   const [error, setError] = useState<string | null>(null);
@@ -867,13 +930,23 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
   const availableAgents = agents;
   const hasCatchAll = routes.some((r) => r.remote_jid === "*");
   const creatingCatchAll = draft.remote_jid === "*";
+  const multiSelect = MULTI_SELECT_KINDS.has(module.kind);
 
   // Hide chats that already have a route — picking them would just throw
-  // a UNIQUE violation. Sort: groups & named chats first, then the rest.
-  const routedJids = useMemo(
-    () => new Set(routes.map((r) => r.remote_jid)),
-    [routes],
-  );
+  // a UNIQUE violation. For event-type channels, a comma-list route already
+  // covers its exact parts; globs stay selectable so an exact route can
+  // override a wildcard.
+  const routedJids = useMemo(() => {
+    const covered = new Set<string>();
+    for (const route of routes) {
+      if (!multiSelect) { covered.add(route.remote_jid); continue; }
+      for (const part of route.remote_jid.split(",")) {
+        const token = part.trim();
+        if (token && !token.includes("*")) covered.add(token);
+      }
+    }
+    return covered;
+  }, [routes, multiSelect]);
   const availableChats = useMemo(() => {
     // Merge synced chats with locally-resolved phone-lookup hits; the
     // synced entry wins on collision (it has the better metadata).
@@ -885,13 +958,7 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
 
   function selectChat(jid: string) {
     const c = availableChats.find((x) => x.remote_jid === jid);
-    setDraft((d) => ({
-      remote_jid: jid,
-      agent_id: d.agent_id,
-      // Auto-fill the label from the chat name when the user hasn't typed
-      // anything yet — saves typing on the common case.
-      label: d.label.trim() ? d.label : (c?.name ?? d.label),
-    }));
+    setDraft((d) => nextRouteDraftForChat(d, jid, c?.name, multiSelect));
   }
 
   async function onSearch() {
@@ -935,7 +1002,10 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
     setError(null);
     const remote_jid = draft.remote_jid.trim();
     const agent_id = draft.agent_id.trim();
-    if (!remote_jid || !agent_id) { setError("Pick a chat and an agent"); return; }
+    if (!remote_jid || !agent_id) {
+      setError(multiSelect ? "Select at least one event type and an agent" : "Pick a chat and an agent");
+      return;
+    }
     try {
       await create({ remote_jid, agent_id, label: draft.label.trim() || null });
       setAdding(false);
@@ -966,6 +1036,7 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
     searchMsg,
     availableChats,
     selectChat,
+    multiSelect,
     draft,
     availableAgents,
     agentVisionState,
@@ -1005,6 +1076,7 @@ function RouteAddForm({
   setError,
   hasCatchAll,
   module,
+  multiSelect,
   manualMode,
   chatsLoading,
   chatsRunning,
@@ -1029,6 +1101,7 @@ function RouteAddForm({
   setError: React.Dispatch<React.SetStateAction<string | null>>;
   hasCatchAll: boolean;
   module: BridgeModuleInfo;
+  multiSelect: boolean;
   manualMode: boolean;
   chatsLoading: boolean;
   chatsRunning: boolean;
@@ -1070,6 +1143,7 @@ function RouteAddForm({
             chatsLoading={chatsLoading}
             setManualMode={setManualMode}
             module={module}
+            multiSelect={multiSelect}
             chatsRunning={chatsRunning}
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
