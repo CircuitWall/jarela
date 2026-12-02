@@ -17,6 +17,22 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.13.1
+
+From 3.13.0 · 2026-12-02
+
+### Tools
+
+No tool description or schema changes.
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- fix(release): update publication audits for the optional tar fallback
+
 ## 3.13.0
 
 From 3.12.0 · 2026-12-02
