@@ -76,7 +76,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { claudeDelegateTool, claudeDelegateStatusTool } = await import("./claude-delegate");
-const { _resetDelegateJobs, createJob } = await import("./claude-delegate-jobs");
+const { _resetDelegateJobs, createJob, appendStep } = await import("./claude-delegate-jobs");
 const { _resetWorkspaceContext, setWorkspace } = await import("../filesystem/workspace-context");
 const { saveIntegration, deleteIntegration } = await import("@/lib/stores/integrations");
 
@@ -560,6 +560,51 @@ describe("claude_delegate — background mode + claude_delegate_status", () => {
 
     await expect(claudeDelegateStatusTool.invoke({ job_id: "codex-job-1" })).rejects.toThrow(/No job found/);
     await expect(claudeDelegateStatusTool.invoke({ job_id: "codex-job-1", action: "cancel" })).rejects.toThrow(/No running job/);
+  });
+
+  it("gives an owned running job a bounded recent-step tail", async () => {
+    const job = createJob(
+      "owned-tail",
+      { provider: "claude", projectKey: "/tmp/project", sessionId: "s", parentMessage: "task", resumed: false },
+    );
+    job.resultKey = "result-key";
+    for (let i = 0; i < 20; i += 1) appendStep("owned-tail", `→ Read: file-${i}.ts`);
+
+    const status = parse(await claudeDelegateStatusTool.invoke({ job_id: "owned-tail" }));
+
+    expect(status.result_key).toBeTruthy();
+    // Encrypted terminal payload stays hidden until the job settles.
+    expect(status.steps).toEqual([]);
+    expect(status.result).toBeUndefined();
+    expect(status.tail).toEqual([
+      "→ Read: file-12.ts",
+      "→ Read: file-13.ts",
+      "→ Read: file-14.ts",
+      "→ Read: file-15.ts",
+      "→ Read: file-16.ts",
+      "→ Read: file-17.ts",
+      "→ Read: file-18.ts",
+      "→ Read: file-19.ts",
+    ]);
+    expect(status.tail_truncated).toBe(true);
+    expect(status.step_count).toBe(20);
+  });
+
+  it("truncates an over-long step in the owned tail", async () => {
+    const job = createJob(
+      "owned-long",
+      { provider: "claude", projectKey: "/tmp/project", sessionId: "s", parentMessage: "task", resumed: false },
+    );
+    job.resultKey = "result-key";
+    appendStep("owned-long", `→ Read: ${"x".repeat(400)}`);
+
+    const status = parse(await claudeDelegateStatusTool.invoke({ job_id: "owned-long" }));
+
+    const tail = status.tail as string[];
+    expect(tail).toHaveLength(1);
+    expect(tail[0].length).toBe(200);
+    expect(tail[0].endsWith("…")).toBe(true);
+    expect(status.tail_truncated).toBe(false);
   });
 });
 

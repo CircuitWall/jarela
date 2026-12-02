@@ -17,7 +17,7 @@
 
 import type { ChildProcess } from "node:child_process";
 import type { ToolConfig } from "../filesystem/workspace-context";
-import { startOwnedAsyncCall, completeAsyncCall, failAsyncCall, consumeAsyncResult } from "../support/async-results";
+import { startOwnedAsyncCall, completeAsyncCall, failAsyncCall, consumeAsyncResult, appendAsyncProgress } from "../support/async-results";
 import { requestSystemSignalDispatch } from "@/lib/lifecycle/system-signals";
 
 export type JobStatus = "running" | "done" | "error" | "cancelled";
@@ -122,6 +122,10 @@ export function appendStep(jobId: string, step: string): void {
   if (!job || job.status !== "running") return;
   job.steps.push(step);
   job.updatedAt = Date.now();
+  // Feed the same line into the owned result's bounded progress window so
+  // `tool_result_get` can show mid-flight output (progress_bytes /
+  // last_output_at) instead of staying empty until the job settles.
+  if (job.resultKey) appendAsyncProgress(job.resultKey, `${step}\n`);
 }
 
 /** Record raw activity (for example a stdout chunk) without adding a step. */
