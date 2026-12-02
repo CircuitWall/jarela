@@ -58,6 +58,92 @@ describe("IntegrationCard", () => {
     expect(screen.getByLabelText(/Run in background by default/)).toHaveProperty("value", "true");
   });
 
+  describe("credential health", () => {
+    const onChanged = vi.fn();
+    const rejected = "credential rejected — re-authenticate";
+    // Mirrors a configured row from /api/v1/integrations; statuses omit
+    // credential_* fields when they have no evidence (older servers too).
+    const baseStatus: IntegrationStatus = {
+      name: "gmail",
+      configured: true,
+      values: { client_id: "synthetic-client" },
+      updated_at: "2026-08-25T00:00:00.000Z",
+    };
+
+    it("warns that a rejected credential must be re-authenticated", () => {
+      render(
+        <IntegrationCard
+          definition={mailDefinition("gmail")}
+          status={{
+            ...baseStatus,
+            credential_status: "invalid",
+            credential_checked_at: "2026-08-25T00:00:00.000Z",
+            credential_error: "Token has been expired or revoked.",
+          }}
+          onChanged={onChanged}
+        />,
+      );
+
+      expect(screen.getByText(rejected).getAttribute("title"))
+        .toBe("Token has been expired or revoked.");
+    });
+
+    it("omits the tooltip when the server supplied no credential error", () => {
+      render(
+        <IntegrationCard
+          definition={mailDefinition("gmail")}
+          status={{ ...baseStatus, credential_status: "invalid", credential_error: null }}
+          onChanged={onChanged}
+        />,
+      );
+
+      expect(screen.getByText(rejected).hasAttribute("title")).toBe(false);
+    });
+
+    const healthyStatuses: IntegrationStatus[] = [
+      { ...baseStatus, credential_status: "verified", credential_error: "Token has been expired or revoked." },
+      { ...baseStatus, credential_status: "unverified", credential_error: "Token has been expired or revoked." },
+      { ...baseStatus, credential_error: "Token has been expired or revoked." },
+    ];
+
+    it.each(healthyStatuses)("shows no warning for credential status %o", (status) => {
+      render(<IntegrationCard definition={mailDefinition("gmail")} status={status} onChanged={onChanged} />);
+
+      expect(screen.queryByText(rejected)).toBeNull();
+    });
+
+    it("shows no warning before the integration is configured", () => {
+      render(
+        <IntegrationCard
+          definition={mailDefinition("gmail")}
+          status={{
+            ...baseStatus,
+            configured: false,
+            credential_status: "invalid",
+            credential_error: "Token has been expired or revoked.",
+          }}
+          onChanged={onChanged}
+        />,
+      );
+
+      expect(screen.queryByText(rejected)).toBeNull();
+    });
+
+    it("keeps the default badge visible next to the warning", () => {
+      render(
+        <IntegrationCard
+          definition={mailDefinition("gmail")}
+          credential={{ ...mailCredential("gmail"), is_default: true }}
+          status={{ ...baseStatus, credential_status: "invalid" }}
+          onChanged={onChanged}
+        />,
+      );
+
+      expect(screen.getByText("default")).toBeTruthy();
+      expect(screen.getByText(rejected)).toBeTruthy();
+    });
+  });
+
   const atlassianAuthModes: IntegrationAuthMode[] = [
     { id: "api_key", label: "API token", fields: ["url", "email", "api_token", "cloud_id"], required: ["url", "email", "api_token"] },
     {

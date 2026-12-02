@@ -202,7 +202,7 @@ and review of the owning store's schema.
 | Concern | Stores |
 | --- | --- |
 | Agents/configs | `agent-configs.ts`, `model-config.ts`, `agent-advertisements.ts`, `agent-dreams.ts`, `builtin-tools.ts`, `task-assignments.ts`, `user-profile.ts`, `access.ts` |
-| Credentials/secrets | `credentials.ts`, `integrations.ts`, `integration_meta.ts`, `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
+| Credentials/secrets | `credentials.ts`, `integrations.ts`, `integration_meta.ts`, `integration-health.ts` (observed verified/invalid state in the `integration_health` KV namespace), `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
 | Settings | `app-settings.ts`, `app-settings-json.ts`, `harnesses.ts`, `model-metadata.ts`, `pricing.ts`, `change-tracker.ts` |
 | Documents/memory | `memory.ts`, `document-sources.ts`, `message-embedding-jobs.ts`, `langgraph-store.ts` |
 | Scheduling/triggers | `scheduled-tasks.ts`, `watchers.ts`, `system-signals.ts`, `pending-actions.ts`, `background-results.ts`, `workflow-runs.ts` |

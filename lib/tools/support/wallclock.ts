@@ -35,6 +35,7 @@ import {
 } from "./async-results";
 import { getStreamDefault } from "./tool-metadata";
 import { postProcessToolResult, serializeToolResult } from "./result-refs";
+import { observeToolOutcome } from "./credential-health-observer";
 import { requestSystemSignalDispatch } from "@/lib/lifecycle/system-signals";
 
 const DEFAULT_DEADLINE_MS = 120_000;
@@ -179,7 +180,12 @@ function extendJsonObjectSchema(schema: JsonObjectSchema): JsonObjectSchema {
   };
 }
 
-export function wrapWithWallclock<T extends StructuredToolInterface>(t: T): T {
+export function wrapWithWallclock<T extends StructuredToolInterface>(t: T): T;
+export function wrapWithWallclock<T extends StructuredToolInterface>(t: T, integration: string | undefined): T;
+export function wrapWithWallclock<T extends StructuredToolInterface>(t: T, integration?: unknown): T {
+  // `Array.map(wrapWithWallclock)` passes (value, index, array) — only an
+  // actual string id names an integration; an index is not one.
+  const integrationId = typeof integration === "string" && integration.length > 0 ? integration : undefined;
   // Zod-object schemas (every built-in tool) get `.extend()`. Plain
   // JSON-Schema object schemas (every external .cjs tool, every MCP
   // tool — neither speaks Zod) get the same three properties merged in
@@ -201,33 +207,18 @@ export function wrapWithWallclock<T extends StructuredToolInterface>(t: T): T {
     if (t.name === "invoke_tool") {
       return postProcessToolResult(t.name, await t.invoke(args, { ...(config as RunnableConfig | undefined), toolCall: undefined }));
     }
-    const requested = readDeadlineMs(args) ?? DEFAULT_DEADLINE_MS;
-    const ceiling = getMaxDeadlineMs();
-    const deadlineMs = Math.min(requested, ceiling);
-    if (requested > ceiling) {
-      console.warn(
-        `[wallclock] tool="${t.name}" requested deadline_ms=${requested} exceeds ceiling ${ceiling}; clamped. ` +
-        `Use async_run: true for work that genuinely needs more, or raise JARELA_TOOL_MAX_DEADLINE_MS.`,
-      );
+    // Observe the credential evidence once around the whole invocation: a
+    // non-receipt success clears an invalid record, and a thrown auth failure
+    // is recorded before the caller sees the error. The observer is
+    // fail-open and never modifies the result.
+    try {
+      const result = await invokeWithinControls(t, args, config);
+      if (integrationId) observeToolOutcome(integrationId, { ok: true, result });
+      return result;
+    } catch (error) {
+      if (integrationId) observeToolOutcome(integrationId, { ok: false, error });
+      throw error;
     }
-    const completionRead = (config as { configurable?: { signal_continuation?: boolean } } | undefined)?.configurable?.signal_continuation === true;
-    const asyncRun = readAsyncRun(args) && !completionRead;
-    const streamOn = readStream(args) ?? getStreamDefault(t);
-    const innerArgs = stripWrapperFields(args);
-
-    if ((config as { configurable?: { await_tool_settlement?: boolean } } | undefined)?.configurable?.await_tool_settlement) {
-      // The workflow coordinator bounds the response, but must retain ownership
-      // of the underlying call rather than an early timeout/background receipt.
-      const result = await (t as unknown as { invoke: (a: unknown, c?: unknown) => Promise<unknown> })
-        .invoke(innerArgs, withActivityReset(config, () => {}, streamOn));
-      return postProcessToolResult(t.name, result);
-    }
-
-    if (asyncRun) {
-      return runAsync(t, innerArgs, config, deadlineMs, streamOn);
-    }
-
-    return runForeground(t, innerArgs, config, deadlineMs, streamOn);
   };
 
   // Rebuild via the public `tool()` factory so we don't depend on
@@ -249,6 +240,45 @@ export function wrapWithWallclock<T extends StructuredToolInterface>(t: T): T {
     } as never,
   );
   return rebuilt as unknown as T;
+}
+
+/**
+ * Deadline/async/stream dispatch for one invocation, factored out of the
+ * wrapper so credential observation can wrap every path (foreground, async
+ * handoff, coordinator-owned settlement) without duplicating it.
+ */
+async function invokeWithinControls<T extends StructuredToolInterface>(
+  t: T,
+  args: Record<string, unknown>,
+  config: unknown,
+): Promise<unknown> {
+  const requested = readDeadlineMs(args) ?? DEFAULT_DEADLINE_MS;
+  const ceiling = getMaxDeadlineMs();
+  const deadlineMs = Math.min(requested, ceiling);
+  if (requested > ceiling) {
+    console.warn(
+      `[wallclock] tool="${t.name}" requested deadline_ms=${requested} exceeds ceiling ${ceiling}; clamped. ` +
+      `Use async_run: true for work that genuinely needs more, or raise JARELA_TOOL_MAX_DEADLINE_MS.`,
+    );
+  }
+  const completionRead = (config as { configurable?: { signal_continuation?: boolean } } | undefined)?.configurable?.signal_continuation === true;
+  const asyncRun = readAsyncRun(args) && !completionRead;
+  const streamOn = readStream(args) ?? getStreamDefault(t);
+  const innerArgs = stripWrapperFields(args);
+
+  if ((config as { configurable?: { await_tool_settlement?: boolean } } | undefined)?.configurable?.await_tool_settlement) {
+    // The workflow coordinator bounds the response, but must retain ownership
+    // of the underlying call rather than an early timeout/background receipt.
+    const result = await (t as unknown as { invoke: (a: unknown, c?: unknown) => Promise<unknown> })
+      .invoke(innerArgs, withActivityReset(config, () => {}, streamOn));
+    return postProcessToolResult(t.name, result);
+  }
+
+  if (asyncRun) {
+    return runAsync(t, innerArgs, config, deadlineMs, streamOn);
+  }
+
+  return runForeground(t, innerArgs, config, deadlineMs, streamOn);
 }
 
 function readDeadlineMs(args: Record<string, unknown> | unknown): number | null {

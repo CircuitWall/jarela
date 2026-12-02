@@ -1456,7 +1456,12 @@ out-of-band knowledge:
 - `describe_extension_surfaces` — the curated catalog (mirrors this
   document) with registration entrypoints and doc anchors.
 - `list_integrations`, `get_integration_setup({ id })` — agent-led setup
-  manifests (the highest-level extension recipe).
+  manifests (the highest-level extension recipe). A configured integration
+  also reports `credential_status`: `verified` (a tool call or health probe
+  succeeded), `invalid` (the vendor rejected the saved credential;
+  `credential_error` carries a sanitized message), or `unverified` (no
+  evidence yet). `status: "invalid"` means the user must re-authenticate —
+  do not plan around that capability or retry the same failing call.
 
 When the user asks "what can you do" or "how do I add an X," the agent
 should call these instead of describing the system from memory.

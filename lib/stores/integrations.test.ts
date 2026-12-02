@@ -26,11 +26,17 @@ const {
 const { createCredential, listCredentials, setDefaultCredential } = await import("./credentials");
 const { runWithToolCredentialContext } = await import("@/lib/security/credential-context");
 const { invalidCloudIdMessage } = await import("@/lib/integrations/atlassian-cloud-id");
+const {
+  recordCredentialFailure,
+  recordCredentialSuccess,
+  __resetCredentialHealthForTests,
+} = await import("./integration-health");
 
 function wipeAll(): void {
   const db = getDb();
   db.exec("DELETE FROM credentials WHERE type='integration'");
-  db.exec("DELETE FROM memory_store WHERE namespace='integrations'");
+  db.exec("DELETE FROM memory_store WHERE namespace IN ('integrations', 'integration_health')");
+  __resetCredentialHealthForTests();
 }
 
 afterAll(() => {
@@ -734,6 +740,85 @@ describe("integrations store: multi-instance + ALS routing", () => {
       () => getIntegrationRaw("github"),
     );
     expect(out?.token).toBe("ghp_default");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Credential health — configured ≠ verified (issue #1095)
+// ---------------------------------------------------------------------------
+
+describe("integrations store: credential health in status", () => {
+  beforeEach(() => wipeAll());
+
+  it("reports an invalid credential and the vendor error after an auth failure", () => {
+    saveIntegration("github", { token: "ghp_synthetic_health" });
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+    const status = getIntegrationStatus("github")!;
+    expect(status.configured).toBe(true);
+    expect(status.credential_status).toBe("invalid");
+    expect(status.credential_error).toBe("Bad credentials");
+    expect(status.credential_checked_at).toEqual(expect.any(String));
+  });
+
+  it("reports unverified when a credential exists but was never observed", () => {
+    saveIntegration("github", { token: "ghp_synthetic_health" });
+    const status = getIntegrationStatus("github")!;
+    expect(status.credential_status).toBe("unverified");
+    expect(status.credential_checked_at).toBeNull();
+    expect(status).not.toHaveProperty("credential_error");
+  });
+
+  it("reports verified and drops the error once the credential works again", () => {
+    saveIntegration("github", { token: "ghp_synthetic_health" });
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+    recordCredentialSuccess("github", "tool");
+    const status = getIntegrationStatus("github")!;
+    expect(status.credential_status).toBe("verified");
+    expect(status.credential_checked_at).toEqual(expect.any(String));
+    expect(status).not.toHaveProperty("credential_error");
+  });
+
+  it("omits credential fields for unconfigured integrations", () => {
+    const status = getIntegrationStatus("github")!;
+    expect(status.configured).toBe(false);
+    expect(status).not.toHaveProperty("credential_status");
+    expect(status).not.toHaveProperty("credential_checked_at");
+    expect(status).not.toHaveProperty("credential_error");
+    for (const entry of listIntegrations().filter((e) => !e.configured)) {
+      expect(entry).not.toHaveProperty("credential_status");
+      expect(entry).not.toHaveProperty("credential_checked_at");
+    }
+  });
+
+  it("listIntegrations carries credential health for configured entries", () => {
+    saveIntegration("github", { token: "ghp_synthetic_health" });
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+    const entry = listIntegrations().find((e) => e.name === "github")!;
+    expect(entry.configured).toBe(true);
+    expect(entry.credential_status).toBe("invalid");
+    expect(entry.credential_error).toBe("Bad credentials");
+  });
+
+  it("resets to unverified when the credential is re-saved", () => {
+    saveIntegration("github", { token: "ghp_synthetic_health" });
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+    expect(getIntegrationStatus("github")!.credential_status).toBe("invalid");
+
+    saveIntegration("github", { token: "ghp_synthetic_health_replaced" });
+
+    const status = getIntegrationStatus("github")!;
+    expect(status.credential_status).toBe("unverified");
+    expect(status).not.toHaveProperty("credential_error");
+  });
+
+  it("does not carry a rejection across delete and re-add", () => {
+    saveIntegration("github", { token: "ghp_synthetic_health" });
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+
+    deleteIntegration("github");
+    saveIntegration("github", { token: "ghp_synthetic_health_replaced" });
+
+    expect(getIntegrationStatus("github")!.credential_status).toBe("unverified");
   });
 });
 

@@ -28,6 +28,7 @@ import {
   updateCredential,
 } from "@/lib/stores/credentials";
 import { getIntegrationMeta, markFieldsAsUserTouched } from "@/lib/stores/integration_meta";
+import { clearCredentialHealth, getCredentialHealth } from "@/lib/stores/integration-health";
 import { getCurrentToolCredentialContext } from "@/lib/security/credential-context";
 
 export const SECRET_MASK = "********";
@@ -492,6 +493,16 @@ export interface IntegrationStatus {
   source?: Record<string, "rc" | "user">;
   /** Last successful rc-sync write time, ISO. Null until the first sync. */
   rc_synced_at?: string | null;
+  /**
+   * Observed credential health. `configured` only says a credential row
+   * exists; this says whether the vendor has accepted it. Present only when
+   * the integration is configured.
+   */
+  credential_status?: "verified" | "invalid" | "unverified";
+  /** ISO timestamp of the observation behind `credential_status`. */
+  credential_checked_at?: string | null;
+  /** Sanitized vendor message, present only when `credential_status` is invalid. */
+  credential_error?: string | null;
 }
 
 type StoredCredential = NonNullable<ReturnType<typeof getCredential>>;
@@ -512,6 +523,7 @@ function buildStatus(name: string, cred: StoredCredential | null | undefined): I
     };
   }
   const authMethod = cred.auth_method === "api_key" || cred.auth_method === "oauth" ? cred.auth_method : undefined;
+  const health = getCredentialHealth(name);
   return {
     name,
     configured: true,
@@ -520,6 +532,9 @@ function buildStatus(name: string, cred: StoredCredential | null | undefined): I
     updated_at: cred.updated_at,
     source: meta.source,
     rc_synced_at: meta.rc_synced_at,
+    credential_status: health.state,
+    credential_checked_at: health.checked_at,
+    ...(health.state === "invalid" ? { credential_error: health.message } : {}),
   };
 }
 
@@ -708,6 +723,9 @@ export function saveIntegration(
   // the credentials migration.
   deleteMemory(LEGACY_NAMESPACE, name);
   if (touched.length > 0) markFieldsAsUserTouched(name, touched);
+  // A saved credential is a new secret; the previous observation no longer
+  // describes it, so the next check starts from unverified.
+  clearCredentialHealth(name);
   return getIntegrationStatus(name)!;
 }
 
@@ -723,6 +741,8 @@ export function deleteIntegration(name: string): boolean {
   }
   // Sweep any legacy plaintext row too.
   if (deleteMemory(LEGACY_NAMESPACE, name)) removed = true;
+  // Nothing is left to verify; never surface a stale rejection.
+  clearCredentialHealth(name);
   return removed;
 }
 

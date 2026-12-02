@@ -3,6 +3,7 @@ import { z } from "zod";
 import { tool } from "@langchain/core/tools";
 import { wrapWithWallclock, __DEFAULT_DEADLINE_MS } from "./wallclock";
 import { withStreamDefault } from "./tool-metadata";
+import { __resetCredentialHealthForTests, getCredentialHealth } from "@/lib/stores/integration-health";
 
 const signalMocks = vi.hoisted(() => ({ begin: vi.fn((threadId: unknown, _kind: unknown, key: string) => typeof threadId === "string" ? key : null), finish: vi.fn() }));
 vi.mock("@/lib/lifecycle/system-signals", () => ({ beginThreadOperation: signalMocks.begin, runtimeInstanceId: () => "test-instance", requestSystemSignalDispatch: vi.fn() }));
@@ -206,6 +207,68 @@ describe("wrapWithWallclock", () => {
     const wrapped = wrapWithWallclock(inner);
     expect(wrapped.name).toBe("preserve-name");
     expect(wrapped.description).toBe("test");
+  });
+
+  describe("credential health observation", () => {
+    it("records an integration's auth failure and clears it on a later success", async () => {
+      const integration = "test-wallclock-credential";
+      __resetCredentialHealthForTests();
+
+      const failing = tool(
+        async () => JSON.stringify({ error: "GitHub 401: Bad credentials" }),
+        { name: "integration-auth-fail", description: "test", schema: z.object({}) },
+      );
+      await wrapWithWallclock(failing, integration).invoke({});
+      expect(getCredentialHealth(integration)).toMatchObject({
+        state: "invalid",
+        source: "tool",
+        status_code: 401,
+      });
+
+      const succeeding = tool(
+        async () => JSON.stringify({ ok: true, items: [] }),
+        { name: "integration-auth-ok", description: "test", schema: z.object({}) },
+      );
+      await wrapWithWallclock(succeeding, integration).invoke({});
+      expect(getCredentialHealth(integration)).toMatchObject({
+        state: "verified",
+        source: "tool",
+      });
+    });
+
+    it("records a thrown auth failure and rethrows it unchanged", async () => {
+      const integration = "test-wallclock-thrown";
+      __resetCredentialHealthForTests();
+
+      const throwing = tool(
+        async () => {
+          throw new Error("HTTP 403 Forbidden");
+        },
+        { name: "integration-auth-throws", description: "test", schema: z.object({}) },
+      );
+      await expect(wrapWithWallclock(throwing, integration).invoke({}))
+        .rejects.toThrow("403 Forbidden");
+      expect(getCredentialHealth(integration)).toMatchObject({
+        state: "invalid",
+        status_code: 403,
+      });
+    });
+
+    it("does not treat an Array.map index as an integration id", async () => {
+      // getAllTools/getAllToolsAsync wrap external and MCP tools with
+      // `.map(wrapWithWallclock)`, which passes (tool, index, array).
+      __resetCredentialHealthForTests();
+
+      const makeAuthFailing = (name: string) => tool(
+        async () => JSON.stringify({ error: "GitHub 401: Bad credentials" }),
+        { name, description: "test", schema: z.object({}) },
+      );
+      const wrapped = [makeAuthFailing("map-index-zero"), makeAuthFailing("map-index-one")]
+        .map(wrapWithWallclock);
+      await wrapped[1].invoke({});
+
+      expect(getCredentialHealth("1").state).toBe("unverified");
+    });
   });
 
   describe("activity resets the deadline (config.writer)", () => {

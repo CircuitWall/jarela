@@ -12,6 +12,7 @@ process.on("exit", () => {
 const { saveIntegration, deleteIntegration } = await import("@/lib/stores/integrations");
 const { subscribe } = await import("@/lib/notifications/bus");
 const { runAllHealthProbes, getHealthSnapshot, _resetHealthRunner } = await import("./runner");
+const { getCredentialHealth, __resetCredentialHealthForTests } = await import("@/lib/stores/integration-health");
 
 interface CapturedAlert {
   probe: string;
@@ -41,6 +42,7 @@ describe("health runner", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     _resetHealthRunner();
+    __resetCredentialHealthForTests();
     // Wipe every integration so unconfigured probes are silent and we
     // can opt into one at a time.
     for (const k of ["atlassian", "github", "google", "gmail", "outlook", "anthropic", "jira_align"]) {
@@ -119,6 +121,29 @@ describe("health runner", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("records credential health from probe outcomes and clears it on recovery", async () => {
+    saveIntegration("anthropic", { api_key: "sk-ant-xxx" });
+    let healthy = false;
+    stubFetchByHost(() => healthy
+      ? new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })
+      : new Response("nope", { status: 401 }));
+
+    await runAllHealthProbes(1_000);
+    const invalid = getCredentialHealth("anthropic");
+    expect(invalid.state).toBe("invalid");
+    expect(invalid.source).toBe("probe");
+    expect(typeof invalid.checked_at).toBe("string");
+
+    healthy = true;
+    await runAllHealthProbes(2_000);
+    expect(getCredentialHealth("anthropic")).toMatchObject({
+      state: "verified",
+      source: "probe",
+      status_code: null,
+      message: null,
+    });
   });
 
   it("never alerts for unconfigured probes", async () => {
