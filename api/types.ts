@@ -1163,6 +1163,17 @@ export interface IntegrationStatus {
   source?: Record<string, "rc" | "user">;
   /** ISO timestamp of the last successful rc-sync write. */
   rc_synced_at?: string | null;
+  /**
+   * Observed credential health for a configured integration:
+   * `verified` (a tool call or probe succeeded), `invalid` (the vendor
+   * rejected it), or `unverified` (no evidence yet). Absent when the
+   * integration is not configured or an older server omits it.
+   */
+  credential_status?: "verified" | "invalid" | "unverified";
+  /** ISO timestamp of the observation behind credential_status. */
+  credential_checked_at?: string | null;
+  /** Sanitized vendor message when credential_status is invalid. */
+  credential_error?: string | null;
 }
 
 export interface IntegrationsListResponse {

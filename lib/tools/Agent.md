@@ -169,7 +169,7 @@ the same cap as the turn's bound set instead of the global
 | Delegation supervision | [delegation/delegation-contract.ts](./delegation/delegation-contract.ts) (preflight, evidence review, cadence), [delegation/chief-of-staff.ts](./delegation/chief-of-staff.ts) (read-only tools) |
 | Programmatic agent sessions | [delegation/agent-session.ts](./delegation/agent-session.ts) (`agent_session` tool and in-memory registry), [delegation/claude-agent-session.ts](./delegation/claude-agent-session.ts), [delegation/codex-agent-session.ts](./delegation/codex-agent-session.ts), [delegation/copilot-agent-session.ts](./delegation/copilot-agent-session.ts) |
 | Packages | [packages/langchain-package.ts](./packages/langchain-package.ts), [packages/langchain-packages.ts](./packages/langchain-packages.ts), [packages/default-packages.ts](./packages/default-packages.ts) |
-| Support | [support/wallclock.ts](./support/wallclock.ts) |
+| Support | [support/wallclock.ts](./support/wallclock.ts), [support/credential-health-observer.ts](./support/credential-health-observer.ts) (records verified/invalid credential state from integration-tool outcomes) |
 
 Tests are co-located with each tool module (for example
 [general/authoring.test.ts](./general/authoring.test.ts)) and with the runtime

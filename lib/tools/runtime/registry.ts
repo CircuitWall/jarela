@@ -106,8 +106,10 @@ export function registerTools<T extends StructuredToolInterface>(
     }
     // Every built-in tool gets the agent-controlled wall-clock wrap so a
     // single stuck call (network hang, fs on a wedged cloud-sync drive,
-    // runaway shell) can't pin the turn — see lib/tools/wallclock.ts.
-    const w = wrapWithWallclock(t);
+    // runaway shell) can't pin the turn — see lib/tools/wallclock.ts. The
+    // integration id lets the wrapper record credential health from the
+    // tool's outcome.
+    const w = wrapWithWallclock(t, integration);
     REGISTRY.set(w.name, {
       tool: w,
       category,

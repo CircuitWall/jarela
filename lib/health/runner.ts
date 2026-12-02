@@ -27,6 +27,7 @@ import {
   type ProbeName,
 } from "./probes";
 import { errorMessage } from "@/lib/utils/error";
+import { recordCredentialFailure, recordCredentialSuccess } from "@/lib/stores/integration-health";
 
 const RE_ALERT_MS = 30 * 60 * 1000; // re-fire after 30 min of continuous failure
 
@@ -196,6 +197,14 @@ export async function runAllHealthProbes(now: number = Date.now()): Promise<Heal
       s.lastResult = next;
       s.lastCheckedAt = now;
       reconcileProbe(s, prev, next, now);
+      // Feed the non-secret credential health store so `list_integrations`
+      // and the UI can distinguish configured from verified. Only an
+      // authentication rejection marks the credential invalid; transient
+      // and network errors leave the previous observation alone.
+      if (next.ok) recordCredentialSuccess(name, "probe");
+      else if (next.status === "auth_failed") {
+        recordCredentialFailure(name, { source: "probe", message: next.error ?? "authentication failed" });
+      }
     }
     state.lastRunAt = now;
     return getHealthSnapshot();

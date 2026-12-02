@@ -1,6 +1,7 @@
 "use client";
 import { CheckCircle2, Star, XCircle } from "lucide-react";
 import type { Credential, IntegrationDefinition, IntegrationStatus } from "@/api/types";
+import { Badge } from "@/components/ui/Badge";
 import { useIntegrationCredential, type CredentialEditorMode } from "@/hooks/useIntegrationCredential";
 import { useIntegrationOAuth } from "@/hooks/useIntegrationOAuth";
 import { IntegrationCredentialForm } from "./IntegrationCredentialForm";
@@ -54,6 +55,17 @@ export function IntegrationCard({
               <span className="text-[10px] px-1.5 py-0.5 rounded border border-border bg-surface-3 text-fg-muted">
                 additional
               </span>
+            )}
+            {status?.configured && status.credential_status === "invalid" && (
+              <Badge
+                tone="danger"
+                size="xs"
+                bordered
+                title={status.credential_error || undefined}
+                icon={<XCircle size={12} aria-hidden />}
+              >
+                credential rejected — re-authenticate
+              </Badge>
             )}
           </h3>
           <p className="text-[11px] text-fg-faint mt-0.5 leading-snug">{definition.description}</p>
