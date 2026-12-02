@@ -10359,6 +10359,17 @@
           "required_removed": []
         }
       ]
+    },
+    {
+      "version": "3.13.1",
+      "previous_version": "3.13.0",
+      "date": "2026-12-02",
+      "hints": [],
+      "commits": [
+        "fix(release): update publication audits for the optional tar fallback"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
