@@ -119,7 +119,7 @@
     "api-docs:check": "node scripts/check-api-docs.mjs",
     "adr:check": "node scripts/check-adr-registry.mjs",
     "ui-data:check": "node scripts/check-ui-data-access.mjs",
-    "security:audit": "npm audit --omit=dev --audit-level=high",
+    "security:audit": "node scripts/audit-production.mjs",
     "security:secrets": "node scripts/scan-secrets.mjs --all",
     "security:terms": "node scripts/scan-sensitive-terms.mjs --all",
     "security:link-preview": "node scripts/check-link-preview-version.mjs",

@@ -622,6 +622,12 @@ inspection. The initial version does not expose a UI dead-letter replay button.
 - After workspace dependency changes, run `npm run packages:build` and
   `npm run packages:test`; package manifests can pass root tests while their
   generated declarations drift.
+- Dependency advisories gate CI through `npm run security:audit`, which runs
+  `npm audit --omit=dev --audit-level=high`. The one reviewed exception is the
+  optional `@appthreat/sqlite3 -> node-gyp -> tar` source-build fallback in
+  [audit-production.mjs](../scripts/audit-production.mjs); any other high or
+  critical advisory fails, and the exception fails closed if the chain stops
+  being optional or gains another dependent.
 - After Next.js changes, read the matching guide under `node_modules/next/dist/docs/`,
   then run `npm run build`, `npm run security:routes`, and `npm run test:package`.
 - After provider or LangChain changes, run the model-router, provider, MCP/tool,
