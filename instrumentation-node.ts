@@ -28,6 +28,12 @@ export async function bootNode(): Promise<void> {
   const { installConsolePatch } = await import("@/lib/logging/sink");
   installConsolePatch();
 
+  // Capture the build this process booted from. A reinstall rewrites the
+  // install tree in place, so a later read cannot tell an old process apart
+  // from a new build; the in-memory capture can.
+  const { captureBuildIdentity } = await import("@/lib/lifecycle/build-info");
+  captureBuildIdentity();
+
   installGlobalErrorHandlers();
 
   // Start the event-loop watchdog before anything heavy runs. node:sqlite is

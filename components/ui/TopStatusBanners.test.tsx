@@ -4,6 +4,9 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TopStatusBanners } from "./TopStatusBanners";
 
+vi.mock("@/components/ui/BuildMismatchBanner", () => ({
+  BuildMismatchBanner: () => <div data-testid="build-mismatch-banner" />,
+}));
 vi.mock("@/components/ui/CryptoFallbackBanner", () => ({
   CryptoFallbackBanner: () => <div data-testid="crypto-banner" />,
 }));
@@ -27,6 +30,6 @@ describe("TopStatusBanners", () => {
     expect(stack.querySelector(".flex.flex-col.gap-2")).not.toBeNull();
     expect(Array.from(stack.querySelectorAll("[data-testid$='-banner']"))
       .map((banner) => banner.getAttribute("data-testid")))
-      .toEqual(["crypto-banner", "update-banner", "runtime-banner"]);
+      .toEqual(["crypto-banner", "build-mismatch-banner", "update-banner", "runtime-banner"]);
   });
 });

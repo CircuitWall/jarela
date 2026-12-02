@@ -3,11 +3,29 @@ import { runtimeConfig } from "./runtime-config";
 export const SERVER_ACTIVITY_EVENT = "jarela:server-activity";
 export const SERVER_ACTIVITY_UPDATE_EVENT = "jarela:activity-update";
 
+export interface HealthBuildIdentity {
+  build_id: string | null;
+  commit: string | null;
+  installed_at: string | null;
+  process_started_at: string | null;
+  installed_build_id: string | null;
+}
+
 export interface HealthDetails {
   agents: string[];
   crypto: { source: string };
   db_path?: string;
+  /** Absent when an older server (or a dev build) does not report identity. */
+  build?: HealthBuildIdentity;
 }
+
+const BUILD_FIELDS = [
+  "build_id",
+  "commit",
+  "installed_at",
+  "process_started_at",
+  "installed_build_id",
+] as const;
 
 let inFlight: Promise<HealthDetails> | null = null;
 
@@ -35,6 +53,21 @@ function parseHealthDetails(value: unknown): HealthDetails {
       throw new Error("Runtime diagnostics response was invalid");
     }
     details.db_path = value.db_path;
+  }
+  const record = value as Record<string, unknown>;
+  if (BUILD_FIELDS.some((field) => field in value)) {
+    const build = {} as HealthBuildIdentity;
+    for (const field of BUILD_FIELDS) {
+      const fieldValue = record[field];
+      if (fieldValue === undefined || fieldValue === null) {
+        build[field] = null;
+      } else if (typeof fieldValue === "string") {
+        build[field] = fieldValue;
+      } else {
+        throw new Error("Runtime diagnostics response was invalid");
+      }
+    }
+    details.build = build;
   }
   return details;
 }

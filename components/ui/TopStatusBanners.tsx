@@ -1,5 +1,6 @@
 "use client";
 
+import { BuildMismatchBanner } from "@/components/ui/BuildMismatchBanner";
 import { CryptoFallbackBanner } from "@/components/ui/CryptoFallbackBanner";
 import { ServerStatus } from "@/components/ui/ServerStatus";
 import { UpdateAvailableBanner } from "@/components/ui/UpdateAvailableBanner";
@@ -13,6 +14,7 @@ export function TopStatusBanners() {
     >
       <div className="mx-auto max-w-4xl flex flex-col gap-2">
         <CryptoFallbackBanner />
+        <BuildMismatchBanner />
         <UpdateAvailableBanner />
         <ServerStatus />
       </div>

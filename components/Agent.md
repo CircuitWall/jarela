@@ -236,7 +236,7 @@ Common mappings:
 | Area | Contents |
 | --- | --- |
 | [layout/](./layout/) | App shell, menu, agent switcher |
-| [ui/](./ui/) | Shared primitives and their contract tests |
+| [ui/](./ui/) | Shared primitives and their contract tests; top-status banners compose in [TopStatusBanners.tsx](./ui/TopStatusBanners.tsx), including the health-driven stale-build [BuildMismatchBanner.tsx](./ui/BuildMismatchBanner.tsx) |
 | [chat/](./chat/) | Chat transcript, composer, controllers, helpers |
 | [agents/](./agents/), [models/](./models/), [tools/](./tools/) | Configuration panels and editors |
 | [dashboard/](./dashboard/), [documents/](./documents/), [memory/](./memory/) | Domain panels and data controllers |
