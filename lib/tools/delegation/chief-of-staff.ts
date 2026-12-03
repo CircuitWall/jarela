@@ -4,7 +4,7 @@ import { registerLangChainPackage } from "../packages/langchain-package";
 import { resolveSafetyMode } from "../security/safety";
 import { probeGit } from "../support/git-probe";
 import { getClaudeCodeConfig } from "./claude-code-config";
-import { listJobs, type DelegateJobSnapshot } from "./claude-delegate-jobs";
+import { listJobs, type DelegateJobSnapshot } from "./delegate-jobs";
 import {
   briefId,
   DelegationBriefObject,

@@ -290,8 +290,7 @@
       "validationSources": [
         "lib/stores/watchers.test.ts",
         "lib/stores/scheduled-tasks.test.ts",
-        "lib/stores/claude-delegate-sessions.test.ts",
-        "lib/stores/codex-delegate-sessions.test.ts"
+        "lib/stores/delegate-sessions.test.ts"
       ],
       "exceptions": [
         "lib/stores/threads.ts keeps its BEGIN IMMEDIATE compare-and-swap; transactional writes still follow store-transactional-write.",

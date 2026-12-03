@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DELETE, GET } from "@/app/api/v1/delegations/codex/[job_id]/route";
-import * as jobs from "@/lib/tools/delegation/claude-delegate-jobs";
+import * as jobs from "@/lib/tools/delegation/delegate-jobs";
 
 afterEach(() => jobs._resetDelegateJobs());
 

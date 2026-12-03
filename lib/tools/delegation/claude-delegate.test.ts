@@ -76,7 +76,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { claudeDelegateTool, claudeDelegateStatusTool } = await import("./claude-delegate");
-const { _resetDelegateJobs, createJob, appendStep } = await import("./claude-delegate-jobs");
+const { _resetDelegateJobs, createJob, appendStep } = await import("./delegate-jobs");
 const { _resetWorkspaceContext, setWorkspace } = await import("../filesystem/workspace-context");
 const { saveIntegration, deleteIntegration } = await import("@/lib/stores/integrations");
 

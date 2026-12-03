@@ -1,5 +1,5 @@
 import { reportToolProgress, type ToolConfig } from "../filesystem/workspace-context";
-import * as jobs from "./claude-delegate-jobs";
+import * as jobs from "./delegate-jobs";
 
 export function clean(value: string | undefined): string | undefined {
   const trimmed = value?.trim();

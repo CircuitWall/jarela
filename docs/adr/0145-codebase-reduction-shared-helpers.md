@@ -36,17 +36,19 @@ Two approaches were considered:
    cross-module layer, container, process, persistence schema, or external
    dependency is introduced. The new helpers are:
    - `lib/stores/sql.ts` (`queryOne`, `queryAll`, `runSql`, tolerant JSON
-     column decoders) and `lib/stores/delegate-sessions.ts` (one factory for
-     the Claude and Codex delegate session stores).
+     column decoders) and `lib/stores/delegate-sessions.ts` (one module for
+     the Claude, Codex and Copilot delegate session stores).
    - `lib/bridges/adapter-base.ts` (`BaseBridgeAdapter`,
      `InProcessBridgeAdapter`, bounded maps).
    - `lib/tools/delegation/delegate-support.ts` and
      `lib/tools/support/agent-context.ts` (delegate workspace, label, progress,
-     and agent-context helpers).
+     and agent-context helpers), and `lib/tools/delegation/delegate-jobs.ts`
+     (the shared delegate job store, renamed from `claude-delegate-jobs.ts`,
+     which now also holds the Codex and Copilot job-status readers).
    - `lib/triggers/handlers/outcome.ts` and `lib/voice/wav.ts`.
    - `app/api/v1/route-helpers.ts` (`readJsonBody`, `timed`/`timedAsync`)
      plus route-family helpers (`security/pin-route.ts`,
-     `packages/enable-gate.ts`, `packages/packages-response.ts`,
+     `packages/route-support.ts`,
      `models/model-response.ts`, `memory/protected-keys.ts`,
      `harnesses/schema.ts`).
    - `hooks/hookUtils.ts` (`unified`, `useWindowEvents`, `thenRefresh`).

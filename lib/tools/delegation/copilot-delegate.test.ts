@@ -14,9 +14,9 @@ vi.mock("../support/git-probe", () => ({ gitDiffSummary: async (cwd: string) => 
 
 const { getDb, closeDb } = await import("@/lib/db");
 const adapter = await import("./copilot-sdk-adapter");
-const jobs = await import("./claude-delegate-jobs");
+const jobs = await import("./delegate-jobs");
 const { copilotDelegateTool, copilotDelegateStatusTool, getCopilotConfig } = await import("./copilot-delegate");
-const { getCopilotDelegateJobStatus } = await import("./copilot-delegate-status");
+const { getCopilotDelegateJobStatus } = jobs;
 
 interface FakeSessionOptions {
   sessionId?: string;

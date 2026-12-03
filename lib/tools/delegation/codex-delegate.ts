@@ -12,9 +12,9 @@ import { resolveSafetyMode } from "../security/safety";
 import { resolveSubprocessEnv } from "../security/subprocess-env";
 import { withStreamDefault } from "../support/tool-metadata";
 import { currentWorkspace, reportToolProgress, type ToolConfig } from "../filesystem/workspace-context";
-import { getSession, rememberSession } from "@/lib/stores/codex-delegate-sessions";
-import * as jobs from "./claude-delegate-jobs";
-import { getCodexDelegateJobStatus } from "./codex-delegate-status";
+import { getCodexSession, rememberCodexSession } from "@/lib/stores/delegate-sessions";
+import * as jobs from "./delegate-jobs";
+import { getCodexDelegateJobStatus } from "./delegate-jobs";
 import { announceTask, clean, jobStepReporter, resolveDelegateWorkspace, timeoutFrom, workspaceKey } from "./delegate-support";
 
 const INTEGRATION_ID = "openai-codex";
@@ -201,7 +201,7 @@ export const codexDelegateTool = withStreamDefault(tool(
     const resolvedAddDirs = add_dirs ?? codex.addDirs;
     const taskName = clean(task_name);
     const key = workspaceKey(cwd, feature);
-    const priorSession = fresh ? null : getSession(key);
+    const priorSession = fresh ? null : getCodexSession(key);
     const args = buildCodexArgs(task, resolvedModel, resolvedProfile, resolvedAddDirs, priorSession ?? undefined);
     const launch = resolveCodexLaunch(codex.bin, args);
     const backgroundJobId = background ? crypto.randomUUID() : null;
@@ -218,7 +218,7 @@ export const codexDelegateTool = withStreamDefault(tool(
     }
     const finish = async (completed: { result: string; threadId?: string; steps: string[] }, isBackground: boolean, jobId?: string) => {
       if (completed.threadId) {
-        rememberSession(key, completed.threadId);
+        rememberCodexSession(key, completed.threadId);
         if (jobId) jobs.setJobSession(jobId, completed.threadId);
       }
       return {

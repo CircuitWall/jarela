@@ -403,7 +403,7 @@ the diagrams above are unchanged:
 
 | Module | Shared helper | Replaces |
 | --- | --- | --- |
-| `lib/stores/` | [sql.ts](../lib/stores/sql.ts), [delegate-sessions.ts](../lib/stores/delegate-sessions.ts) | Hand-rolled `prepare().get/all/run` chains and JSON column parsing; two identical delegate session stores |
+| `lib/stores/` | [sql.ts](../lib/stores/sql.ts), [delegate-sessions.ts](../lib/stores/delegate-sessions.ts) | Hand-rolled `prepare().get/all/run` chains and JSON column parsing; separate session stores for the Claude, Codex and Copilot delegates |
 | `lib/bridges/` | [adapter-base.ts](../lib/bridges/adapter-base.ts) | Handler registration and in-process start/stop/dispatch copied per adapter |
 | `lib/tools/` | [delegate-support.ts](../lib/tools/delegation/delegate-support.ts), [agent-context.ts](../lib/tools/support/agent-context.ts) | Workspace, label, progress and agent-id helpers copied across delegates and tools |
 | `lib/triggers/`, `lib/voice/` | [outcome.ts](../lib/triggers/handlers/outcome.ts), [wav.ts](../lib/voice/wav.ts) | Copied `task_completed` publishing and audio encoding |
