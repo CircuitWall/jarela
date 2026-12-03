@@ -15,19 +15,10 @@ import { currentWorkspace, reportToolProgress, type ToolConfig } from "../filesy
 import { getSession, rememberSession } from "@/lib/stores/codex-delegate-sessions";
 import * as jobs from "./claude-delegate-jobs";
 import { getCodexDelegateJobStatus } from "./codex-delegate-status";
+import { announceTask, clean, jobStepReporter, resolveDelegateWorkspace, timeoutFrom, workspaceKey } from "./delegate-support";
 
 const INTEGRATION_ID = "openai-codex";
 const DEFAULT_TIMEOUT_SECONDS = 600;
-
-function clean(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed || undefined;
-}
-
-function timeoutFrom(value: string | undefined): number | undefined {
-  const parsed = Number(clean(value));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
 
 function listFrom(value: string | undefined): string[] | undefined {
   const normalized = clean(value);
@@ -81,9 +72,7 @@ export function buildCodexArgs(task: string, model: string | undefined, profile:
   return args;
 }
 
-export function resolveCodexWorkspace(requestedCwd: string | undefined, workspaceRoot: string | undefined): string | null {
-  return requestedCwd?.trim() || workspaceRoot?.trim() || null;
-}
+export const resolveCodexWorkspace = resolveDelegateWorkspace;
 
 function cappedDiagnostic(value: string): string {
   const compact = value.replace(/\s+/g, " ").trim();
@@ -162,10 +151,6 @@ function collectCodexOutput(
   });
 }
 
-function projectKey(cwd: string, feature?: string): string {
-  return feature?.trim() ? `${cwd}::${feature.trim()}` : cwd;
-}
-
 function outputShape(completed: { result: string; threadId?: string; steps: string[] }, opts: {
   task: string;
   taskName?: string;
@@ -224,7 +209,7 @@ export const codexDelegateTool = withStreamDefault(tool(
     const resolvedProfile = profile ?? codex.profile;
     const resolvedAddDirs = add_dirs ?? codex.addDirs;
     const taskName = clean(task_name);
-    const key = projectKey(cwd, feature);
+    const key = workspaceKey(cwd, feature);
     const priorSession = fresh ? null : getSession(key);
     const args = buildCodexArgs(task, resolvedModel, resolvedProfile, resolvedAddDirs, priorSession ?? undefined);
     const launch = resolveCodexLaunch(codex.bin, args);
@@ -258,15 +243,9 @@ export const codexDelegateTool = withStreamDefault(tool(
       const jobId = backgroundJobId;
       const job = backgroundJob;
       job._child = child;
-      if (taskName) {
-        const label = `▶ ${taskName}`;
-        jobs.appendStep(jobId, label);
-        reportToolProgress(config, "codex_delegate", label);
-      }
-      void collectCodexOutput(child, (timeout_seconds ?? codex.timeoutSeconds) * 1000, (step) => {
-        jobs.appendStep(jobId, step);
-        reportToolProgress(config, "codex_delegate", step);
-      }, (threadId) => jobs.setJobSession(jobId, threadId), () => jobs.touchJob(jobId))
+      announceTask(config, "codex_delegate", taskName, jobId);
+      void collectCodexOutput(child, (timeout_seconds ?? codex.timeoutSeconds) * 1000, jobStepReporter(config, "codex_delegate", jobId),
+        (threadId) => jobs.setJobSession(jobId, threadId), () => jobs.touchJob(jobId))
         .then((completed) => finish(completed, true, jobId))
         .then((result) => jobs.completeJob(jobId, result))
         .catch((error) => jobs.failJob(jobId, (error as Error).message));
@@ -282,7 +261,7 @@ export const codexDelegateTool = withStreamDefault(tool(
       });
     }
 
-    if (taskName) reportToolProgress(config, "codex_delegate", `▶ ${taskName}`);
+    announceTask(config, "codex_delegate", taskName);
     const completed = await collectCodexOutput(child, (timeout_seconds ?? codex.timeoutSeconds) * 1000, (step) => reportToolProgress(config, "codex_delegate", step));
     return JSON.stringify(await finish(completed, false));
   },
@@ -307,19 +286,9 @@ export const codexDelegateTool = withStreamDefault(tool(
 
 export const codexDelegateStatusTool = tool(
   ({ job_id, last_step_index, action }: { job_id: string; last_step_index?: number; action?: "poll" | "cancel" }, config) => {
-    const threadId = config?.configurable?.thread_id;
-    if (!jobs.getJobForTool(job_id, "codex", typeof threadId === "string" ? threadId : undefined)) {
-      throw new Error(action === "cancel" ? `No running job with id ${job_id}` : `No job found with id ${job_id}`);
-    }
-    if (action === "cancel") {
-      if (!jobs.cancelJob(job_id, "codex")) throw new Error(`No running job with id ${job_id}`);
-      return JSON.stringify({ job_id, status: "cancelled" });
-    }
-    const ownedJob = jobs.getJobForTool(job_id, "codex", typeof threadId === "string" ? threadId : undefined);
-    if (ownedJob?.resultKey) return JSON.stringify({ job_id, status: ownedJob.status, result_key: ownedJob.resultKey,
-      elapsed_ms: (ownedJob.finishedAt ?? Date.now()) - ownedJob.startedAt, step_count: ownedJob.steps.length,
-      next_step_index: ownedJob.steps.length, steps: [], new_steps: [],
-      hint: "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success." });
+    const job = jobs.statusJobOrCancel(job_id, "codex", action, config);
+    if (typeof job === "string") return job;
+    if (job.resultKey) return JSON.stringify(jobs.ownedJobStatus(job_id, job));
     const status = getCodexDelegateJobStatus(job_id, last_step_index);
     if (!status) throw new Error(`No job found with id ${job_id}`);
     return JSON.stringify(status);

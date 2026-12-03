@@ -14,7 +14,6 @@
 
 import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
@@ -26,6 +25,7 @@ import {
   type ToolConfig,
 } from "./workspace-context";
 import { probeGit, type GitProbe } from "../support/git-probe";
+import { jarelaDataDir, resolvePath, sensitiveBase } from "./files";
 import { getWorkspaceTreeScan, setWorkspaceTreeScan, type WorkspaceTreeScan } from "@/lib/stores/workspace-scan-cache";
 
 // Probe budget. Keep generous enough for slow filesystems but short
@@ -37,23 +37,11 @@ const MAX_TREE_DEFAULT = 200;
 const MAX_TREE_HARD_CAP = 1_000;
 const README_MAX_BYTES = 2_048;
 
-// Reuse the credential denylist shape from files.ts — keep this list in
-// sync if files.ts grows new sensitive bases. We intentionally don't
-// import from files.ts to avoid a tight coupling; workspace_init is the
-// only place where the *whole root* is gated (file tools gate per call).
+// The credential denylist from files.ts plus Jarela's data dir:
+// workspace_init is the only place where the *whole root* is gated (file
+// tools gate per call).
 function sensitiveRoots(): string[] {
-  const home = os.homedir();
-  return [
-    path.join(home, ".ssh"),
-    path.join(home, ".gnupg"),
-    path.join(home, ".aws"),
-    path.join(home, ".config", "gh"),
-    path.join(home, ".kube"),
-    path.join(home, ".docker"),
-    process.env.JARELA_DB_DIR
-      ? path.resolve(process.env.JARELA_DB_DIR)
-      : path.join(home, ".jarela"),
-  ];
+  return [...sensitiveBase(), jarelaDataDir()];
 }
 
 function isInside(abs: string, parent: string): boolean {
@@ -62,18 +50,6 @@ function isInside(abs: string, parent: string): boolean {
   if (a === p) return true;
   const rel = path.relative(p, a);
   return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel);
-}
-
-function resolveAgentPath(p: string): string {
-  let s = p.trim();
-  if (!s) throw new Error("path is required");
-  if (s === "~") return os.homedir();
-  if (s.startsWith("~/") || s.startsWith("~\\")) {
-    s = path.join(os.homedir(), s.slice(2));
-    return path.resolve(s);
-  }
-  if (path.isAbsolute(s)) return path.resolve(s);
-  return path.resolve(os.homedir(), s);
 }
 
 async function withTimeout<T>(label: string, p: Promise<T>): Promise<T> {
@@ -117,46 +93,44 @@ async function fileExists(p: string): Promise<boolean> {
   }
 }
 
+// Marker file → package manager, in priority order.
+const PACKAGE_MANAGER_MARKERS: ReadonlyArray<[string, string]> = [
+  ["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lockb", "bun"], ["package-lock.json", "npm"],
+  ["Pipfile", "pipenv"], ["poetry.lock", "poetry"], ["requirements.txt", "pip"], ["Cargo.toml", "cargo"], ["go.mod", "go"],
+];
+
 async function detectPackageManager(root: string, pkg: PackageManifest | null): Promise<string> {
   if (pkg?.packageManager) {
     const pm = pkg.packageManager.split("@")[0];
     if (pm) return pm;
   }
-  if (await fileExists(path.join(root, "pnpm-lock.yaml"))) return "pnpm";
-  if (await fileExists(path.join(root, "yarn.lock"))) return "yarn";
-  if (await fileExists(path.join(root, "bun.lockb"))) return "bun";
-  if (await fileExists(path.join(root, "package-lock.json"))) return "npm";
-  if (await fileExists(path.join(root, "Pipfile"))) return "pipenv";
-  if (await fileExists(path.join(root, "poetry.lock"))) return "poetry";
-  if (await fileExists(path.join(root, "requirements.txt"))) return "pip";
-  if (await fileExists(path.join(root, "Cargo.toml"))) return "cargo";
-  if (await fileExists(path.join(root, "go.mod"))) return "go";
+  for (const [marker, pm] of PACKAGE_MANAGER_MARKERS) {
+    if (await fileExists(path.join(root, marker))) return pm;
+  }
   return "none";
 }
 
+function allDeps(pkg: PackageManifest | null): Record<string, string> {
+  return { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+}
+
 function detectTestRunner(pkg: PackageManifest | null): string | undefined {
-  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
-  if (deps.vitest) return "vitest";
-  if (deps.jest) return "jest";
-  if (deps.mocha) return "mocha";
-  if (deps.ava) return "ava";
+  const deps = allDeps(pkg);
+  const runner = ["vitest", "jest", "mocha", "ava"].find((name) => deps[name]);
+  if (runner) return runner;
   if (pkg?.scripts?.test) return "npm:test";
   return undefined;
 }
 
+// Dependency → framework hint, in output order.
+const FRAMEWORK_DEPS: ReadonlyArray<[string, string]> = [
+  ["next", "next"], ["react", "react"], ["vue", "vue"], ["svelte", "svelte"], ["@angular/core", "angular"],
+  ["express", "express"], ["fastify", "fastify"], ["tailwindcss", "tailwind"], ["@langchain/core", "langchain"],
+];
+
 function detectFrameworks(pkg: PackageManifest | null): string[] {
-  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
-  const out: string[] = [];
-  if (deps.next) out.push("next");
-  if (deps.react) out.push("react");
-  if (deps.vue) out.push("vue");
-  if (deps.svelte) out.push("svelte");
-  if (deps["@angular/core"]) out.push("angular");
-  if (deps.express) out.push("express");
-  if (deps.fastify) out.push("fastify");
-  if (deps.tailwindcss) out.push("tailwind");
-  if (deps["@langchain/core"]) out.push("langchain");
-  return out;
+  const deps = allDeps(pkg);
+  return FRAMEWORK_DEPS.filter(([dep]) => deps[dep]).map(([, framework]) => framework);
 }
 
 async function parseMakefileTargets(root: string): Promise<string[]> {
@@ -186,33 +160,29 @@ async function detectLanguages(root: string): Promise<string[]> {
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
       if (e.isFile()) markLanguage(e.name, found);
     }
-    if (await fileExists(path.join(root, "tsconfig.json"))) found.add("typescript");
-    if (await fileExists(path.join(root, "go.mod"))) found.add("go");
-    if (await fileExists(path.join(root, "Cargo.toml"))) found.add("rust");
-    if (await fileExists(path.join(root, "pyproject.toml"))) found.add("python");
-    if (await fileExists(path.join(root, "pom.xml"))) found.add("java");
-    if (await fileExists(path.join(root, "build.gradle")) || await fileExists(path.join(root, "build.gradle.kts"))) found.add("java");
+    for (const [marker, language] of LANGUAGE_MARKERS) {
+      if (await fileExists(path.join(root, marker))) found.add(language);
+    }
   } catch {
     /* ignore */
   }
   return Array.from(found);
 }
 
+const LANGUAGE_MARKERS: ReadonlyArray<[string, string]> = [
+  ["tsconfig.json", "typescript"], ["go.mod", "go"], ["Cargo.toml", "rust"], ["pyproject.toml", "python"],
+  ["pom.xml", "java"], ["build.gradle", "java"], ["build.gradle.kts", "java"],
+];
+
+const LANGUAGE_BY_EXTENSION: Record<string, string> = {
+  ".ts": "typescript", ".tsx": "typescript",
+  ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+  ".py": "python", ".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin",
+  ".rb": "ruby", ".php": "php", ".cs": "csharp", ".swift": "swift",
+};
+
 function markLanguage(filename: string, into: Set<string>): void {
-  const ext = path.extname(filename).toLowerCase();
-  const map: Record<string, string> = {
-    ".ts": "typescript", ".tsx": "typescript",
-    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
-    ".py": "python",
-    ".go": "go",
-    ".rs": "rust",
-    ".java": "java", ".kt": "kotlin",
-    ".rb": "ruby",
-    ".php": "php",
-    ".cs": "csharp",
-    ".swift": "swift",
-  };
-  const l = map[ext];
+  const l = LANGUAGE_BY_EXTENSION[path.extname(filename).toLowerCase()];
   if (l) into.add(l);
 }
 
@@ -269,13 +239,7 @@ async function buildTree(
         entries.push({ path: `${childRel}/`, kind: "dir" });
         await walk(childAbs, childRel, depth + 1);
       } else if (k.isFile()) {
-        let size: number | undefined;
-        try {
-          const st = await fs.stat(childAbs);
-          size = st.size;
-        } catch {
-          /* ignore */
-        }
+        const size = await fs.stat(childAbs).then((st) => st.size, () => undefined);
         entries.push({ path: childRel, kind: "file", size });
       }
     }
@@ -308,19 +272,18 @@ async function detectConventionFiles(root: string): Promise<{
   contributing_md: string | null;
   adr_dir: string | null;
 }> {
-  const claude = (await fileExists(path.join(root, "CLAUDE.md"))) ? "CLAUDE.md" : null;
-  const agents = (await fileExists(path.join(root, "AGENTS.md"))) ? "AGENTS.md" : null;
-  const copilot = (await fileExists(path.join(root, ".github", "copilot-instructions.md"))) ? ".github/copilot-instructions.md" : null;
+  const present = async (rel: string) => (await fileExists(path.join(root, rel))) ? rel : null;
+  const claude = await present("CLAUDE.md");
+  const agents = await present("AGENTS.md");
+  const copilot = await present(".github/copilot-instructions.md");
   const instructionFiles = await listConventionFiles(root, ".github/instructions", (name) => name.endsWith(".instructions.md"));
   const skillFiles = await listSkillFiles(root);
-  const contributing = (await fileExists(path.join(root, "CONTRIBUTING.md"))) ? "CONTRIBUTING.md" : null;
+  const contributing = await present("CONTRIBUTING.md");
   // ADR dir conventions: docs/adr, docs/decisions, adr
   let adrDir: string | null = null;
   for (const candidate of ["docs/adr", "docs/decisions", "adr"]) {
-    if (await fileExists(path.join(root, candidate))) {
-      adrDir = candidate;
-      break;
-    }
+    adrDir = await present(candidate);
+    if (adrDir) break;
   }
   return {
     claude_md: claude,
@@ -467,8 +430,6 @@ function buildRecommendedNextSteps(input: {
   return steps;
 }
 
-// --- init ---------------------------------------------------------------
-
 const initSchema = z.object({
   path: z.string().describe("Project root directory. Absolute or ~/foo; bare relative paths resolve against the user's HOME."),
   scoped: z.boolean().optional().describe("When true, later file_*/local_exec calls refuse absolute paths outside the root. Default false."),
@@ -511,7 +472,7 @@ async function validateWorkspacePath(
 ): Promise<{ abs: string } | { error: string }> {
   let abs: string;
   try {
-    abs = resolveAgentPath(rawPath);
+    abs = resolvePath(rawPath);
   } catch (err) {
     return { error: JSON.stringify({ ok: false, error: (err as Error).message, code: "WORKSPACE_BAD_PATH" }) };
   }
@@ -663,8 +624,6 @@ export const workspaceInitTool = tool(
   },
 );
 
-// --- status -------------------------------------------------------------
-
 export const workspaceStatusTool = tool(
   async (_input, config?: ToolConfig) => {
     const ws = currentWorkspace(config);
@@ -700,8 +659,6 @@ export const workspaceStatusTool = tool(
     schema: z.object({}).describe("No arguments."),
   },
 );
-
-// --- close --------------------------------------------------------------
 
 export const workspaceCloseTool = tool(
   async (_input, config?: ToolConfig) => {

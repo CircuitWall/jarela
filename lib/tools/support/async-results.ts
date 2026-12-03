@@ -131,13 +131,19 @@ export function startAsyncCall(tool: string): string {
     finished_at: null,
     result: null,
     error: null,
-    progress_bytes: 0,
-    progress: "",
-    last_output_at: null,
+    ...NO_PROGRESS,
     exit_code: null,
-    log_path: null,
   });
   return key;
+}
+
+const NO_PROGRESS = { progress_bytes: 0, progress: "", last_output_at: null, log_path: null } as const;
+
+/** Forget an owned record whose durable row is gone. */
+function dropOrphan(key: string): void {
+  STORE.delete(key);
+  pendingSettlements.delete(key);
+  closeProgressLog(key);
 }
 
 function trimToBytes(text: string, maxBytes: number): string {
@@ -291,7 +297,7 @@ export function startOwnedAsyncCall(tool: string, threadId: unknown, signalConti
   try {
     withSystemSignalTransaction(() => {
       const operationId = beginThreadOperation(threadId, "background_tool", key, { ...extraPayload, tool, wake_eligible: !signalContinuation });
-      if (operationId && typeof threadId === "string") {
+      if (operationId) {
         attachAsyncResultOwner(key, threadId);
         owned = true;
       }
@@ -364,23 +370,14 @@ function fromDurable(row: {
   key: string; owner_thread_id: string; tool: string; status: AsyncStatus;
   started_at: number; finished_at: number | null; result: string | null; error: string | null;
 }): AsyncResultRecord {
-  return {
-    ...row,
-    progress_bytes: 0,
-    progress: "",
-    last_output_at: null,
-    exit_code: exitCodeOf(row.result),
-    log_path: null,
-  };
+  return { ...row, ...NO_PROGRESS, exit_code: exitCodeOf(row.result) };
 }
 
 /** Read a record without consuming it. */
 export function getAsyncResult(key: string, threadId?: string): AsyncResultRecord | null {
   const record = STORE.get(key);
   if (record?.owner_thread_id && !backgroundResultExists(key, record.owner_thread_id)) {
-    STORE.delete(key);
-    pendingSettlements.delete(key);
-    closeProgressLog(key);
+    dropOrphan(key);
     return null;
   }
   if (record && (record.owner_thread_id ? record.owner_thread_id === threadId : threadId === undefined)) return record;
@@ -415,9 +412,7 @@ export function listAsyncResults(threadId?: string): AsyncResultRecord[] {
   if (threadId) for (const record of listBackgroundResults(threadId)) records.set(record.key, fromDurable(record));
   for (const record of STORE.values()) {
     if (record.owner_thread_id && !backgroundResultExists(record.key, record.owner_thread_id)) {
-      STORE.delete(record.key);
-      pendingSettlements.delete(record.key);
-      closeProgressLog(record.key);
+      dropOrphan(record.key);
       continue;
     }
     if (record.owner_thread_id ? record.owner_thread_id === threadId : threadId === undefined) records.set(record.key, record);
@@ -434,8 +429,7 @@ export function sweepExpired(ttlMs: number): number {
   const now = Date.now();
   let removed = 0;
   for (const [k, r] of STORE) {
-    if (r.status === "pending") continue;
-    if (r.finished_at == null) continue;
+    if (r.status === "pending" || r.finished_at == null) continue;
     if (now - r.finished_at >= ttlMs) {
       STORE.delete(k);
       closeProgressLog(k);
@@ -453,7 +447,6 @@ function enforceCap(): void {
   const finished = sorted.find((r) => r.status !== "pending");
   const victim = finished ?? sorted.find((record) => !record.owner_thread_id);
   if (!victim) throw new Error("Background tool capacity reached; wait for an active call to finish");
-  if (!victim) return;
   STORE.delete(victim.key);
   closeProgressLog(victim.key);
   if (!finished) {
@@ -469,10 +462,7 @@ export function __resetStore(): void {
   for (const key of [...LOGS.keys()]) closeProgressLog(key);
   STORE.clear();
   pendingSettlements.clear();
-  if (state.sweeper) {
-    clearInterval(state.sweeper);
-    state.sweeper = null;
-  }
+  stopAsyncResults();
 }
 
 /** Test-only helper. */

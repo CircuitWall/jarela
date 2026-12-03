@@ -261,6 +261,24 @@ export function conformEol(text: string, eol: "\r\n" | "\n"): string {
   return text.replace(/\r\n|\n/g, "\r\n");
 }
 
+/**
+ * Replace every located range (back to front, so earlier offsets stay valid).
+ * A match found only after EOL normalization gets its replacement conformed
+ * to the file's dominant line ending.
+ */
+export function applyEditAttempt(raw: string, attempt: EditAttempt, replacementText: string): string {
+  let replacement = replacementText;
+  if (attempt.crlfAdjusted) {
+    const eol = dominantEol(raw);
+    if (eol) replacement = conformEol(replacement, eol);
+  }
+  let next = raw;
+  for (const { start, end } of [...attempt.ranges].reverse()) {
+    next = next.slice(0, start) + replacement + next.slice(end);
+  }
+  return next;
+}
+
 export function lineNumberAt(raw: string, offset: number): number {
   let line = 1;
   for (let i = 0; i < offset && i < raw.length; i++) {

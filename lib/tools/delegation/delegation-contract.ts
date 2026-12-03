@@ -384,60 +384,32 @@ function assessAcceptance(
   const verified: string[] = [];
   const unverified: string[] = [];
   const findings: DelegationFinding[] = [];
+  const reject = (id: string, detail: string, action: string, code = "missing_validation_evidence") => {
+    unverified.push(id);
+    findings.push({ code, severity: "P1", detail, action });
+  };
+  const sendBack = "Send the exact missing criterion back to the delegate and retry within the attempt budget.";
   for (const criterion of brief.acceptance) {
     const evidence = verification.find((item) => item.acceptance_id === criterion.id);
+    const rerun = `Re-run exactly: ${criterion.command}`;
     if (!evidence) {
-      unverified.push(criterion.id);
-      findings.push({
-        code: "missing_validation_evidence",
-        severity: "P1",
-        detail: `Acceptance '${criterion.id}' has no recorded evidence.`,
-        action: "Send the exact missing criterion back to the delegate and retry within the attempt budget.",
-      });
-      continue;
-    }
-    if (criterion.kind === "manual") {
-      if (evidence.observation?.trim()) {
-        verified.push(criterion.id);
-      } else {
-        unverified.push(criterion.id);
-        findings.push({
-          code: "missing_validation_evidence",
-          severity: "P1",
-          detail: `Acceptance '${criterion.id}' has no recorded observation.`,
-          action: "Send the exact missing criterion back to the delegate and retry within the attempt budget.",
-        });
-      }
-      continue;
-    }
-    if (!evidence.command || normalizePath(evidence.command) !== normalizePath(criterion.command ?? "")) {
-      unverified.push(criterion.id);
-      findings.push({
-        code: "missing_validation_evidence",
-        severity: "P1",
-        detail: `Acceptance '${criterion.id}' did not run the exact required command.`,
-        action: `Re-run exactly: ${criterion.command}`,
-      });
-      continue;
-    }
-    if (evidence.exit_code === 0) {
+      reject(criterion.id, `Acceptance '${criterion.id}' has no recorded evidence.`, sendBack);
+    } else if (criterion.kind === "manual") {
+      if (evidence.observation?.trim()) verified.push(criterion.id);
+      else reject(criterion.id, `Acceptance '${criterion.id}' has no recorded observation.`, sendBack);
+    } else if (!evidence.command || normalizePath(evidence.command) !== normalizePath(criterion.command ?? "")) {
+      reject(criterion.id, `Acceptance '${criterion.id}' did not run the exact required command.`, rerun);
+    } else if (evidence.exit_code === 0) {
       verified.push(criterion.id);
-    } else if (evidence.exit_code !== 0 && evidence.exit_code != null) {
-      unverified.push(criterion.id);
-      findings.push({
-        code: "failed_acceptance",
-        severity: "P1",
-        detail: `Acceptance '${criterion.id}' exited ${evidence.exit_code}. ${(evidence.output ?? "").slice(0, 300)}`.trim(),
-        action: "Return the failing output to the delegate with the acceptance criterion.",
-      });
+    } else if (evidence.exit_code != null) {
+      reject(
+        criterion.id,
+        `Acceptance '${criterion.id}' exited ${evidence.exit_code}. ${(evidence.output ?? "").slice(0, 300)}`.trim(),
+        "Return the failing output to the delegate with the acceptance criterion.",
+        "failed_acceptance",
+      );
     } else {
-      unverified.push(criterion.id);
-      findings.push({
-        code: "missing_validation_evidence",
-        severity: "P1",
-        detail: `Acceptance '${criterion.id}' reported no observed exit code.`,
-        action: `Re-run exactly: ${criterion.command}`,
-      });
+      reject(criterion.id, `Acceptance '${criterion.id}' reported no observed exit code.`, rerun);
     }
   }
   return { verified, unverified, findings };
@@ -639,70 +611,48 @@ function revisedBriefForRetry(
   };
 }
 
+function adaptation(
+  action: DelegationAdaptationAction,
+  next_actions: string[],
+  extra: Partial<Omit<DelegationAdaptation, "action" | "next_actions">> = {},
+): DelegationAdaptation {
+  return { action, revised_brief: null, changes: [], requires_user: false, doctrine: null, next_actions, ...extra };
+}
+
 function adaptationFor(
   brief: DelegationBrief,
   verdict: DelegationReview["verdict"],
   findings: readonly DelegationFinding[],
   previousFindings: readonly string[],
 ): DelegationAdaptation {
-  if (verdict === "accept") {
-    return { action: "none", revised_brief: null, changes: [], requires_user: false, doctrine: null, next_actions: [] };
-  }
+  if (verdict === "accept") return adaptation("none", []);
   if (verdict === "pending") {
-    return {
-      action: "review",
-      revised_brief: null,
-      changes: [],
-      requires_user: false,
-      doctrine: null,
-      next_actions: ["Wait for the delegate to finish, then call delegation_review again."],
-    };
+    return adaptation("review", ["Wait for the delegate to finish, then call delegation_review again."]);
   }
 
   const escalation = findings.find((finding) => ESCALATE_CODES.has(finding.code));
   if (escalation) {
-    return {
-      action: escalation.code === "delegate_cancelled" ? "stop" : "escalate",
-      revised_brief: null,
-      changes: [],
+    return adaptation(escalation.code === "delegate_cancelled" ? "stop" : "escalate", [escalation.action], {
       requires_user: true,
       doctrine: doctrineFor(escalation.code, escalation.severity, previousFindings),
-      next_actions: [escalation.action],
-    };
+    });
   }
 
   const retry = findings.find((finding) => RETRY_CODES.has(finding.code));
   if (!retry) {
-    return {
-      action: "escalate",
-      revised_brief: null,
-      changes: [],
-      requires_user: true,
-      doctrine: null,
-      next_actions: ["A human decision is required before retrying."],
-    };
+    return adaptation("escalate", ["A human decision is required before retrying."], { requires_user: true });
   }
-
+  const doctrine = doctrineFor(retry.code, retry.severity, previousFindings);
   if (retry.code === "transient_failure") {
-    return {
-      action: "retry",
-      revised_brief: null,
-      changes: [],
-      requires_user: false,
-      doctrine: doctrineFor(retry.code, retry.severity, previousFindings),
-      next_actions: ["Re-dispatch the same brief; the failure was transient."],
-    };
+    return adaptation("retry", ["Re-dispatch the same brief; the failure was transient."], { doctrine });
   }
 
   const { revised, changes } = revisedBriefForRetry(brief, retry);
-  return {
-    action: "revise_brief",
-    revised_brief: revised,
-    changes,
-    requires_user: false,
-    doctrine: doctrineFor(retry.code, retry.severity, previousFindings),
-    next_actions: ["Dispatch the revised brief (a new brief id) and verify it again with delegation_review."],
-  };
+  return adaptation(
+    "revise_brief",
+    ["Dispatch the revised brief (a new brief id) and verify it again with delegation_review."],
+    { revised_brief: revised, changes, doctrine },
+  );
 }
 
 export function reviewDelegation(input: DelegationReviewInput): DelegationReview {

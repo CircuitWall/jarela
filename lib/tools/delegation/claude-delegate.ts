@@ -1,26 +1,14 @@
 // `claude_delegate` / `claude_delegate_status` — delegate a feature-scoped
-// coding task to a local Claude Code CLI process, with full tool access
-// (Read/Write/Edit/Bash/Skill/etc.), inside the calling agent's active
-// workspace (ADR-0071).
+// coding task to a local Claude Code CLI process, with full tool access,
+// inside the calling agent's active workspace (ADR-0071). Gated by
+// `JARELA_TOOL_SAFETY`; every call returns a git-diff summary so the caller
+// has a checkable account of what changed instead of Claude's own prose.
 //
-// This supersedes an earlier, separately-loaded external `.cjs` tool that
-// implemented the same idea against ADR-0013's external-tool contract:
-// folded into the `workspace_*` family instead of a standalone black box,
-// gated by this repo's own `JARELA_TOOL_SAFETY` (the external version
-// always spawned with `--permission-mode bypassPermissions`, with no
-// safety-mode integration at all), and every call returns a git-diff
-// summary so the caller has a structured, checkable account of what
-// changed instead of Claude's own prose.
-//
-// Sessions persist per project (`lib/stores/claude-delegate-sessions.ts`)
-// so the sub-agent accumulates long-term context for that project across
-// many separate delegate calls. Memory sync
-// (`lib/tools/delegation/claude-memory-bridge.ts`) round-trips Claude's own
-// `~/.claude/projects/.../memory/*.md` files against a
-// `claude-sync:<hash>` namespace in this app's own `memory_store`.
-//
-// Background mode (background: true) spawns without blocking and returns
-// a job_id immediately; poll with `claude_delegate_status`.
+// Sessions persist per project (`lib/stores/claude-delegate-sessions.ts`) so
+// the sub-agent accumulates context across calls; `claude-memory-bridge.ts`
+// round-trips Claude's auto-memory files against a `claude-sync:<hash>`
+// memory namespace. Background mode returns a job_id immediately; poll with
+// `claude_delegate_status`.
 
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
@@ -38,6 +26,7 @@ import { getClaudeCodeConfig, type ClaudeCodeSyncMemory } from "./claude-code-co
 import { getSession, rememberSession } from "@/lib/stores/claude-delegate-sessions";
 import * as bridge from "./claude-memory-bridge";
 import * as jobs from "./claude-delegate-jobs";
+import { announceTask, jobStepReporter } from "./delegate-support";
 
 const DEFAULT_TIMEOUT_S = 600;
 
@@ -566,15 +555,9 @@ export const claudeDelegateTool = withStreamDefault(tool(
       escalate_questions: resolvedEscalateQuestions,
     };
 
-    let sessionId: string;
-    let resume = false;
-    if (!fresh) {
-      const prior = getSession(key);
-      if (prior) { sessionId = prior; resume = true; }
-      else sessionId = crypto.randomUUID();
-    } else {
-      sessionId = crypto.randomUUID();
-    }
+    const prior = fresh ? null : getSession(key);
+    const resume = Boolean(prior);
+    const sessionId = prior || crypto.randomUUID();
 
     let syncManifest: Set<string> | null = null;
     let preSyncReport: SyncReport | null = null;
@@ -595,31 +578,28 @@ export const claudeDelegateTool = withStreamDefault(tool(
       permissionMode: gate.permissionMode, toolsList, appendSystemPrompt,
       maxBudgetUsd: max_budget_usd,
     });
+    const finalize = async (raw: RawClaudeResult) => {
+      const shaped = await finalizeRun(raw, {
+        key, sessionId, resume, parentMessage: task, taskName, launch, workspaceMissing,
+        safetyMode: gate.safetyMode, permissionMode: gate.permissionMode,
+        cwd, syncMode, syncManifest,
+      });
+      return preSyncReport ? { ...shaped, sync: { ...preSyncReport, ...shaped.sync } } : shaped;
+    };
 
     if (resolvedBackground) {
       const jobId = crypto.randomUUID();
       const job = jobs.createJob(jobId, { provider: "claude", projectKey: key, sessionId, parentMessage: task, taskName, resumed: resume, launch }, config);
-      if (taskName) {
-        const label = `▶ ${taskName}`;
-        jobs.appendStep(jobId, label);
-        reportToolProgress(config, "claude_delegate", label);
-      }
+      announceTask(config, "claude_delegate", taskName, jobId);
       const child = spawnClaude({
         args: spawnArgs, cwd, env, timeoutMs,
-        onStep: (s) => { jobs.appendStep(jobId, s); reportToolProgress(config, "claude_delegate", s); },
+        onStep: jobStepReporter(config, "claude_delegate", jobId),
         onActivity: () => jobs.touchJob(jobId),
         async onDone(raw) {
           try {
-            const shaped = await finalizeRun(raw, {
-              key, sessionId, resume, parentMessage: task, taskName, launch, workspaceMissing,
-              safetyMode: gate.safetyMode, permissionMode: gate.permissionMode,
-              cwd, syncMode, syncManifest,
-            });
-            const withPreSync = preSyncReport
-              ? { ...shaped, sync: { ...preSyncReport, ...shaped.sync } }
-              : shaped;
+            const shaped = await finalize(raw);
             if (raw.is_error) jobs.failJob(jobId, `claude reported error: ${raw.result ?? ""}`);
-            else jobs.completeJob(jobId, withPreSync);
+            else jobs.completeJob(jobId, shaped);
           } catch (e) {
             jobs.failJob(jobId, (e as Error).message);
           }
@@ -641,7 +621,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
       });
     }
 
-    if (taskName) reportToolProgress(config, "claude_delegate", `▶ ${taskName}`);
+    announceTask(config, "claude_delegate", taskName);
     const raw = await runClaude(
       { args: spawnArgs, cwd, env, timeoutMs },
       (s) => reportToolProgress(config, "claude_delegate", s),
@@ -649,13 +629,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
     if (raw.is_error) {
       throw new Error(`claude reported error: ${raw.result ?? JSON.stringify(raw).slice(0, 500)}`);
     }
-    const shaped = await finalizeRun(raw, {
-      key, sessionId, resume, parentMessage: task, taskName, launch, workspaceMissing,
-      safetyMode: gate.safetyMode, permissionMode: gate.permissionMode,
-      cwd, syncMode, syncManifest,
-    });
-    const withPreSync = preSyncReport ? { ...shaped, sync: { ...preSyncReport, ...shaped.sync } } : shaped;
-    return JSON.stringify(withPreSync);
+    return JSON.stringify(await finalize(raw));
   },
   {
     name: "claude_delegate",
@@ -689,22 +663,17 @@ function ownedStatusTail(steps: string[]): string[] {
 
 export const claudeDelegateStatusTool = tool(
   ({ job_id, last_step_index, action }: { job_id: string; last_step_index?: number; action?: "poll" | "cancel" }, config) => {
-    const threadId = config?.configurable?.thread_id;
-    const job = jobs.getJobForTool(job_id, "claude", typeof threadId === "string" ? threadId : undefined);
-    if (!job) throw new Error(action === "cancel" ? `No running job with id ${job_id}` : `No job found with id ${job_id}`);
-    if (action === "cancel") {
-      const cancelled = jobs.cancelJob(job_id, "claude");
-      if (!cancelled) throw new Error(`No running job with id ${job_id}`);
-      return JSON.stringify({ job_id, status: "cancelled" });
+    const job = jobs.statusJobOrCancel(job_id, "claude", action, config);
+    if (typeof job === "string") return job;
+    if (job.resultKey) {
+      return JSON.stringify({
+        ...jobs.ownedJobStatus(job_id, job),
+        task_name: job.taskName ?? null,
+        tail: ownedStatusTail(job.steps),
+        tail_truncated: job.steps.length > OWNED_STATUS_TAIL_STEPS,
+        hint: `${jobs.OWNED_STATUS_HINT} tail lists the most recent steps only.`,
+      });
     }
-
-    if (job.resultKey) return JSON.stringify({ job_id, status: job.status, result_key: job.resultKey,
-      task_name: job.taskName ?? null,
-      elapsed_ms: (job.finishedAt ?? Date.now()) - job.startedAt, step_count: job.steps.length,
-      next_step_index: job.steps.length, steps: [], new_steps: [],
-      tail: ownedStatusTail(job.steps),
-      tail_truncated: job.steps.length > OWNED_STATUS_TAIL_STEPS,
-      hint: "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success. tail lists the most recent steps only." });
 
     const idx = Math.max(0, Math.floor(last_step_index ?? 0) || 0);
     const newSteps = job.steps.slice(idx);

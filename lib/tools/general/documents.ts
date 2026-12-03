@@ -26,6 +26,10 @@ const DOCUMENT_SEARCH_MAX_FILES = 5;
 const DOCUMENT_SEARCH_MAX_PASSAGES_PER_FILE = 2;
 const DOCUMENT_SEARCH_MAX_PASSAGE_CHARS = 1_200;
 
+function errorJson(e: unknown): string {
+  return JSON.stringify({ error: errorMessage(e) });
+}
+
 function groupDocumentHits(hits: DocumentHit[], maxFiles: number) {
   const groups = new Map<string, {
     source: string;
@@ -163,7 +167,7 @@ export const documentsAddLocalSource = tool(
         note: "Local folders auto-reindex on file changes (fs-watch on macOS/Windows; periodic sweep fallback on Linux).",
       });
     } catch (e) {
-      return JSON.stringify({ error: errorMessage(e) });
+      return errorJson(e);
     }
   },
   {
@@ -178,24 +182,11 @@ export const documentsAddLocalSource = tool(
   },
 );
 
-// Registration is consolidated at the end of the file (after the remote
-// document-source tools are defined) so the standardized
-// registerLangChainPackage spec covers both local and remote tools.
-
-// ── Remote document sources (ADR-0026) ──────────────────────────────────────
-//
-// These tools let agents add Jira projects, JQL queries, Confluence spaces,
+// Remote document sources (ADR-0026): these tools let agents add Jira projects, JQL queries, Confluence spaces,
 // and CQL queries as document sources, so a single retrieval surface
 // (`documents_search`) covers both local files and Atlassian content.
 
-const REMOTE_KINDS = [
-  "confluence_space",
-  "confluence_cql",
-  "jira_project",
-  "jira_jql",
-  "github_pulls",
-  "github_repo",
-] as const;
+const REMOTE_KINDS = ["confluence_space", "confluence_cql", "jira_project", "jira_jql", "github_pulls", "github_repo"] as const;
 
 function syntheticPath(kind: DocumentSourceKind, config: Record<string, unknown>): string {
   switch (kind) {
@@ -209,14 +200,20 @@ function syntheticPath(kind: DocumentSourceKind, config: Record<string, unknown>
   }
 }
 
+const REQUIRED_REMOTE_CONFIG: Record<typeof REMOTE_KINDS[number], string[]> = {
+  confluence_space: ["space_key"],
+  confluence_cql: ["cql"],
+  jira_project: ["project_key"],
+  jira_jql: ["jql"],
+  github_pulls: ["owner", "repo"],
+  github_repo: ["owner", "repo"],
+};
+
 function validateRemoteConfig(kind: typeof REMOTE_KINDS[number], cfg: Record<string, unknown>): string | null {
-  if (kind === "confluence_space" && !cfg.space_key)   return "config.space_key is required for confluence_space";
-  if (kind === "confluence_cql"   && !cfg.cql)         return "config.cql is required for confluence_cql";
-  if (kind === "jira_project"     && !cfg.project_key) return "config.project_key is required for jira_project";
-  if (kind === "jira_jql"         && !cfg.jql)         return "config.jql is required for jira_jql";
-  if (kind === "github_pulls"     && (!cfg.owner || !cfg.repo)) return "config.owner and config.repo are required for github_pulls";
-  if (kind === "github_repo"      && (!cfg.owner || !cfg.repo)) return "config.owner and config.repo are required for github_repo";
-  return null;
+  const required = REQUIRED_REMOTE_CONFIG[kind];
+  if (required.every((field) => cfg[field])) return null;
+  const fields = required.map((field) => `config.${field}`).join(" and ");
+  return `${fields} ${required.length > 1 ? "are" : "is"} required for ${kind}`;
 }
 
 export const documentsAddRemoteSource = tool(
@@ -234,7 +231,7 @@ export const documentsAddRemoteSource = tool(
         note: "Remote sources index on the scheduler sweep (~10 min). Call documents_reindex_source with this id to force an immediate sync. Local folders auto-reindex on file changes.",
       });
     } catch (e) {
-      return JSON.stringify({ error: errorMessage(e) });
+      return errorJson(e);
     }
   },
   {
@@ -293,7 +290,7 @@ export const documentsReindexSource = withStreamDefault(tool(
       const stats = await runRemoteSource(row);
       return JSON.stringify({ ok: true, id: source_id, stats });
     } catch (e) {
-      return JSON.stringify({ error: errorMessage(e) });
+      return errorJson(e);
     }
   },
   {
@@ -310,7 +307,7 @@ export const documentsIndexUrl = tool(
       const res = await indexOnDemand(input);
       return JSON.stringify({ ok: true, ...res });
     } catch (e) {
-      return JSON.stringify({ error: errorMessage(e) });
+      return errorJson(e);
     }
   },
   {

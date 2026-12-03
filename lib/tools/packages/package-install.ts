@@ -20,11 +20,7 @@
  *      `introspectPackage`) and returns the list to the caller. No
  *      manifest is written — that's a separate UI step.
  *
- * Deliberately NOT in this module:
- *   - Manifest CRUD (next PR).
- *   - Credentials bridge (next PR).
- *   - Sandboxing — installed code still runs with full Node trust the
- *     moment it's first imported.
+ * Installed code runs with full Node trust the moment it's first imported.
  */
 // `cross-spawn` shells out portably. Native node:child_process.spawn() on
 // Windows rejects spawning `npm.cmd` directly with EINVAL since the
@@ -42,7 +38,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { getPackagesDir, reloadLangChainPackages } from "./langchain-packages";
+import {
+  getPackagesDir,
+  isStructuredTool,
+  loadResolvedModule,
+  operatorRequire,
+  reloadLangChainPackages,
+} from "./langchain-packages";
 import { reloadDefaultPackages } from "./default-packages";
 import { isPackageAllowed, type PackageAllowDecision } from "./package-allowlist";
 import {
@@ -52,6 +54,7 @@ import {
   type InstallFailureCode,
 } from "./package-registry";
 import { findOptionalPackage } from "@/lib/dependencies/optional-catalog";
+import { errorMessage } from "@/lib/utils/error";
 
 export interface IntrospectedTool {
   export: string;
@@ -134,7 +137,7 @@ async function assertPackageExists(spec: string): Promise<void> {
 
 function toInstallError(err: unknown, spec: string): PackageInstallError {
   if (err instanceof PackageInstallError) return err;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   return new PackageInstallError(classifyInstallFailure(message), spec, message);
 }
 
@@ -150,18 +153,12 @@ function ensurePackagesPackageJson(packagesDir: string): void {
   ensureDir(packagesDir);
   const pkgPath = join(packagesDir, "package.json");
   if (!existsSync(pkgPath)) {
-    writeFileSync(
-      pkgPath,
-      JSON.stringify(
-        {
-          name: "jarela-installed-packages",
-          private: true,
-          description: "Auto-managed by Jarela for hot-loaded LangChain tool packages.",
-        },
-        null,
-        2,
-      ),
-    );
+    const pkg = {
+      name: "jarela-installed-packages",
+      private: true,
+      description: "Auto-managed by Jarela for hot-loaded LangChain tool packages.",
+    };
+    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
   }
 }
 
@@ -320,16 +317,12 @@ async function runInstall(spec: string, version: string | null): Promise<Package
 }
 
 function isPeerResolutionFailure(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   return /ERESOLVE|peer dep|peer-dependenc/i.test(message);
 }
 
 function stripVersion(spec: string): string {
-  if (spec.startsWith("@")) {
-    const at = spec.indexOf("@", 1);
-    return at === -1 ? spec : spec.slice(0, at);
-  }
-  const at = spec.indexOf("@");
+  const at = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
   return at === -1 ? spec : spec.slice(0, at);
 }
 
@@ -396,10 +389,7 @@ export async function introspectPackage(
     }
   }
 
-  const { createRequire } = (
-    process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
-  ).getBuiltinModule("node:module");
-  const req = createRequire(join(packagesDir, "_anchor"));
+  const req = operatorRequire(packagesDir);
 
   const seen = new Set<string>();
   const out: IntrospectedTool[] = [];
@@ -416,15 +406,7 @@ export async function introspectPackage(
 
     let mod: Record<string, unknown>;
     try {
-      // Use createRequire (not dynamic import) so Next.js's server
-      // bundler doesn't intercept the load — see loadResolvedModule
-      // in langchain-packages.ts for the same workaround.
-      const loaded = req(resolved) as Record<string, unknown> | { default?: Record<string, unknown> };
-      if (loaded && typeof loaded === "object" && "default" in loaded && loaded.default && typeof loaded.default === "object") {
-        mod = { ...(loaded.default as Record<string, unknown>), ...loaded };
-      } else {
-        mod = loaded as Record<string, unknown>;
-      }
+      mod = loadResolvedModule(req, resolved);
     } catch {
       continue;
     }
@@ -437,12 +419,11 @@ export async function introspectPackage(
       } catch {
         continue;
       }
-      if (!isStructuredToolLike(instance)) continue;
-      const tool = instance as { name: string; description: string };
+      if (!isStructuredTool(instance)) continue;
       out.push({
         export: exportName,
-        name: tool.name,
-        description: tool.description.slice(0, 500),
+        name: instance.name,
+        description: instance.description.slice(0, 500),
         requiredEnv: detectEnvVars(value as object),
       });
     }
@@ -452,18 +433,6 @@ export async function introspectPackage(
   const byName = new Map<string, IntrospectedTool>();
   for (const t of out) if (!byName.has(t.name)) byName.set(t.name, t);
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function isStructuredToolLike(v: unknown): boolean {
-  if (!v || typeof v !== "object") return false;
-  const o = v as Record<string, unknown>;
-  return (
-    typeof o.name === "string" &&
-    o.name.length > 0 &&
-    typeof o.description === "string" &&
-    "schema" in o &&
-    typeof (o as { invoke?: unknown }).invoke === "function"
-  );
 }
 
 /**

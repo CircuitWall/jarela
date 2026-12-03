@@ -4,27 +4,19 @@
 // ↔ list_watchers, cancel_scheduled_task ↔ cancel_watcher.
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import type { RunnableConfig } from "@langchain/core/runnables";
 import { registeredCapability, registeredTools } from "../runtime/registry";
 import { registerLangChainPackage } from "../packages/langchain-package";
+import { agentIdFromConfig } from "../support/agent-context";
 import {
   createWatcher,
   listWatchers,
   deleteWatcher,
   updateWatcher,
 } from "@/lib/stores/watchers";
-import { getThread } from "@/lib/stores/threads";
 import { listAgentConfigs } from "@/lib/stores/agent-configs";
 import { startScheduler } from "@/lib/scheduler";
 import { listReactionScripts } from "@/lib/triggers/scripts";
 import { errorMessage } from "@/lib/utils/error";
-
-function agentIdFromConfig(config?: RunnableConfig): string | null {
-  const threadId = config?.configurable?.thread_id as string | undefined;
-  if (!threadId) return null;
-  const thread = getThread(threadId);
-  return thread?.agent_id ?? null;
-}
 
 export const scheduleWatcherTool = tool(
   async (

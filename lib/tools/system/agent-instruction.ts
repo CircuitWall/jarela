@@ -1,8 +1,7 @@
 import { tool } from "@langchain/core/tools";
-import type { RunnableConfig } from "@langchain/core/runnables";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import { getThread } from "@/lib/stores/threads";
+import { agentIdFromConfig } from "../support/agent-context";
 import {
   getAgentConfig,
   getAgentTools,
@@ -15,25 +14,25 @@ import { applyInstructionEdits } from "@/lib/agents/instruction-edits";
 import { normalizeSttEngine } from "@/lib/voice/stt/types";
 import { systemSignalDiagnostics } from "@/lib/stores/system-signals";
 
-function agentIdFromConfig(config?: RunnableConfig): string | null {
-  const threadId = config?.configurable?.thread_id as string | undefined;
-  if (!threadId) return null;
-  return getThread(threadId)?.agent_id ?? null;
+// These tools only ever act on the calling agent: returns its id, or the
+// refusal JSON when there is no agent context or another agent was named.
+function ownAgentId(agentId: string | undefined, config: Parameters<typeof agentIdFromConfig>[0], refusal: string): { id: string } | { error: string } {
+  const currentAgentId = agentIdFromConfig(config);
+  if (!currentAgentId) return { error: JSON.stringify({ error: "no agent context" }) };
+  if (agentId && agentId !== currentAgentId) return { error: JSON.stringify({ error: refusal }) };
+  return { id: currentAgentId };
+}
+
+function agentNotFound(id: string): string {
+  return JSON.stringify({ error: `agent \"${id}\" not found` });
 }
 
 export const readAgentInstructionTool = tool(
   async ({ agent_id }, config) => {
-    const currentAgentId = agentIdFromConfig(config);
-    if (!currentAgentId) return JSON.stringify({ error: "no agent context" });
-
-    if (agent_id && agent_id !== currentAgentId) {
-      return JSON.stringify({
-        error: "cross-agent instruction reads are not allowed; omit agent_id to read your own instruction",
-      });
-    }
-
-    const cfg = getAgentConfig(currentAgentId);
-    if (!cfg) return JSON.stringify({ error: `agent \"${currentAgentId}\" not found` });
+    const own = ownAgentId(agent_id, config, "cross-agent instruction reads are not allowed; omit agent_id to read your own instruction");
+    if ("error" in own) return own.error;
+    const cfg = getAgentConfig(own.id);
+    if (!cfg) return agentNotFound(own.id);
 
     return JSON.stringify({
       agent_id: cfg.id,
@@ -57,17 +56,10 @@ export const readAgentInstructionTool = tool(
 
 export const readAgentConfigTool = tool(
   async ({ agent_id }, config) => {
-    const currentAgentId = agentIdFromConfig(config);
-    if (!currentAgentId) return JSON.stringify({ error: "no agent context" });
-
-    if (agent_id && agent_id !== currentAgentId) {
-      return JSON.stringify({
-        error: "cross-agent config reads are not allowed; omit agent_id to read your own config",
-      });
-    }
-
-    const cfg = getAgentConfig(currentAgentId);
-    if (!cfg) return JSON.stringify({ error: `agent \"${currentAgentId}\" not found` });
+    const own = ownAgentId(agent_id, config, "cross-agent config reads are not allowed; omit agent_id to read your own config");
+    if ("error" in own) return own.error;
+    const cfg = getAgentConfig(own.id);
+    if (!cfg) return agentNotFound(own.id);
 
     return JSON.stringify({
       agent_id: cfg.id,
@@ -121,14 +113,8 @@ export const readAgentConfigTool = tool(
 
 export const updateAgentInstructionTool = tool(
   async ({ agent_id, instructions, instructions_append, instructions_edits, dry_run }, config) => {
-    const currentAgentId = agentIdFromConfig(config);
-    if (!currentAgentId) return JSON.stringify({ error: "no agent context" });
-
-    if (agent_id && agent_id !== currentAgentId) {
-      return JSON.stringify({
-        error: "cross-agent instruction updates are not allowed; omit agent_id to update your own instruction",
-      });
-    }
+    const own = ownAgentId(agent_id, config, "cross-agent instruction updates are not allowed; omit agent_id to update your own instruction");
+    if ("error" in own) return own.error;
 
     const modeCount = [
       instructions !== undefined,
@@ -141,8 +127,8 @@ export const updateAgentInstructionTool = tool(
       });
     }
 
-    const cfg = getAgentConfig(currentAgentId);
-    if (!cfg) return JSON.stringify({ error: `agent \"${currentAgentId}\" not found` });
+    const cfg = getAgentConfig(own.id);
+    if (!cfg) return agentNotFound(own.id);
 
     let nextInstructions = cfg.instructions;
     let editSummary: Array<Record<string, unknown>> | undefined;

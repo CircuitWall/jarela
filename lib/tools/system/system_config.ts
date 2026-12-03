@@ -1,18 +1,10 @@
 // Agent-callable knobs for the JARELA_* override store.
 //
-// Both tools are gated by the per-var schema flag `agentWritable` —
-// agents cannot write to anything not flagged true (defaults to false).
-// `restart_server` is only wired here; agents still need the tool to be
-// in their selected toolset to call it (default agents do not include
-// these).
-//
-// Use cases the user explicitly asked to support:
-//   - "agent, lower the run idle timeout to 30s and restart"
-//   - "agent, switch the log level to debug for the next hour"
-//
-// We surface the schema's tier/restart flags in the response so the
-// agent's reply can tell the user what changed and whether a restart
-// fired (or is needed but skipped).
+// Both tools are gated by the per-var schema flag `agentWritable` (default
+// false), and agents still need them in their selected toolset (default
+// agents do not include these). The response surfaces the schema's
+// tier/restart flags so the agent can tell the user what changed and
+// whether a restart fired (or is needed but skipped).
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";

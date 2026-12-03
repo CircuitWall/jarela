@@ -23,20 +23,12 @@ import {
   locateOldString,
   buildNotFoundDiagnostic,
   buildMultipleMatchesDiagnostic,
-  dominantEol,
-  conformEol,
+  applyEditAttempt,
 } from "./edit-match";
-import { getConfig } from "@/lib/env/config";
 import { errorMessage } from "@/lib/utils/error";
 
-// ---------------------------------------------------------------------------
-// Limits.
-//
-// Capped to keep one tool call inside an LLM context budget. file_grep
-// returns at most MAX_MATCHES across at most MAX_FILES_SCANNED — if the
-// agent's pattern is too broad, it gets a `truncated: true` hint and an
-// instruction to narrow.
-// ---------------------------------------------------------------------------
+// Limits keep one tool call inside an LLM context budget. A too-broad
+// pattern gets a `truncated: true` hint and an instruction to narrow.
 const MAX_FILES_SCANNED = 5_000;        // hard cap on files visited
 const MAX_MATCHES = 200;                 // hard cap on grep hits returned
 const MAX_LINE_BYTES = 2_000;            // truncate any matched line longer than this
@@ -54,15 +46,11 @@ const DEFAULT_IGNORE = new Set([
   ".turbo", ".cache", ".idea", ".vscode",
 ]);
 
-// ---------------------------------------------------------------------------
-// Tiny glob compiler.
-//
-// Supports the subset the agent actually needs: `*` (any chars except /),
+// Tiny glob compiler. Supports the subset the agent actually needs: `*` (any chars except /),
 // `**` (any chars including /), `?` (single non-/ char), and `{a,b,c}`
 // alternation. No bracket character classes — they're rarely useful at
 // this level and add escaping complexity. The pattern is matched against
 // the POSIX-style relative path (forward slashes) from the search root.
-// ---------------------------------------------------------------------------
 function compileGlob(pattern: string): RegExp {
   // Tokenise so `{a,b}` doesn't get its commas/braces escaped.
   let i = 0;
@@ -152,9 +140,13 @@ async function walk(
   return { files, scanned, truncated };
 }
 
-// ---------------------------------------------------------------------------
-// file_glob
-// ---------------------------------------------------------------------------
+// Search root: an explicit root, else the active workspace, else $HOME.
+function resolveSearchRoot(rawRoot: string | undefined, config?: ToolConfig): string {
+  const { resolve, workspace } = pathResolverFor(config);
+  const rootAbs = rawRoot ? resolve(rawRoot) : (workspace?.root ?? resolve("."));
+  assertSafePath(rootAbs, "read");
+  return rootAbs;
+}
 
 const globSchema = z.object({
   pattern: z.string().min(1).max(MAX_PATTERN_CHARS).describe("Glob pattern matched against POSIX-relative paths from `root`. Supports *, **, ?, and {a,b} alternation. Example: 'src/**/*.{ts,tsx}'."),
@@ -166,12 +158,9 @@ const globSchema = z.object({
 export const fileGlobTool = tool(
   async (input, config?: ToolConfig) => {
     const { pattern, root: rawRoot, include_hidden, max_results } = input;
-    const { resolve, workspace } = pathResolverFor(config);
-
     let rootAbs: string;
     try {
-      rootAbs = rawRoot ? resolve(rawRoot) : (workspace?.root ?? resolve("."));
-      assertSafePath(rootAbs, "read");
+      rootAbs = resolveSearchRoot(rawRoot, config);
     } catch (err) {
       return JSON.stringify({ ok: false, error: (err as Error).message });
     }
@@ -223,10 +212,6 @@ export const fileGlobTool = tool(
   },
 );
 
-// ---------------------------------------------------------------------------
-// file_grep
-// ---------------------------------------------------------------------------
-
 const grepSchema = z.object({
   pattern: z.string().min(1).max(MAX_PATTERN_CHARS).describe("Search pattern. Regex by default; pass literal=true to treat as a plain substring."),
   literal: z.boolean().optional().describe("Treat `pattern` as a literal substring instead of a regex. Default false."),
@@ -269,17 +254,16 @@ async function scanFileForGrepMatches(
   ctx: number,
   matches: GrepMatch[],
 ): Promise<{ skipped: GrepSkippedFile | null; fileHadMatch: boolean; capReached: boolean }> {
+  const skip = (skipped: GrepSkippedFile) => ({ skipped, fileHadMatch: false, capReached: false });
   let stat: import("node:fs").Stats;
   try { stat = await fs.stat(abs); }
-  catch (error) { return { skipped: { path: rel, reason: "unreadable", error: errorMessage(error) }, fileHadMatch: false, capReached: false }; }
-  if (stat.size > MAX_GREP_FILE_BYTES) return { skipped: { path: rel, reason: "size_limit", size: stat.size }, fileHadMatch: false, capReached: false };
+  catch (error) { return skip({ path: rel, reason: "unreadable", error: errorMessage(error) }); }
+  if (stat.size > MAX_GREP_FILE_BYTES) return skip({ path: rel, reason: "size_limit", size: stat.size });
   let raw: string;
   try { raw = await fs.readFile(abs, "utf8"); }
-  catch (error) { return { skipped: { path: rel, reason: "unreadable", size: stat.size, error: errorMessage(error) }, fileHadMatch: false, capReached: false }; }
+  catch (error) { return skip({ path: rel, reason: "unreadable", size: stat.size, error: errorMessage(error) }); }
   // Quick binary heuristic — if a NUL byte is present, skip.
-  if (raw.length > 0 && raw.indexOf("\u0000") !== -1) {
-    return { skipped: { path: rel, reason: "binary", size: stat.size }, fileHadMatch: false, capReached: false };
-  }
+  if (raw.length > 0 && raw.indexOf("\u0000") !== -1) return skip({ path: rel, reason: "binary", size: stat.size });
 
   const lines = raw.split(/\r?\n/);
   // Compute outline once per file we'll actually report matches in,
@@ -329,12 +313,9 @@ export const fileGrepTool = tool(
       root: rawRoot, glob, include_hidden,
       max_matches, context,
     } = input;
-    const { resolve, workspace } = pathResolverFor(config);
-
     let rootAbs: string;
     try {
-      rootAbs = rawRoot ? resolve(rawRoot) : (workspace?.root ?? resolve("."));
-      assertSafePath(rootAbs, "read");
+      rootAbs = resolveSearchRoot(rawRoot, config);
     } catch (err) {
       return JSON.stringify({ ok: false, error: (err as Error).message });
     }
@@ -413,15 +394,11 @@ function clipLine(s: string): string {
   return s.length > MAX_LINE_BYTES ? `${s.slice(0, MAX_LINE_BYTES)}…[truncated]` : s;
 }
 
-// ---------------------------------------------------------------------------
-// file_multi_edit
-//
-// Applies N anchored str_replace edits to one file atomically: we read
+// file_multi_edit applies N anchored str_replace edits to one file atomically: we read
 // once, apply all edits in order to the in-memory buffer, and only write
 // if every edit found exactly one match. If any edit fails (no match or
 // multiple matches), the file is left untouched and we return per-edit
 // status so the agent knows which one to fix.
-// ---------------------------------------------------------------------------
 
 const multiEditSchema = z.object({
   path: z.string().describe("File path. Absolute / ~/ / relative to workspace root."),
@@ -481,14 +458,7 @@ export const fileMultiEditTool = tool(
           failed = true;
           continue;
         }
-        let replacement = new_string;
-        if (attempt.crlfAdjusted) {
-          const eol = dominantEol(buf);
-          if (eol) replacement = conformEol(replacement, eol);
-        }
-        for (const { start, end } of [...attempt.ranges].reverse()) {
-          buf = buf.slice(0, start) + replacement + buf.slice(end);
-        }
+        buf = applyEditAttempt(buf, attempt, new_string);
         results.push({ index: i, ok: true, match_count: attempt.ranges.length });
       }
 
@@ -525,11 +495,6 @@ export const fileMultiEditTool = tool(
     schema: multiEditSchema,
   },
 );
-
-// Reference getConfig so dead-code elimination doesn't drop the import —
-// used indirectly via withFsDeadline / assertSafePath, but keeping a
-// direct reference helps the typecheck if those signatures ever change.
-void getConfig;
 
 registerLangChainPackage({
   category: "Files",

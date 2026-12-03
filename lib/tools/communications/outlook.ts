@@ -27,8 +27,6 @@ export function _resolveOutlookAuth(): MicrosoftAuth | { error: string } {
   return resolveMicrosoftAuth();
 }
 
-// ── Type shapes (minimal subset of Graph's Message resource) ───────────────
-
 interface GraphEmailAddress {
   name?: string;
   address?: string;
@@ -90,10 +88,29 @@ function summarizeMessage(m: GraphMessage): Record<string, unknown> {
 }
 
 const BODY_CAP = 30_000;
-const DRAFT_BODY_MAX_CHARS = 100_000;
-const SEND_BODY_MAX_CHARS = 100_000;
+const BODY_MAX_CHARS = 100_000;
 
-// ── Tools ───────────────────────────────────────────────────────────────────
+function recipients(addresses: string[] | undefined) {
+  return (addresses ?? []).map((address) => ({ emailAddress: { address } }));
+}
+
+function mailContent(subject: string | undefined, body: string | undefined, contentType: "text" | "html" | undefined) {
+  return {
+    subject: subject ?? "",
+    body: { contentType: contentType === "html" ? "html" : "text", content: body ?? "" },
+  };
+}
+
+// Shared by outlook_create_draft and outlook_send_email.
+const composeFields = {
+  to: z.array(z.string().email()).min(1).describe("Primary recipient emails"),
+  cc: z.array(z.string().email()).optional().describe("CC recipient emails"),
+};
+const composeBodyFields = {
+  subject: z.string().optional().describe("Subject line"),
+  body: z.string().max(BODY_MAX_CHARS).optional().describe("Email body (max 100,000 characters)"),
+  content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
+};
 
 export const outlookSearchTool = tool(
   async ({ query, max_results }) => {
@@ -251,13 +268,9 @@ export const outlookCreateDraftTool = tool(
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const draft = {
-      subject: subject ?? "",
-      body: {
-        contentType: content_type === "html" ? "html" : "text",
-        content: body ?? "",
-      },
-      toRecipients: to.map((address) => ({ emailAddress: { address } })),
-      ccRecipients: (cc ?? []).map((address) => ({ emailAddress: { address } })),
+      ...mailContent(subject, body, content_type),
+      toRecipients: recipients(to),
+      ccRecipients: recipients(cc),
     };
     const r = await graphFetch(
       auth,
@@ -277,11 +290,8 @@ export const outlookCreateDraftTool = tool(
       "Outlook to review and click Send. `to` and `cc` are arrays of plain email addresses. " +
       "`content_type` defaults to 'text'; pass 'html' if `body` contains HTML markup.",
     schema: z.object({
-      to: z.array(z.string().email()).min(1).describe("Primary recipient emails"),
-      cc: z.array(z.string().email()).optional().describe("CC recipient emails"),
-      subject: z.string().optional().describe("Subject line"),
-      body: z.string().max(DRAFT_BODY_MAX_CHARS).optional().describe("Email body (max 100,000 characters)"),
-      content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
+      ...composeFields,
+      ...composeBodyFields,
     }),
   },
 );
@@ -316,14 +326,10 @@ export const outlookSendEmailTool = tool(
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const message = {
-      subject: subject ?? "",
-      body: {
-        contentType: content_type === "html" ? "html" : "text",
-        content: body ?? "",
-      },
-      toRecipients: to.map((address) => ({ emailAddress: { address } })),
-      ccRecipients: (cc ?? []).map((address) => ({ emailAddress: { address } })),
-      bccRecipients: (bcc ?? []).map((address) => ({ emailAddress: { address } })),
+      ...mailContent(subject, body, content_type),
+      toRecipients: recipients(to),
+      ccRecipients: recipients(cc),
+      bccRecipients: recipients(bcc),
     };
     const r = await graphFetch(
       auth,
@@ -347,12 +353,9 @@ export const outlookSendEmailTool = tool(
       "via `content_type`. If this returns a 403 scope error, ask the user to reconnect Outlook so " +
       "Mail.Send is granted.",
     schema: z.object({
-      to: z.array(z.string().email()).min(1).describe("Primary recipient emails"),
-      cc: z.array(z.string().email()).optional().describe("CC recipient emails"),
+      ...composeFields,
       bcc: z.array(z.string().email()).optional().describe("BCC recipient emails"),
-      subject: z.string().optional().describe("Subject line"),
-      body: z.string().max(SEND_BODY_MAX_CHARS).optional().describe("Email body (max 100,000 characters)"),
-      content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
+      ...composeBodyFields,
       save_to_sent_items: z.boolean().optional().describe("Whether Graph should save the message to Sent Items (default true)"),
     }),
   },

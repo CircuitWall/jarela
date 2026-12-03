@@ -261,16 +261,15 @@ async function invokeWithinControls<T extends StructuredToolInterface>(
       `Use async_run: true for work that genuinely needs more, or raise JARELA_TOOL_MAX_DEADLINE_MS.`,
     );
   }
-  const completionRead = (config as { configurable?: { signal_continuation?: boolean } } | undefined)?.configurable?.signal_continuation === true;
-  const asyncRun = readAsyncRun(args) && !completionRead;
+  const context = (config as ControlsConfig)?.configurable;
+  const asyncRun = readArg(args, "async_run") === true && context?.signal_continuation !== true;
   const streamOn = readStream(args) ?? getStreamDefault(t);
   const innerArgs = stripWrapperFields(args);
 
-  if ((config as { configurable?: { await_tool_settlement?: boolean } } | undefined)?.configurable?.await_tool_settlement) {
+  if (context?.await_tool_settlement) {
     // The workflow coordinator bounds the response, but must retain ownership
     // of the underlying call rather than an early timeout/background receipt.
-    const result = await (t as unknown as { invoke: (a: unknown, c?: unknown) => Promise<unknown> })
-      .invoke(innerArgs, withActivityReset(config, () => {}, streamOn));
+    const result = await (t as unknown as Invokable).invoke(innerArgs, withActivityReset(config, () => {}, streamOn));
     return postProcessToolResult(t.name, result);
   }
 
@@ -281,26 +280,26 @@ async function invokeWithinControls<T extends StructuredToolInterface>(
   return runForeground(t, innerArgs, config, deadlineMs, streamOn);
 }
 
-function readDeadlineMs(args: Record<string, unknown> | unknown): number | null {
-  if (!args || typeof args !== "object") return null;
-  const v = (args as Record<string, unknown>).deadline_ms;
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+function readArg(args: unknown, key: string): unknown {
+  return args && typeof args === "object" ? (args as Record<string, unknown>)[key] : undefined;
 }
 
-function readAsyncRun(args: Record<string, unknown> | unknown): boolean {
-  if (!args || typeof args !== "object") return false;
-  return (args as Record<string, unknown>).async_run === true;
+function readDeadlineMs(args: unknown): number | null {
+  const v = readArg(args, "deadline_ms");
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
 
 // null means "not specified by the caller" so wrappedFunc can fall back
 // to the tool's own default.
-function readStream(args: Record<string, unknown> | unknown): boolean | null {
-  if (!args || typeof args !== "object") return null;
-  const v = (args as Record<string, unknown>).stream;
+function readStream(args: unknown): boolean | null {
+  const v = readArg(args, "stream");
   return typeof v === "boolean" ? v : null;
 }
 
-function stripWrapperFields(args: Record<string, unknown> | unknown): Record<string, unknown> | unknown {
+type Invokable = { invoke: (a: unknown, c?: unknown) => Promise<unknown> };
+type ControlsConfig = { configurable?: { thread_id?: unknown; signal_continuation?: boolean; await_tool_settlement?: boolean } } | undefined;
+
+function stripWrapperFields(args: unknown): unknown {
   if (!args || typeof args !== "object") return args;
   const { deadline_ms: _d, async_run: _a, stream: _s, ...rest } = args as Record<string, unknown>;
   void _d; void _a; void _s;
@@ -320,9 +319,8 @@ function runAsync<T extends StructuredToolInterface>(
   streamOn: boolean,
 ): string {
   const startedAt = Date.now();
-  const context = (config as { configurable?: { thread_id?: unknown; signal_continuation?: boolean } } | undefined)?.configurable;
-  const threadId = context?.thread_id;
-  const tracked = startOwnedAsyncCall(t.name, threadId, context?.signal_continuation === true);
+  const context = (config as ControlsConfig)?.configurable;
+  const tracked = startOwnedAsyncCall(t.name, context?.thread_id, context?.signal_continuation === true);
   const key = tracked.key;
   const operationId = tracked.owned ? key : null;
 
@@ -355,9 +353,7 @@ function runAsync<T extends StructuredToolInterface>(
 
   void (async () => {
     try {
-      const work = (t as unknown as { invoke: (a: unknown, c?: unknown) => Promise<unknown> })
-        .invoke(innerArgs, configForInner);
-      const result = await work;
+      const result = await (t as unknown as Invokable).invoke(innerArgs, configForInner);
       if (settled) return;
       const processed = operationId ? serializeToolResult(result) : await postProcessToolResult(t.name, result);
       if (settled) return;
@@ -406,7 +402,7 @@ async function runForeground<T extends StructuredToolInterface>(
   let resolveTimeout!: (v: string) => void;
   const timeoutPromise = new Promise<string>((resolve) => { resolveTimeout = resolve; });
   const startedAt = Date.now();
-  const context = (config as { configurable?: { thread_id?: unknown; signal_continuation?: boolean } } | undefined)?.configurable;
+  const context = (config as ControlsConfig)?.configurable;
 
   // Output seen before a promotion primes the record's window, so the agent
   // does not lose the part of the run that happened on the clock.
@@ -513,7 +509,7 @@ async function runForeground<T extends StructuredToolInterface>(
   // proves it's still active — reset the budget instead of abandoning it.
   const configForInner = withActivityReset(config, armTimer, streamOn, onChunk);
 
-  const work = (t as unknown as { invoke: (a: unknown, c?: unknown) => Promise<unknown> }).invoke(innerArgs, configForInner);
+  const work = (t as unknown as Invokable).invoke(innerArgs, configForInner);
 
   // Settlement for a call that was promoted after the wrapper returned.
   // Without a promotion this handler is inert: the race below already
