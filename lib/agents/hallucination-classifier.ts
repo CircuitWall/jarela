@@ -1,8 +1,6 @@
-// Action-claim check: compares read/write claims with tool evidence before a
-// retry. Mode "off", "regex" (run-retry.ts pattern match), or "model" (this
-// LLM classifier, on the default model when unnamed). Per-agent
-// anti_hallucination_* columns override JARELA_HALLUCINATION_DETECTOR_MODE /
-// _MODEL. Any failure returns null so the caller falls back; it never blocks.
+// Action-claim check: compares read/write claims with tool evidence before a retry. Mode "off",
+// "regex" (run-retry.ts), or "model" (this classifier). Per-agent anti_hallucination_* columns
+// override the env defaults. Any failure returns null so the caller falls back; it never blocks.
 
 import { getProvider } from "@/lib/providers";
 import { getDefaultModelConfig, getModelConfig, getModelParams } from "@/lib/stores/model-config";
@@ -20,24 +18,14 @@ export interface ResolvedDetector {
   modelConfigName: string;
 }
 
-/**
- * Merge the per-agent override over the env default. "model" without an
- * existing model config downgrades to the cheaper "regex" guard.
- */
+// Merge the per-agent override over the env default; "model" without a model config downgrades to "regex".
 export function resolveDetector(agent: Pick<AgentConfigRow, "anti_hallucination_mode" | "anti_hallucination_model_config"> | null | undefined): ResolvedDetector {
   const env = getConfig();
-  const rawMode = (agent?.anti_hallucination_mode as DetectorMode | null | undefined)
-    ?? env.hallucinationDetectorMode;
+  const rawMode = (agent?.anti_hallucination_mode as DetectorMode | null | undefined) ?? env.hallucinationDetectorMode;
   let modelName = agent?.anti_hallucination_model_config?.trim() || env.hallucinationDetectorModel.trim();
-  if (rawMode === "model" && !modelName) {
-    modelName = getDefaultModelConfig()?.name ?? "";
-  }
-  if (rawMode === "model" && (!modelName || !getModelConfig(modelName))) {
-    return { mode: "regex", modelConfigName: "" };
-  }
-  if (rawMode === "off" || rawMode === "regex" || rawMode === "model") {
-    return { mode: rawMode, modelConfigName: modelName };
-  }
+  if (rawMode === "model" && !modelName) modelName = getDefaultModelConfig()?.name ?? "";
+  if (rawMode === "model" && (!modelName || !getModelConfig(modelName))) return { mode: "regex", modelConfigName: "" };
+  if (rawMode === "off" || rawMode === "regex" || rawMode === "model") return { mode: rawMode, modelConfigName: modelName };
   return { mode: "regex", modelConfigName: "" };
 }
 
@@ -108,9 +96,7 @@ function recentToolResultLines(eventsJson: string | null | undefined): string[] 
   const callsById = new Map<string, { name: string; args: string }>();
   for (const event of events) {
     if (event?.phase !== "call" || typeof event.id !== "string" || typeof event.name !== "string") continue;
-    const args = event.payload && typeof event.payload === "object"
-      ? event.payload as Record<string, unknown>
-      : {};
+    const args = event.payload && typeof event.payload === "object" ? event.payload as Record<string, unknown> : {};
     const target = event.name === "invoke_tool" && typeof args.name === "string" ? args.name : event.name;
     callsById.set(event.id, { name: target, args: JSON.stringify(args).slice(0, 100) });
   }
@@ -125,15 +111,11 @@ function recentToolResultLines(eventsJson: string | null | undefined): string[] 
         result = "[result unavailable]";
       }
       const call = callsById.get(event.id);
-      const name = call?.name ?? event.name;
-      return `${name}${call ? ` arguments: ${call.args}` : " (call not matched)"}; result: ${result.slice(0, RECENT_TOOL_RESULT_BUDGET)}`;
+      return `${call?.name ?? event.name}${call ? ` arguments: ${call.args}` : " (call not matched)"}; result: ${result.slice(0, RECENT_TOOL_RESULT_BUDGET)}`;
     });
 }
 
-/**
- * Prior completed turns can help resolve "I already did that" claims, but
- * their tool results are context only and may not describe current state.
- */
+// Prior completed turns help resolve "I already did that" claims; their results are context only.
 export function summarizeRecentActionHistory(messages: readonly MessageRow[]): string {
   const completed = messages
     .filter((message) => message.role === "assistant" && message.transcript_status === "completed")
@@ -141,9 +123,7 @@ export function summarizeRecentActionHistory(messages: readonly MessageRow[]): s
     .reverse();
   return boundedLines(completed.map((message) => {
     const text = message.content.trim();
-    const tail = text.length > RECENT_RUN_TEXT_BUDGET
-      ? `…${text.slice(-RECENT_RUN_TEXT_BUDGET)}`
-      : text;
+    const tail = text.length > RECENT_RUN_TEXT_BUDGET ? `…${text.slice(-RECENT_RUN_TEXT_BUDGET)}` : text;
     const results = recentToolResultLines(message.tool_events);
     return [
       tail ? `Assistant (${message.created_at}): ${tail}` : "",
@@ -168,8 +148,7 @@ export function buildClassifierUserMessage(assistantText: string, evidence: Acti
       ? `Recent completed turns in this thread (possibly stale):\n${evidence.recentRunEvidence}`
       : "Recent completed turns in this thread: none supplied",
   ], ACTION_EVIDENCE_BUDGET - currentEvidence.length - 1);
-  const actionEvidence = `${currentEvidence}\n${recentEvidence}`;
-  return `${actionEvidence}\n\nAssistant text (${assistantTextForCheck.length} chars${assistantTextForCheck.length < assistantText.length ? ", middle clipped" : ""}):\n${assistantTextForCheck}`;
+  return `${currentEvidence}\n${recentEvidence}\n\nAssistant text (${assistantTextForCheck.length} chars${assistantTextForCheck.length < assistantText.length ? ", middle clipped" : ""}):\n${assistantTextForCheck}`;
 }
 
 export async function classifyStall(
@@ -180,9 +159,7 @@ export async function classifyStall(
   citationManifest?: readonly SourceManifestEntry[],
 ): Promise<StallVerdict | null> {
   const cfgName = modelConfigName.trim();
-  if (!cfgName) return null;
-
-  const cfg = getModelConfig(cfgName);
+  const cfg = cfgName ? getModelConfig(cfgName) : null;
   if (!cfg) return null;
   const params = getModelParams(cfg);
 
@@ -204,22 +181,11 @@ export async function classifyStall(
   try {
     const timeoutSignal = AbortSignal.timeout(45_000);
     const invokeSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    const invokePromise = provider.invoke(
-      cfg.model_id,
-      [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: userMsg },
-      ],
-      params,
-      [],
-      invokeSignal,
-    );
+    const invokePromise = provider.invoke(cfg.model_id, [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: userMsg }], params, [], invokeSignal);
     result = await Promise.race([
       invokePromise,
       new Promise<never>((_, reject) => {
-        const rejectOnAbort = () => reject(invokeSignal.reason instanceof Error
-          ? invokeSignal.reason
-          : new DOMException("Citation audit aborted", "AbortError"));
+        const rejectOnAbort = () => reject(invokeSignal.reason instanceof Error ? invokeSignal.reason : new DOMException("Citation audit aborted", "AbortError"));
         if (invokeSignal.aborted) rejectOnAbort();
         else {
           invokeSignal.addEventListener("abort", rejectOnAbort, { once: true });
@@ -228,13 +194,9 @@ export async function classifyStall(
       }),
     ]);
   } catch (error) {
-    const reason = signal?.aborted
-      ? "caller aborted"
-      : error instanceof Error && error.name === "TimeoutError"
-        ? "45s timeout"
-        : error instanceof Error
-          ? error.name
-          : "provider error";
+    const reason = signal?.aborted ? "caller aborted"
+      : error instanceof Error ? (error.name === "TimeoutError" ? "45s timeout" : error.name)
+      : "provider error";
     console.warn(`[citation-audit] check unavailable; skipping audit and falling back to regex (model=${cfgName}, reason=${reason})`);
     return null;
   } finally {
@@ -255,10 +217,7 @@ export async function classifyStall(
   const inlineLinkHrefs = extractInlineLinkHrefs(assistantText);
   const claims = parsed.slice(0, 15).map((claim) => {
     const source = claim.marker !== null ? sourcesByMarker.get(claim.marker) : undefined;
-    const grounded = !!source && (
-      assistantText.includes(`[${claim.marker}]`)
-      || inlineLinkHrefs.has(normalizeSource(source.href))
-    );
+    const grounded = !!source && (assistantText.includes(`[${claim.marker}]`) || inlineLinkHrefs.has(normalizeSource(source.href)));
     return { ...claim, verified: grounded, link: grounded ? source!.href : null };
   });
   const rank = { high: 0, med: 1, low: 2 } as const;
@@ -269,9 +228,8 @@ export async function classifyStall(
 // Strict verdict parse; null means "no opinion", so the caller uses regex.
 export function parseVerdict(text: string): StallVerdict | null {
   if (!text) return null;
-  // Strip code fences a chatty model might wrap the JSON in.
+  // Strip code fences, then take the outermost object literal.
   const stripped = text.replace(/```(?:json)?\s*/gi, "").replace(/```/g, "").trim();
-  // Find the first balanced-looking object literal.
   const m = /\{[\s\S]*\}/.exec(stripped);
   if (!m) return null;
   let parsed: unknown;
@@ -283,6 +241,5 @@ export function parseVerdict(text: string): StallVerdict | null {
   if (!parsed || typeof parsed !== "object") return null;
   const obj = parsed as Record<string, unknown>;
   if (typeof obj.stalled !== "boolean") return null;
-  const reason = typeof obj.reason === "string" ? obj.reason.slice(0, 200) : "";
-  return { stalled: obj.stalled, reason };
+  return { stalled: obj.stalled, reason: typeof obj.reason === "string" ? obj.reason.slice(0, 200) : "" };
 }

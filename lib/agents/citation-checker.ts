@@ -1,6 +1,4 @@
-// Citation source-manifest and verdict parsing helpers. The unified
-// action-evidence classifier owns the model call and resolves markers
-// against the same manifest that is persisted with the result.
+// Citation source-manifest and verdict parsing helpers; the action-evidence classifier owns the model call.
 
 import type { PersistedToolEvent } from "@/lib/stores/threads";
 import { listMemory } from "@/lib/stores/memory";
@@ -29,25 +27,15 @@ export interface CitationVerdict {
   unverified_links: string[];
 }
 
-// Tools whose calls/results contribute visited URLs or paths (memory hits are
-// notes, not provenance). Listing/search tools count only their CALL args, or
-// one `file_list` would flood the manifest with paths never opened.
-const SOURCE_PRODUCING_TOOLS_CALL = new Set([
-  "file_read", "file_edit", "file_multi_edit", "file_write",
-  "file_list", "file_grep", "file_glob", "file_stat",
-  "web_search", "fetch_webpage", "web_fetch",
-]);
-const SOURCE_PRODUCING_TOOLS_RESULT = new Set([
-  "file_read", "file_edit", "file_multi_edit", "file_write",
-  "web_search", "fetch_webpage", "web_fetch",
-]);
+// Tools whose calls/results contribute visited URLs or paths. Listing/search tools count only
+// their CALL args, or one `file_list` would flood the manifest with paths never opened.
+const SOURCE_PRODUCING_TOOLS_RESULT = new Set(["file_read", "file_edit", "file_multi_edit", "file_write", "web_search", "fetch_webpage", "web_fetch"]);
+const SOURCE_PRODUCING_TOOLS_CALL = new Set([...SOURCE_PRODUCING_TOOLS_RESULT, "file_list", "file_grep", "file_glob", "file_stat"]);
 
 const TRACKING_PARAM_RE = /^(?:utm(?:_.*)?|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|ref_src)$/i;
 
-// Drop URL tracking params and plain anchors, normalize path slashes, and
-// expand `~/` so equivalent citations match. Identifying query params and
-// hash routes (`?ItemID=`, Gmail `#all/<id>`) stay verbatim: they are
-// case-sensitive and distinguish message permalinks.
+// Drop URL tracking params and plain anchors, normalize slashes, and expand `~/` so equivalent
+// citations match. Identifying query params and hash routes (Gmail `#all/<id>`) stay verbatim.
 export function normalizeSource(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -79,106 +67,70 @@ export function normalizeSource(raw: string): string {
 export function extractSourcesFromEvents(events: readonly PersistedToolEvent[]): Set<string> {
   const out = new Set<string>();
   for (const ev of events) {
-    const allow = ev.phase === "call"
-      ? SOURCE_PRODUCING_TOOLS_CALL
-      : SOURCE_PRODUCING_TOOLS_RESULT;
-    if (!allow.has(ev.name)) continue;
-    collectStringsFromPayload(ev.payload, out);
+    const allow = ev.phase === "call" ? SOURCE_PRODUCING_TOOLS_CALL : SOURCE_PRODUCING_TOOLS_RESULT;
+    if (allow.has(ev.name)) collectStringsFromPayload(ev.payload, out);
   }
   return out;
 }
 
-/**
- * Unique numeric markers (`[1]`, `[12]`) in first-seen order; the lookbehind
- * skips markdown reference-link tails like `[label][1]`.
- */
+/** Unique numeric markers (`[1]`) in first-seen order; the lookbehind skips `[label][1]` tails. */
 export function extractCitedMarkers(text: string): number[] {
   if (!text) return [];
   const out = new Set<number>();
-  const re = /(?<!\])\[(\d+)\]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
+  for (const m of text.matchAll(/(?<!\])\[(\d+)\]/g)) {
     const n = parseInt(m[1], 10);
     if (Number.isFinite(n) && n > 0) out.add(n);
   }
   return Array.from(out);
 }
 
-/**
- * Normalized inline link destinations (`[label](href)`): the inline-link
- * counterpart to `extractCitedMarkers`, since inline links are the primary
- * citation format.
- */
+/** Normalized inline link destinations (`[label](href)`), the primary citation format. */
 export function extractInlineLinkHrefs(text: string): Set<string> {
   const out = new Set<string>();
   if (!text) return out;
-  const re = /\]\(([^)\s]+)\)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
+  for (const m of text.matchAll(/\]\(([^)\s]+)\)/g)) {
     const normalized = normalizeSource(m[1]);
     if (normalized) out.add(normalized);
   }
   return out;
 }
 
-/**
- * The most recent `max` visited sources (insertion order is chronological),
- * numbered 1..N; older sources matter less on long threads.
- */
-export function buildSourceManifest(
-  visited: ReadonlySet<string>,
-  max: number,
-): SourceManifestEntry[] {
+/** The most recent `max` visited sources (insertion order is chronological), numbered 1..N. */
+export function buildSourceManifest(visited: ReadonlySet<string>, max: number): SourceManifestEntry[] {
   if (max <= 0 || visited.size === 0) return [];
-  const all = Array.from(visited);
-  const tail = all.slice(-max);
-  return tail.map((href, i) => ({
-    n: i + 1,
-    label: labelForSource(href),
-    href,
-  }));
+  return Array.from(visited).slice(-max).map((href, i) => ({ n: i + 1, label: labelForSource(href), href }));
 }
 
 function labelForSource(href: string): string {
-  if (href.startsWith("http://") || href.startsWith("https://")) {
-    try {
-      const u = new URL(href);
-      const path = u.pathname.replace(/\/$/, "");
-      return `${u.hostname}${path}`;
-    } catch { return href; }
+  if (!href.startsWith("http://") && !href.startsWith("https://")) return href;
+  try {
+    const u = new URL(href);
+    return `${u.hostname}${u.pathname.replace(/\/$/, "")}`;
+  } catch {
+    return href;
   }
-  return href;
 }
 
-/**
- * The `max` most recent memory items as citable entries. Sensitive
- * namespaces are skipped: exposing them would defeat at-rest encryption
- * (ADR-0005).
- */
+/** The `max` most recent memory items as citable entries; sensitive namespaces are skipped (ADR-0005). */
 export function extractMemorySources(max: number): SourceManifestEntry[] {
   if (max <= 0) return [];
-  const items = listMemory(undefined, undefined, max);
-  return items
+  return listMemory(undefined, undefined, max)
     .filter((m) => !isSensitiveMemoryNamespace(m.namespace))
-    .map((m, i) => ({
-      n: i + 1,
-      label: `Memory: ${m.namespace}/${m.key}`,
-      href: `memory://${m.namespace}/${m.key}`,
-    }));
+    .map((m, i) => ({ n: i + 1, label: `Memory: ${m.namespace}/${m.key}`, href: `memory://${m.namespace}/${m.key}` }));
 }
 
+const renumber = (entries: readonly SourceManifestEntry[]) => entries.map((e, i) => ({ ...e, n: i + 1 }));
+
 /**
- * One manifest numbered tools, delegates, then memory, each bucket capped by
- * the caller. Tool and delegate sources are this turn's only: older ones
- * belong to their own reply's panel. Memory is opt-in (cap 0 by default).
+ * One manifest numbered tools, delegates, then memory, each bucket capped by the caller.
+ * Tool and delegate sources are this turn's only. Memory is opt-in (cap 0 by default).
  */
 export function buildCombinedManifest(
   freshEvents: readonly PersistedToolEvent[],
   thread_id: string,
   caps: { tools: number; memory?: number; delegates?: number },
 ): SourceManifestEntry[] {
-  const toolsSet = extractSourcesFromEvents(freshEvents);
-  const tools = buildSourceManifest(toolsSet, caps.tools);
+  const tools = buildSourceManifest(extractSourcesFromEvents(freshEvents), caps.tools);
   // One entry per successful delegation this turn.
   const delegates: SourceManifestEntry[] = [];
   if ((caps.delegates ?? 0) > 0) {
@@ -192,26 +144,17 @@ export function buildCombinedManifest(
       if (!p || p.ok === false) continue;
       const agent = typeof p.agent_name === "string" ? p.agent_name : "delegate";
       const childThread = typeof p.thread_id === "string" ? p.thread_id : "";
-      delegates.push({
-        n: 0,
-        label: `${agent} replied`,
-        href: childThread ? `?tab=threads&thread=${childThread}` : "#",
-      });
+      delegates.push({ n: 0, label: `${agent} replied`, href: childThread ? `?tab=threads&thread=${childThread}` : "#" });
       if (delegates.length >= (caps.delegates ?? 0)) break;
     }
   }
   const memory = (caps.memory ?? 0) > 0 ? extractMemorySources(caps.memory!) : [];
-  void thread_id; // currently unused; reserved for future per-thread filters
-  const merged = [...tools, ...delegates, ...memory];
-  return merged.map((e, i) => ({ ...e, n: i + 1 }));
+  void thread_id; // reserved for future per-thread filters
+  return renumber([...tools, ...delegates, ...memory]);
 }
 
-/**
- * Optional trailing ```jarela-references` block: a JSON array of
- * `{label, href}` stripped from the body and merged into the manifest.
- * Models handle a structured side-channel more reliably than per-claim
- * markers. A malformed block is ignored.
- */
+// Optional trailing ```jarela-references` block: a JSON array of `{label, href}` stripped from
+// the body and merged into the manifest. A malformed block is ignored.
 const DECLARED_REFS_FENCE_RE = /\n*```jarela-references\s*\n([\s\S]*?)\n```[\s\n]*$/;
 
 export interface DeclaredReference {
@@ -219,9 +162,7 @@ export interface DeclaredReference {
   href: string;
 }
 
-export function extractDeclaredReferences(
-  text: string,
-): { body: string; refs: DeclaredReference[] } {
+export function extractDeclaredReferences(text: string): { body: string; refs: DeclaredReference[] } {
   const m = DECLARED_REFS_FENCE_RE.exec(text);
   if (!m) return { body: text, refs: [] };
   let parsed: unknown;
@@ -240,15 +181,11 @@ export function extractDeclaredReferences(
     const href = typeof obj.href === "string" ? obj.href.trim() : "";
     if (label && href) refs.push({ label, href });
   }
-  const body = text.slice(0, m.index).trimEnd();
-  return { body, refs };
+  return { body: text.slice(0, m.index).trimEnd(), refs };
 }
 
 /** Append declared refs not already present (by normalized href), renumbered. */
-export function mergeDeclaredReferences(
-  manifest: readonly SourceManifestEntry[],
-  declared: readonly DeclaredReference[],
-): SourceManifestEntry[] {
+export function mergeDeclaredReferences(manifest: readonly SourceManifestEntry[], declared: readonly DeclaredReference[]): SourceManifestEntry[] {
   if (declared.length === 0) return [...manifest];
   const seen = new Set(manifest.map((e) => normalizeSource(e.href)));
   const merged = [...manifest];
@@ -258,7 +195,7 @@ export function mergeDeclaredReferences(
     seen.add(key);
     merged.push({ n: 0, label: d.label, href: d.href });
   }
-  return merged.map((e, i) => ({ ...e, n: i + 1 }));
+  return renumber(merged);
 }
 
 /** Tolerant checker-output parser (`marker` and legacy `link`); null on mismatch. */
@@ -275,24 +212,18 @@ export function parseCitationVerdict(text: string): CitationClaim[] | null {
     const r = item as Record<string, unknown>;
     const text = typeof r.text === "string" ? r.text.slice(0, 200) : "";
     if (!text) continue;
-    const markerRaw = r.marker;
-    const marker = typeof markerRaw === "number" && Number.isFinite(markerRaw) && markerRaw > 0
-      ? Math.floor(markerRaw)
-      : null;
+    const marker = typeof r.marker === "number" && Number.isFinite(r.marker) && r.marker > 0 ? Math.floor(r.marker) : null;
     const link = typeof r.link === "string" && r.link.trim() ? r.link.trim() : null;
-    const verified = r.verified === true;
     const reason = typeof r.reason === "string" ? r.reason.slice(0, 200) : "";
     const impactRaw = typeof r.impact === "string" ? r.impact.toLowerCase() : "";
-    const impact: CitationClaim["impact"] =
-      impactRaw === "high" ? "high" : impactRaw === "low" ? "low" : "med";
-    claims.push({ text, marker, link, verified, reason, impact });
+    const impact: CitationClaim["impact"] = impactRaw === "high" ? "high" : impactRaw === "low" ? "low" : "med";
+    claims.push({ text, marker, link, verified: r.verified === true, reason, impact });
   }
   return claims;
 }
 
-// Models often wrap the verdict in prose that itself contains braces, so a
-// single greedy `{...}` match can start or end in the wrong place. Try each
-// `{` as a start and parse the balanced object it opens (string-aware).
+// Models wrap the verdict in prose that may contain braces, so try each `{` as a start and
+// parse the balanced object it opens (string-aware).
 function findClaimsObject(text: string): { claims?: unknown } | null {
   for (let start = text.indexOf("{"); start !== -1; start = text.indexOf("{", start + 1)) {
     const end = balancedObjectEnd(text, start);
@@ -339,9 +270,7 @@ function collectStringsFromPayload(payload: unknown, out: Set<string>): void {
     return;
   }
   if (typeof payload === "object") {
-    for (const v of Object.values(payload as Record<string, unknown>)) {
-      collectStringsFromPayload(v, out);
-    }
+    for (const v of Object.values(payload as Record<string, unknown>)) collectStringsFromPayload(v, out);
   }
 }
 
@@ -356,16 +285,11 @@ function looksLikeSource(s: string): boolean {
   if (assetExt.test(s)) return false;
   // Extensionless image-CDN URLs encode transforms in their path segments.
   if (/\/(?:resize|crop|strip|quality|fit|format|trim|rotate|scale|smart|w_\d+|h_\d+|c_fill|q_\d+)\//i.test(s)) return false;
-  if (s.startsWith("http://") || s.startsWith("https://")) return true;
-  // Paths need a separator and a file extension: directories and sentence
-  // fragments are not citable.
-  if (s.startsWith("memory://")) return true;
+  if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("memory://")) return true;
+  // Paths need a file extension (directories and sentence fragments are not citable);
+  // a plain relative path also needs a `/`.
   const hasFileExt = /\.[a-z0-9]{1,8}$/i.test(s);
-  if (s.startsWith("file://")) return hasFileExt;
-  if (/^[a-z]:[\\/]/i.test(s)) return hasFileExt;            // C:/ or C:\
-  if (s.startsWith("/") || s.startsWith("./") || s.startsWith("../") || s.startsWith("~/")) {
-    return hasFileExt;
-  }
-  // Plain relative path: must contain `/` AND have a file extension.
-  return /\//.test(s) && hasFileExt;
+  const anchored = s.startsWith("file://") || /^[a-z]:[\\/]/i.test(s)
+    || s.startsWith("/") || s.startsWith("./") || s.startsWith("../") || s.startsWith("~/");
+  return hasFileExt && (anchored || s.includes("/"));
 }

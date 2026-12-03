@@ -21,32 +21,29 @@ export { unwrapInvokedToolName } from "./tool-outcomes";
 
 type PrepareRetry = (request: ThreadRunRequest) => Promise<Pick<PreparedThreadRun, "stream">>;
 
-// Terminal chunk for a run aborted mid-retry. Keep the watchdog's typed
-// timeout code (a generic "aborted" reads as the user pressing Stop); any
-// other abort carries its actor.
+// Terminal chunk for a run aborted mid-retry; keeps the watchdog's typed timeout so it is not read as Stop.
 function abortedRetryChunk(message: string, reason: unknown): StreamChunk {
   const watchdog = watchdogTermination(reason);
-  if (watchdog) {
-    return { type: "error", data: { message: watchdog.message, code: watchdog.code } };
-  }
+  if (watchdog) return { type: "error", data: { message: watchdog.message, code: watchdog.code } };
   const cancel = classifyAbortReason(reason);
-  return {
-    type: "error",
-    data: { message, code: "aborted", abort_actor: cancel.actor, abort_reason: cancel.code },
-  };
+  return { type: "error", data: { message, code: "aborted", abort_actor: cancel.actor, abort_reason: cancel.code } };
 }
 
 function withoutPartialAudit(chunk: StreamChunk): StreamChunk {
   if (chunk.type !== "done") return chunk;
-  const data = { ...chunk.data };
-  delete data.action_check_accepted;
-  delete data.citation_audit;
+  const { action_check_accepted: _accepted, citation_audit: _audit, ...data } = chunk.data;
   return { ...chunk, data };
 }
 
+const textDelta = (delta: string): StreamChunk => ({ type: "text_delta", data: { delta } });
+
+function deltaText(chunk: StreamChunk): string {
+  const d = (chunk.data as { delta?: unknown } | undefined)?.delta;
+  return typeof d === "string" ? d : "";
+}
+
 export function transientRetryDelayMs(attempt: number): number {
-  const clamped = Math.max(1, attempt);
-  return Math.min(8_000, 500 * (2 ** (clamped - 1)));
+  return Math.min(8_000, 500 * (2 ** (Math.max(1, attempt) - 1)));
 }
 
 export const MAX_RATE_LIMIT_RETRY_AFTER_MS = 60_000;
@@ -56,8 +53,7 @@ export function rateLimitRetryDelayMs(attempt: number, retryAfterMs = 0): number
 }
 
 const RETRYABLE_ERROR_CODES = new Set(["rate_limited", "empty_response", "stream_error", "agent_error"]);
-// Watchdog kills leave the signal aborted, so a retry could only die in
-// backoff and replace the typed timeout with a generic "aborted".
+// Watchdog kills leave the signal aborted, so a retry would only replace the typed timeout with "aborted".
 const NON_RETRYABLE_ERROR_CODES = new Set([
   "aborted", "run_idle_timeout", "run_max_timeout", "auth_failed",
   "context_length_exceeded", "recursion_limit", "no_model",
@@ -83,50 +79,36 @@ export async function* transientRetryStream(
   }
 
   let sawVisibleOutput = false;
-  let errorChunk: StreamChunk | null = null;
-  let doneChunk: StreamChunk | null = null;
+  let terminal: StreamChunk | null = null;
 
   for await (const chunk of inner) {
+    if (chunk.type === "done" || chunk.type === "error") {
+      terminal = chunk;
+      break;
+    }
     if (chunk.type === "text_delta" || chunk.type === "thinking_delta" || chunk.type === "tool_call" || chunk.type === "tool_result") {
       sawVisibleOutput = true;
-      yield chunk;
-      continue;
-    }
-    if (chunk.type === "done") {
-      doneChunk = chunk;
-      break;
-    }
-    if (chunk.type === "error") {
-      errorChunk = chunk;
-      break;
     }
     yield chunk;
   }
-
-  if (doneChunk) {
-    yield doneChunk;
+  if (terminal?.type === "done") {
+    yield terminal;
     return;
   }
+  const errorChunk = terminal;
   if (!errorChunk) return;
 
   const data = errorChunk.data as { code?: unknown; message?: unknown; retry_after_ms?: unknown } | undefined;
   const code = typeof data?.code === "string" ? data.code : "";
   const message = typeof data?.message === "string" ? data.message : "";
-  const retryAfterMs = typeof data?.retry_after_ms === "number" && Number.isFinite(data.retry_after_ms)
-    ? Math.max(0, data.retry_after_ms) : 0;
-  if (
-    (code === "rate_limited" && retryAfterMs > MAX_RATE_LIMIT_RETRY_AFTER_MS)
-    || sawVisibleOutput
-    || !shouldRetryTransientError(code, message)
-  ) {
+  const retryAfterMs = typeof data?.retry_after_ms === "number" && Number.isFinite(data.retry_after_ms) ? Math.max(0, data.retry_after_ms) : 0;
+  if ((code === "rate_limited" && retryAfterMs > MAX_RATE_LIMIT_RETRY_AFTER_MS) || sawVisibleOutput || !shouldRetryTransientError(code, message)) {
     yield errorChunk;
     return;
   }
 
   const attempt = Math.max(1, getConfig().maxTransientRetries - retriesLeft + 1);
-  const backoffMs = code === "rate_limited"
-    ? rateLimitRetryDelayMs(attempt, retryAfterMs)
-    : transientRetryDelayMs(attempt);
+  const backoffMs = code === "rate_limited" ? rateLimitRetryDelayMs(attempt, retryAfterMs) : transientRetryDelayMs(attempt);
   const nextPolicy = nextPolicyForRetry(originalReq._router_policy_override ?? getConfig().modelRouterPolicy);
   console.warn(`[transient-retry] attempt=${attempt} thread=${originalReq.thread_id} code=${code || "unknown"} backoff_ms=${backoffMs} policy=${nextPolicy}`);
   try {
@@ -146,16 +128,11 @@ export async function* transientRetryStream(
     _retry_count: (originalReq._retry_count ?? 0) + 1,
     _router_policy_override: originalReq._pinned_model_config_name ? (originalReq._router_policy_override ?? null) : nextPolicy,
   }).catch(() => null);
-  if (!retry) {
-    yield errorChunk;
-    return;
-  }
-  yield* retry.stream;
+  yield* retry ? retry.stream : [errorChunk];
 }
 
-// Stall retry: chunks stream live; only the terminal `done` is held to decide
-// whether to retry with an in-memory nudge. Stalled prose stays visible
-// before a "↻" separator, and the collector joins both halves.
+// Stall retry: chunks stream live; only the terminal `done` is held to decide whether to
+// retry with an in-memory nudge. Stalled prose stays visible before a "↻" separator.
 interface RetryObservation {
   textBuf: string;
   toolNames: string[];
@@ -203,8 +180,7 @@ async function* observeRetryAttempt(
   for await (const chunk of inner) {
     toolOutcomes.observe(chunk);
     if (chunk.type === "text_delta") {
-      const d = (chunk.data as { delta?: unknown } | undefined)?.delta;
-      if (typeof d === "string") textBuf += d;
+      textBuf += deltaText(chunk);
       yield chunk;
     } else if (chunk.type === "tool_call") {
       const data = chunk.data as { id?: unknown; name?: unknown; arguments?: unknown } | undefined;
@@ -212,9 +188,7 @@ async function* observeRetryAttempt(
         toolEvents.push(capToolEventPayload({ id: data.id, phase: "call", name: data.name, payload: data.arguments }));
       }
       const rawName = typeof data?.name === "string" ? data.name : "";
-      const args = data?.arguments && typeof data.arguments === "object"
-        ? (data.arguments as Record<string, unknown>)
-        : {};
+      const args = data?.arguments && typeof data.arguments === "object" ? (data.arguments as Record<string, unknown>) : {};
       const name = unwrapInvokedToolName(rawName, args);
       if (name) {
         toolNames.push(name);
@@ -229,9 +203,7 @@ async function* observeRetryAttempt(
         if (count >= TOOL_LOOP_THRESHOLD && loopedToolName === null) {
           loopedToolName = name;
           // Usually a sign of poor aggregator tool-use fidelity.
-          console.warn(
-            `[stall-retry] tool-loop detected: tool=${name} repeats=${count} thread=${originalReq.thread_id}`,
-          );
+          console.warn(`[stall-retry] tool-loop detected: tool=${name} repeats=${count} thread=${originalReq.thread_id}`);
           if (retriesLeft > 0) {
             yield chunk;
             break;
@@ -271,25 +243,24 @@ async function* observeRetryAttempt(
   return { textBuf, toolNames, toolResultSummaries, toolEvents, toolOutcomes, workflowObservations, loopedToolName, doneChunk };
 }
 
-async function assessRetryAttempt(
-  observation: RetryObservation,
-  originalReq: ThreadRunRequest,
-  allowedTools: readonly string[],
-  _retriesLeft: number,
-): Promise<RetryAssessment> {
+// Mirror the main call's history scoping (ADR-0044, bridge isolation) for the classifier's evidence.
+function recentClassifierMessages(req: ThreadRunRequest) {
+  const hasAutomationChannels = AUTOMATION_CHANNEL_ORDER.some((c) => req.channels?.includes(c));
+  return getRecentMessagesWindow(
+    req.thread_id, 16, undefined, hasAutomationChannels ? "channels" : req.context_profile?.history_scope ?? "all",
+    req.history_bridge_key ?? undefined, hasAutomationChannels ? req.channels : undefined, req.hot_since_seq ?? undefined,
+  );
+}
+
+async function assessRetryAttempt(observation: RetryObservation, originalReq: ThreadRunRequest, allowedTools: readonly string[]): Promise<RetryAssessment> {
   const { textBuf, toolNames, toolResultSummaries, toolEvents, toolOutcomes, loopedToolName } = observation;
   const succeededToolNames = toolOutcomes.successfulNames();
 
   const trimmedText = textBuf.trim();
   const isStallProse = trimmedText.length > 0 && looksLikeStall(trimmedText);
   const zeroToolStall = toolNames.length === 0 && isStallProse;
-  // Read tools then stall prose with no write. A rejected or failed write
-  // (often a proxied invoke_tool) still counts as no write.
-  const promisedWriteStall =
-    !zeroToolStall &&
-    isStallProse &&
-    toolNames.length > 0 &&
-    !succeededToolNames.some(isWriteLikeToolName);
+  // Read tools then stall prose with no write; a rejected or failed write still counts as no write.
+  const promisedWriteStall = !zeroToolStall && isStallProse && toolNames.length > 0 && !succeededToolNames.some(isWriteLikeToolName);
   const regexStalled = zeroToolStall || promisedWriteStall;
   const looped = loopedToolName !== null;
 
@@ -301,83 +272,58 @@ async function assessRetryAttempt(
   // Evidence from earlier attempts this turn (ADR-0037) stays citable.
   const turnToolEvents = [...(originalReq._accumulated_tool_events ?? []), ...toolEvents];
   const manifest = citationEnabled
-    ? mergeDeclaredReferences(buildCombinedManifest(turnToolEvents, originalReq.thread_id, {
-        tools: getConfig().citationManifestMax, delegates: 10,
-      }), extractDeclaredReferences(textBuf).refs)
+    ? mergeDeclaredReferences(
+      buildCombinedManifest(turnToolEvents, originalReq.thread_id, { tools: getConfig().citationManifestMax, delegates: 10 }),
+      extractDeclaredReferences(textBuf).refs,
+    )
     : undefined;
   let classifierVerdict: StallVerdict | null = null;
   if (!looped && detector.mode === "model" && trimmedText) {
-    classifierVerdict = await (async () => {
-      // Mirror the main call's history scoping (ADR-0044, bridge isolation).
-      const orderedAutomationChannels = AUTOMATION_CHANNEL_ORDER.filter((c) => originalReq.channels?.includes(c));
-      const recentMessages = orderedAutomationChannels.length > 0
-        ? getRecentMessagesWindow(
-            originalReq.thread_id, 16, undefined, "channels",
-            originalReq.history_bridge_key ?? undefined, originalReq.channels, originalReq.hot_since_seq ?? undefined,
-          )
-        : getRecentMessagesWindow(
-            originalReq.thread_id, 16, undefined, originalReq.context_profile?.history_scope ?? "all",
-            originalReq.history_bridge_key ?? undefined, undefined, originalReq.hot_since_seq ?? undefined,
-          );
-      return classifyStall(textBuf, {
-        toolNames,
-        successfulToolNames: succeededToolNames,
-        toolResultSummaries,
-        recentRunEvidence: summarizeRecentActionHistory(recentMessages),
-      }, detector.modelConfigName, originalReq.signal, manifest);
-    })().catch(() => null);
+    classifierVerdict = await (async () => classifyStall(textBuf, {
+      toolNames,
+      successfulToolNames: succeededToolNames,
+      toolResultSummaries,
+      recentRunEvidence: summarizeRecentActionHistory(recentClassifierMessages(originalReq)),
+    }, detector.modelConfigName, originalReq.signal, manifest))().catch(() => null);
     if (!classifierVerdict) {
       // Fall back to regex for this turn so the agent stays governed.
-      console.warn(
-        `[action-check] classifier unavailable, falling back to regex for thread ${originalReq.thread_id} (model=${detector.modelConfigName || "<unset>"})`,
-      );
+      console.warn(`[action-check] classifier unavailable, falling back to regex for thread ${originalReq.thread_id} (model=${detector.modelConfigName || "<unset>"})`);
     }
   }
-  const classifierStalled = classifierVerdict?.stalled ?? false;
-  const classifierReason = classifierVerdict?.reason ?? "";
 
   // off: none; regex: regex verdict; model: classifier, else regex fallback.
-  let stalled = false;
-  if (detector.mode === "regex") {
-    stalled = regexStalled;
-  } else if (detector.mode === "model") {
-    stalled = classifierVerdict?.stalled ?? regexStalled;
-  }
+  const stalled = detector.mode === "regex" ? regexStalled
+    : detector.mode === "model" ? classifierVerdict?.stalled ?? regexStalled
+    : false;
 
-  // Fabrication check (ADR-0037) when nothing else claimed the turn; write
-  // evidence must be a confirmed write, not an attempt.
+  // Fabrication check (ADR-0037) when nothing else claimed the turn; write evidence must be a confirmed write.
   const classifierAccepted = classifierVerdict?.stalled === false;
   const fabrication = !stalled && !looped
     ? validateAssistantOutput(textBuf, toolNames, allowedTools, succeededToolNames.filter(isWriteLikeToolName), !classifierAccepted)
     : ({ ok: true } as const);
 
-  // Only strict citation findings trigger a correction; other modes surface
-  // the same combined audit in message metadata without an extra model call.
+  // Only strict citation findings trigger a correction; other modes only surface the audit in metadata.
   const uncitedHighClaims = strictness === "strict"
     ? (classifierVerdict?.citations?.claims ?? []).filter((c) => c.impact === "high" && !c.verified)
     : [];
-  const citationAudit = classifierVerdict?.citations && manifest
-    ? { verdict: classifierVerdict.citations, sources: manifest }
-    : undefined;
-  const citationFail = uncitedHighClaims.length > 0;
+  const citationAudit = classifierVerdict?.citations && manifest ? { verdict: classifierVerdict.citations, sources: manifest } : undefined;
   return {
     stalled,
     looped,
     fabrication,
-    citationFail,
+    citationFail: uncitedHighClaims.length > 0,
     promisedWriteStall,
     zeroToolStall,
-    classifierStalled,
+    classifierStalled: classifierVerdict?.stalled ?? false,
     classifierAccepted,
     citationAudit,
-    classifierReason,
+    classifierReason: classifierVerdict?.reason ?? "",
     uncitedHighClaims,
   };
 }
 
-// A transient retry recurses through `prepareThreadRun`, whose own
-// `stallRetryStream` already resolved a verdict-carrying `done`. Re-running the
-// classifier would duplicate the call and could clobber the accepted verdict.
+// A transient retry recurses through `prepareThreadRun`, whose own `stallRetryStream` already
+// resolved a verdict-carrying `done`; re-running the classifier could clobber the accepted verdict.
 function isAlreadyAudited(doneChunk: StreamChunk | null): boolean {
   const data = doneChunk?.data as { action_check_accepted?: unknown; citation_audit?: unknown } | undefined;
   return data?.action_check_accepted !== undefined || data?.citation_audit !== undefined;
@@ -400,52 +346,37 @@ export async function* stallRetryStream(
   }
 
   const { stalled, looped, fabrication, citationFail, promisedWriteStall, zeroToolStall,
-    classifierStalled, classifierAccepted, citationAudit, classifierReason, uncitedHighClaims } = await assessRetryAttempt(observation, originalReq, allowedTools, retriesLeft);
+    classifierStalled, classifierAccepted, citationAudit, classifierReason, uncitedHighClaims } = await assessRetryAttempt(observation, originalReq, allowedTools);
   const auditedDoneChunk = doneChunk && (classifierAccepted || citationAudit)
     ? { ...doneChunk, data: { ...doneChunk.data, action_check_accepted: classifierAccepted, citation_audit: citationAudit } }
     : doneChunk;
+  const finish = function* (warning?: string): Generator<StreamChunk> {
+    if (warning) yield textDelta(warning);
+    if (auditedDoneChunk) yield auditedDoneChunk;
+  };
   if (!stalled && !looped && fabrication.ok && !citationFail) {
     if (workflowObservations.length > 0) {
       yield* workflowStepRetryStream(workflowObservations, originalReq, retriesLeft, attemptAbort, auditedDoneChunk, textBuf, toolNames, toolResultSummaries, prepareRetry);
       return;
     }
-    if (auditedDoneChunk) yield auditedDoneChunk;
+    yield* finish();
     return;
   }
 
   const writeLikeTools = [...new Set(toolOutcomes.possiblyChangedNames().filter(isWriteLikeToolName))];
   if (writeLikeTools.length > 0) {
-    yield {
-      type: "text_delta",
-      data: {
-        delta:
-          `\n\n*⚠️ ${classifierStalled ? "An advisory action-evidence check flagged a possible unsupported claim. " : ""}${citationFail ? "The citation audit flagged an uncited high-impact claim. " : ""}Retry guard skipped automatic retry because state-changing tools were attempted this turn: ${writeLikeTools.slice(0, 6).join(", ")}. Their effects may be incomplete or unverified. Review the result before continuing to avoid duplicate side effects.*`,
-      },
-    };
-    if (auditedDoneChunk) yield auditedDoneChunk;
+    yield* finish(`\n\n*⚠️ ${classifierStalled ? "An advisory action-evidence check flagged a possible unsupported claim. " : ""}${citationFail ? "The citation audit flagged an uncited high-impact claim. " : ""}Retry guard skipped automatic retry because state-changing tools were attempted this turn: ${writeLikeTools.slice(0, 6).join(", ")}. Their effects may be incomplete or unverified. Review the result before continuing to avoid duplicate side effects.*`);
     return;
   }
-
   if (retriesLeft <= 0) {
-    yield {
-      type: "text_delta",
-      data: {
-        delta: "\n\n*⚠️ Automatic quality retry is disabled for this usage strategy. Review the result before continuing.*",
-      },
-    };
-    if (auditedDoneChunk) yield auditedDoneChunk;
+    yield* finish("\n\n*⚠️ Automatic quality retry is disabled for this usage strategy. Review the result before continuing.*");
     return;
   }
 
-  // A stall/loop retry continues a partial answer after a "↻" separator. A
-  // fabrication/citation retry (ADR-0037) replaces the completed reply:
-  // `reset_text` drops the buffered turn so only the retry lands (issue #576).
+  // A stall/loop retry continues a partial answer after "↻"; a fabrication/citation retry
+  // (ADR-0037) replaces the completed reply via `reset_text` (issue #576).
   const isReplaceRetry = (!stalled && !looped) || (classifierStalled && !looped);
-  if (!isReplaceRetry) {
-    yield { type: "text_delta", data: { delta: "\n\n↻ " } };
-  } else {
-    yield { type: "status", data: { phase: "validating", label: "Checking answer..." } };
-  }
+  yield isReplaceRetry ? { type: "status", data: { phase: "validating", label: "Checking answer..." } } : textDelta("\n\n↻ ");
 
   // A reason-aware nudge per failure mode, injected as a synthetic user message.
   let nudge: string;
@@ -468,8 +399,7 @@ export async function* stallRetryStream(
   const draftContext = isReplaceRetry ? `Original answer to revise (verify its action claims):\n${textBuf}` : "";
   const nudgeWithContext = [nudge, draftContext, retryContext].filter(Boolean).join("\n\n");
 
-  // Abort this attempt's provider call: no longer reading it does not stop
-  // the request, which could keep running tools behind the retry.
+  // Abort this attempt's provider call, or it could keep running tools behind the retry.
   if (originalReq.signal?.aborted) {
     yield abortedRetryChunk("Run stopped before automatic correction.", originalReq.signal.reason);
     return;
@@ -482,12 +412,10 @@ export async function* stallRetryStream(
     attachments: undefined,
     _stall_retries_left: retriesLeft - 1,
     _retry_count: (originalReq._retry_count ?? 0) + 1,
-    // The nudge is in-memory only; persisted, it would become a user row the
-    // model mistakes for input on every future turn.
+    // The nudge is in-memory only; persisted, the model would mistake it for user input.
     _skip_persist_message: true,
     _history_append_message: nudgeWithContext,
-    // Carry the request explicitly, or a no-hot-history profile would prompt
-    // with only the nudge (ADR-0126).
+    // Carry the request explicitly, or a no-hot-history profile would prompt with only the nudge (ADR-0126).
     _current_turn_content: originalReq._current_turn_content ?? originalReq.message,
     // Keep this attempt's sources citable by a retry that calls no tools.
     _accumulated_tool_events: [...(originalReq._accumulated_tool_events ?? []), ...toolEvents],
@@ -499,8 +427,7 @@ export async function* stallRetryStream(
   let retryTextBuf = "";
   for await (const chunk of retry.stream) {
     if (chunk.type === "text_delta") {
-      const d = (chunk.data as { delta?: unknown } | undefined)?.delta;
-      if (typeof d === "string") retryTextBuf += d;
+      retryTextBuf += deltaText(chunk);
       continue;
     }
     if (chunk.type === "reset_text") {
@@ -513,15 +440,13 @@ export async function* stallRetryStream(
         return;
       }
       yield { type: "reset_text", data: {} };
-      yield { type: "text_delta", data: { delta: retryTextBuf } };
+      yield textDelta(retryTextBuf);
     }
     yield chunk;
   }
 }
 
-// Workflow step contract auto-retry, after every other gate passed. Its own
-// per-step budget keeps earlier stall retries from starving it; the retry
-// appends a redo of only the failed steps.
+// Workflow step contract auto-retry, after every other gate passed, with its own per-step budget.
 export async function* workflowStepRetryStream(
   observations: readonly WorkflowProgressObservation[],
   originalReq: ThreadRunRequest,
@@ -541,24 +466,15 @@ export async function* workflowStepRetryStream(
   if (retry.length === 0 || spentTotal >= WORKFLOW_TURN_AUTO_RETRY_LIMIT) {
     const unresolved = [...exhausted, ...retry];
     if (unresolved.length > 0) {
-      console.warn(
-        `[workflow-retry] contract still failing after auto-retry: ${unresolved.map((f) => f.key).join(", ")} thread=${originalReq.thread_id}`,
-      );
-      yield {
-        type: "text_delta",
-        data: {
-          delta: `\n\n*⚠️ Workflow step${unresolved.length === 1 ? "" : "s"} still failing the step contract after automatic retries: ${unresolved.slice(0, 4).map((f) => `"${f.label}"`).join(", ")}. Use the step's retry button or review it manually.*`,
-        },
-      };
+      console.warn(`[workflow-retry] contract still failing after auto-retry: ${unresolved.map((f) => f.key).join(", ")} thread=${originalReq.thread_id}`);
+      yield textDelta(`\n\n*⚠️ Workflow step${unresolved.length === 1 ? "" : "s"} still failing the step contract after automatic retries: ${unresolved.slice(0, 4).map((f) => `"${f.label}"`).join(", ")}. Use the step's retry button or review it manually.*`);
     }
     if (doneChunk) yield doneChunk;
     return;
   }
 
-  console.warn(
-    `[workflow-retry] retrying ${retry.map((f) => `${f.key}#${f.attempt}`).join(", ")} thread=${originalReq.thread_id}`,
-  );
-  yield { type: "text_delta", data: { delta: "\n\n↻ " } };
+  console.warn(`[workflow-retry] retrying ${retry.map((f) => `${f.key}#${f.attempt}`).join(", ")} thread=${originalReq.thread_id}`);
+  yield textDelta("\n\n↻ ");
   const nudge = buildWorkflowStepRetryNudge(retry);
   const retryContext = buildRetryContextSummary(textBuf, [...toolNames], [...toolResultSummaries]);
   const nudgeWithContext = retryContext ? `${nudge}\n\n${retryContext}` : nudge;
@@ -585,24 +501,19 @@ export async function* workflowStepRetryStream(
 
 const TOOL_LOOP_THRESHOLD = 3;
 
-// Registered built-ins declare their safety class (ADR-0038); MCP/external
-// tools fall back to a per-segment CRUD-verb scan, so `dataset_search` does
-// not match on `set`.
+// Registered built-ins declare their safety class (ADR-0038); others fall back to a
+// per-segment CRUD-verb scan, so `dataset_search` does not match on `set`.
 export function isWriteLikeToolName(name: string): boolean {
   if (!name) return false;
   const capability = registeredCapability(name);
   if (capability) return capability !== "read";
-  const segments = name.toLowerCase().split(/[._\-/]+/).filter(Boolean);
-  return segments.some(isWriteToolNameSegment);
+  return name.toLowerCase().split(/[._\-/]+/).filter(Boolean).some(isWriteToolNameSegment);
 }
 
 // Stable key for identical calls; top-level keys are sorted.
 export function toolCallSignature(name: string, args: Record<string, unknown>): string {
   try {
-    const sortedKeys = Object.keys(args).sort();
-    const stable: Record<string, unknown> = {};
-    for (const k of sortedKeys) stable[k] = args[k];
-    return `${name}::${JSON.stringify(stable)}`;
+    return `${name}::${JSON.stringify(Object.fromEntries(Object.keys(args).sort().map((k) => [k, args[k]])))}`;
   } catch {
     return `${name}::<unserializable>`;
   }
@@ -618,35 +529,25 @@ function summarizeRetryValue(value: unknown): string {
   }
 }
 
-// A short clip made the model re-emit its whole prior reply (issue #577);
-// 2000 chars covers most turns in full while bounding the nudge.
+// A short clip made the model re-emit its whole prior reply (issue #577); 2000 chars bounds the nudge.
 const RETRY_CONTEXT_CLIP_CHARS = 2000;
 
-export function buildRetryContextSummary(
-  text: string,
-  toolNames: readonly string[],
-  toolResults: readonly string[] = [],
-): string {
+export function buildRetryContextSummary(text: string, toolNames: readonly string[], toolResults: readonly string[] = []): string {
   const parts: string[] = [];
   const trimmedText = text.trim();
   if (trimmedText) {
-    const clipped = trimmedText.length > RETRY_CONTEXT_CLIP_CHARS
-      ? `${trimmedText.slice(0, RETRY_CONTEXT_CLIP_CHARS - 3)}...`
-      : trimmedText;
+    const clipped = trimmedText.length > RETRY_CONTEXT_CLIP_CHARS ? `${trimmedText.slice(0, RETRY_CONTEXT_CLIP_CHARS - 3)}...` : trimmedText;
     parts.push(`Already said this turn: ${clipped}`);
   }
   const uniqueTools = [...new Set(toolNames.filter(Boolean))];
-  if (uniqueTools.length > 0) {
-    parts.push(`Tools already used this turn: ${uniqueTools.slice(0, 8).join(", ")}`);
-  }
+  if (uniqueTools.length > 0) parts.push(`Tools already used this turn: ${uniqueTools.slice(0, 8).join(", ")}`);
   if (toolResults.length > 0) {
     parts.push(`Tool results already seen this turn:\n${toolResults.slice(0, 5).map((line, index) => `  ${index + 1}. ${line}`).join("\n")}`);
   }
   return parts.join("\n");
 }
 
-// Duplicate-aware word-multiset containment of `retry` in `original`.
-// Telemetry only: flags regurgitation (issue #577), never gates rendering.
+// Duplicate-aware word-multiset containment of `retry` in `original`; telemetry only (issue #577).
 export function retryTextOverlapRatio(original: string, retry: string): number {
   const tokenize = (s: string) => s.toLowerCase().match(/[a-z0-9']+/g) ?? [];
   const retryTokens = tokenize(retry);
@@ -665,7 +566,6 @@ export function retryTextOverlapRatio(original: string, retry: string): number {
 }
 
 const STALL_PHRASE_GROUP = STALL_TAIL_PHRASES.join("|").replace(/ /g, "\\s+");
-
 const STALL_NOW_VERB_GROUP = STALL_NOW_ACTION_VERBS.join("|");
 
 const STALL_PATTERNS: RegExp[] = [

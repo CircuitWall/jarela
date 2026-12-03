@@ -8,23 +8,14 @@ import { getAgentConfig, getAgentTierProportions } from "@/lib/stores/agent-conf
 import { getModelParams, resolveRunnableModelConfig } from "@/lib/stores/model-config";
 import { putMemory } from "@/lib/stores/memory";
 import {
-  commitThreadWarmContext,
-  commitThreadChannelSummary,
-  getMessagesByAutomationCategory,
-  getRecentMessagesWindow,
-  getThread,
-  getThreadMessageBySeq,
-  getThreadChannelSummary,
-  listThreadChannelSummaries,
-  setAutoBoundaryLock,
+  commitThreadWarmContext, commitThreadChannelSummary, getMessagesByAutomationCategory, getRecentMessagesWindow, getThread,
+  getThreadMessageBySeq, getThreadChannelSummary, listThreadChannelSummaries, setAutoBoundaryLock,
 } from "@/lib/stores/threads";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
-import {
-  getCompactionAttempt,
-  isCompactionRunning,
-  runTrackedCompaction,
-  type CompactionAttempt,
-} from "@/lib/agents/thread-compaction-state";
+import { getCompactionAttempt, isCompactionRunning, runTrackedCompaction, type CompactionAttempt } from "@/lib/agents/thread-compaction-state";
+
+type ProviderOverride = WarmContextCompactionOptions["providerOverride"];
+type BoundaryOptions = Pick<WarmContextCompactionOptions, "autoBoundaryLockedUntilMessageCount">;
 
 /** Automation-channel recaps committed at the thread's current boundary. */
 export function currentChannelSummaries(
@@ -36,57 +27,43 @@ export function currentChannelSummaries(
   return listThreadChannelSummaries(threadId)
     .filter((row) => row.summary_before_seq === hotSinceSeq && row.summary.trim().length > 0)
     .sort((a, b) => order.indexOf(a.channel) - order.indexOf(b.channel))
-    .map((row) => ({
-      channel: row.channel,
-      summary: row.summary,
-      computed_at: row.computed_at,
-      topics: parseStoredTopics(row.topics),
-    }));
+    .map((row) => ({ channel: row.channel, summary: row.summary, computed_at: row.computed_at, topics: parseStoredTopics(row.topics) }));
 }
 
 const MAX_TOPIC_PREVIEW_CHARS = 24_000;
 
-// Auto, refresh, and manual attempts are tracked per thread in
-// thread-compaction-state, each with a deadline. An auto boundary commits only
-// once its recap is stored, so the proposing turn runs on the old boundary.
-//
-// Boundary requests that arrive while one is in flight (a double drag, two
-// devices) are queued last-write-wins and re-run once the in-flight commit
-// settles, so the boundary converges on the most recent request.
-const queuedBoundaries = getOrCreateGlobal("__jarela_queued_compaction_boundaries", () => new Map<string, {
-  boundarySeq: number;
-  options: Pick<WarmContextCompactionOptions, "autoBoundaryLockedUntilMessageCount">;
-}>());
+// An auto boundary commits only once its recap is stored, so the proposing turn runs
+// on the old boundary. Requests arriving while one is in flight are queued
+// last-write-wins and re-run once it settles, converging on the latest request.
+const queuedBoundaries = getOrCreateGlobal(
+  "__jarela_queued_compaction_boundaries",
+  () => new Map<string, { boundarySeq: number; options: BoundaryOptions }>(),
+);
 
 function backgroundCompactionRunning(threadId: string): boolean {
-  return isCompactionRunning(threadId, "auto")
-    || isCompactionRunning(threadId, "dream")
-    || isCompactionRunning(threadId, "refresh");
+  return (["auto", "dream", "refresh"] as const).some((kind) => isCompactionRunning(threadId, kind));
+}
+
+function logAndDrain(threadId: string, run: Promise<unknown>, label: string): void {
+  void run.catch((err) => console.warn(`${label} thread=${threadId}: ${String(err)}`)).finally(() => drainQueuedBoundary(threadId));
 }
 
 export function kickWarmSummaryRefresh(threadId: string): void {
   if (!threadId || backgroundCompactionRunning(threadId)) return;
-  const thread = getThread(threadId);
-  void runTrackedCompaction(threadId, "refresh", thread?.hot_since_seq ?? null, async (attempt) => {
+  const run = runTrackedCompaction(threadId, "refresh", getThread(threadId)?.hot_since_seq ?? null, async (attempt) => {
     await Promise.resolve();
     await refreshWarmSummary(threadId, attempt);
-  }).catch((err) => console.warn(`[warm-summary] refresh failed thread=${threadId}: ${String(err)}`))
-    .finally(() => drainQueuedBoundary(threadId));
+  });
+  logAndDrain(threadId, run, "[warm-summary] refresh failed");
 }
 
-/**
- * ISO boundary an automatic compaction is preparing, if any. A queued request
- * wins over the in-flight one because that is where the thread will settle.
- */
+/** ISO boundary an automatic compaction is preparing; a queued request wins, since the thread settles there. */
 export function pendingCompactionBoundary(threadId: string): string | null {
   const seq = pendingCompactionBoundarySeq(threadId);
   return seq === null ? null : getThreadMessageBySeq(threadId, seq)?.created_at ?? null;
 }
 
-/**
- * Dreams share the background guard but bypass runBoundaryCompaction's
- * draining `finally`; call this once the dream settles so no request strands.
- */
+// Dreams bypass runBoundaryCompaction's draining `finally`; call this once one settles.
 export function drainQueuedBoundaryAfterDream(threadId: string): void {
   drainQueuedBoundary(threadId);
 }
@@ -104,29 +81,14 @@ export function isManualCompactionRunning(threadId: string): boolean {
   return isCompactionRunning(threadId, "manual");
 }
 
-/**
- * Run a manual /compact as the thread's single manual attempt. Pass the
- * attempt to compactThreadWarmContext so a result that arrives after the
- * deadline is discarded rather than committed.
- */
-export function trackManualCompaction<T>(
-  threadId: string,
-  boundarySeq: number,
-  run: (attempt: CompactionAttempt) => Promise<T>,
-): Promise<T> {
+// A manual /compact as the thread's single manual attempt; a result past the deadline is discarded.
+export function trackManualCompaction<T>(threadId: string, boundarySeq: number, run: (attempt: CompactionAttempt) => Promise<T>): Promise<T> {
   return runTrackedCompaction(threadId, "manual", boundarySeq, run);
 }
 
-/**
- * Prepare an automatic boundary move without applying it yet. Pin and recap
- * land in one write; moving the pin first would leave one turn with neither
- * hot history nor recap. In-flight conflicts queue (see queuedBoundaries).
- */
-export function kickBoundaryCompaction(
-  threadId: string,
-  boundarySeq: number,
-  options: Pick<WarmContextCompactionOptions, "autoBoundaryLockedUntilMessageCount"> = {},
-): void {
+// Prepare an automatic boundary move: pin and recap land in one write, so no turn
+// sees neither hot history nor recap. In-flight conflicts queue.
+export function kickBoundaryCompaction(threadId: string, boundarySeq: number, options: BoundaryOptions = {}): void {
   if (!threadId || !Number.isSafeInteger(boundarySeq) || boundarySeq <= 0) return;
   if (backgroundCompactionRunning(threadId)) {
     queuedBoundaries.set(threadId, { boundarySeq, options });
@@ -142,32 +104,26 @@ function drainQueuedBoundary(threadId: string): void {
   if (!queued) return;
   queuedBoundaries.delete(threadId);
   // Skip the re-run when the commit it waited behind already reached it.
-  const settled = getThread(threadId);
-  const alreadySettled = queued.boundarySeq === (settled?.hot_since_seq ?? null);
-  if (!alreadySettled) runBoundaryCompaction(threadId, queued.boundarySeq, queued.options);
+  if (queued.boundarySeq !== (getThread(threadId)?.hot_since_seq ?? null)) runBoundaryCompaction(threadId, queued.boundarySeq, queued.options);
 }
 
-function runBoundaryCompaction(
-  threadId: string,
-  boundarySeq: number,
-  options: Pick<WarmContextCompactionOptions, "autoBoundaryLockedUntilMessageCount">,
-): void {
+function runBoundaryCompaction(threadId: string, boundarySeq: number, options: BoundaryOptions): void {
   const baseThread = getThread(threadId);
   const basePinSeq = baseThread?.hot_since_seq ?? null;
   const baseLock = baseThread?.auto_boundary_locked_until_msg_count ?? 0;
-  void runTrackedCompaction(threadId, "auto", boundarySeq, async (attempt) => {
+  const run = runTrackedCompaction(threadId, "auto", boundarySeq, async (attempt) => {
     await Promise.resolve();
     await commitBoundaryCompaction(threadId, boundarySeq, basePinSeq, baseLock, options, attempt);
-  })
-    .catch((err) => console.warn(`[context-boundary:auto] compaction failed thread=${threadId}: ${String(err)}`))
-    .finally(() => drainQueuedBoundary(threadId));
+  });
+  logAndDrain(threadId, run, "[context-boundary:auto] compaction failed");
 }
+
 async function commitBoundaryCompaction(
   threadId: string,
   boundarySeq: number,
   basePinSeq: number | null,
   baseLock: number,
-  options: Pick<WarmContextCompactionOptions, "autoBoundaryLockedUntilMessageCount">,
+  options: BoundaryOptions,
   attempt?: CompactionAttempt,
 ): Promise<void> {
   const committed = await compactThreadWarmContext(threadId, boundarySeq, {
@@ -178,48 +134,51 @@ async function commitBoundaryCompaction(
     attempt,
   });
   if (!committed) {
-    // Lock out retries of a no-change pass, unless the boundary or lock
-    // changed mid-pass: that newer state wins over this stale pass.
+    // Lock out retries of a no-change pass, unless the boundary or lock changed mid-pass.
     const lockUntil = options.autoBoundaryLockedUntilMessageCount;
     const current = getThread(threadId);
     if (
-      lockUntil !== undefined &&
-      current &&
-      (current.hot_since_seq ?? null) === basePinSeq &&
-      (current.auto_boundary_locked_until_msg_count ?? 0) === baseLock &&
-      lockUntil > baseLock
+      lockUntil !== undefined
+      && current
+      && (current.hot_since_seq ?? null) === basePinSeq
+      && (current.auto_boundary_locked_until_msg_count ?? 0) === baseLock
+      && lockUntil > baseLock
     ) {
       setAutoBoundaryLock(threadId, lockUntil);
     }
     return;
   }
-  console.info(
-    `[context-boundary:auto] thread=${threadId} committed boundary_seq=${committed.boundarySeq} warm_msgs=${committed.sourceMessages}`,
-  );
+  console.info(`[context-boundary:auto] thread=${threadId} committed boundary_seq=${committed.boundarySeq} warm_msgs=${committed.sourceMessages}`);
 }
 
 export interface TopicBoundary {
   created_at: string;
-  // The exact boundary row. Rows can share a created_at (ADR-0088), so exact
-  // callers such as pruning must use this, not re-match the timestamp.
+  // The exact boundary row; rows can share a created_at (ADR-0088).
   seq: number;
 }
 
-export async function findTopicBoundary(threadId: string, boundarySeq: number): Promise<TopicBoundary | null> {
+// The thread, its agent, and the agent's runnable model config, or null when any is missing.
+function resolveThreadModel(threadId: string) {
   const thread = getThread(threadId);
-  if (!thread) return null;
-  const agent = getAgentConfig(thread.agent_id);
-  if (!agent) return null;
-  const modelCfg = resolveRunnableModelConfig(agent.model_config_name);
-  if (!modelCfg?.provider || !modelCfg.model_id) return null;
+  const agent = thread ? getAgentConfig(thread.agent_id) : null;
+  const modelCfg = agent ? resolveRunnableModelConfig(agent.model_config_name) : null;
+  return thread && agent && modelCfg?.provider && modelCfg.model_id ? { thread, agent, modelCfg } : null;
+}
 
-  const rows = getRecentMessagesWindow(threadId, 0, undefined, "foreground")
-    .filter((row) => row.role === "user" || row.role === "assistant");
+const foregroundChatRows = (threadId: string) =>
+  getRecentMessagesWindow(threadId, 0, undefined, "foreground").filter((row) => row.role === "user" || row.role === "assistant");
+
+const rowBoundary = (row: { created_at: string; seq: number }): TopicBoundary => ({ created_at: row.created_at, seq: row.seq });
+
+export async function findTopicBoundary(threadId: string, boundarySeq: number): Promise<TopicBoundary | null> {
+  const resolved = resolveThreadModel(threadId);
+  if (!resolved) return null;
+  const { agent, modelCfg } = resolved;
+
+  const rows = foregroundChatRows(threadId);
   const boundaryIndex = rows.findIndex((row) => row.seq >= boundarySeq);
   if (boundaryIndex < 0) return null;
-  if (boundaryIndex === 0) {
-    return { created_at: rows[0].created_at, seq: rows[0].seq };
-  }
+  if (boundaryIndex === 0) return rowBoundary(rows[0]);
 
   const hotTurnLimit = Math.max(1, agent.hot_turn_limit ?? 12);
   const topicLookbackMessages = Math.max(8, warmSummaryMessageLimit(agent.warm_summary_limit) + hotTurnLimit * 2);
@@ -243,25 +202,17 @@ export async function findTopicBoundary(threadId: string, boundarySeq: number): 
   if (!transcript) return null;
 
   try {
-    const provider = getProvider(modelCfg.provider);
     const params = getModelParams(modelCfg);
-    const raw = await summarizeTranscript(provider, modelCfg.model_id, {
-      ...params,
-      max_tokens: params.max_tokens ?? 768,
-    }, transcript);
+    const raw = await summarizeTranscript(getProvider(modelCfg.provider), modelCfg.model_id, { ...params, max_tokens: params.max_tokens ?? 768 }, transcript);
     const { topics } = extractTopicSegments(raw);
-    const candidate = validateTopicSegments(topics, rows, previewRows, {
-      boundarySeq,
-      crossesBoundary: true,
-      allowBoundaryStart: true,
-    })
+    const candidate = validateTopicSegments(topics, rows, previewRows, { boundarySeq, crossesBoundary: true, allowBoundaryStart: true })
       .sort((a, b) => (b.start_seq ?? 0) - (a.start_seq ?? 0))[0];
     if (!candidate) return null;
 
     const candidateIndex = rows.findIndex((row) => row.seq === candidate.start_seq);
     // The requested row itself may begin the latest topic.
     if (candidateIndex < 0 || candidateIndex > boundaryIndex) return null;
-    return { created_at: rows[candidateIndex].created_at, seq: rows[candidateIndex].seq };
+    return rowBoundary(rows[candidateIndex]);
   } catch {
     return null;
   }
@@ -306,20 +257,16 @@ export interface WarmContextCompactionOptions {
   alignTopicBoundary?: boolean;
   allowEmptySummary?: boolean;
   autoBoundaryLockedUntilMessageCount?: number;
-  /** The tracked attempt this compaction runs under; once it is no longer
-   *  current (deadline passed or replaced) the result is not committed. */
+  /** The tracked attempt; once it is no longer current the result is not committed. */
   attempt?: Pick<CompactionAttempt, "isCurrent">;
-  providerOverride?: {
-    provider: Pick<ModelProvider, "chat">;
-    modelId: string;
-    params: ProviderParams;
-  };
+  providerOverride?: { provider: Pick<ModelProvider, "chat">; modelId: string; params: ProviderParams };
 }
 
-// The only path that turns raw foreground history into warm context. The LLM
-// call happens before the conditional transaction; `commitThreadWarmContext`
-// then publishes the matching recap and hot boundary together or rejects a
-// stale result if another action changed the pin meanwhile.
+const boundaryRowFor = (threadId: string, boundarySeq: number) =>
+  getThreadMessageBySeq(threadId, boundarySeq) ?? getThreadMessageBySeq(threadId, boundarySeq - 1);
+
+// The only path from raw foreground history to warm context. The LLM call runs before
+// the conditional commit, which publishes recap and boundary together or rejects a stale result.
 export async function compactThreadWarmContext(
   threadId: string,
   requestedBoundarySeq: number,
@@ -329,19 +276,14 @@ export async function compactThreadWarmContext(
   if (!baseThread) return null;
   const topicBoundary = options.alignTopicBoundary ? await findTopicBoundary(threadId, requestedBoundarySeq) : null;
   // Topic alignment is best-effort; without it the requested cursor stands.
-  if (
-    topicBoundary
-    && baseThread.hot_since_seq === topicBoundary.seq
-    && baseThread.warm_summary_before_seq === topicBoundary.seq
-  ) return null;
+  if (topicBoundary && baseThread.hot_since_seq === topicBoundary.seq && baseThread.warm_summary_before_seq === topicBoundary.seq) return null;
   const boundarySeq = topicBoundary?.seq ?? requestedBoundarySeq;
-  const boundaryRow = getThreadMessageBySeq(threadId, boundarySeq)
-    ?? getThreadMessageBySeq(threadId, boundarySeq - 1);
+  const boundaryRow = boundaryRowFor(threadId, boundarySeq);
   if (!boundaryRow) return null;
   const boundary = boundaryRow.created_at;
-  const built = await buildSummaryBefore(threadId, boundary, boundarySeq, options.providerOverride);
-  if (!built) return null;
-  if (options.attempt && !options.attempt.isCurrent()) return null;
+  const isStale = () => !!options.attempt && !options.attempt.isCurrent();
+  const built = await buildSummaryBefore(threadId, boundarySeq, options.providerOverride);
+  if (!built || isStale()) return null;
 
   const channelSummaries = await Promise.all(AUTOMATION_CHANNEL_ORDER.map(async (channel) => {
     const channelSummary = await buildAutomationChannelSummaryBefore(threadId, channel, boundarySeq, options.providerOverride);
@@ -355,8 +297,7 @@ export async function compactThreadWarmContext(
   }));
   // Automation-only threads have an empty chat summary but real channel recaps.
   const anySummary = !!built.summary || channelSummaries.some((c) => !!c.summary);
-  if (!anySummary && !options.allowEmptySummary) return null;
-  if (options.attempt && !options.attempt.isCurrent()) return null;
+  if ((!anySummary && !options.allowEmptySummary) || isStale()) return null;
 
   const committed = commitThreadWarmContext(threadId, {
     hotSince: boundary,
@@ -365,12 +306,8 @@ export async function compactThreadWarmContext(
     sourceMessages: built.sourceMessages,
     sourceChars: built.sourceChars,
     topics: built.topics.length > 0 ? JSON.stringify(built.topics) : null,
-    expectedHotSinceSeq: Object.hasOwn(options, "expectedHotSinceSeq")
-      ? options.expectedHotSinceSeq
-      : (baseThread.hot_since_seq ?? null),
-    expectedWarmSummary: Object.hasOwn(options, "expectedWarmSummary")
-      ? options.expectedWarmSummary
-      : (baseThread.warm_summary ?? null),
+    expectedHotSinceSeq: Object.hasOwn(options, "expectedHotSinceSeq") ? options.expectedHotSinceSeq : (baseThread.hot_since_seq ?? null),
+    expectedWarmSummary: Object.hasOwn(options, "expectedWarmSummary") ? options.expectedWarmSummary : (baseThread.warm_summary ?? null),
     autoBoundaryLockedUntilMessageCount: options.autoBoundaryLockedUntilMessageCount,
     channelSummaries: channelSummaries.map(({ channel, summary, topics }) => ({ channel, summary, topics })),
   });
@@ -390,23 +327,14 @@ interface SummaryModel {
   summaryInputChars: number;
 }
 
-function resolveSummaryModel(
-  threadId: string,
-  providerOverride?: WarmContextCompactionOptions["providerOverride"],
-): SummaryModel | null {
-  const thread = getThread(threadId);
-  if (!thread) return null;
-  const agent = getAgentConfig(thread.agent_id);
-  if (!agent) return null;
-  const modelCfg = resolveRunnableModelConfig(agent.model_config_name);
-  if (!modelCfg?.provider || !modelCfg.model_id) return null;
-
+function resolveSummaryModel(threadId: string, providerOverride?: ProviderOverride): SummaryModel | null {
+  const resolved = resolveThreadModel(threadId);
+  if (!resolved) return null;
+  const { thread, agent, modelCfg } = resolved;
   const baseParams = providerOverride?.params ?? getModelParams(modelCfg);
   const tier = getAgentTierProportions(agent);
   const providerParams = tier ? { ...baseParams, context_tier_proportions: tier } : baseParams;
-  const contextTokens = typeof providerParams.context_window_tokens === "number"
-    ? providerParams.context_window_tokens
-    : 32768;
+  const contextTokens = typeof providerParams.context_window_tokens === "number" ? providerParams.context_window_tokens : 32768;
   return {
     thread,
     agent,
@@ -425,8 +353,7 @@ type SingleCallSummary =
   | { status: "empty"; sourceMessages: number; sourceChars: number }
   | { status: "summarized"; body: string; topics: SummaryTopicSegment[]; sourceMessages: number; sourceChars: number };
 
-// Fallback when the compaction pipeline fails validation: one summarizer call
-// over the newest warm rows that fit the input budget.
+// Fallback when the pipeline fails validation: one call over the newest warm rows that fit.
 async function summarizeSingleCall<T extends PipelineSourceRow>(
   model: SummaryModel,
   rows: readonly T[],
@@ -444,25 +371,11 @@ async function summarizeSingleCall<T extends PipelineSourceRow>(
   const raw = (await summarizeTranscript(model.provider, model.modelId, model.params, transcript)).trim();
   if (!raw) return null;
   const { body, topics } = extractTopicSegments(raw);
-  const validatedTopics = refineTopics(validateTopicSegments(topics, rows, selectedRows, {
-    boundarySeq,
-    allowPartialStart: true,
-  }), selectedRows);
-  const summarizedSeqs = new Set(validatedTopics.flatMap((topic) =>
-    selectedRows
-      .filter((row) => row.seq >= topic.start_seq! && row.seq <= topic.end_seq!)
-      .map((row) => row.seq),
-  ));
+  const validatedTopics = refineTopics(validateTopicSegments(topics, rows, selectedRows, { boundarySeq, allowPartialStart: true }), selectedRows);
   const summarizedRows = validatedTopics.length > 0
-    ? selectedRows.filter((row) => summarizedSeqs.has(row.seq))
+    ? selectedRows.filter((row) => validatedTopics.some((topic) => row.seq >= topic.start_seq! && row.seq <= topic.end_seq!))
     : selectedRows;
-  return {
-    status: "summarized",
-    body,
-    topics: validatedTopics,
-    sourceMessages: summarizedRows.length,
-    sourceChars: transcriptChars(summarizedRows),
-  };
+  return { status: "summarized", body, topics: validatedTopics, sourceMessages: summarizedRows.length, sourceChars: transcriptChars(summarizedRows) };
 }
 
 function compactionInput(model: SummaryModel, boundarySeq: number) {
@@ -477,22 +390,16 @@ function compactionInput(model: SummaryModel, boundarySeq: number) {
   };
 }
 
+const emptyBuilt = (sourceMessages: number, sourceChars: number): BuiltSummary => ({ summary: "", sourceMessages, sourceChars, topics: [], freshTopics: [] });
+
 /**
- * Summarise every foreground message whose seq is below `boundarySeq`. Returns
- * null when the thread/agent/model can't be resolved or the provider produced
- * nothing — callers treat that as "don't touch the stored summary". Rowid seq
- * cursors keep summary coverage and pruning on the same rows.
+ * Summarise every foreground message whose seq is below `boundarySeq`. Null when
+ * the model can't be resolved or produced nothing: "don't touch the stored summary".
  */
-async function buildSummaryBefore(
-  threadId: string,
-  _boundary: string,
-  boundarySeq: number,
-  providerOverride?: WarmContextCompactionOptions["providerOverride"],
-): Promise<BuiltSummary | null> {
+async function buildSummaryBefore(threadId: string, boundarySeq: number, providerOverride?: ProviderOverride): Promise<BuiltSummary | null> {
   const model = resolveSummaryModel(threadId, providerOverride);
   if (!model) return null;
-  const rows = getRecentMessagesWindow(threadId, 0, undefined, "foreground")
-    .filter((m) => m.role === "user" || m.role === "assistant");
+  const rows = foregroundChatRows(threadId);
   const outcome = await runTopicCompaction({
     ...compactionInput(model, boundarySeq),
     source: "chat",
@@ -500,33 +407,20 @@ async function buildSummaryBefore(
     storedTopics: parseStoredTopics(model.thread.warm_summary_topics),
     storedBeforeSeq: model.thread.warm_summary_before_seq,
   });
-  if (outcome.status === "empty") {
-    return { summary: "", sourceMessages: outcome.sourceMessages, sourceChars: outcome.sourceChars, topics: [], freshTopics: [] };
-  }
+  if (outcome.status === "empty") return emptyBuilt(outcome.sourceMessages, outcome.sourceChars);
   if (outcome.status === "topics") {
-    return {
-      summary: wrapTopicSummary(outcome.topics),
-      sourceMessages: outcome.sourceMessages,
-      sourceChars: outcome.sourceChars,
-      topics: outcome.topics,
-      freshTopics: outcome.freshTopics,
-    };
+    const { topics, freshTopics, sourceMessages, sourceChars } = outcome;
+    return { summary: wrapTopicSummary(topics), sourceMessages, sourceChars, topics, freshTopics };
   }
   console.warn(`[warm-summary] thread=${threadId} compaction pipeline failed validation; using single-call summary`);
 
   const fallback = await summarizeSingleCall(model, rows, boundarySeq, finalizeFreshTopics);
   if (!fallback) return null;
   const { sourceMessages, sourceChars } = fallback;
-  if (fallback.status === "empty") return { summary: "", sourceMessages, sourceChars, topics: [], freshTopics: [] };
+  if (fallback.status === "empty") return emptyBuilt(sourceMessages, sourceChars);
   const { body, topics } = fallback;
   if (topics.length === 0 && !body) return null;
-  return {
-    summary: topics.length > 0 ? wrapTopicSummary(topics) : wrapTopicSummary(null, body),
-    sourceMessages,
-    sourceChars,
-    topics,
-    freshTopics: topics,
-  };
+  return { summary: topics.length > 0 ? wrapTopicSummary(topics) : wrapTopicSummary(null, body), sourceMessages, sourceChars, topics, freshTopics: topics };
 }
 
 type TopicCompactionOutcome =
@@ -550,12 +444,9 @@ interface TopicCompactionInput<T extends PipelineSourceRow> {
 }
 
 /**
- * Shared by chat and every automation channel: run the compaction pipeline
- * (lib/agents/compaction-pipeline.ts) over one message stream. Incremental
- * when the stored topics can be extended — only rows that aged out of hot
- * since the last pass are folded in; otherwise the recent warm window is
- * regrouped from scratch. "failed" tells the caller to use its single-call
- * fallback.
+ * Shared by chat and every automation channel: run the compaction pipeline over one
+ * stream. Incremental when stored topics can be extended (only rows that aged out of
+ * hot are folded in); otherwise the warm window is regrouped. "failed" means fall back.
  */
 async function runTopicCompaction<T extends PipelineSourceRow>(input: TopicCompactionInput<T>): Promise<TopicCompactionOutcome> {
   const { threadId, source, rows, storedTopics, storedBeforeSeq, boundarySeq } = input;
@@ -591,13 +482,8 @@ async function runTopicCompaction<T extends PipelineSourceRow>(input: TopicCompa
     return null;
   });
   if (!pipeline) return { status: "failed" };
-  return {
-    status: "topics",
-    topics: pipeline.topics,
-    freshTopics: pipeline.freshTopics,
-    sourceMessages: pipeline.sourceMessages,
-    sourceChars: pipeline.sourceChars,
-  };
+  const { topics, freshTopics, sourceMessages, sourceChars } = pipeline;
+  return { status: "topics", topics, freshTopics, sourceMessages, sourceChars };
 }
 
 function selectTranscriptRows<T extends { seq: number; created_at: string; role: string; content: string }>(
@@ -608,8 +494,7 @@ function selectTranscriptRows<T extends { seq: number; created_at: string; role:
   const selectedRows: T[] = [];
   const parts: string[] = [];
   let chars = 0;
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const row = rows[index];
+  for (const row of [...rows].reverse()) {
     const formatted = formatTranscriptRow(row);
     const added = formatted.length + (parts.length > 0 ? 2 : 0);
     if (chars + added > budgetChars) break;
@@ -628,10 +513,8 @@ function wrapTopicSummary(topics: readonly SummaryTopicSegment[] | null, body = 
   ].join("\n");
 }
 
-// One batched uplift per compaction pass. Direct writes like memory_upsert:
-// background compaction has no tool loop to route an approval through.
-// Also used by the manual /compact path in thread-compaction.ts.
-export function upliftTopicFacts(topics: readonly SummaryTopicSegment[]): void {
+// One batched uplift per pass; direct writes, since background compaction has no tool loop for approvals.
+function upliftTopicFacts(topics: readonly SummaryTopicSegment[]): void {
   const seenKeys = new Set<string>();
   for (const topic of topics) {
     for (const fact of topic.facts) {
@@ -680,23 +563,16 @@ function keepSavedFactsOnly(topics: readonly SummaryTopicSegment[]): SummaryTopi
 }
 
 function wrapChannelSummary(channel: string, body: string): string {
-  return [
-    `--- ${channel} activity summary ---`,
-    "Compressed recap of automation activity outside the hot window:",
-    body,
-  ].join("\n");
+  return [`--- ${channel} activity summary ---`, "Compressed recap of automation activity outside the hot window:", body].join("\n");
 }
 
-// ADR-0044: the automation-channel counterpart to buildSummaryBefore. Chat's
-// recap lives in the legacy threads.warm_summary* columns; each automation
-// channel is cached in its own thread_channel_summaries row. Same pipeline
-// with source-specific wording, but no fact uplift: automation logs rarely
-// carry durable personal facts, so topics keep only agent-saved memory.
+// ADR-0044: the automation-channel counterpart to buildSummaryBefore, cached per
+// channel in thread_channel_summaries. Same pipeline, but no fact uplift.
 async function buildAutomationChannelSummaryBefore(
   threadId: string,
   channel: string,
   boundarySeq: number,
-  providerOverride?: WarmContextCompactionOptions["providerOverride"],
+  providerOverride?: ProviderOverride,
 ): Promise<BuiltChannelSummary | null> {
   const model = resolveSummaryModel(threadId, providerOverride);
   if (!model) return null;
@@ -714,12 +590,8 @@ async function buildAutomationChannelSummaryBefore(
   }
   if (outcome.status === "topics") {
     const topics = keepSavedFactsOnly(outcome.topics);
-    return {
-      summary: topics.length > 0 ? wrapChannelSummary(channel, renderTopicRecaps(topics)) : "",
-      sourceMessages: outcome.sourceMessages,
-      sourceChars: outcome.sourceChars,
-      topics,
-    };
+    const summary = topics.length > 0 ? wrapChannelSummary(channel, renderTopicRecaps(topics)) : "";
+    return { summary, sourceMessages: outcome.sourceMessages, sourceChars: outcome.sourceChars, topics };
   }
   console.warn(`[warm-summary] thread=${threadId} ${channel} compaction pipeline failed validation; using single-call summary`);
 
@@ -734,30 +606,22 @@ async function buildAutomationChannelSummaryBefore(
   return { summary: wrapChannelSummary(channel, summary), sourceMessages, sourceChars, topics: null };
 }
 
-// Rebuild and cache one automation channel's summary at the shared boundary.
-// Null (unresolvable model or empty output) means "leave the stored summary".
-export async function compactAutomationChannelWarmContext(
-  threadId: string,
-  channel: string,
-  boundarySeq: number,
-): Promise<BuiltChannelSummary | null> {
-  const boundaryRow = getThreadMessageBySeq(threadId, boundarySeq)
-    ?? getThreadMessageBySeq(threadId, boundarySeq - 1);
+// Rebuild and cache one channel's summary at the shared boundary; null means "leave the stored summary".
+export async function compactAutomationChannelWarmContext(threadId: string, channel: string, boundarySeq: number): Promise<BuiltChannelSummary | null> {
+  const boundaryRow = boundaryRowFor(threadId, boundarySeq);
   if (!boundaryRow) return null;
-  const boundary = boundaryRow.created_at;
   const built = await buildAutomationChannelSummaryBefore(threadId, channel, boundarySeq);
   if (!built) return null;
   commitThreadChannelSummary(threadId, channel, {
     summary: built.summary,
-    summaryBefore: boundary,
+    summaryBefore: boundaryRow.created_at,
     summaryBeforeSeq: boundarySeq,
     topics: built.topics ? JSON.stringify(built.topics) : null,
   });
   return built;
 }
 
-// Fresh iff the cached row's summary_before matches the current boundary —
-// mirrors ADR-0042's freshness check for the chat channel's warm_summary.
+// Fresh iff the cached row's summary_before matches the current boundary (ADR-0042).
 export function isChannelSummaryFresh(threadId: string, channel: string, boundarySeq: number): boolean {
   const cached = getThreadChannelSummary(threadId, channel);
   return !!cached && cached.summary_before_seq === boundarySeq;

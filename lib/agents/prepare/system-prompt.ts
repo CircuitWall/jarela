@@ -3,18 +3,14 @@
 
 import os from "node:os";
 import { CACHE_SHARED_SPLIT_SENTINEL, CACHE_SPLIT_SENTINEL } from "@/lib/providers/anthropic";
-import type { AgentConfigRow } from "@/lib/stores/agent-configs";
-import { parseCitationStrictness } from "@/lib/stores/agent-configs";
+import { parseCitationStrictness, type AgentConfigRow } from "@/lib/stores/agent-configs";
 import { getUserProfile } from "@/lib/stores/user-profile";
 import { listIntegrations } from "@/lib/stores/integrations";
 import { listEnabledDocumentSources } from "@/lib/stores/document-sources";
 import { cachedDocumentSourceStats, warmDocumentSourceStatsIfMissing } from "@/lib/documents/source-stats-cache";
 import { buildPersonaContext } from "@/lib/agents/adaptive-persona";
 import { resolveHarness } from "@/lib/agents/harness/resolve";
-import {
-  type ContextBudget,
-  formatContextBudgetSummary,
-} from "@/lib/agents/context-budget";
+import { type ContextBudget, formatContextBudgetSummary } from "@/lib/agents/context-budget";
 import { getAppName, getAppSystemName } from "@/lib/env/app-config";
 import { getMemoryPolicy } from "@/lib/stores/app-settings";
 import { MEMORY_FACTS_NAMESPACE, MEMORY_KEY_RULE } from "@/lib/memory/contract";
@@ -47,8 +43,7 @@ export interface SystemPromptContext {
   delegateRosterLines: string[];
   /** Numbered sources citable via `[N]`; empty or undefined disables citation. */
   sourceManifest?: ReadonlyArray<SourceManifestEntry>;
-  /** Non-user runner provenance (bridge, trigger, watcher), so the agent knows
-   *  it is answering on e.g. WhatsApp rather than claiming it cannot. */
+  /** Non-user runner provenance (bridge, trigger, watcher), e.g. answering on WhatsApp. */
   deliveryChannel?: DeliveryChannel | null;
   usageStrategyInstruction?: string;
   /** Whether chat-history and saved-fact recall are automatically injected this turn. */
@@ -66,7 +61,7 @@ export interface SystemPromptContext {
 export { CACHE_SHARED_SPLIT_SENTINEL, CACHE_SPLIT_SENTINEL } from "@/lib/providers/anthropic";
 
 export function buildSystemPrompt(ctx: SystemPromptContext): string {
-  const { agentCfg, trimmedMessage, budget, recallCtx, warmSummaryCtx, factsCtx, backgroundActivityCtx, surroundingsCtx, experienceMode, delegateRosterLines, sourceManifest, deliveryChannel, allowedTools, toolPermissionMap } = ctx;
+  const { agentCfg, trimmedMessage, budget, recallCtx, warmSummaryCtx, factsCtx, backgroundActivityCtx, surroundingsCtx, experienceMode, delegateRosterLines, deliveryChannel, allowedTools, toolPermissionMap } = ctx;
 
   const personaCtx = buildPersonaContext(agentCfg, trimmedMessage);
   const harnessParts = resolveHarness(agentCfg);
@@ -99,8 +94,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     buildSharedToolCatalogContext(),
   ];
 
-  // Agent-stable prefix: keep request-scored state out so the prompt cache
-  // survives across user turns.
+  // Agent-stable prefix: no request-scored state, so the prompt cache survives across turns.
   const agentStableParts: (string | null | undefined)[] = [
     agentCfg.identity ? `--- Agent identity ---\n${agentCfg.identity}` : "",
     agentCfg.instructions ? `--- Agent instructions ---\n${agentCfg.instructions}` : "",
@@ -147,7 +141,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     ctx.voiceInput ? buildVoiceInputContext() : "",
     buildToolPermissionContext(toolPermissionMap ?? []),
     buildToolReliabilityContext(allowedTools ?? [], trimmedMessage),
-    buildSourceLinkContext(agentCfg, sourceManifest ?? [], deliveryChannel),
+    buildSourceLinkContext(agentCfg, deliveryChannel),
     buildTimeContext(),
     surroundingsCtx,
     ctx.conversationGapCtx,
@@ -158,10 +152,8 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     recallCtx,
   ];
 
-  const sharedStable = sharedStableParts.filter(Boolean).join("\n\n");
-  const agentStable = agentStableParts.filter(Boolean).join("\n\n");
-  const dynamic = dynamicParts.filter(Boolean).join("\n\n");
-  return `${sharedStable}\n\n${CACHE_SHARED_SPLIT_SENTINEL}\n\n${agentStable}\n\n${CACHE_SPLIT_SENTINEL}\n\n${dynamic}`;
+  const join = (parts: (string | null | undefined)[]) => parts.filter(Boolean).join("\n\n");
+  return `${join(sharedStableParts)}\n\n${CACHE_SHARED_SPLIT_SENTINEL}\n\n${join(agentStableParts)}\n\n${CACHE_SPLIT_SENTINEL}\n\n${join(dynamicParts)}`;
 }
 
 /** ADR-0064 placeholders: the placeholder is the value; tools get it rehydrated. */
@@ -220,18 +212,13 @@ export function buildToolReliabilityContext(allowedTools: readonly string[], tas
   if (allowedTools.length === 0) return "";
   const terms = new Set(task.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
   const matching = [...new Set(allowedTools)]
-    .map((name) => ({
-      name,
-      relevance: name.toLowerCase().split(/[^a-z0-9]+/).filter((term) => terms.has(term)).length,
-    }))
+    .map((name) => ({ name, relevance: name.toLowerCase().split(/[^a-z0-9]+/).filter((term) => terms.has(term)).length }))
     .filter(({ relevance }) => relevance > 0)
     .sort((a, b) => b.relevance - a.relevance || a.name.localeCompare(b.name));
   const selected = matching.length > 0 ? matching.slice(0, 8).map(({ name }) => name) : [...new Set(allowedTools)];
-  const statsMap = getToolStatsMap(selected);
   const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  const rows = [...statsMap.entries()]
-    .filter(([, stats]) => stats.call_count >= 3 && !stats.never_used
-      && stats.last_called_at !== null && Date.parse(stats.last_called_at) >= cutoff);
+  const rows = [...getToolStatsMap(selected).entries()].filter(([, stats]) => stats.call_count >= 3 && !stats.never_used
+    && stats.last_called_at !== null && Date.parse(stats.last_called_at) >= cutoff);
   const failureHints = buildFailurePatternHints(selected);
   if (rows.length === 0 && failureHints.length === 0) return "";
 
@@ -261,10 +248,7 @@ export function buildToolReliabilityContext(allowedTools: readonly string[], tas
       lines.push(`- ${name}: ${TOOL_RECOVERY_HINTS[name] ?? "historical failure/usefulness risk; validate inputs and avoid blind retries"}.`);
     }
   }
-  if (failureHints.length > 0) {
-    lines.push("Recurring failure patterns:");
-    lines.push(...failureHints);
-  }
+  if (failureHints.length > 0) lines.push("Recurring failure patterns:", ...failureHints);
   return lines.join("\n");
 }
 
@@ -278,24 +262,18 @@ export function buildToolPermissionContext(permissionMap: ReadonlyArray<ToolCata
   const capped = ordered.filter((tool) => tool.permission_reason === "provider_tool_limit");
   const proxyOnly = ordered.filter((tool) => tool.permission_reason === "proxy_only");
   // proxy_only and provider_tool_limit are permitted-but-unbound, not denials.
-  const denied = ordered.filter((tool) =>
-    tool.permission === "disabled"
-    && tool.permission_reason !== "proxy_only"
-    && tool.permission_reason !== "provider_tool_limit");
+  const denied = ordered.filter((tool) => tool.permission === "disabled"
+    && tool.permission_reason !== "proxy_only" && tool.permission_reason !== "provider_tool_limit");
   const lines = [
     "--- Enabled tools ---",
     `You can execute the ${enabled.length} tool(s) listed below directly, plus ${proxyOnly.length + capped.length} further permitted tool(s) through invoke_tool. ${denied.length} known tool(s) are not enabled for this agent; ${unavailable.length} known tool(s) are globally unavailable.`,
     "This list is only what is bound this turn, not the full inventory. Follow the Tool usage SOP above for anything not listed.",
   ];
   if (proxyOnly.length > 0) {
-    lines.push(
-      `${proxyOnly.length} permitted tool(s) were left unbound with reason=proxy_only; reach them with invoke_tool per SOP step 5.`,
-    );
+    lines.push(`${proxyOnly.length} permitted tool(s) were left unbound with reason=proxy_only; reach them with invoke_tool per SOP step 5.`);
   }
   if (capped.length > 0) {
-    lines.push(
-      `Provider tool cap is active: ${capped.length} otherwise-enabled tool(s) were omitted this turn with reason=provider_tool_limit. Reach them with invoke_tool per SOP step 5. If the cap keeps displacing tools you need, propose narrowing this agent's pinned tool list.`,
-    );
+    lines.push(`Provider tool cap is active: ${capped.length} otherwise-enabled tool(s) were omitted this turn with reason=provider_tool_limit. Reach them with invoke_tool per SOP step 5. If the cap keeps displacing tools you need, propose narrowing this agent's pinned tool list.`);
   }
   for (const tool of enabled) lines.push(formatToolPermissionLine(tool));
   const unboundNames = [...proxyOnly, ...capped].map((tool) => tool.name);
@@ -329,57 +307,47 @@ export function buildSharedToolCatalogContext(): string {
   ].join("\n");
 }
 
-function compareToolPermissionEntries(a: ToolCatalogEntry, b: ToolCatalogEntry): number {
-  const groupDiff = groupLabel(a).localeCompare(groupLabel(b));
-  if (groupDiff !== 0) return groupDiff;
-  const categoryDiff = a.category.localeCompare(b.category);
-  if (categoryDiff !== 0) return categoryDiff;
-  return a.name.localeCompare(b.name);
-}
+const groupLabel = (tool: ToolCatalogEntry): string => tool.group ?? "Other";
 
-function groupLabel(tool: ToolCatalogEntry): string {
-  return tool.group ?? "Other";
+function compareToolPermissionEntries(a: ToolCatalogEntry, b: ToolCatalogEntry): number {
+  return groupLabel(a).localeCompare(groupLabel(b)) || a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
 }
 
 function formatToolPermissionLine(tool: ToolCatalogEntry): string {
-  const permission = tool.permission ?? "disabled";
   const reason = tool.permission_reason ?? tool.status_reason;
-  const statusSuffix = reason ? ` reason=${reason}` : "";
-  return `- ${groupLabel(tool)} > ${tool.category} > ${tool.name}: ${tool.capability}/${tool.source}/${permission}${statusSuffix}`;
+  return `- ${groupLabel(tool)} > ${tool.category} > ${tool.name}: ${tool.capability}/${tool.source}/${tool.permission ?? "disabled"}${reason ? ` reason=${reason}` : ""}`;
 }
+
+const FAILURE_REASON_HINTS: Record<string, string> = {
+  auth: "verify the integration/credential setup before retrying",
+  permission: "check scopes/permissions and avoid retry loops until access changes",
+  not_found: "refresh ids/list sources first, or ask the user for the correct target",
+  validation: "repair argument format locally before calling again",
+  unknown_tool: "call list_tools for the exact name instead of guessing another spelling",
+  blocked_tool: "the target is blocked by agent permissions or integration configuration; stop and ask the user instead of retrying",
+  timeout: "verify whether any write took effect before retrying; split large changes into smaller batches and checkpoint progress",
+  rate_limited: "wait and reduce request volume before retrying; do not change credentials or providers without authorization",
+  size_or_context: "reduce payload size, narrow scope, or summarize before retrying",
+  network: "treat transport errors as retryable and do not re-send side-effecting writes blindly",
+};
 
 function buildFailurePatternHints(names: readonly string[]): string[] {
-  return getToolFailurePatterns(names)
-    .map((sample) => {
-      const hint = failureReasonHint(sample.normalized_reason);
-      return `- ${sample.tool_name}: repeated ${sample.normalized_reason} failures; ${hint}.`;
-    });
+  return getToolFailurePatterns(names).map((sample) => {
+    const hint = Object.hasOwn(FAILURE_REASON_HINTS, sample.normalized_reason)
+      ? FAILURE_REASON_HINTS[sample.normalized_reason]
+      : "validate inputs and avoid blind retries";
+    return `- ${sample.tool_name}: repeated ${sample.normalized_reason} failures; ${hint}.`;
+  });
 }
 
-function failureReasonHint(reason: string): string {
-  switch (reason) {
-    case "auth": return "verify the integration/credential setup before retrying";
-    case "permission": return "check scopes/permissions and avoid retry loops until access changes";
-    case "not_found": return "refresh ids/list sources first, or ask the user for the correct target";
-    case "validation": return "repair argument format locally before calling again";
-    case "unknown_tool": return "call list_tools for the exact name instead of guessing another spelling";
-    case "blocked_tool": return "the target is blocked by agent permissions or integration configuration; stop and ask the user instead of retrying";
-    case "timeout": return "verify whether any write took effect before retrying; split large changes into smaller batches and checkpoint progress";
-    case "rate_limited": return "wait and reduce request volume before retrying; do not change credentials or providers without authorization";
-    case "size_or_context": return "reduce payload size, narrow scope, or summarize before retrying";
-    case "network": return "treat transport errors as retryable and do not re-send side-effecting writes blindly";
-    default: return "validate inputs and avoid blind retries";
-  }
-}
+const errorRateOf = (stats: ToolUsefulnessStats) => stats.call_count > 0 ? stats.error_count / stats.call_count : 0;
 
 function isProblematicTool(stats: ToolUsefulnessStats): boolean {
-  const errorRate = stats.call_count > 0 ? stats.error_count / stats.call_count : 0;
-  return errorRate >= 0.25 || stats.success_rate < 0.75 || stats.score < 0.6;
+  return errorRateOf(stats) >= 0.25 || stats.success_rate < 0.75 || stats.score < 0.6;
 }
 
 function problemSeverity(stats: ToolUsefulnessStats): number {
-  const errorRate = stats.call_count > 0 ? stats.error_count / stats.call_count : 0;
-  return (errorRate * 0.5) + ((1 - stats.success_rate) * 0.3) + ((1 - stats.score) * 0.2);
+  return (errorRateOf(stats) * 0.5) + ((1 - stats.success_rate) * 0.3) + ((1 - stats.score) * 0.2);
 }
 
 export function resolveExperienceMode(options?: StreamOptions): "essential" | "full" {
@@ -405,9 +373,7 @@ const DELIVERY_KIND_LABELS: Record<string, string> = {
 function buildDeliveryChannelContext(channel: DeliveryChannel | null | undefined): string {
   if (!channel || !channel.kind) return "";
   const platform = DELIVERY_KIND_LABELS[channel.kind] ?? channel.kind;
-  const named = channel.name && channel.name !== channel.kind
-    ? ` (configured as "${channel.name}")`
-    : "";
+  const named = channel.name && channel.name !== channel.kind ? ` (configured as "${channel.name}")` : "";
   if (INBOUND_ONLY_DELIVERY_KINDS.has(channel.kind)) {
     return [
       "--- Delivery channel ---",
@@ -433,11 +399,7 @@ function buildUserContext(): string {
   const parts: string[] = [];
   if (userProfile?.name) parts.push(`Name: ${userProfile.name}`);
   if (userProfile?.about) parts.push(`About: ${userProfile.about}`);
-  if (
-    userProfile?.location_consent === 1 &&
-    typeof userProfile.location_lat === "number" &&
-    typeof userProfile.location_lng === "number"
-  ) {
+  if (userProfile?.location_consent === 1 && typeof userProfile.location_lat === "number" && typeof userProfile.location_lng === "number") {
     const ageSec = userProfile.location_updated_at
       ? Math.round((Date.now() - Date.parse(userProfile.location_updated_at)) / 1000)
       : null;
@@ -445,8 +407,7 @@ function buildUserContext(): string {
       : ageSec < 120 ? `${ageSec}s ago`
       : ageSec < 7200 ? `${Math.round(ageSec / 60)}m ago`
       : `${Math.round(ageSec / 3600)}h ago`;
-    const acc = userProfile.location_accuracy_m != null
-      ? ` (±${Math.round(userProfile.location_accuracy_m)}m)` : "";
+    const acc = userProfile.location_accuracy_m != null ? ` (±${Math.round(userProfile.location_accuracy_m)}m)` : "";
     const label = userProfile.location_label ? ` — ${userProfile.location_label}` : "";
     parts.push(
       `Location: ${userProfile.location_lat.toFixed(5)}, ${userProfile.location_lng.toFixed(5)}${acc}${label} [updated ${ageStr}]`,
@@ -457,16 +418,10 @@ function buildUserContext(): string {
 }
 
 export function formatLocalDateTime(now: Date, timeZone: string): string {
+  const twoDigit = "2-digit" as const;
   return new Intl.DateTimeFormat("sv-SE", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-    timeZoneName: "longOffset",
+    timeZone, year: "numeric", month: twoDigit, day: twoDigit, hour: twoDigit, minute: twoDigit, second: twoDigit,
+    hourCycle: "h23", timeZoneName: "longOffset",
   })
     .format(now)
     // ICU writes negative offsets with U+2212; keep the prompt ASCII.
@@ -477,19 +432,14 @@ export function formatLocalDateTime(now: Date, timeZone: string): string {
 function buildTimeContext(): string {
   const now = new Date();
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const localDateTime = formatLocalDateTime(now, timeZone);
   return [
     `Current time: ${now.toISOString()} (UTC). Use this when computing scheduled task timestamps.`,
-    `Current local date and time: ${localDateTime} (${timeZone}). Use this for local calendar-date interpretation.`,
+    `Current local date and time: ${formatLocalDateTime(now, timeZone)} (${timeZone}). Use this for local calendar-date interpretation.`,
     "For elapsed-time rules, compare modification timestamps with current UTC time; do not infer a 24-hour interval from calendar dates.",
   ].join("\n");
 }
 
-/**
- * Hint for turns that resume a thread after a long silence. Topic-shift
- * detection was unreliable (short openers like "hey" carry no signal), so
- * the agent decides and asks the user instead of the runtime guessing.
- */
+// Hint for turns resuming after a long silence; the agent asks rather than the runtime guessing a topic shift.
 export function buildConversationGapContext(idleMs: number | null, thresholdMs: number): string {
   if (idleMs === null || idleMs < thresholdMs) return "";
   const hours = Math.floor(idleMs / 3600_000);
@@ -502,15 +452,8 @@ export function buildConversationGapContext(idleMs: number | null, thresholdMs: 
   ].join("\n");
 }
 
-/**
- * The user's current page (ADR-0082); the caller decides eligibility.
- * Metadata only: page text would put an unbounded, attacker-controlled
- * payload in the system prompt.
- */
-export function buildSurroundingsContext(
-  presence: ForegroundTabPresence | null,
-  now: number = Date.now(),
-): string {
+// The user's current page (ADR-0082). Metadata only: page text would be an unbounded, attacker-controlled payload.
+export function buildSurroundingsContext(presence: ForegroundTabPresence | null, now: number = Date.now()): string {
   if (!presence?.url) return "";
   const ageSec = Math.max(0, Math.round((now - presence.recorded_at) / 1000));
   const age = ageSec < 120 ? `${ageSec}s ago` : `${Math.round(ageSec / 60)}m ago`;
@@ -522,13 +465,8 @@ export function buildSurroundingsContext(
   ].join("\n");
 }
 
-// Grounding and citation directive by `citation_strictness`: informational
-// asks for no citations, standard for KEY claims, strict for EVERY claim.
-function buildSourceLinkContext(
-  agent: AgentConfigRow,
-  manifest: ReadonlyArray<SourceManifestEntry>,
-  deliveryChannel?: DeliveryChannel | null,
-): string {
+// Grounding and citation directive by `citation_strictness`; the pre-turn manifest is always empty, so drafts cite inline.
+function buildSourceLinkContext(agent: AgentConfigRow, deliveryChannel?: DeliveryChannel | null): string {
   const strictness = parseCitationStrictness(agent.citation_strictness) ?? "off";
   const policy = [
     "--- Grounding and citations ---",
@@ -542,13 +480,10 @@ function buildSourceLinkContext(
     ].join("\n");
   }
 
-  const intro =
-    strictness === "strict"
-      ? "Your reply will be audited by a second-pass model that ranks every factual claim by impact. Cite EVERY factual claim — quoted numbers, file contents, API behavior, named facts, paraphrases of earlier turns. The audit downgrades unsupported claims as low-confidence; citing up front saves you from re-grounding rounds for things you already know."
-      : "Your reply will be audited by a second-pass model that ranks every factual claim by impact. Cite KEY load-bearing claims (quoted numbers, file contents, API behavior, named facts), including those in summaries. Plans and clearly labeled original derivations need citations only for the external factual claims they rely on; do not cite speculation as fact. The audit re-grounds unsupported KEY claims; citing up front saves the extra round.";
+  const intro = strictness === "strict"
+    ? "Your reply will be audited by a second-pass model that ranks every factual claim by impact. Cite EVERY factual claim — quoted numbers, file contents, API behavior, named facts, paraphrases of earlier turns. The audit downgrades unsupported claims as low-confidence; citing up front saves you from re-grounding rounds for things you already know."
+    : "Your reply will be audited by a second-pass model that ranks every factual claim by impact. Cite KEY load-bearing claims (quoted numbers, file contents, API behavior, named facts), including those in summaries. Plans and clearly labeled original derivations need citations only for the external factual claims they rely on; do not cite speculation as fact. The audit re-grounds unsupported KEY claims; citing up front saves the extra round.";
 
-  // The pre-turn manifest is always empty; drafting cites with inline links.
-  void manifest;
   if (deliveryChannel && PLAIN_TEXT_DELIVERY_KINDS.has(deliveryChannel.kind)) {
     return [
       ...policy,
@@ -628,8 +563,7 @@ const INTEGRATION_GUIDANCE: Record<string, readonly string[]> = {
   ],
 };
 
-// Without this the model shells out to CLIs (`jira`, `gh`) from its training
-// data even though authenticated typed tools are bound.
+// Without this the model shells out to CLIs (`jira`, `gh`) even though typed tools are bound.
 function buildIntegrationsContext(): string {
   const configured = listIntegrations().filter((i) => i.configured);
   if (configured.length === 0) return "";
@@ -652,10 +586,9 @@ function buildIntegrationsContext(): string {
 
 function buildOutputBudgetContext(budget: ContextBudget): string {
   const tokens = budget.outputReserveTokens;
-  const words = Math.round(tokens * 0.75);
   return [
     "--- Output budget ---",
-    `Your reply is capped at ~${tokens} output tokens per turn (≈${words} words). The provider truncates mid-sentence if you exceed it — you will not get a chance to finish.`,
+    `Your reply is capped at ~${tokens} output tokens per turn (≈${Math.round(tokens * 0.75)} words). The provider truncates mid-sentence if you exceed it — you will not get a chance to finish.`,
     "- Lead the final answer with the result. Skip redundant preambles, restating the question, and recapping context the user already sees. This does not cancel a brief pre-tool acknowledgment required by the harness.",
     "- If the user asks for a long artifact (essay, plan, large code dump, exhaustive list), estimate the size first. If it won't fit, ask whether to split across turns, summarise, or stream only the requested section.",
     "- Prefer dense prose and tight bullets over verbose explanation. Don't repeat yourself across paragraphs.",
@@ -706,11 +639,10 @@ function buildAutomaticRecallGuidance(autoRecallEnabled: boolean, autoFactsEnabl
 function buildSkillsContext(): string {
   const skills = listSkills();
   if (skills.length === 0) return "";
-  const lines = skills.map((s) => `  - ${s.id} (${s.source})${s.description ? `: ${s.description}` : ""}`);
   return [
     "--- Available skills ---",
     "Use read_skill(id) to load a skill's full instructions before applying it. Load a skill with read_skill before the first action in a domain it covers; the loaded procedure governs tool choice, ordering and confirmation. Only load skills relevant to the current task.",
-    ...lines,
+    ...skills.map((s) => `  - ${s.id} (${s.source})${s.description ? `: ${s.description}` : ""}`),
   ].join("\n");
 }
 
@@ -725,8 +657,7 @@ function buildDelegatesContext(lines: string[]): string {
   ].join("\n");
 }
 
-// Without this, agents almost never call `documents_search`. Only sources with
-// a cached, non-zero document count are advertised.
+// Without this, agents almost never call `documents_search`; only cached, non-empty sources are advertised.
 function buildDocumentsContext(): string {
   const sources = listEnabledDocumentSources();
   if (sources.length === 0) return "";
@@ -740,8 +671,7 @@ function buildDocumentsContext(): string {
     const stats = cachedDocumentSourceStats(s.id);
     if (!stats || stats.document_count === 0) continue;
     totalDocuments += stats.document_count;
-    const label = s.label ?? s.path;
-    lines.push(`- ${label} (${s.kind}, ${stats.document_count} documents)`);
+    lines.push(`- ${s.label ?? s.path} (${s.kind}, ${stats.document_count} documents)`);
   }
   if (totalDocuments === 0) return "";
 

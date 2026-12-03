@@ -5,19 +5,14 @@ import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { publishTransient } from "@/lib/notifications/bus";
 import { randomUUID } from "node:crypto";
 
-// In-memory registry of in-flight runs by thread_id. Runs continue server-side
-// when the user switches away; subscribe() re-attaches to live deltas.
-// Single-process only. The event buffer is capped at MAX_BUFFERED, so late
-// attachers see the most recent slice plus everything after.
+// Single-process registry of in-flight runs by thread_id; runs continue server-side and
+// subscribe() re-attaches. Late attachers see the last MAX_BUFFERED events plus everything after.
 
 type Subscriber = (chunk: StreamChunk, eventId: string) => void;
 
-// Read once at module init.
+// Read once at module init; the watchdog limits are read per run so env reloads apply.
 const MAX_BUFFERED = getConfig().runBufferSize;
 const RECENT_TTL_MS = getConfig().runRegistryTtlMs;
-// Read per run so env reloads take effect without a restart.
-function runIdleMs(): number { return getConfig().runIdleMs; }
-function runMaxMs(): number { return getConfig().runMaxMs; }
 
 export interface ActiveRun {
   id: string;
@@ -35,11 +30,9 @@ export interface ActiveRun {
   abort: AbortController;
   // Bumped on every broadcast() so the idle watchdog sees live progress.
   last_chunk_at: number;
-  // Announced but unresolved tool calls. The idle watchdog pauses while
-  // non-empty: tools run silently and enforce their own timeouts.
+  // Unresolved tool calls; the idle watchdog pauses while non-empty (tools enforce their own timeouts).
   inflight_tools: Set<string>;
-  // Start times of in-flight tools. With `tool_time_ms_done`, tool time is
-  // excluded from the wall-clock budget, which bounds agent + provider time.
+  // In-flight tool start times; tool time is excluded from the wall-clock budget.
   tool_started_at: Map<string, number>;
   tool_time_ms_done: number;
   // Messages typed mid-run (ADR-0080), drained before the next model call.
@@ -64,12 +57,10 @@ for (const run of runs.values()) {
   }
 }
 
-// Subscribers that attached before startRun (queued triggers, scheduler,
-// watcher); resolved by `startRun`.
+// Subscribers that attached before startRun (queued triggers, scheduler, watcher).
 const waiters = registryState.waiters;
 
-/** Wait up to `timeoutMs` for a run on `thread_id`: the current run, the one
- *  `startRun` registers in time, or null on timeout (`<= 0` never waits). */
+/** Wait up to `timeoutMs` for a run on `thread_id`, or null on timeout (`<= 0` never waits). */
 export function waitForRun(thread_id: string, timeoutMs: number): Promise<ActiveRun | null> {
   const existing = runs.get(thread_id);
   if (existing) return Promise.resolve(existing);
@@ -90,11 +81,8 @@ export function waitForRun(thread_id: string, timeoutMs: number): Promise<Active
 }
 
 export function startRun(thread_id: string, agent_id: string | null): ActiveRun {
-  // If a stale completed run exists, drop it before starting a new one.
-  const existing = runs.get(thread_id);
-  if (existing && existing.status === "running") {
-    throw new Error(`A run is already active for thread ${thread_id}`);
-  }
+  // A stale completed run is replaced.
+  if (runs.get(thread_id)?.status === "running") throw new Error(`A run is already active for thread ${thread_id}`);
   const now = Date.now();
   const run: ActiveRun = {
     id: randomUUID(),
@@ -109,8 +97,8 @@ export function startRun(thread_id: string, agent_id: string | null): ActiveRun 
     final_text: "",
     abort: new AbortController(),
     last_chunk_at: now,
-    inflight_tools: new Set<string>(),
-    tool_started_at: new Map<string, number>(),
+    inflight_tools: new Set(),
+    tool_started_at: new Map(),
     tool_time_ms_done: 0,
     steering: [],
     phase: "starting",
@@ -132,28 +120,27 @@ export function startRun(thread_id: string, agent_id: string | null): ActiveRun 
   return run;
 }
 
-// Publish a typed error then `done` BEFORE finishRun flips the status;
-// otherwise subscribers are dropped and the client never sees a terminal event.
-function emitWatchdogTermination(
-  run: ActiveRun,
-  code: "run_idle_timeout" | "run_max_timeout",
-  message: string,
-): void {
-  if (run.status !== "running") return;
-  // publishEvent directly, without re-entering watchdog scheduling.
-  run.last_chunk_at = Date.now();
-  publishEvent(run, { type: "error", data: { message, code } });
-  publishEvent(run, { type: "done", data: {} });
+// Publish a typed error then `done` BEFORE finishRun flips the status, or the client never sees
+// a terminal event; then abort and finish the run.
+function terminateByWatchdog(run: ActiveRun, code: "run_idle_timeout" | "run_max_timeout", message: string, reason: unknown): void {
+  if (run.status === "running") {
+    // publishEvent directly, without re-entering watchdog scheduling.
+    run.last_chunk_at = Date.now();
+    publishEvent(run, { type: "error", data: { message, code } });
+    publishEvent(run, { type: "done", data: {} });
+  }
+  try { run.abort.abort(reason); } catch { /* */ }
+  finishRun(run, "error");
 }
+
+const isCurrentRunning = (run: ActiveRun) => runs.get(run.thread_id) === run && run.status === "running";
 
 // Self-rearming idle watchdog; bails once the run is replaced or finished.
 function scheduleIdleWatchdog(run: ActiveRun): void {
-  const idleMs = runIdleMs();
+  const idleMs = getConfig().runIdleMs;
   const fireIn = Math.max(0, (run.last_chunk_at + idleMs) - Date.now());
   setTimeout(() => {
-    const cur = runs.get(run.thread_id);
-    if (cur !== run) return;
-    if (run.status !== "running") return;
+    if (!isCurrentRunning(run)) return;
     const idle = Date.now() - run.last_chunk_at;
     if (idle < idleMs) {
       scheduleIdleWatchdog(run);
@@ -171,35 +158,27 @@ function scheduleIdleWatchdog(run: ActiveRun): void {
       phase: run.phase,
       producedOutput: (run.output_chunks ?? 0) > 0,
     });
-    const termination = watchdogTermination(reason);
     console.warn(
       `[run-registry] idle watchdog: force-finishing stalled run for thread ${run.thread_id} ` +
         `after ${idle}ms of no progress (phase=${run.phase}, ` +
         `output_chunks=${run.output_chunks ?? 0}, elapsed=${Date.now() - run.started_at}ms)`,
     );
-    emitWatchdogTermination(run, "run_idle_timeout", termination?.message ?? "Run timed out.");
-    try { run.abort.abort(reason); } catch { /* */ }
-    finishRun(run, "error");
+    terminateByWatchdog(run, "run_idle_timeout", watchdogTermination(reason)?.message ?? "Run timed out.", reason);
   }, fireIn).unref?.();
 }
 
 // Wall-clock elapsed minus completed and in-flight tool time.
 function effectiveElapsedMs(run: ActiveRun, now: number): number {
   let inflightToolMs = 0;
-  for (const startedAt of run.tool_started_at.values()) {
-    inflightToolMs += Math.max(0, now - startedAt);
-  }
+  for (const startedAt of run.tool_started_at.values()) inflightToolMs += Math.max(0, now - startedAt);
   return Math.max(0, (now - run.started_at) - run.tool_time_ms_done - inflightToolMs);
 }
 
 function scheduleMaxWatchdog(run: ActiveRun): void {
-  const max = runMaxMs();
-  const now = Date.now();
-  const fireIn = Math.max(0, max - effectiveElapsedMs(run, now));
+  const max = getConfig().runMaxMs;
+  const fireIn = Math.max(0, max - effectiveElapsedMs(run, Date.now()));
   setTimeout(() => {
-    const cur = runs.get(run.thread_id);
-    if (cur !== run) return;
-    if (run.status !== "running") return;
+    if (!isCurrentRunning(run)) return;
     const elapsed = effectiveElapsedMs(run, Date.now());
     if (elapsed < max) {
       // Tool time pushed effective elapsed below the ceiling; re-arm.
@@ -212,16 +191,14 @@ function scheduleMaxWatchdog(run: ActiveRun): void {
       phase: run.phase,
       producedOutput: (run.output_chunks ?? 0) > 0,
     });
-    const termination = watchdogTermination(reason);
-    emitWatchdogTermination(
+    terminateByWatchdog(
       run,
       "run_max_timeout",
-      termination?.message ??
+      watchdogTermination(reason)?.message ??
         `Run exceeded the wall-clock limit (${Math.round(max / 1000)}s of agent time, excluding tool execution). ` +
           "The agent was force-stopped. Try a smaller scope or raise JARELA_RUN_MAX_MS if this is expected.",
+      reason,
     );
-    try { run.abort.abort(reason); } catch { /* */ }
-    finishRun(run, "error");
   }, fireIn).unref?.();
 }
 
@@ -230,19 +207,15 @@ function trackPhase(run: ActiveRun, chunk: StreamChunk): void {
   const data = (chunk.data ?? {}) as { phase?: unknown; label?: unknown; name?: unknown; id?: unknown };
   const set = (phase: string, label: string) => { run.phase = phase; run.phase_label = label; };
   if (chunk.type === "status") {
-    const phase = typeof data.phase === "string" && data.phase ? data.phase : run.phase;
-    const label = typeof data.label === "string" && data.label.trim() ? data.label : "Thinking…";
-    set(phase, label);
+    set(typeof data.phase === "string" && data.phase ? data.phase : run.phase, typeof data.label === "string" && data.label.trim() ? data.label : "Thinking…");
   } else if (chunk.type === "text_delta") {
     set("responding", "Responding…");
   } else if (chunk.type === "thinking_delta") {
     if (run.inflight_tools.size === 0) set("thinking", "Thinking…");
   } else if (chunk.type === "tool_call") {
-    const name = typeof data.name === "string" && data.name ? data.name : "tool";
-    set("tool", `Using ${name}…`);
+    set("tool", `Using ${typeof data.name === "string" && data.name ? data.name : "tool"}…`);
   } else if (chunk.type === "tool_result") {
-    const remaining = typeof data.id === "string" ? [...run.inflight_tools].filter((id) => id !== data.id) : [...run.inflight_tools];
-    if (remaining.length === 0) set("thinking", "Thinking…");
+    if ([...run.inflight_tools].every((id) => typeof data.id === "string" && id === data.id)) set("thinking", "Thinking…");
   }
 }
 
@@ -302,8 +275,7 @@ export function finishRun(run: ActiveRun, status: "done" | "error"): void {
   // Late attachers get only the buffered events of a finished run.
   run.subscribers.clear();
   setTimeout(() => {
-    const cur = runs.get(run.thread_id);
-    if (cur === run) runs.delete(run.thread_id);
+    if (runs.get(run.thread_id) === run) runs.delete(run.thread_id);
   }, RECENT_TTL_MS).unref?.();
 }
 
@@ -312,20 +284,14 @@ export function getRun(thread_id: string): ActiveRun | null {
 }
 
 export function getActiveRunCount(): number {
-  let count = 0;
-  for (const run of runs.values()) {
-    if (run.status === "running") count++;
-  }
-  return count;
+  return [...runs.values()].filter((run) => run.status === "running").length;
 }
 
 // Idempotently signal the agent stream to cancel.
 export function abortRun(thread_id: string, reason = "user_interrupted"): boolean {
   const run = runs.get(thread_id);
   if (!run || run.status !== "running") return false;
-  if (!run.abort.signal.aborted) {
-    try { run.abort.abort(reason); } catch { /* */ }
-  }
+  if (!run.abort.signal.aborted) try { run.abort.abort(reason); } catch { /* */ }
   return true;
 }
 
@@ -348,8 +314,7 @@ export function removeSteering(thread_id: string, text: string): boolean {
   return true;
 }
 
-// Take everything queued so far, in arrival order. Deliberately not merged
-// into a summary — collapsing several messages loses the user's intent.
+// Take everything queued so far, in arrival order; never merged, which would lose intent.
 export function drainSteering(thread_id: string): string[] {
   const run = runs.get(thread_id);
   if (!run || run.steering.length === 0) return [];
@@ -360,15 +325,13 @@ export function drainSteering(thread_id: string): string[] {
 export function abortAllRuns(reason = "server_shutdown"): number {
   let count = 0;
   for (const run of runs.values()) {
-    if (run.status !== "running") continue;
-    if (run.abort.signal.aborted) continue;
+    if (run.status !== "running" || run.abort.signal.aborted) continue;
     try { run.abort.abort(reason); count++; } catch { /* */ }
   }
   return count;
 }
 
-// After abortAllRuns(), wait for stream `finally` blocks to finish their runs.
-// Resolves to the count still running at the deadline (0 = clean).
+// After abortAllRuns(), wait for runs to finish; resolves to the count still running (0 = clean).
 export async function waitForRunsToSettle(timeoutMs: number): Promise<number> {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   while (Date.now() < deadline) {
@@ -387,6 +350,11 @@ export function subscribe(
 ): { run: ActiveRun | null; unsubscribe: () => void } {
   const run = runs.get(thread_id);
   if (!run) return { run: null, unsubscribe: () => {} };
+  const attach = () => {
+    if (run.status !== "running") return { run, unsubscribe: () => {} };
+    run.subscribers.add(onEvent);
+    return { run, unsubscribe: () => { run.subscribers.delete(onEvent); } };
+  };
   const firstSequence = run.event_sequence - run.events.length + 1;
   let after = 0;
   if (lastEventId || (firstSequence > 1 && recoverReplayGap)) {
@@ -396,9 +364,7 @@ export function subscribe(
     if (!Number.isSafeInteger(sequence) || sequence < firstSequence - 1 || sequence > run.event_sequence) {
       if (recoverReplayGap) {
         recoverReplayGap(run);
-        if (run.status !== "running") return { run, unsubscribe: () => {} };
-        run.subscribers.add(onEvent);
-        return { run, unsubscribe: () => { run.subscribers.delete(onEvent); } };
+        return attach();
       }
       onEvent({
         type: "error",
@@ -413,12 +379,5 @@ export function subscribe(
     if (sequence <= after) continue;
     try { onEvent(ev, `${run.id}:${sequence}`); } catch { /* */ }
   }
-  if (run.status !== "running") {
-    return { run, unsubscribe: () => {} };
-  }
-  run.subscribers.add(onEvent);
-  return {
-    run,
-    unsubscribe: () => { run.subscribers.delete(onEvent); },
-  };
+  return attach();
 }
