@@ -1,11 +1,8 @@
 #!/usr/bin/env node
 // Brief, non-interactive hint printed after `npm install -g @circuitwall/jarela`.
 //
-// Safe in CI, non-TTY, root-via-sudo, and source-checkout contexts: any of
-// those signals short-circuits to a clean exit 0. postinstall MUST NOT fail
-// the install, so the whole body is wrapped in try/catch and we never throw.
-//
-// Silence with: JARELA_QUIET_POSTINSTALL=1.
+// CI, non-TTY, sudo, and source checkouts exit 0 silently; postinstall MUST NOT
+// fail the install, so the body never throws. Silence with JARELA_QUIET_POSTINSTALL=1.
 
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,19 +12,14 @@ try {
   const here = dirname(fileURLToPath(import.meta.url));
   const root = join(here, "..");
 
-  // Skip in source checkouts — postinstall also fires on `npm install` in the
-  // repo. The published tarball does not include `.git/`.
+  // Skip source checkouts (the tarball has no .git) and non-global installs.
   if (existsSync(join(root, ".git"))) process.exit(0);
-
-  // Only print on global installs. Local `npm i jarela` (consumed as a lib
-  // dependency) and `npx`/`pnpm dlx` invocations stay silent.
   if (process.env.npm_config_global !== "true") process.exit(0);
 
   if (process.env.JARELA_QUIET_POSTINSTALL === "1") process.exit(0);
   if (process.env.CI || process.env.CONTINUOUS_INTEGRATION) process.exit(0);
 
-  // Don't tease users into installing a per-user service from a root shell —
-  // the autostart unit would land in /root/ and never run as them.
+  // A per-user service installed from a root shell would land in /root/.
   if (typeof process.getuid === "function" && process.getuid() === 0 && process.env.SUDO_USER) {
     process.exit(0);
   }

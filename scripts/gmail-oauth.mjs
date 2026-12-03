@@ -1,27 +1,14 @@
 #!/usr/bin/env node
-// scripts/gmail-oauth.mjs
-//
-// One-shot helper to obtain a Gmail OAuth refresh token using a Google
-// Cloud "Desktop app" OAuth client.
-//
-// Why this exists: Google deprecated the copy-paste auth-code (`oob`) flow
-// for Desktop apps. The supported path is a loopback redirect to
-// `http://127.0.0.1:<port>`. This script:
-//   1. Starts an ephemeral HTTP listener on a free localhost port.
-//   2. Opens the Google authorize URL in your default browser.
-//   3. Catches the redirect, exchanges the code for tokens.
-//   4. Prints the refresh_token to stdout. Paste it into
-//      Jarela → Integrations → Gmail.
+// One-shot helper that obtains a Gmail OAuth refresh token through the loopback
+// redirect flow (Google removed `oob` for Desktop apps): it listens on a free
+// 127.0.0.1 port, opens the consent URL, exchanges the returned code, and prints
+// the refresh_token for Jarela → Integrations → Gmail.
 //
 // Usage:
 //   node scripts/gmail-oauth.mjs --client-id <ID> --client-secret <SECRET>
 //   node scripts/gmail-oauth.mjs --json path/to/client_secret.json
 //
-// No deps. Pure Node built-ins.
-//
-// IMPORTANT: in the Google Cloud console, the OAuth client must be type
-// "Desktop app". The Desktop-app type auto-allows `http://localhost`
-// redirects on any port. You do NOT need to add a redirect URI manually.
+// The OAuth client must be a "Desktop app", which allows localhost redirects on any port.
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -68,7 +55,6 @@ function readJsonCreds(p) {
 }
 
 function openBrowser(url) {
-  // Windows uses `start`; macOS uses `open`; Linux uses `xdg-open`.
   const cmd = process.platform === "win32"
     ? `start "" "${url}"`
     : process.platform === "darwin"
@@ -95,22 +81,22 @@ async function main() {
 
   const state = crypto.randomBytes(16).toString("hex");
 
-  // Bind to port 0 → OS assigns a free port. Use 127.0.0.1 so the URL is
-  // explicit; Google accepts `http://127.0.0.1:<port>` and `http://localhost:<port>`
-  // for Desktop clients without prior URI registration.
+  // Port 0 lets the OS pick a free port; Desktop clients accept any loopback port.
   const server = http.createServer();
   await new Promise((res) => server.listen(0, "127.0.0.1", res));
   const port = server.address().port;
   const redirectUri = `http://127.0.0.1:${port}`;
 
   const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  authUrl.searchParams.set("client_id", clientId);
-  authUrl.searchParams.set("redirect_uri", redirectUri);
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("scope", SCOPES.join(" "));
-  authUrl.searchParams.set("access_type", "offline");
-  authUrl.searchParams.set("prompt", "consent");     // forces a refresh_token even on re-auth
-  authUrl.searchParams.set("state", state);
+  authUrl.search = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "consent", // forces a refresh_token even on re-auth
+    state,
+  }).toString();
 
   console.log("\nOpening browser for Google consent…");
   console.log("If it doesn't open, paste this URL manually:\n");
@@ -144,8 +130,7 @@ async function main() {
         reject(new Error("State mismatch on OAuth callback"));
         return;
       }
-      respond(200,
-        "<h1>Got it.</h1><p>You can close this tab and return to the terminal.</p>");
+      respond(200, "<h1>Got it.</h1><p>You can close this tab and return to the terminal.</p>");
       resolve(gotCode);
     });
     // 5 min total budget for the whole consent flow.

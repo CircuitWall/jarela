@@ -42,44 +42,33 @@ try {
   db.exec("COMMIT");
   const cases = [
     {
-      name: "latest message page",
+      name: "latest message page", args: ["t1", 51],
       sql: "SELECT rowid AS seq, msg_id, content FROM messages WHERE thread_id=? ORDER BY rowid DESC LIMIT ?",
-      args: ["t1", 51],
     },
     {
-      name: "older message page",
+      name: "older message page", args: ["t1", 20_000, 51],
       sql: "SELECT rowid AS seq, msg_id, content FROM messages WHERE thread_id=? AND rowid<? ORDER BY rowid DESC LIMIT ?",
-      args: ["t1", 20_000, 51],
     },
     {
-      name: "dashboard date window",
+      name: "dashboard date window", args: ["2026-01-28T00:00:00.000Z"],
       sql: "SELECT content FROM messages WHERE created_at>=? ORDER BY created_at ASC",
-      args: ["2026-01-28T00:00:00.000Z"],
     },
     {
-      name: "agent thread list",
+      name: "agent thread list", args: ["a1", 50],
       sql: "SELECT * FROM threads WHERE agent_id=? ORDER BY updated_at DESC LIMIT ?",
-      args: ["a1", 50],
     },
+    { name: "global thread list", sql: "SELECT * FROM threads ORDER BY updated_at DESC LIMIT ? OFFSET ?", args: [50, 0] },
     {
-      name: "global thread list",
-      sql: "SELECT * FROM threads ORDER BY updated_at DESC LIMIT ? OFFSET ?",
-      args: [50, 0],
-    },
-    {
-      name: "latest usage for thread",
+      name: "latest usage for thread", args: ["t1"],
       sql: "SELECT * FROM message_usage WHERE thread_id=? ORDER BY created_at DESC LIMIT 1",
-      args: ["t1"],
     },
     {
-      name: "namespace memory list",
+      name: "namespace memory list", args: ["ns1", 50],
       sql: "SELECT namespace,key,value FROM memory_store WHERE namespace=? ORDER BY updated_at DESC LIMIT ?",
-      args: ["ns1", 50],
     },
     {
-      name: "global memory list",
+      name: "global memory list", args: [50],
       sql: "SELECT namespace,key,value FROM memory_store ORDER BY updated_at DESC LIMIT ?",
-      args: [50],
     },
     {
       name: "embedding next wakeup",

@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-// Change-scoped module review.
-//
-// Maps changed files to the owning Agent.md, prints that guide's Review checks,
-// and runs mechanical structure checks that are cheap enough for a pre-commit
-// hook. Manual checklist items remain review obligations; this script does not
-// pretend to verify judgment calls.
+// Change-scoped module review: maps changed files to the owning Agent.md, prints
+// its Review checks, and runs cheap mechanical checks. Judgment calls stay manual.
 //
 // Usage:
 //   node scripts/check-module-review.mjs --staged
@@ -14,8 +10,7 @@
 //   node scripts/check-module-review.mjs --briefs <dir>
 //   node scripts/check-module-review.mjs --fail-on-warnings
 //
-// `--briefs` is an explicit artifact export mode. The gate itself reads the
-// repository; it writes only the requested review briefs.
+// The gate only reads the repository; `--briefs` is the explicit export mode.
 //
 // Exit codes: 0 clean or warnings only, 1 failed checks, 2 usage error.
 
@@ -24,6 +19,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { GUIDES } from "./check-agent-docs.mjs";
+import { parseNameStatus } from "./select-precommit-tests.mjs";
+
+export { parseNameStatus };
 
 const SELF_PATH = url.fileURLToPath(import.meta.url);
 export const REPO_ROOT = path.resolve(path.dirname(SELF_PATH), "..");
@@ -42,43 +40,10 @@ const UI_PREFIXES = ["components/", "hooks/", "contexts/", "lib/ui/"];
 const SOURCE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const TEST = /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 
-const RULES = {
-  uiServerImport:
-    /from\s+["'](?:@\/lib\/(?:db|stores|crypto|scheduler|notifications)(?:\/[^"']*)?|@\/app\/[^"']*|server-only)["']/,
-  sqlPrepare: /\.prepare\s*\(/,
-  apiUiImport: /from\s+["']@\/(?:components|hooks)\//,
-  getDb: /\bgetDb\s*\(/,
-  shellTrue: /\bshell\s*:\s*true\b/,
-  processExit: /\bprocess\.exit\s*\(/,
-  processCwd: /\bprocess\.cwd\s*\(/,
-  manualTx: /\.exec\s*\(\s*[`"']\s*(?:BEGIN|COMMIT|ROLLBACK)\b/i,
-  pragma: /\bPRAGMA\s+(?:journal_mode|synchronous|busy_timeout|foreign_keys)\b/i,
-  consoleLog: /\bconsole\.log\s*\(/,
-  promptConst: /export\s+const\s+[A-Z0-9_]*PROMPT[A-Z0-9_]*\s*=/,
-  waitForTimeout: /\bwaitForTimeout\s*\(/,
-  directPlaywright:
-    /import\s*\{[^}]*\b(?:test|expect)\b[^}]*\}\s*from\s*["']@playwright\/test["']/,
-  directFetch: /\bfetch\s*\(/,
-  directStorage: /\b(?:localStorage|sessionStorage|indexedDB)\b/,
-};
-
 const PROVIDER_INFRA = new Set([
-  "builtins",
-  "index",
-  "registry",
-  "types",
-  "errors",
-  "credentials",
-  "rate-limit",
-  "capabilities",
-  "known-context-windows",
-  "streaming",
-  "tool-arguments",
-  "tool-limit",
-  "provider-integrations",
-  "provider-integration-map",
-  "external",
-  "jarela-chat-model",
+  "builtins", "index", "registry", "types", "errors", "credentials", "rate-limit", "capabilities",
+  "known-context-windows", "streaming", "tool-arguments", "tool-limit", "provider-integrations",
+  "provider-integration-map", "external", "jarela-chat-model",
 ]);
 
 const normalize = (file) => file.replace(/\\/g, "/");
@@ -87,33 +52,11 @@ const isReviewable = (file) => isSource(file) || TEST.test(file);
 
 export function moduleForPath(file, guides = MODULE_GUIDES) {
   const normalized = normalize(file);
-  const direct = guides.find(
-    ({ scope }) => normalized === scope || normalized.startsWith(`${scope}/`),
-  );
+  const direct = guides.find(({ scope }) => normalized === scope || normalized.startsWith(`${scope}/`));
   if (direct) return direct;
   const alias = GUIDE_ALIASES.find(({ prefix }) => normalized.startsWith(prefix));
   if (!alias) return null;
   return guides.find(({ guide }) => guide === alias.guide) ?? { guide: alias.guide, scope: "" };
-}
-
-export function parseNameStatus(raw) {
-  const tokens = raw.split("\0").filter((token) => token.length > 0);
-  const changes = [];
-  for (let index = 0; index < tokens.length; ) {
-    const status = tokens[index++];
-    const kind = status[0];
-    if (kind === "R" || kind === "C") {
-      const from = tokens[index++];
-      const to = tokens[index++];
-      if (from === undefined || to === undefined) break;
-      changes.push({ status: "D", path: from }, { status: "A", path: to });
-    } else {
-      const file = tokens[index++];
-      if (file === undefined) break;
-      changes.push({ status: kind, path: file });
-    }
-  }
-  return changes;
 }
 
 export function extractReviewChecks(markdown) {
@@ -154,9 +97,7 @@ function findLine(content, regex) {
   for (let index = 0; index < lines.length; index += 1) {
     const trimmed = lines[index].trim();
     // Comments frequently contain examples of the pattern being banned.
-    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
-      continue;
-    }
+    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
     if (regex.test(lines[index])) return { line: index + 1, text: lines[index].trim() };
   }
   return null;
@@ -169,11 +110,7 @@ function readRepoFile(repoRoot, file) {
 
 export function runRepoCheck(repoRoot, script) {
   try {
-    execFileSync(process.execPath, [script], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    execFileSync(process.execPath, [script], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { ok: true, output: "" };
   } catch (error) {
     const output = [error.stdout, error.stderr].filter(Boolean).join("\n").trim();
@@ -181,60 +118,75 @@ export function runRepoCheck(repoRoot, script) {
   }
 }
 
-function checkUiGroup(contents, changedFiles, add, check) {
-  for (const [file, content] of contents) {
-    if (!UI_PREFIXES.some((prefix) => file.startsWith(prefix))) continue;
-    const server = findLine(content, RULES.uiServerImport);
-    if (server) {
-      add(
-        "error",
-        "ui-boundary",
-        `${file}:${server.line} imports server-only or app code`,
-        "Move persistence behind api/client.ts or a hook.",
-      );
-    }
-    const sql = findLine(content, RULES.sqlPrepare);
-    if (sql) {
-      add("error", "ui-sql", `${file}:${sql.line} calls .prepare()`, "Move SQL into a store.");
-    }
-  }
-  if (!changedFiles.some((file) => UI_PREFIXES.some((prefix) => file.startsWith(prefix)))) return;
-  const result = check("scripts/check-ui-data-access.mjs");
-  if (!result.ok) {
-    add(
-      "error",
-      "ui-data-access",
-      "Direct fetch/localStorage ratchet failed",
-      result.output,
-    );
+const isUi = (file) => UI_PREFIXES.some((prefix) => file.startsWith(prefix));
+
+// Each rule: [regex, severity, rule id, message after `<file>:<line> `, fix].
+const UI_RULES = [
+  [
+    /from\s+["'](?:@\/lib\/(?:db|stores|crypto|scheduler|notifications)(?:\/[^"']*)?|@\/app\/[^"']*|server-only)["']/,
+    "error", "ui-boundary", "imports server-only or app code", "Move persistence behind api/client.ts or a hook.",
+  ],
+  [/\.prepare\s*\(/, "error", "ui-sql", "calls .prepare()", "Move SQL into a store."],
+];
+const API_RULES = [
+  [/\.prepare\s*\(/, "error", "api-sql", "calls .prepare()", "Call a typed store instead."],
+  [/from\s+["']@\/(?:components|hooks)\//, "error", "api-ui-import", "imports UI code", "Move shared logic to api/ or lib/."],
+  [/\bgetDb\s*\(/, "warn", "api-getdb", "calls getDb(); only bootstrap helpers may.", "Use a store or runtime function."],
+];
+const DB_RULES = [
+  [
+    /\bPRAGMA\s+(?:journal_mode|synchronous|busy_timeout|foreign_keys)\b/i,
+    "error", "db-pragma", "sets a connection pragma outside pragmas.ts", "Use applyConnectionPragmas().",
+  ],
+];
+const STORE_RULES = [
+  [/\.exec\s*\(\s*[`"']\s*(?:BEGIN|COMMIT|ROLLBACK)\b/i, "error", "store-manual-tx", "issues BEGIN/COMMIT/ROLLBACK", "Use withDbTransaction()."],
+];
+const SCRIPT_RULES = [
+  [/\bshell\s*:\s*true\b/, "error", "script-shell", "enables shell: true", "Use execFileSync with an argument array."],
+  [
+    /\bprocess\.exit\s*\(/, "warn", "script-exit", "calls process.exit()",
+    "Accumulate diagnostics, set process.exitCode, and exit once in main().",
+  ],
+  [/\bprocess\.cwd\s*\(/, "warn", "script-cwd", "reads process.cwd()", "Resolve the repository root from the module URL."],
+];
+const AGENT_RULES = [
+  [/\bconsole\.log\s*\(/, "warn", "agent-console", "calls console.log()", "Use structured logging."],
+];
+const E2E_RULES = [
+  [/\bwaitForTimeout\s*\(/, "warn", "e2e-sleep", "calls waitForTimeout()", "Wait on state with expect.poll or a web-first assertion."],
+  [
+    /import\s*\{[^}]*\b(?:test|expect)\b[^}]*\}\s*from\s*["']@playwright\/test["']/,
+    "warn", "e2e-fixtures", "imports test/expect from @playwright/test", "Import from tests/e2e/fixtures.ts.",
+  ],
+];
+const STORE_IO = [/\bfetch\s*\(/, /\b(?:localStorage|sessionStorage|indexedDB)\b/];
+const PROMPT_CONST = /export\s+const\s+[A-Z0-9_]*PROMPT[A-Z0-9_]*\s*=/;
+
+function scanLines(file, content, rules, add) {
+  for (const [regex, severity, rule, message, fix] of rules) {
+    const hit = findLine(content, regex);
+    if (hit) add(severity, rule, `${file}:${hit.line} ${message}`, fix);
   }
 }
 
-function checkApiGroup(contents, changedFiles, add, check) {
+const missingSiblingTest = (repoRoot, file) =>
+  !existsSync(path.join(repoRoot, file.replace(/\.ts$/, ".test.ts")));
+
+function checkContentGroups(contents, changedFiles, add, check) {
   for (const [file, content] of contents) {
-    if (!file.startsWith("app/api/")) continue;
-    const sql = findLine(content, RULES.sqlPrepare);
-    if (sql) {
-      add("error", "api-sql", `${file}:${sql.line} calls .prepare()`, "Call a typed store instead.");
-    }
-    const ui = findLine(content, RULES.apiUiImport);
-    if (ui) {
-      add("error", "api-ui-import", `${file}:${ui.line} imports UI code`, "Move shared logic to api/ or lib/.");
-    }
-    const db = findLine(content, RULES.getDb);
-    if (db) {
-      add(
-        "warn",
-        "api-getdb",
-        `${file}:${db.line} calls getDb(); only bootstrap helpers may.`,
-        "Use a store or runtime function.",
-      );
-    }
+    if (isUi(file)) scanLines(file, content, UI_RULES, add);
   }
-  if (!changedFiles.some((file) => file.startsWith("app/api/"))) return;
-  const result = check("scripts/check-api-docs.mjs");
-  if (!result.ok) {
-    add("error", "api-docs", "Public route markers and docs/api.md disagree", result.output);
+  if (changedFiles.some(isUi)) {
+    const result = check("scripts/check-ui-data-access.mjs");
+    if (!result.ok) add("error", "ui-data-access", "Direct fetch/localStorage ratchet failed", result.output);
+  }
+  for (const [file, content] of contents) {
+    if (file.startsWith("app/api/")) scanLines(file, content, API_RULES, add);
+  }
+  if (changedFiles.some((file) => file.startsWith("app/api/"))) {
+    const result = check("scripts/check-api-docs.mjs");
+    if (!result.ok) add("error", "api-docs", "Public route markers and docs/api.md disagree", result.output);
   }
 }
 
@@ -244,17 +196,10 @@ function checkToolsGroup(repoRoot, sourceChanges, contents, add) {
     const file = change.path;
     if (!file.startsWith("lib/tools/")) continue;
     const relative = normalize(path.relative(path.join(repoRoot, "lib/tools"), path.join(repoRoot, file)));
-    if (
-      relative.startsWith("runtime/") ||
-      relative.startsWith("packages/") ||
-      relative.startsWith("support/") ||
-      relative.startsWith("core/") ||
-      !relative.endsWith(".ts")
-    ) {
+    if (["runtime/", "packages/", "support/", "core/"].some((dir) => relative.startsWith(dir)) || !relative.endsWith(".ts")) {
       continue;
     }
-    const content = contents.get(file) ?? "";
-    if (!/register(?:LangChainPackage|Tools)\s*\(/.test(content)) continue;
+    if (!/register(?:LangChainPackage|Tools)\s*\(/.test(contents.get(file) ?? "")) continue;
     const specifier = `../${relative.replace(/\.ts$/, "")}`;
     if (!builtins.includes(`"${specifier}"`) && !builtins.includes(`'${specifier}'`)) {
       add(
@@ -264,13 +209,8 @@ function checkToolsGroup(repoRoot, sourceChanges, contents, add) {
         "Add the side-effect import.",
       );
     }
-    if (change.status === "A" && !existsSync(path.join(repoRoot, file.replace(/\.ts$/, ".test.ts")))) {
-      add(
-        "warn",
-        "tool-test",
-        `${file} is new and has no sibling .test.ts`,
-        "Add registration, schema, and behavior tests.",
-      );
+    if (change.status === "A" && missingSiblingTest(repoRoot, file)) {
+      add("warn", "tool-test", `${file} is new and has no sibling .test.ts`, "Add registration, schema, and behavior tests.");
     }
   }
 }
@@ -280,50 +220,29 @@ function checkProvidersGroup(repoRoot, sourceChanges, contents, add) {
   const docs = readRepoFile(repoRoot, "docs/index.md") ?? "";
   for (const change of sourceChanges) {
     const file = change.path;
-    if (!file.startsWith("lib/providers/") || !file.endsWith(".ts")) continue;
+    if (change.status !== "A" || !file.startsWith("lib/providers/") || !file.endsWith(".ts")) continue;
     const base = path.basename(file, ".ts");
-    if (PROVIDER_INFRA.has(base)) continue;
     const content = contents.get(file) ?? "";
-    if (!/ModelProvider|makeOpenAICompatProvider/.test(content)) continue;
-    if (change.status === "A") {
-      if (!builtins.includes(`"./${base}"`) && !builtins.includes(`'./${base}'`)) {
-        add(
-          "error",
-          "provider-unregistered",
-          `${file} is not imported by lib/providers/builtins.ts`,
-          "Add the static import and registration.",
-        );
-      }
-      if (!existsSync(path.join(repoRoot, file.replace(/\.ts$/, ".test.ts")))) {
-        add("warn", "provider-test", `${file} is new and has no sibling .test.ts`, "Add adapter tests.");
-      }
-      const name =
-        content.match(/makeOpenAICompatProvider\(\s*["']([^"']+)["']/)?.[1] ??
-        content.match(/name:\s*["']([^"']+)["']/)?.[1];
-      if (name && !docs.includes(name)) {
-        add(
-          "warn",
-          "provider-docs",
-          `${file} adds provider "${name}" but docs/index.md does not mention it`,
-          "Update the provider list.",
-        );
-      }
+    if (PROVIDER_INFRA.has(base) || !/ModelProvider|makeOpenAICompatProvider/.test(content)) continue;
+    if (!builtins.includes(`"./${base}"`) && !builtins.includes(`'./${base}'`)) {
+      add("error", "provider-unregistered", `${file} is not imported by lib/providers/builtins.ts`, "Add the static import and registration.");
+    }
+    if (missingSiblingTest(repoRoot, file)) {
+      add("warn", "provider-test", `${file} is new and has no sibling .test.ts`, "Add adapter tests.");
+    }
+    const name =
+      content.match(/makeOpenAICompatProvider\(\s*["']([^"']+)["']/)?.[1] ??
+      content.match(/name:\s*["']([^"']+)["']/)?.[1];
+    if (name && !docs.includes(name)) {
+      add("warn", "provider-docs", `${file} adds provider "${name}" but docs/index.md does not mention it`, "Update the provider list.");
     }
   }
 }
 
-function checkDbGroup(repoRoot, sourceChanges, contents, changedSet, add) {
-  for (const change of sourceChanges) {
-    const file = change.path;
-    if (!file.startsWith("lib/db/") || path.basename(file) === "pragmas.ts") continue;
-    const pragma = findLine(contents.get(file) ?? "", RULES.pragma);
-    if (pragma) {
-      add(
-        "error",
-        "db-pragma",
-        `${file}:${pragma.line} sets a connection pragma outside pragmas.ts`,
-        "Use applyConnectionPragmas().",
-      );
+function checkDbGroup(sourceChanges, contents, changedSet, add) {
+  for (const { path: file } of sourceChanges) {
+    if (file.startsWith("lib/db/") && path.basename(file) !== "pragmas.ts") {
+      scanLines(file, contents.get(file) ?? "", DB_RULES, add);
     }
   }
   if (changedSet.has("lib/db/pragmas.ts") && !changedSet.has("lib/db/pragmas.test.ts")) {
@@ -334,12 +253,7 @@ function checkDbGroup(repoRoot, sourceChanges, contents, changedSet, add) {
     !changedSet.has("lib/db/migrations.test.ts") &&
     !changedSet.has("lib/db/versioned-migrations.test.ts")
   ) {
-    add(
-      "warn",
-      "db-migration-test",
-      "migrations.ts changed without a migration test",
-      "Cover fresh install, upgrade, and idempotent re-run.",
-    );
+    add("warn", "db-migration-test", "migrations.ts changed without a migration test", "Cover fresh install, upgrade, and idempotent re-run.");
   }
 }
 
@@ -348,83 +262,28 @@ function checkStoresGroup(repoRoot, sourceChanges, contents, add) {
     const file = change.path;
     if (!file.startsWith("lib/stores/")) continue;
     const content = contents.get(file) ?? "";
-    const manual = findLine(content, RULES.manualTx);
-    if (manual) {
-      add(
-        "error",
-        "store-manual-tx",
-        `${file}:${manual.line} issues BEGIN/COMMIT/ROLLBACK`,
-        "Use withDbTransaction().",
-      );
+    scanLines(file, content, STORE_RULES, add);
+    if (STORE_IO.some((regex) => findLine(content, regex))) {
+      add("warn", "store-io", `${file} performs network or browser storage IO`, "Stores own SQL; callers own transport.");
     }
-    if (findLine(content, RULES.directFetch) || findLine(content, RULES.directStorage)) {
-      add(
-        "warn",
-        "store-io",
-        `${file} performs network or browser storage IO`,
-        "Stores own SQL; callers own transport.",
-      );
-    }
-    if (
-      change.status === "A" &&
-      !existsSync(path.join(repoRoot, file.replace(/\.ts$/, ".test.ts")))
-    ) {
+    if (change.status === "A" && missingSiblingTest(repoRoot, file)) {
       add("warn", "store-test", `${file} is new and has no sibling .test.ts`, "Add store tests.");
     }
   }
 }
 
-function checkScriptsGroup(sourceChanges, contents, add) {
-  for (const change of sourceChanges) {
-    const file = change.path;
-    if (!file.startsWith("scripts/") || !file.endsWith(".mjs")) continue;
-    // This gate's own diagnostics mention the banned patterns in template
-    // literals; its behavior is covered by check-module-review.test.mjs.
-    if (file === "scripts/check-module-review.mjs") continue;
-    const content = contents.get(file) ?? "";
-    const shell = findLine(content, RULES.shellTrue);
-    if (shell) {
-      add(
-        "error",
-        "script-shell",
-        `${file}:${shell.line} enables shell: true`,
-        "Use execFileSync with an argument array.",
-      );
-    }
-    const exit = findLine(content, RULES.processExit);
-    if (exit) {
-      add(
-        "warn",
-        "script-exit",
-        `${file}:${exit.line} calls process.exit()`,
-        "Accumulate diagnostics, set process.exitCode, and exit once in main().",
-      );
-    }
-    const cwd = findLine(content, RULES.processCwd);
-    if (cwd) {
-      add(
-        "warn",
-        "script-cwd",
-        `${file}:${cwd.line} reads process.cwd()`,
-        "Resolve the repository root from the module URL.",
-      );
+function checkSourceRules(sourceChanges, contents, changedSet, add) {
+  for (const { path: file } of sourceChanges) {
+    // This gate's own diagnostics mention the banned patterns; check-module-review.test.mjs covers it.
+    if (file.startsWith("scripts/") && file.endsWith(".mjs") && file !== "scripts/check-module-review.mjs") {
+      scanLines(file, contents.get(file) ?? "", SCRIPT_RULES, add);
     }
   }
-}
-
-function checkAgentsGroup(sourceChanges, contents, changedSet, add) {
-  for (const change of sourceChanges) {
-    const file = change.path;
+  for (const { path: file } of sourceChanges) {
     if (!file.startsWith("lib/agents/")) continue;
     const content = contents.get(file) ?? "";
-    const log = findLine(content, RULES.consoleLog);
-    if (log) {
-      add("warn", "agent-console", `${file}:${log.line} calls console.log()`, "Use structured logging.");
-    }
-    if (
-      findLine(content, RULES.promptConst) &&
-      !changedSet.has("lib/agents/prompt-registry.ts")
-    ) {
+    scanLines(file, content, AGENT_RULES, add);
+    if (findLine(content, PROMPT_CONST) && !changedSet.has("lib/agents/prompt-registry.ts")) {
       add(
         "warn",
         "agent-prompt-registry",
@@ -435,36 +294,14 @@ function checkAgentsGroup(sourceChanges, contents, changedSet, add) {
   }
 }
 
-function checkTestsGroup(changes, contents, add) {
-  for (const change of changes) {
-    const file = change.path;
-    if (!file.startsWith("tests/e2e/") || !file.endsWith(".spec.ts")) continue;
-    const content = contents.get(file) ?? "";
-    const sleep = findLine(content, RULES.waitForTimeout);
-    if (sleep) {
-      add(
-        "warn",
-        "e2e-sleep",
-        `${file}:${sleep.line} calls waitForTimeout()`,
-        "Wait on state with expect.poll or a web-first assertion.",
-      );
-    }
-    const direct = findLine(content, RULES.directPlaywright);
-    if (direct) {
-      add(
-        "warn",
-        "e2e-fixtures",
-        `${file}:${direct.line} imports test/expect from @playwright/test`,
-        "Import from tests/e2e/fixtures.ts.",
-      );
+function checkTestsAndNaming(changes, contents, add) {
+  for (const { path: file } of changes) {
+    if (file.startsWith("tests/e2e/") && file.endsWith(".spec.ts")) {
+      scanLines(file, contents.get(file) ?? "", E2E_RULES, add);
     }
   }
-}
-
-function checkNaming(changes, add) {
-  for (const change of changes) {
-    if (change.status !== "A" || !isSource(change.path)) continue;
-    const file = change.path;
+  for (const { status, path: file } of changes) {
+    if (status !== "A" || !isSource(file)) continue;
     const base = path.basename(file);
     if (file.startsWith("components/") && file.endsWith(".tsx") && !/^[A-Z]/.test(base)) {
       add("warn", "component-name", `${file} starts with a lowercase component name`, "Use PascalCase for .tsx components.");
@@ -475,19 +312,13 @@ function checkNaming(changes, add) {
   }
 }
 
-export function reviewChanges({
-  repoRoot = REPO_ROOT,
-  changes,
-  guides = MODULE_GUIDES,
-  runCheck,
-}) {
+export function reviewChanges({ repoRoot = REPO_ROOT, changes, guides = MODULE_GUIDES, runCheck }) {
   const groups = new Map();
   const unguided = new Set();
   for (const change of changes) {
     const entry = moduleForPath(change.path, guides);
     if (!entry) {
-      // A changed source file with no owning guide is a gap, not a silent
-      // pass: no review checks can run against it.
+      // An unguided source file is a gap, not a silent pass.
       if (isSource(change.path)) unguided.add(normalize(change.path));
       continue;
     }
@@ -500,32 +331,20 @@ export function reviewChanges({
   for (const group of groups.values()) {
     const guideText = readRepoFile(repoRoot, group.guide);
     const findings = [];
-    const add = (severity, rule, message, fix) =>
-      findings.push({ severity, rule, message, fix });
+    const add = (severity, rule, message, fix) => findings.push({ severity, rule, message, fix });
 
     const changedSet = new Set(group.changes.map((change) => change.path));
-    const sourceChanges = group.changes.filter(
-      (change) => isSource(change.path) && change.path !== group.guide,
-    );
-    const reviewable = group.changes.filter(
-      (change) => isReviewable(change.path) && change.path !== group.guide,
-    );
-    if (reviewable.length === 0) continue;
+    const sourceChanges = group.changes.filter((change) => isSource(change.path) && change.path !== group.guide);
+    if (!group.changes.some((change) => isReviewable(change.path) && change.path !== group.guide)) continue;
 
     const checks = guideText ? extractReviewChecks(guideText) : [];
     if (!guideText) {
       add("error", "guide-missing", `${group.guide} does not exist`, "Restore the module guide.");
     } else if (checks.length === 0) {
-      add(
-        "error",
-        "checks-missing",
-        `${group.guide} has no ## Review checks list`,
-        "Add review checks; see docs/AGENT_MD_SYSTEM.md.",
-      );
+      add("error", "checks-missing", `${group.guide} has no ## Review checks list`, "Add review checks; see docs/AGENT_MD_SYSTEM.md.");
     }
 
-    const guideChanged = changedSet.has(group.guide);
-    if (!guideChanged) {
+    if (!changedSet.has(group.guide)) {
       for (const change of sourceChanges) {
         if (change.status !== "A" && change.status !== "D") continue;
         add(
@@ -544,27 +363,18 @@ export function reviewChanges({
       if (content !== null) contents.set(change.path, content);
     }
 
-    // Rules are keyed to path classes, not guide filenames, so renaming or
-    // splitting a guide does not silently disable its mechanical checks.
+    // Rules key on path classes, not guide filenames, so renaming a guide keeps its checks.
     const check = runCheck ?? ((script) => runRepoCheck(repoRoot, script));
     const changedFiles = group.changes.map((change) => change.path);
-    checkUiGroup(contents, changedFiles, add, check);
-    checkApiGroup(contents, changedFiles, add, check);
+    checkContentGroups(contents, changedFiles, add, check);
     checkToolsGroup(repoRoot, sourceChanges, contents, add);
     checkProvidersGroup(repoRoot, sourceChanges, contents, add);
-    checkDbGroup(repoRoot, sourceChanges, contents, changedSet, add);
+    checkDbGroup(sourceChanges, contents, changedSet, add);
     checkStoresGroup(repoRoot, sourceChanges, contents, add);
-    checkScriptsGroup(sourceChanges, contents, add);
-    checkAgentsGroup(sourceChanges, contents, changedSet, add);
-    checkTestsGroup(group.changes, contents, add);
-    checkNaming(group.changes, add);
+    checkSourceRules(sourceChanges, contents, changedSet, add);
+    checkTestsAndNaming(group.changes, contents, add);
 
-    modules.push({
-      guide: group.guide,
-      changedFiles,
-      checks,
-      findings,
-    });
+    modules.push({ guide: group.guide, changedFiles, checks, findings });
   }
 
   const findings = modules.flatMap((entry) => entry.findings);
@@ -583,6 +393,14 @@ export function reviewChanges({
   };
 }
 
+const findingLabel = (finding) => (finding.severity === "error" ? "FAIL" : "WARN");
+
+export function findingLines(finding) {
+  const lines = [`  ${findingLabel(finding)} [${finding.rule}] ${finding.message}`];
+  if (finding.fix) lines.push(`       fix: ${finding.fix}`);
+  return lines;
+}
+
 export function formatReport(result) {
   const lines = [`[module-review] ${result.modules.length} module(s) touched`];
   for (const reviewModule of result.modules) {
@@ -598,47 +416,32 @@ export function formatReport(result) {
       continue;
     }
     lines.push("Automated:");
-    for (const finding of reviewModule.findings) {
-      const label = finding.severity === "error" ? "FAIL" : "WARN";
-      lines.push(`  ${label} [${finding.rule}] ${finding.message}`);
-      if (finding.fix) lines.push(`       fix: ${finding.fix}`);
-    }
+    lines.push(...reviewModule.findings.flatMap(findingLines));
   }
-  // Findings that are not attached to a module guide (for example an
-  // unguided-source warning) still have to be visible in the text report.
+  // Findings not attached to a guide (for example unguided-source) must still be visible.
   const attached = new Set(result.modules.flatMap((entry) => entry.findings));
   const unattached = [...result.errors, ...result.warnings].filter((finding) => !attached.has(finding));
   if (unattached.length > 0) {
     lines.push("", "Unattached findings:");
-    for (const finding of unattached) {
-      lines.push(`  ${finding.severity === "error" ? "FAIL" : "WARN"} [${finding.rule}] ${finding.message}`);
-      if (finding.fix) lines.push(`       fix: ${finding.fix}`);
-    }
+    lines.push(...unattached.flatMap(findingLines));
   }
-  lines.push(
-    "",
-    `[module-review] ${result.errors.length} error(s), ${result.warnings.length} warning(s)`,
-  );
+  lines.push("", `[module-review] ${result.errors.length} error(s), ${result.warnings.length} warning(s)`);
   return lines.join("\n");
 }
 
 export function briefSlug(guide) {
   const base = guide.replace(/\/Agent\.md$/i, "").replace(/\\/g, "/");
-  const slug = base
-    .split("/")
-    .filter(Boolean)
-    .join("-")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
+  const slug = base.split("/").filter(Boolean).join("-").toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
   return slug || "module";
 }
 
+/** Lines for a `## title` Markdown section followed by a blank separator line. */
+export const markdownSection = (title, lines) => [`## ${title}`, "", ...lines, ""];
+
 export function buildBrief(reviewModule, meta = {}) {
   const { guide, changedFiles, checks, findings } = reviewModule;
-  const scope =
-    meta.scope || MODULE_GUIDES.find((entry) => entry.guide === guide)?.scope || "";
+  const scope = meta.scope || MODULE_GUIDES.find((entry) => entry.guide === guide)?.scope || "";
   const range = meta.range || "working tree against HEAD";
   const diffCommand = meta.diffCommand || "git diff HEAD";
   const checkLines =
@@ -647,76 +450,44 @@ export function buildBrief(reviewModule, meta = {}) {
       : ["- [ ] The guide has no Review checks section; report that as a finding."];
   const findingLines =
     findings.length > 0
-      ? findings.map((finding) => {
-          const label = finding.severity === "error" ? "FAIL" : "WARN";
-          const fix = finding.fix ? `\n  - Fix: ${finding.fix}` : "";
-          return `- ${label} [${finding.rule}] ${finding.message}${fix}`;
-        })
-      : [
-          "None. The deterministic gate found no mechanical violation; the checks below still require judgment.",
-        ];
-  const output = {
-    module: guide,
-    verdict: "clean",
-    findings: [],
-    commandsRun: [],
-    claimsChecked: [],
-  };
+      ? findings.map((finding) =>
+        `- ${findingLabel(finding)} [${finding.rule}] ${finding.message}${finding.fix ? `\n  - Fix: ${finding.fix}` : ""}`)
+      : ["None. The deterministic gate found no mechanical violation; the checks below still require judgment."];
+  const output = { module: guide, verdict: "clean", findings: [], commandsRun: [], claimsChecked: [] };
 
   return [
     `# Module review brief: ${guide}`,
     "",
     "Generated by `node scripts/check-module-review.mjs --briefs <dir>`. Regenerate it instead of editing.",
     "",
-    "## Scope",
-    "",
-    `- Guide: \`${guide}\``,
-    ...(scope ? [`- Module scope: \`${scope}\``] : []),
-    `- Change range: ${range}`,
-    `- Changed files: ${changedFiles.length}`,
-    "",
-    "## Changed files",
-    "",
-    ...changedFiles.map((file) => `- \`${file}\``),
-    "",
-    "## Read first",
-    "",
-    "- `AGENTS.md`",
-    `- \`${guide}\``,
-    "",
-    "## Inspect the diff",
-    "",
-    "```sh",
-    `${diffCommand} -- <changed files>`,
-    "```",
-    "",
-    "## Review checks (from the guide)",
-    "",
-    ...checkLines,
-    "",
-    "## Deterministic findings already detected",
-    "",
-    ...findingLines,
-    "",
-    "## Review procedure",
-    "",
-    "1. Read `AGENTS.md` and the guide before inspecting code.",
-    "2. Inspect only the changed files and the code they directly touch; do not scan the rest of the repository.",
-    "3. For every check, record evidence: a file and line, a test result, or command output.",
-    "4. Compare the change to the guide's patterns, anti-patterns, canonical files, and named tests.",
-    "5. Classify each finding as behavioral drift, stale guide, undocumented pattern, or structural gap.",
-    "6. Report confirmed findings separately from suspected ones. If nothing drifted, list the claims checked and commands run.",
-    "",
-    "## Output contract",
-    "",
-    "Return a Markdown report with this fenced JSON block:",
-    "",
-    "```json",
-    JSON.stringify(output, null, 2),
-    "```",
-    "",
-    "`severity` is `error`, `warn`, or `nit`. `classification` is `behavioral-drift`, `stale-guide`, `undocumented-pattern`, or `structural-gap`. `status` is `confirmed` or `suspected`. Every confirmed finding needs evidence.",
-    "",
+    ...markdownSection("Scope", [
+      `- Guide: \`${guide}\``,
+      ...(scope ? [`- Module scope: \`${scope}\``] : []),
+      `- Change range: ${range}`,
+      `- Changed files: ${changedFiles.length}`,
+    ]),
+    ...markdownSection("Changed files", changedFiles.map((file) => `- \`${file}\``)),
+    ...markdownSection("Read first", ["- `AGENTS.md`", `- \`${guide}\``]),
+    ...markdownSection("Inspect the diff", ["```sh", `${diffCommand} -- <changed files>`, "```"]),
+    ...markdownSection("Review checks (from the guide)", checkLines),
+    ...markdownSection("Deterministic findings already detected", findingLines),
+    ...markdownSection("Review procedure", [
+      "1. Read `AGENTS.md` and the guide before inspecting code.",
+      "2. Inspect only the changed files and the code they directly touch; do not scan the rest of the repository.",
+      "3. For every check, record evidence: a file and line, a test result, or command output.",
+      "4. Compare the change to the guide's patterns, anti-patterns, canonical files, and named tests.",
+      "5. Classify each finding as behavioral drift, stale guide, undocumented pattern, or structural gap.",
+      "6. Report confirmed findings separately from suspected ones. If nothing drifted, list the claims checked and commands run.",
+    ]),
+    ...markdownSection("Output contract", [
+      "Return a Markdown report with this fenced JSON block:",
+      "",
+      "```json",
+      JSON.stringify(output, null, 2),
+      "```",
+      "",
+      "`severity` is `error`, `warn`, or `nit`. `classification` is `behavioral-drift`, `stale-guide`, `undocumented-pattern`, or `structural-gap`. `status` is `confirmed` or `suspected`. Every confirmed finding needs evidence.",
+    ]),
     "## Rules",
     "",
     "- Read-only: do not edit files.",
@@ -730,58 +501,38 @@ export function writeBriefs(directory, modules, meta = {}) {
   if (modules.length === 0) return [];
   const absolute = path.resolve(directory);
   mkdirSync(absolute, { recursive: true });
-  const written = [];
-  for (const reviewModule of modules) {
+  return modules.map((reviewModule) => {
     const file = path.join(absolute, `${briefSlug(reviewModule.guide)}.review.md`);
     writeFileSync(file, `${buildBrief(reviewModule, meta)}\n`, "utf8");
-    written.push(file);
-  }
-  return written;
+    return file;
+  });
 }
+
+const git = (args, repoRoot, options = {}) =>
+  execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", ...options });
 
 export function describeRange(
   { staged = false, base = null, head = null, nameStatusFile = null },
   repoRoot = REPO_ROOT,
 ) {
-  const resolve = (ref) => {
+  const short = (ref) => {
     try {
-      return execFileSync("git", ["rev-parse", ref], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
+      return git(["rev-parse", ref], repoRoot, { stdio: ["ignore", "pipe", "pipe"] }).trim().slice(0, 12);
     } catch {
-      return ref;
+      return ref.slice(0, 12);
     }
   };
 
-  if (nameStatusFile) {
-    return {
-      range: `name-status file ${nameStatusFile}`,
-      diffCommand: "git diff --cached",
-    };
-  }
-  if (staged) {
-    const headSha = resolve("HEAD");
-    return {
-      range: `staged changes against HEAD (${headSha.slice(0, 12)})`,
-      diffCommand: "git diff --cached",
-    };
-  }
+  if (nameStatusFile) return { range: `name-status file ${nameStatusFile}`, diffCommand: "git diff --cached" };
+  if (staged) return { range: `staged changes against HEAD (${short("HEAD")})`, diffCommand: "git diff --cached" };
   if (base) {
     const headRef = head ?? "HEAD";
-    const baseSha = resolve(base);
-    const headSha = resolve(headRef);
     return {
-      range: `${base}...${headRef} (${baseSha.slice(0, 12)}...${headSha.slice(0, 12)})`,
+      range: `${base}...${headRef} (${short(base)}...${short(headRef)})`,
       diffCommand: `git diff ${base}...${headRef}`,
     };
   }
-  const headSha = resolve("HEAD");
-  return {
-    range: `working tree against HEAD (${headSha.slice(0, 12)})`,
-    diffCommand: "git diff HEAD",
-  };
+  return { range: `working tree against HEAD (${short("HEAD")})`, diffCommand: "git diff HEAD" };
 }
 
 const USAGE = `Usage: node scripts/check-module-review.mjs [options]
@@ -796,36 +547,22 @@ const USAGE = `Usage: node scripts/check-module-review.mjs [options]
 
 Default: review the working tree against HEAD.`;
 
+const FLAGS = { "--staged": "staged", "--json": "json", "--fail-on-warnings": "failOnWarnings", "-h": "help", "--help": "help" };
+const VALUE_FLAGS = { "--base": "base", "--head": "head", "--name-status-file": "nameStatusFile", "--briefs": "briefs" };
+
 function parseArgs(argv) {
   const options = {
-    staged: false,
-    base: null,
-    head: null,
-    nameStatusFile: null,
-    briefs: null,
-    json: false,
-    failOnWarnings: false,
-    help: false,
+    staged: false, base: null, head: null, nameStatusFile: null, briefs: null, json: false, failOnWarnings: false, help: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--staged") options.staged = true;
-    else if (arg === "--json") options.json = true;
-    else if (arg === "--fail-on-warnings") options.failOnWarnings = true;
-    else if (arg === "-h" || arg === "--help") options.help = true;
-    else if (
-      arg === "--base" ||
-      arg === "--head" ||
-      arg === "--name-status-file" ||
-      arg === "--briefs"
-    ) {
+    if (Object.hasOwn(FLAGS, arg)) {
+      options[FLAGS[arg]] = true;
+    } else if (Object.hasOwn(VALUE_FLAGS, arg)) {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new Error(`${arg} needs a value`);
       index += 1;
-      if (arg === "--base") options.base = value;
-      else if (arg === "--head") options.head = value;
-      else if (arg === "--briefs") options.briefs = value;
-      else options.nameStatusFile = value;
+      options[VALUE_FLAGS[arg]] = value;
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
@@ -845,32 +582,13 @@ export function loadChanges({
   nameStatusFile = null,
   repoRoot = REPO_ROOT,
 } = {}) {
-  let raw;
-  if (nameStatusFile) {
-    raw = readFileSync(nameStatusFile, "utf8");
-  } else {
-    const range = staged ? ["--cached"] : base ? [`${base}...${head ?? "HEAD"}`] : ["HEAD"];
-    raw = execFileSync("git", ["diff", "--name-status", "-z", ...range], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    if (!staged && !base) {
-      const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        maxBuffer: 10 * 1024 * 1024,
-      });
-      return [
-        ...parseNameStatus(raw),
-        ...untracked
-          .split("\0")
-          .filter(Boolean)
-          .map((file) => ({ status: "A", path: file })),
-      ];
-    }
-  }
-  return parseNameStatus(raw);
+  if (nameStatusFile) return parseNameStatus(readFileSync(nameStatusFile, "utf8"));
+  const range = staged ? ["--cached"] : base ? [`${base}...${head ?? "HEAD"}`] : ["HEAD"];
+  const maxBuffer = 10 * 1024 * 1024;
+  const changes = parseNameStatus(git(["diff", "--name-status", "-z", ...range], repoRoot, { maxBuffer }));
+  if (staged || base) return changes;
+  const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], repoRoot, { maxBuffer });
+  return [...changes, ...untracked.split("\0").filter(Boolean).map((file) => ({ status: "A", path: file }))];
 }
 
 export function main(argv = process.argv.slice(2)) {
@@ -913,12 +631,10 @@ export function main(argv = process.argv.slice(2)) {
   console.log(options.json ? JSON.stringify(output, null, 2) : formatReport(result));
 
   if (!options.json && options.briefs) {
-    console.log(
-      "",
-      briefFiles.length > 0
-        ? `[module-review] wrote ${briefFiles.length} brief(s) to ${path.resolve(options.briefs)}`
-        : "[module-review] no module briefs to write",
-    );
+    const summary = briefFiles.length > 0
+      ? `[module-review] wrote ${briefFiles.length} brief(s) to ${path.resolve(options.briefs)}`
+      : "[module-review] no module briefs to write";
+    console.log("", summary);
     for (const file of briefFiles) console.log(`  ${file}`);
   }
 

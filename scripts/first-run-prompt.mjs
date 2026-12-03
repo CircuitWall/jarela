@@ -1,15 +1,9 @@
-// First-run interactive prompt offered by `jarela [start]` when no autostart
-// is registered yet. Inert in non-interactive contexts so the same binary
-// works in CI, pipes, Docker, sudo, and headless service envs.
+// First-run autostart prompt for `jarela [start]`; inert in CI, pipes, Docker, sudo, and headless envs.
 
 import { createInterface } from "node:readline/promises";
 import { isInstalled, install } from "./service-install.mjs";
 
-/**
- * Returns true when the calling shell looks safe to prompt in:
- * both stdio are TTYs, no CI signal, not running as root via sudo, and the
- * opt-out env var is unset.
- */
+/** True when both stdio are TTYs, no CI signal or opt-out is set, and not root via sudo. */
 export function shouldPromptForServiceInstall({
   stdin = process.stdin,
   stdout = process.stdout,
@@ -24,18 +18,11 @@ export function shouldPromptForServiceInstall({
 }
 
 /**
- * If autostart is not yet registered and the shell is interactive, offer to
- * install it. Returns true when the service was just installed (caller should
- * exit, because the autostart unit already spawned a Jarela instance on the
- * service port and the foreground process would collide with it).
+ * Offer to install autostart when unregistered in an interactive shell. Returns true
+ * once installed: the caller must exit because the service already owns the port.
  */
-export async function maybePromptServiceInstall({
-  log = console.log,
-  detect = isInstalled,
-  run = install,
-} = {}) {
-  if (!shouldPromptForServiceInstall()) return false;
-  if (detect()) return false;
+export async function maybePromptServiceInstall({ log = console.log, detect = isInstalled, run = install } = {}) {
+  if (!shouldPromptForServiceInstall() || detect()) return false;
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   let answer = "";
@@ -48,8 +35,7 @@ export async function maybePromptServiceInstall({
     rl.close();
   }
 
-  const yes = answer === "" || answer === "y" || answer === "yes";
-  if (!yes) {
+  if (!["", "y", "yes"].includes(answer)) {
     log("Skipping. Run `jarela install-service` later to enable autostart.");
     return false;
   }

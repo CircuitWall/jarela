@@ -5,56 +5,11 @@ import { pathToFileURL } from "node:url";
 
 const TYPES = ["feat", "fix", "docs", "refactor", "perf", "test", "build", "ci", "chore"];
 const IMPERATIVE_VERBS = new Set([
-  "add",
-  "align",
-  "allow",
-  "avoid",
-  "backfill",
-  "block",
-  "bump",
-  "check",
-  "clean",
-  "codify",
-  "configure",
-  "detect",
-  "document",
-  "drop",
-  "exclude",
-  "enable",
-  "enforce",
-  "expose",
-  "fix",
-  "gate",
-  "generate",
-  "group",
-  "hide",
-  "ignore",
-  "keep",
-  "merge",
-  "move",
-  "normalize",
-  "pin",
-  "prevent",
-  "publish",
-  "refresh",
-  "register",
-  "remove",
-  "render",
-  "require",
-  "reset",
-  "restore",
-  "reuse",
-  "route",
-  "run",
-  "skip",
-  "split",
-  "stream",
-  "tolerate",
-  "update",
-  "use",
-  "validate",
-  "verify",
-  "wire",
+  "add", "align", "allow", "avoid", "backfill", "block", "bump", "check", "clean", "codify", "configure",
+  "detect", "document", "drop", "exclude", "enable", "enforce", "expose", "fix", "gate", "generate", "group",
+  "hide", "ignore", "keep", "merge", "move", "normalize", "pin", "prevent", "publish", "refresh", "register",
+  "remove", "render", "require", "reset", "restore", "reuse", "route", "run", "skip", "split", "stream",
+  "tolerate", "update", "use", "validate", "verify", "wire",
 ]);
 const TYPE_PATTERN = TYPES.join("|");
 const SUBJECT_RE = new RegExp(`^(${TYPE_PATTERN})(\\([a-z0-9_/-]+\\))(!)?: ([a-z][a-z0-9 .,/':+-]*)$`);
@@ -79,17 +34,11 @@ function fail(message) {
 }
 
 function git(args) {
-  return execFileSync("git", args, {
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8",
-  }).trim();
+  return execFileSync("git", args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }).trim();
 }
 
 function firstCommitLine(raw) {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0 && !line.startsWith("#")) ?? "";
+  return raw.split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0 && !line.startsWith("#")) ?? "";
 }
 
 function isDependabot(author) {
@@ -98,12 +47,8 @@ function isDependabot(author) {
 
 function subjectErrors(subject, { allowLong = false } = {}) {
   const errors = [];
-  if (!allowLong && subject.length > 72) {
-    errors.push(`must be 72 characters or less (got ${subject.length})`);
-  }
-  if (!SUBJECT_RE.test(subject)) {
-    errors.push(`must match: type(scope)[!]: lowercase imperative description`);
-  }
+  if (!allowLong && subject.length > 72) errors.push(`must be 72 characters or less (got ${subject.length})`);
+  if (!SUBJECT_RE.test(subject)) errors.push(`must match: type(scope)[!]: lowercase imperative description`);
 
   const description = subject.includes(": ") ? subject.slice(subject.indexOf(": ") + 2) : "";
   const firstWord = description.split(/\s+/, 1)[0] ?? "";
@@ -113,12 +58,8 @@ function subjectErrors(subject, { allowLong = false } = {}) {
   if (/[A-Z]/.test(description)) {
     errors.push("description must be lowercase; avoid uppercase abbreviations like PR/API/CI");
   }
-  if (description.endsWith(".")) {
-    errors.push("description must not end with a period");
-  }
-  if (/[()]/.test(description)) {
-    errors.push("description must not contain parenthesized asides; use scope instead");
-  }
+  if (description.endsWith(".")) errors.push("description must not end with a period");
+  if (/[()]/.test(description)) errors.push("description must not contain parenthesized asides; use scope instead");
 
   return errors;
 }

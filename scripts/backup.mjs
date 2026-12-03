@@ -1,10 +1,7 @@
-// `jarela backup [dest]` — personal, local backup of the Jarela data dir.
-//
-// Databases are captured with `VACUUM INTO`, which produces a consistent
-// single-file snapshot even while the server holds them open in WAL mode.
-// Key material and bridge session credentials are never copied: secrets in
-// the database stay encrypted and can only be read with the original master
-// key (OS keychain, `.secret-key`, or PIN-wrapped `.secret-key.enc`).
+// `jarela backup [dest]` — local backup of the Jarela data dir. `VACUUM INTO`
+// gives consistent snapshots even while the server holds the WAL databases.
+// Key material and bridge session credentials are never copied; database
+// secrets stay encrypted under the original master key.
 
 import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -37,9 +34,7 @@ function realTarget(path) {
   }
   try {
     current = realpathSync.native(current);
-  } catch {
-    /* keep the lexical path */
-  }
+  } catch { /* keep the lexical path */ }
   return join(current, ...rest);
 }
 
@@ -48,9 +43,7 @@ function isInside(parent, child) {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-function sqlString(value) {
-  return `'${value.replace(/'/g, "''")}'`;
-}
+const sqlString = (value) => `'${value.replace(/'/g, "''")}'`;
 
 export function runBackup({ dataDir = resolveDataDir(), dest, now = new Date(), log = console.log } = {}) {
   const target = resolve(dest ?? `jarela-backup-${now.toISOString().replace(/[:.]/g, "-")}`);

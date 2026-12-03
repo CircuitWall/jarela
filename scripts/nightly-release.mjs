@@ -49,19 +49,9 @@ export function classifyRelease({ currentVersion, latestTag, commits }) {
     const releaseSubject = `chore(release): bump to ${currentVersion}`;
     const releaseCommit = commits.find((commit) => commit.subject === releaseSubject);
     if (releaseCommit && compareVersions(currentVersion, tagVersion) > 0) {
-      return {
-        action: "resume",
-        version: currentVersion,
-        targetSha: releaseCommit.sha,
-        latestTag,
-      };
+      return { action: "resume", version: currentVersion, targetSha: releaseCommit.sha, latestTag };
     }
-    return {
-      action: "manual",
-      reason: "main-version-mismatch",
-      version: currentVersion,
-      latestTag,
-    };
+    return { action: "manual", reason: "main-version-mismatch", version: currentVersion, latestTag };
   }
 
   const breakingCommits = commits.filter(breakingCommit);
@@ -146,11 +136,7 @@ function calculatePlan() {
   const mainSha = git("rev-parse", MAIN_REF);
   const packageJson = JSON.parse(git("show", `${MAIN_REF}:package.json`));
   const commits = readCommits(`${latestTag}..${MAIN_REF}`);
-  const plan = createPlan({
-    currentVersion: packageJson.version,
-    latestTag,
-    commits,
-  });
+  const plan = createPlan({ currentVersion: packageJson.version, latestTag, commits });
   if (plan.action === "resume") {
     const releaseCommit = commits.find((commit) => commit.sha === plan.targetSha);
     const releaseParent = git("rev-parse", `${plan.targetSha}^`).split(/\s+/)[0];

@@ -1,12 +1,5 @@
-// Hydrate .next/standalone/ with assets next build doesn't copy itself.
-//
-// `output: "standalone"` emits server.js + a minimal node_modules tree, but
-// leaves /static and /public empty — the user is expected to copy them in.
-// On Windows the install-to-system.ps1 script does this; on macOS/Linux nobody
-// did, so `node .next/standalone/server.js` 404'd every static asset and
-// `npm start` was the only documented launcher (which doesn't work in
-// standalone mode at all). This postbuild step makes `npm run build` produce
-// a self-contained runnable bundle on every platform.
+// Hydrate .next/standalone/ with the /static and /public assets `output: "standalone"`
+// leaves out, so `npm run build` yields a self-contained runnable bundle everywhere.
 
 import { cpSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -17,9 +10,7 @@ const root = process.cwd();
 const standalone = join(root, ".next", "standalone");
 
 if (!existsSync(standalone)) {
-  console.error(
-    "[postbuild] .next/standalone/ missing — is `output: 'standalone'` still set in next.config?",
-  );
+  console.error("[postbuild] .next/standalone/ missing — is `output: 'standalone'` still set in next.config?");
   process.exit(1);
 }
 
@@ -34,10 +25,7 @@ if (footprintProblems.length > 0) {
 }
 
 cpSync(join(root, "public"), join(standalone, "public"), { recursive: true, force: true });
-cpSync(join(root, ".next", "static"), join(standalone, ".next", "static"), {
-  recursive: true,
-  force: true,
-});
+cpSync(join(root, ".next", "static"), join(standalone, ".next", "static"), { recursive: true, force: true });
 // The Jarela Local embedding model (~136 MB) is downloaded on first use
 // (ADR-0101). Offline/air-gapped builds opt into bundling it.
 const bundleModel = process.env.JARELA_BUNDLE_LOCAL_EMBEDDING === "1";
@@ -49,6 +37,4 @@ if (bundleModel) {
   cpSync(assets, join(standaloneAssets, "local-embedding"), { recursive: true, force: true });
 }
 
-console.log(
-  `[postbuild] hydrated .next/standalone/ with public and .next/static${bundleModel ? " plus the bundled local embedding model" : ""}`,
-);
+console.log(`[postbuild] hydrated .next/standalone/ with public and .next/static${bundleModel ? " plus the bundled local embedding model" : ""}`);

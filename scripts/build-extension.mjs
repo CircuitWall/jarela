@@ -1,8 +1,5 @@
-// Build a (optionally rebranded) copy of the browser extension.
-//
-// The extension is loaded unpacked and its MV3 manifest + icons are static
-// files, so — unlike the web app, which reads NEXT_PUBLIC_APP_* at build
-// time — rebranding it needs a packaging step.
+// Build a (optionally rebranded) copy of the browser extension; its MV3 manifest
+// and icons are static, so rebranding needs this packaging step.
 //
 // Usage:
 //   node scripts/build-extension.mjs                       # upstream build
@@ -18,12 +15,8 @@
 //     "logo": "./brand/mark.png"
 //   }
 //
-// With no brand file the output is byte-equivalent to the in-tree
-// extension — `npm run test` asserts that, so the two can't drift.
-//
-// NOT rebrandable on purpose: the upstream credit (UPSTREAM_NAME /
-// UPSTREAM_URL in browser-extension/lib/brand.mjs) is never templated, so
-// every build keeps crediting the upstream project.
+// With no brand file the output is byte-equivalent to the in-tree extension (tested).
+// The upstream credit (UPSTREAM_NAME / UPSTREAM_URL in brand.mjs) is never templated.
 
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -38,8 +31,7 @@ const DEFAULT_OUT = resolve(root, "dist", "browser-extension");
 export const UPSTREAM_BRAND = Object.freeze({
   name: "Jarela",
   shortName: "Jarela",
-  description:
-    "Browser companion for Jarela: pick page elements, fill fields, rewrite text, and open the side panel.",
+  description: "Browser companion for Jarela: pick page elements, fill fields, rewrite text, and open the side panel.",
   accentColor: "#3b82f6",
 });
 
@@ -54,23 +46,18 @@ export function resolveBrand(raw) {
   b.name = name ?? b.name;
   // shortName defaults to the (possibly overridden) name, not to "Jarela".
   b.shortName = str(raw.shortName) ?? b.name;
-  // Only synthesize a description when the fork actually renamed the app —
-  // otherwise an empty brand.json would clobber the upstream description.
+  // Synthesize a description only for a renamed app, so an empty brand.json keeps upstream's.
   b.description = str(raw.description) ?? (name ? `Browser companion for ${name}.` : b.description);
 
   const accent = str(raw.accentColor);
   if (accent) {
-    if (!HEX.test(accent)) {
-      throw new Error(`brand.accentColor must be a hex color, got: ${accent}`);
-    }
+    if (!HEX.test(accent)) throw new Error(`brand.accentColor must be a hex color, got: ${accent}`);
     b.accentColor = accent;
   }
   return b;
 }
 
-// The manifest fields that carry a product name. Everything else in
-// manifest.json (permissions, entry points, commands' key bindings) is
-// build-invariant.
+// Rewrite only the manifest fields that carry a product name; the rest is build-invariant.
 export function brandManifest(manifest, brand) {
   const out = structuredClone(manifest);
   out.name = brand.name;
@@ -82,8 +69,7 @@ export function brandManifest(manifest, brand) {
 }
 
 export function renderBrandModule(brand, template) {
-  // Rewrite only the BRAND literal; the upstream constants and the helper
-  // functions below it are copied through untouched.
+  // Rewrite only the BRAND literal; upstream constants and helpers pass through untouched.
   const marker = "export const BRAND = Object.freeze({";
   const start = template.indexOf(marker);
   if (start === -1) throw new Error("brand.mjs: BRAND literal not found");
@@ -116,16 +102,12 @@ export async function buildExtension({ brandFile = null, outDir = DEFAULT_OUT, q
   });
 
   const manifest = JSON.parse(readFileSync(resolve(SRC, "manifest.json"), "utf8"));
-  writeFileSync(
-    resolve(outDir, "manifest.json"),
-    `${JSON.stringify(brandManifest(manifest, brand), null, 2)}\n`,
-  );
+  writeFileSync(resolve(outDir, "manifest.json"), `${JSON.stringify(brandManifest(manifest, brand), null, 2)}\n`);
 
   const template = readFileSync(resolve(SRC, "lib", "brand.mjs"), "utf8");
   writeFileSync(resolve(outDir, "lib", "brand.mjs"), renderBrandModule(brand, template));
 
-  // Regenerate toolbar icons from the brand logo. Skipped for upstream
-  // builds so the committed icons are copied through byte-for-byte.
+  // Regenerate icons only from a brand logo, so upstream builds copy committed icons byte-for-byte.
   const logo = typeof raw?.logo === "string" && raw.logo.trim() ? resolve(dirname(brandFile), raw.logo) : null;
   if (logo) {
     if (!existsSync(logo)) throw new Error(`brand.logo not found: ${logo}`);

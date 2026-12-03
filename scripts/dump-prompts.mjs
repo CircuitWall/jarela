@@ -15,25 +15,17 @@ const since = sinceIndex >= 0 ? args[sinceIndex + 1] : null;
 const narrow = args.includes("--changed") || since !== null;
 
 function changedFiles() {
-  const cmd = since
-    ? ["diff", "--name-only", `${since}...HEAD`]
-    // `-uall` lists individual untracked files instead of collapsing a new
-    // directory to a single entry, so a newly added prompt is found before it
-    // is staged.
-    : ["status", "--porcelain=1", "-uall"];
+  // `-uall` lists untracked files individually, so a new unstaged prompt is found.
+  const cmd = since ? ["diff", "--name-only", `${since}...HEAD`] : ["status", "--porcelain=1", "-uall"];
   const out = spawnSync("git", cmd, { encoding: "utf8" });
   if (out.status !== 0) return [];
-  return out.stdout
-    .split("\n")
-    .map((line) => (since ? line.trim() : line.slice(3).trim()))
-    .filter(Boolean);
+  return out.stdout.split("\n").map((line) => (since ? line.trim() : line.slice(3).trim())).filter(Boolean);
 }
 
-const result = spawnSync(
-  process.execPath,
-  ["node_modules/vitest/vitest.mjs", "run", "lib/agents/prompt-registry.test.ts"],
-  { stdio: "inherit", env: { ...process.env, JARELA_PROMPT_DUMP: "1" } },
-);
+const result = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run", "lib/agents/prompt-registry.test.ts"], {
+  stdio: "inherit",
+  env: { ...process.env, JARELA_PROMPT_DUMP: "1" },
+});
 if (result.status !== 0) process.exit(result.status ?? 1);
 
 const outDir = join(process.cwd(), ".prompts");

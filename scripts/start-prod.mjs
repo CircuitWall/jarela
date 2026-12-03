@@ -1,11 +1,5 @@
-// Cross-platform launcher for the standalone production server.
-//
-// `next start` does not work with `output: "standalone"` (Next prints a
-// warning and falls back to the dev-style start which can't see the bundled
-// chunks). The correct entry point is .next/standalone/server.js, but that
-// file reads PORT/HOSTNAME from env and we want sensible defaults that
-// match the dev port (4312). Setting env vars inline in package.json
-// scripts isn't portable across bash/zsh/PowerShell, so we do it here.
+// Cross-platform launcher for .next/standalone/server.js (`next start` does not
+// support `output: "standalone"`), with portable PORT/HOSTNAME defaults (4312).
 
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";

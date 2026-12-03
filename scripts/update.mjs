@@ -1,10 +1,6 @@
-// CLI-side update helpers.
-//
-// - notifyIfBehind(): prints a banner to stderr if the running version is
-//   behind the latest on the configured channel. Best-effort, non-blocking-ish.
-// - runUpdate(): re-invokes `npm i -g <pkg>@latest` (stable channel) or pulls
-//   from `main` (experimental channel). Detects "running from a cloned source
-//   tree" and either does a `git pull`+rebuild or bails with instructions.
+// CLI-side update helpers: notifyIfBehind() prints a best-effort stderr banner;
+// runUpdate() reinstalls from npm (stable) or `main` (experimental), and for a
+// source checkout pulls + rebuilds or prints instructions.
 //
 // Channels:
 //   JARELA_UPDATE_CHANNEL=stable  (default) tracks the npm "latest" tag
@@ -27,8 +23,7 @@ function resolveChannel() {
 
 function readCurrentVersion(root) {
   try {
-    const raw = readFileSync(join(root, "package.json"), "utf8");
-    return JSON.parse(raw).version ?? "0.0.0";
+    return JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version ?? "0.0.0";
   } catch { return "0.0.0"; }
 }
 
@@ -76,28 +71,20 @@ async function fetchLatestStable() {
 }
 
 async function fetchLatestMain() {
-  const [pkg, commit] = await Promise.all([
-    fetchJson(GH_RAW_PKG_URL),
-    fetchJson(GH_COMMIT_URL),
-  ]);
+  const [pkg, commit] = await Promise.all([fetchJson(GH_RAW_PKG_URL), fetchJson(GH_COMMIT_URL)]);
   if (!pkg?.version) throw new Error("missing version");
   if (!commit?.sha) throw new Error("missing commit sha");
   return { version: pkg.version, sha: commit.sha };
 }
 
-/** True iff the package root looks like a developer's source checkout
- *  (presence of .git) rather than an installed copy. */
+/** True iff the package root is a source checkout (has .git) rather than an installed copy. */
 function isFromSource(root) {
   return existsSync(join(root, ".git"));
 }
 
 function readLocalCommit(root) {
   if (!isFromSource(root)) return null;
-  const r = spawnSync("git", ["rev-parse", "HEAD"], {
-    cwd: root,
-    encoding: "utf8",
-    shell: process.platform === "win32",
-  });
+  const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", shell: process.platform === "win32" });
   if (r.status !== 0) return null;
   const sha = (r.stdout || "").trim();
   return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : null;
@@ -148,10 +135,7 @@ export async function notifyIfBehind({ root }) {
 }
 
 function spawnInherit(cmd, args) {
-  return spawnSync(cmd, args, {
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  });
+  return spawnSync(cmd, args, { stdio: "inherit", shell: process.platform === "win32" });
 }
 
 // spawnSync reports launch failures (e.g. ENOENT) via `error` with a null status.
@@ -159,6 +143,18 @@ function reportLaunchFailure(cmd, r) {
   if (!r.error) return false;
   console.error(`[jarela] could not run ${cmd}: ${r.error.message}. Check that ${cmd} is installed and on PATH.`);
   return true;
+}
+
+function globalInstall(spec, { retry, admin }) {
+  const r = spawnInherit("npm", ["i", "-g", spec]);
+  if (r.status === 0) {
+    console.log(`[jarela] update complete. Restart the server to pick up the new version.`);
+    return 0;
+  }
+  if (reportLaunchFailure("npm", r)) return 1;
+  console.error(`[jarela] npm exited ${r.status}. If you see EACCES, ${retry}:`);
+  console.error(process.platform === "win32" ? `[jarela]   (${admin})  npm i -g ${spec}` : `[jarela]   sudo npm i -g ${spec}`);
+  return r.status ?? 1;
 }
 
 async function runUpdateMain({ root, current }) {
@@ -187,19 +183,7 @@ async function runUpdateMain({ root, current }) {
 
   console.log(`[jarela] channel=main (experimental); installing from github:${REPO}#main`);
   console.log(`[jarela] current=${current}`);
-  const r = spawnInherit("npm", ["i", "-g", `github:${REPO}#main`]);
-  if (r.status !== 0) {
-    if (reportLaunchFailure("npm", r)) return 1;
-    console.error(`[jarela] npm exited ${r.status}. If you see EACCES, retry elevated:`);
-    if (process.platform === "win32") {
-      console.error(`[jarela]   (admin PowerShell)  npm i -g github:${REPO}#main`);
-    } else {
-      console.error(`[jarela]   sudo npm i -g github:${REPO}#main`);
-    }
-    return r.status ?? 1;
-  }
-  console.log(`[jarela] update complete. Restart the server to pick up the new version.`);
-  return 0;
+  return globalInstall(`github:${REPO}#main`, { retry: "retry elevated", admin: "admin PowerShell" });
 }
 
 export async function runUpdate({ root }) {
@@ -221,23 +205,6 @@ export async function runUpdate({ root }) {
     console.log(`[jarela] already up to date (${current}).`);
     return 0;
   }
-  if (latest) {
-    console.log(`[jarela] upgrading ${current} -> ${latest}`);
-  } else {
-    console.log(`[jarela] could not reach the registry; running install anyway`);
-  }
-
-  const r = spawnInherit("npm", ["i", "-g", `${PACKAGE_NAME}@latest`]);
-  if (r.status !== 0) {
-    if (reportLaunchFailure("npm", r)) return 1;
-    console.error(`[jarela] npm exited ${r.status}. If you see EACCES, retry with elevated permissions:`);
-    if (process.platform === "win32") {
-      console.error(`[jarela]   (run an admin PowerShell)  npm i -g ${PACKAGE_NAME}@latest`);
-    } else {
-      console.error(`[jarela]   sudo npm i -g ${PACKAGE_NAME}@latest`);
-    }
-    return r.status ?? 1;
-  }
-  console.log(`[jarela] update complete. Restart the server to pick up the new version.`);
-  return 0;
+  console.log(latest ? `[jarela] upgrading ${current} -> ${latest}` : `[jarela] could not reach the registry; running install anyway`);
+  return globalInstall(`${PACKAGE_NAME}@latest`, { retry: "retry with elevated permissions", admin: "run an admin PowerShell" });
 }

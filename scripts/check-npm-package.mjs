@@ -5,20 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-function executableFor(command) {
-  if (command === "node") return process.execPath;
-  return command;
-}
-
 function run(command, args, options = {}) {
   const useCmdForNpm = process.platform === "win32" && command === "npm";
-  const executable = useCmdForNpm ? (process.env.ComSpec || "cmd.exe") : executableFor(command);
+  const executable = useCmdForNpm ? (process.env.ComSpec || "cmd.exe") : command === "node" ? process.execPath : command;
   const finalArgs = useCmdForNpm ? ["/d", "/s", "/c", "npm", ...args] : args;
-  const result = spawnSync(executable, finalArgs, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    cwd: options.cwd,
-  });
+  const result = spawnSync(executable, finalArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], cwd: options.cwd });
   if (result.status !== 0) {
     throw new Error(
       `${executable} ${finalArgs.join(" ")} failed (exit ${result.status})\n${result.stdout}${result.stderr}${result.error?.stack ?? result.error ?? ""}`,
@@ -40,18 +31,11 @@ async function verifyBrandedServer(standalone, expectedName, dataDirectory) {
 
   const server = spawn(process.execPath, [join(standalone, "server.js")], {
     cwd: standalone,
-    env: {
-      ...process.env,
-      HOSTNAME: "127.0.0.1",
-      JARELA_DB_DIR: dataDirectory,
-      NODE_ENV: "production",
-      PORT: String(port),
-    },
+    env: { ...process.env, HOSTNAME: "127.0.0.1", JARELA_DB_DIR: dataDirectory, NODE_ENV: "production", PORT: String(port) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
-  server.stdout.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
-  server.stderr.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
+  for (const stream of [server.stdout, server.stderr]) stream.setEncoding("utf8").on("data", (chunk) => { output += chunk; });
 
   try {
     const deadline = Date.now() + 30_000;
@@ -62,12 +46,8 @@ async function verifyBrandedServer(standalone, expectedName, dataDirectory) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/`);
         const html = await response.text();
-        if (response.ok) {
-          if (!html.includes(expectedName)) {
-            throw new Error(`branded home page does not contain "${expectedName}"`);
-          }
-          return;
-        }
+        if (response.ok && !html.includes(expectedName)) throw new Error(`branded home page does not contain "${expectedName}"`);
+        if (response.ok) return;
       } catch (error) {
         if (error.message.includes("branded home page")) throw error;
       }
@@ -86,8 +66,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 const rootPkgPath = resolve(repoRoot, "package.json");
 
-// Mirror what `npm publish` does via the prepublishOnly hook so the packed
-// tarball reflects what end users will actually receive.
+// Mirror the prepublishOnly hook so the tarball matches what users receive.
 const originalRootPkg = readFileSync(rootPkgPath, "utf8");
 let filename = null;
 let extractDir = null;
@@ -97,9 +76,7 @@ try {
 
   const packJson = run("npm", ["pack", "--json"]);
   const packResult = JSON.parse(packJson);
-  const pack = Array.isArray(packResult)
-    ? packResult[0]
-    : Object.values(packResult)[0];
+  const pack = Array.isArray(packResult) ? packResult[0] : Object.values(packResult)[0];
   if (!pack?.filename) {
     throw new Error(`npm pack --json did not return a package filename:\n${packJson}`);
   }
@@ -113,9 +90,7 @@ try {
       .slice(0, 12)
       .map(({ path, size }) => `${path} (${size} bytes)`)
       .join("; ");
-    throw new Error(
-      `npm tarball is ${pack.size} bytes; maximum supported size is ${maxTarballSize} bytes. Largest entries: ${largestFiles}`,
-    );
+    throw new Error(`npm tarball is ${pack.size} bytes; maximum supported size is ${maxTarballSize} bytes. Largest entries: ${largestFiles}`);
   }
 
   const excludedStandaloneFiles = pack.files
@@ -127,14 +102,10 @@ try {
       path.startsWith(".next/standalone/node_modules/onnxruntime-web/")
     ));
   if (excludedStandaloneFiles.length > 0) {
-    throw new Error(
-      `npm tarball contains excluded standalone assets: ${excludedStandaloneFiles.join(", ")}`,
-    );
+    throw new Error(`npm tarball contains excluded standalone assets: ${excludedStandaloneFiles.join(", ")}`);
   }
 
-  const listing = run("tar", ["-tf", filename])
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const listing = run("tar", ["-tf", filename]).split(/\r?\n/).filter(Boolean);
 
   const required = [
     "package/.next/standalone/server.js",
@@ -159,8 +130,7 @@ try {
     "package/scripts/run-workspace-script-if-present.mjs",
     "package/scripts/prune-npm-source-maps.mjs",
     "package/docs/adoption/changesets.json",
-    // The extension rebranding step (ADR-0077) is only reachable by an
-    // overlay if both the script and its source tree are published.
+    // ADR-0077: extension rebranding needs both the script and its source tree.
     "package/scripts/build-extension.mjs",
     "package/browser-extension/manifest.json",
     "package/browser-extension/lib/brand.mjs",
@@ -173,14 +143,8 @@ try {
     }
   }
 
-  const packedTests = listing.filter((entry) =>
-    entry.startsWith("package/browser-extension/") && entry.endsWith(".test.mjs"),
-  );
-  if (packedTests.length > 0) {
-    throw new Error(
-      `npm tarball ships browser-extension test files: ${packedTests.join(", ")}`,
-    );
-  }
+  const packedTests = listing.filter((entry) => entry.startsWith("package/browser-extension/") && entry.endsWith(".test.mjs"));
+  if (packedTests.length > 0) throw new Error(`npm tarball ships browser-extension test files: ${packedTests.join(", ")}`);
 
   if (!listing.some((entry) => entry.startsWith("package/.next/standalone/.next/static/"))) {
     throw new Error("npm tarball is missing hydrated .next/static assets inside the standalone bundle");
@@ -191,21 +155,14 @@ try {
 
   const packedManifest = run("tar", ["-xOf", filename, "package/package.json"]);
   if (/"workspace:/i.test(packedManifest)) {
-    throw new Error(
-      "npm tarball contains literal `workspace:` dependency specs — end-user `npm install` would fail with EUNSUPPORTEDPROTOCOL",
-    );
+    throw new Error("npm tarball contains literal `workspace:` dependency specs — end-user `npm install` would fail with EUNSUPPORTEDPROTOCOL");
   }
 
   const packedPackage = JSON.parse(packedManifest);
-  if (packedPackage.dependencies?.["@huggingface/transformers"]) {
-    throw new Error(
-      "npm package must not hard-install @huggingface/transformers: the embedding runtime is an on-demand install (ADR-0122)",
-    );
-  }
-  if (packedPackage.dependencies?.["@microsoft/copilot-sdk"]) {
-    throw new Error(
-      "npm package must not hard-install @microsoft/copilot-sdk: the Copilot runtime is an on-demand install (ADR-0122)",
-    );
+  for (const [dependency, runtime] of [["@huggingface/transformers", "embedding"], ["@microsoft/copilot-sdk", "Copilot"]]) {
+    if (packedPackage.dependencies?.[dependency]) {
+      throw new Error(`npm package must not hard-install ${dependency}: the ${runtime} runtime is an on-demand install (ADR-0122)`);
+    }
   }
   if (!packedPackage.dependencies?.["@serwist/next"]) {
     throw new Error("npm package must install @serwist/next to support consumer builds");
@@ -214,12 +171,7 @@ try {
   extractDir = mkdtempSync(join(tmpdir(), "jarela-package-"));
   const consumerPackageRoot = join(extractDir, "package");
   run("tar", ["-xf", filename, "-C", extractDir]);
-  run("npm", [
-    "install",
-    "--omit=dev",
-    "--no-audit",
-    "--no-fund",
-  ], { cwd: consumerPackageRoot });
+  run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], { cwd: consumerPackageRoot });
   // The two heavy runtimes are optional capabilities: a plain install must not
   // carry them, and the app must still build, boot, and serve (verified below).
   run("node", ["-e", [
@@ -245,22 +197,13 @@ try {
     systemName: "Package Brand System",
     assets: { logoLight: "brand-assets/logo.svg" },
   }));
-  run("node", [
-    "scripts/jarela-bin.mjs",
-    "build-branded",
-    "--brand",
-    brandConfigPath,
-  ], { cwd: consumerPackageRoot });
+  run("node", ["scripts/jarela-bin.mjs", "build-branded", "--brand", brandConfigPath], { cwd: consumerPackageRoot });
 
   const brandedStandalone = join(consumerPackageRoot, ".next", "standalone");
   if (readFileSync(join(brandedStandalone, "public", "branding", "logoLight.svg"), "utf8") !== logoContents) {
     throw new Error("branded build did not copy the configured logo into the standalone bundle");
   }
-  await verifyBrandedServer(
-    brandedStandalone,
-    "Jarela Package Branding Test",
-    join(extractDir, "runtime-data"),
-  );
+  await verifyBrandedServer(brandedStandalone, "Jarela Package Branding Test", join(extractDir, "runtime-data"));
 
   console.log(`[npm-package] ok: ${filename} contains a runnable branded standalone bundle`);
 } finally {

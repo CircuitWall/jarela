@@ -14,34 +14,21 @@ function semverParts(version) {
 function compareSemver(a, b) {
   const [aMaj, aMin, aPat] = semverParts(a);
   const [bMaj, bMin, bPat] = semverParts(b);
-  if (aMaj !== bMaj) return aMaj - bMaj;
-  if (aMin !== bMin) return aMin - bMin;
-  return aPat - bPat;
+  return aMaj - bMaj || aMin - bMin || aPat - bPat;
 }
 
 async function collectVersionsFromLockfile() {
-  const lockPath = path.join(process.cwd(), "package-lock.json");
-  const raw = await fs.readFile(lockPath, "utf8");
-  const lock = JSON.parse(raw);
-  const versions = new Set();
-
-  const rootDep = lock?.dependencies?.["link-preview-js"]?.version;
-  if (typeof rootDep === "string") {
-    versions.add(rootDep);
-  }
-
+  const lock = JSON.parse(await fs.readFile(path.join(process.cwd(), "package-lock.json"), "utf8"));
+  const candidates = [lock?.dependencies?.["link-preview-js"]?.version];
   const packages = lock?.packages;
   if (packages && typeof packages === "object") {
     for (const [pkgPath, pkgMeta] of Object.entries(packages)) {
-      if (!pkgPath.endsWith("node_modules/link-preview-js")) continue;
-      const version = pkgMeta && typeof pkgMeta === "object" ? pkgMeta.version : undefined;
-      if (typeof version === "string") {
-        versions.add(version);
+      if (pkgPath.endsWith("node_modules/link-preview-js")) {
+        candidates.push(pkgMeta && typeof pkgMeta === "object" ? pkgMeta.version : undefined);
       }
     }
   }
-
-  return versions;
+  return new Set(candidates.filter((version) => typeof version === "string"));
 }
 
 async function main() {
@@ -54,15 +41,11 @@ async function main() {
 
   const vulnerable = versions.filter((v) => compareSemver(v, MIN_SAFE) < 0);
   if (vulnerable.length > 0) {
-    console.error(
-      `[link-preview] FAIL: found vulnerable link-preview-js versions: ${vulnerable.join(", ")} (< ${MIN_SAFE})`
-    );
+    console.error(`[link-preview] FAIL: found vulnerable link-preview-js versions: ${vulnerable.join(", ")} (< ${MIN_SAFE})`);
     process.exit(1);
   }
 
-  console.log(
-    `[link-preview] PASS: installed link-preview-js versions are patched: ${versions.join(", ")}`
-  );
+  console.log(`[link-preview] PASS: installed link-preview-js versions are patched: ${versions.join(", ")}`);
 }
 
 main().catch((error) => {

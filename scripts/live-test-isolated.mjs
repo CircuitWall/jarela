@@ -1,15 +1,7 @@
 #!/usr/bin/env node
-// Orchestrator for an isolated live-test run.
-//
-//  1. Picks an isolated DB dir (JARELA_DB_DIR -> %TEMP%/jarela-livetest by default).
-//  2. Spawns `next dev --webpack -p <port>` with that dir.
-//  3. Polls until the server is healthy.
-//  4. Runs scripts/live-test.mjs against it, with JARELA_SEED_FROM_PROD=1 so
-//     real provider credentials are copied from ~/.jarela (read-only).
-//  5. Tears the server down on exit.
-//
-// Production data is never written; this only READS from prod via SQLite
-// read-only mode.
+// Isolated live-test run: start `next dev` on a temporary DB dir, wait until it
+// is healthy, run scripts/live-test.mjs with JARELA_SEED_FROM_PROD=1 (prod
+// credentials are only READ, via SQLite read-only mode), then tear down.
 //
 // Usage:
 //   node scripts/live-test-isolated.mjs            # infra + CRUD only
@@ -43,15 +35,11 @@ log(`isolated DB dir: ${DB_DIR}`);
 
 // 2. Start dev server
 log(`starting next dev on :${PORT} (this won't touch ~/.jarela)`);
-const server = spawn(
-  process.platform === "win32" ? "npx.cmd" : "npx",
-  ["next", "dev", "--webpack", "-p", String(PORT)],
-  {
-    env: { ...process.env, JARELA_DB_DIR: DB_DIR },
-    stdio: ["ignore", "pipe", "pipe"],
-    shell: process.platform === "win32",
-  },
-);
+const server = spawn(process.platform === "win32" ? "npx.cmd" : "npx", ["next", "dev", "--webpack", "-p", String(PORT)], {
+  env: { ...process.env, JARELA_DB_DIR: DB_DIR },
+  stdio: ["ignore", "pipe", "pipe"],
+  shell: process.platform === "win32",
+});
 
 let serverReady = false;
 server.stdout.on("data", (buf) => {
@@ -67,9 +55,7 @@ function shutdown(code) {
   if (server.exitCode === null) {
     log(`shutting down dev server (pid=${server.pid})`);
     if (process.platform === "win32") {
-      // On Windows, spawn was through cmd.exe (shell:true) so SIGTERM to the
-      // shell wrapper does NOT cascade to the actual node/next.exe child.
-      // Use taskkill /T to terminate the whole process tree.
+      // SIGTERM to the cmd.exe wrapper does not reach next; kill the whole tree.
       try {
         spawn("taskkill", ["/PID", String(server.pid), "/T", "/F"], { stdio: "ignore" });
       } catch {}
@@ -101,18 +87,10 @@ if (Date.now() >= DEADLINE) {
 
 // 4. Run live-test with prod-seed enabled
 log(`running scripts/live-test.mjs ${PASS_ARGS.join(" ")} (with prod credential seed)`);
-const runner = spawn(
-  process.execPath,
-  ["scripts/live-test.mjs", ...PASS_ARGS],
-  {
-    env: {
-      ...process.env,
-      JARELA_URL: BASE,
-      JARELA_SEED_FROM_PROD: "1",
-    },
-    stdio: "inherit",
-  },
-);
+const runner = spawn(process.execPath, ["scripts/live-test.mjs", ...PASS_ARGS], {
+  env: { ...process.env, JARELA_URL: BASE, JARELA_SEED_FROM_PROD: "1" },
+  stdio: "inherit",
+});
 
 runner.on("exit", (code) => {
   log(`live-test exited with code ${code}`);

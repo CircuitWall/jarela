@@ -23,9 +23,7 @@ function hasWorkspacePackages() {
     const pkgJson = join(packagesDir, entry, "package.json");
     try {
       if (statSync(pkgJson).isFile()) return true;
-    } catch {
-      // Ignore non-package entries.
-    }
+    } catch { /* not a package */ }
   }
   return false;
 }
@@ -40,10 +38,7 @@ const command = npmExecPath ? process.execPath : process.platform === "win32" ? 
 const args = npmExecPath
   ? [npmExecPath, "run", scriptName, "--workspaces", "--if-present"]
   : ["run", scriptName, "--workspaces", "--if-present"];
-const result = spawnSync(command, args, {
-  cwd: repoRoot,
-  stdio: "inherit",
-});
+const result = spawnSync(command, args, { cwd: repoRoot, stdio: "inherit" });
 
 if (result.error) {
   console.error(result.error.message);
