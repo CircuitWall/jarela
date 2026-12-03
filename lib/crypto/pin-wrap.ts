@@ -34,11 +34,9 @@ import { errorMessage } from "@/lib/utils/error";
 const VERSION_V1 = 0x01;
 const KDF_SCRYPT = 0x01;
 
-// OWASP-recommended scrypt parameters for password storage (Cheat
-// Sheet 2024): N=2^17 (~128 MiB working memory), r=8, p=1. Tuned to
-// ~500 ms per derivation on a 2024 laptop; offline brute force of the
-// 1 M 6-digit PIN keyspace runs into thousands of CPU-hours per attempt
-// stream on commodity attacker hardware bottlenecked by memory bandwidth.
+// OWASP 2024 scrypt parameters: N=2^17 (~128 MiB), r=8, p=1 — ~500 ms
+// per derivation, so brute-forcing the 1 M-PIN keyspace offline is
+// memory-bandwidth bound.
 const SCRYPT_LOG2_N = 17;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
@@ -48,9 +46,7 @@ const SALT_LENGTH = 16;
 const NONCE_LENGTH = 12;
 const MASTER_KEY_LENGTH = 32;
 
-// scrypt's working-set memory is ~ 128 * r * N bytes. At N=2^17, r=8
-// that's ~128 MiB, which exceeds Node's default 32 MiB maxmem cap.
-// Set explicitly so the call doesn't reject with "memory limit exceeded".
+// ~128 * r * N bytes exceeds Node's default 32 MiB scrypt maxmem.
 const SCRYPT_MAXMEM = 256 * 1024 * 1024;
 
 export const PIN_WRAPPED_KEYFILE_SIZE = 90;
@@ -89,10 +85,8 @@ export function wrapMasterKey(masterKey: Buffer, pin: string): Buffer {
   const wrappedKey = Buffer.concat([cipher.update(masterKey), cipher.final()]);
   const tag = cipher.getAuthTag();
 
-  // Zero the KEK as soon as we're done with it. Doesn't help against a
-  // memory-dumping attacker (the master key itself is also in RAM once
-  // unlocked) but reduces the window where two pieces of key material
-  // sit alongside each other.
+  // Zero the KEK promptly to shorten the window where two pieces of key
+  // material sit in memory together.
   kek.fill(0);
 
   return serialize({
@@ -125,17 +119,13 @@ export function unwrapMasterKey(buf: Buffer, pin: string): Buffer {
       decipher.final(),
     ]);
     if (masterKey.length !== MASTER_KEY_LENGTH) {
-      // Defensive — AES-GCM with a 32-byte input always yields 32 bytes,
-      // but if the blob was crafted with a different wrappedKey length
-      // this is the line that catches it.
+      // Defensive: catches a blob crafted with a different wrappedKey length.
       throw new Error(`unwrapped key wrong length: ${masterKey.length}`);
     }
     return masterKey;
   } catch (err) {
-    // GCM auth-tag mismatch surfaces as an "Unsupported state or unable
-    // to authenticate data" error. Normalize to a typed error the
-    // unlock route can map to HTTP 401 (wrong PIN) vs HTTP 500 (broken
-    // blob, file corruption, etc.).
+    // A GCM tag mismatch ("unable to authenticate data") means a wrong
+    // PIN; the typed error lets the route answer 401 instead of 500.
     const msg = errorMessage(err);
     if (/authenticate|state|tag/i.test(msg)) {
       throw new InvalidPinError();
@@ -153,8 +143,7 @@ export class InvalidPinError extends Error {
   }
 }
 
-// 6 ASCII digits. Anything else throws before we burn the ~500 ms scrypt
-// cost on input that can't possibly be valid.
+// 6 ASCII digits, checked before spending the ~500 ms scrypt cost.
 function assertValidPin(pin: string): void {
   if (typeof pin !== "string" || !/^\d{6}$/.test(pin)) {
     throw new Error("PIN must be exactly 6 digits");

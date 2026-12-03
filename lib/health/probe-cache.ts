@@ -33,22 +33,18 @@ function scheduleRefresh(id: string): void {
   if (!backgroundRefreshEnabled() || inFlight.has(id)) return;
   inFlight.add(id);
   void (async () => {
+    let readiness: CacheEntry["readiness"] | null = null;
     try {
       const result = await runProbe(id as Parameters<typeof runProbe>[0]);
-      if (result.status === "ok") {
-        cache.set(id, { readiness: "ready", checkedAt: Date.now() });
-      } else if (result.status === "unconfigured" || result.status === "auth_failed") {
-        cache.set(id, { readiness: "unconfigured", checkedAt: Date.now() });
-      } else {
-        // transient/error: keep whatever we had, just restart the TTL clock.
-        const previous = cache.get(id);
-        cache.set(id, { readiness: previous?.readiness ?? "ready", checkedAt: Date.now() });
-      }
+      if (result.status === "ok") readiness = "ready";
+      else if (result.status === "unconfigured" || result.status === "auth_failed") readiness = "unconfigured";
     } catch {
-      cache.set(id, { readiness: cache.get(id)?.readiness ?? "ready", checkedAt: Date.now() });
+      // Treated like transient/error below.
     } finally {
       inFlight.delete(id);
     }
+    // transient/error: keep whatever we had, just restart the TTL clock.
+    cache.set(id, { readiness: readiness ?? cache.get(id)?.readiness ?? "ready", checkedAt: Date.now() });
   })();
 }
 

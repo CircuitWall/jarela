@@ -1,6 +1,5 @@
-// Redaction pattern store. Loads ~/.jarela/redaction-patterns.json, falls
-// back to baked-in defaults when the file is missing or invalid, and
-// re-reads on file mtime change. See ADR-0064.
+// Redaction pattern store (ADR-0064): ~/.jarela/redaction-patterns.json,
+// re-read on mtime change, with baked-in defaults when missing or invalid.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,11 +24,8 @@ const EntropyHeuristicSchema = z.object({
   exclude_patterns: z.array(z.string()).default([]),
 });
 
-// Pure-digit runs (credit cards, phone numbers, account numbers, generic
-// numeric IDs) have low Shannon entropy and slip past the high-entropy
-// heuristic. This catches consecutive digits optionally joined by
-// `separators` (e.g. "4111 1111 1111 1111", "+46-70-123-4567"), counting
-// digits only against `min_digits`.
+// Pure-digit runs (cards, phones, account numbers) have low entropy; this
+// catches digits optionally joined by `separators`, counting only digits.
 const DigitRunHeuristicSchema = z.object({
   enabled: z.boolean().default(true),
   min_digits: z.number().int().positive(),
@@ -39,13 +35,9 @@ const DigitRunHeuristicSchema = z.object({
 
 const DEFAULT_DIGIT_RUN = {
   enabled: true,
-  // 8 digits catches phone numbers (and longer: credit cards, IBAN
-  // tails, account numbers) while leaving 6-digit OTPs, 5-digit ZIPs,
-  // and 4-digit PINs / years alone.
+  // Catches phones and longer; leaves OTPs, ZIPs, PINs and years alone.
   min_digits: 8,
-  // Spaces, hyphens, and dots are the common human-readable
-  // separators for numeric secrets. `/` is intentionally excluded so
-  // dates like `2026/06/19` stay unmatched.
+  // `/` is excluded so dates like `2026/06/19` stay unmatched.
   separators: " -.",
   // Everyday numbers that are 8+ digits once separators are ignored:
   // dates (also inside model ids like gpt-4o-2024-08-06), IPv4 addresses,
@@ -68,12 +60,10 @@ const NOT_CALL = "(?![^\\s\"',;&]*\\()";
 const UNQUOTED_VALUE = `${CODE_REF}${NOT_PLAIN_WORD}${NOT_CALL}[^\\s"',;&]`;
 const QUOTED_VALUE = "(?!\\$\\{|\\{\\{|<)[^\"'\\r\\n]";
 const PASSWORD_KEY = "(?:[Pp]ass(?:word|wd|phrase)|PASS(?:WORD|WD|PHRASE)|[_-][Ss]ecret|[_-]SECRET)";
-// Any identifier whose last word names a credential: `api_key`,
-// `STRIPE_WEBHOOK_SECRET`, `x-api-key`, `accessToken`, `client.secret`,
-// `db_password`, `credentials`, `session_id`. The leading lookbehind keeps
-// `monkey`/`hotkey` from matching, and the value still has to pass
-// `credential_shape`, so unknown credential formats are caught by context
-// rather than by vendor prefix.
+// Any identifier whose last word names a credential (`api_key`,
+// `x-api-key`, `accessToken`, `session_id`, ...). The lookbehind keeps
+// `monkey`/`hotkey` out, and values must pass `credential_shape`, so unknown
+// formats are caught by context rather than vendor prefix.
 const CREDENTIAL_WORD_LOWER = "(?:key|apikey|token|secret|pass(?:word|wd|phrase)?|credentials?|auth|signature|cookie|session(?:[_-]?id)?|pat)";
 const CREDENTIAL_WORD_UPPER = "(?:KEY|APIKEY|TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)?|CREDENTIALS?|AUTH|SIGNATURE|COOKIE|SESSION(?:_?ID)?|PAT)";
 const CREDENTIAL_WORD_CAP = "(?:Key|Token|Secret|Pass(?:word|wd|phrase)?|Credentials?|Auth|Signature|Cookie|Session(?:Id)?)";
@@ -104,229 +94,96 @@ const RedactionConfigSchema = z.object({
 });
 
 export type RedactionConfig = z.infer<typeof RedactionConfigSchema>;
+type RedactionPattern = RedactionConfig["patterns"][number];
+
+function defaultPattern(
+  name: string,
+  regex: string,
+  type_hint: string = name,
+  validator?: RedactionPattern["validator"],
+): RedactionPattern {
+  return { name, regex, type_hint, ...(validator ? { validator } : {}), enabled: true };
+}
 
 export const DEFAULT_REDACTION_CONFIG: RedactionConfig = {
   patterns: [
-    {
-      name: "anthropic_api_key",
-      regex: "sk-ant-[A-Za-z0-9_-]{20,}",
-      type_hint: "anthropic_api_key",
-      enabled: true,
-    },
-    {
-      name: "openai_api_key",
-      regex: "sk-(?:proj-)?[A-Za-z0-9_-]{20,}",
-      type_hint: "openai_api_key",
-      enabled: true,
-    },
-    {
-      name: "aws_access_key",
-      regex: "AKIA[0-9A-Z]{16}",
-      type_hint: "aws_access_key",
-      enabled: true,
-    },
-    {
-      name: "github_token",
-      regex: "gh[pousr]_[A-Za-z0-9]{36,}",
-      type_hint: "github_token",
-      enabled: true,
-    },
-    {
-      name: "github_fine_grained_token",
-      regex: "github_pat_[A-Za-z0-9_]{50,}",
-      type_hint: "github_token",
-      enabled: true,
-    },
-    {
-      name: "gitlab_token",
-      regex: "glpat-[A-Za-z0-9_-]{20,}",
-      type_hint: "gitlab_token",
-      enabled: true,
-    },
-    {
-      name: "slack_token",
-      regex: "xox[abposr]-[A-Za-z0-9-]{10,}",
-      type_hint: "slack_token",
-      enabled: true,
-    },
-    {
-      name: "stripe_key",
-      regex: "\\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
-      type_hint: "stripe_key",
-      enabled: true,
-    },
-    {
-      name: "google_api_key",
-      regex: "AIza[A-Za-z0-9_-]{35}",
-      type_hint: "google_api_key",
-      enabled: true,
-    },
-    {
-      name: "npm_token",
-      regex: "\\bnpm_[A-Za-z0-9]{36}\\b",
-      type_hint: "npm_token",
-      enabled: true,
-    },
-    {
-      name: "huggingface_token",
-      regex: "\\bhf_[A-Za-z0-9]{30,}\\b",
-      type_hint: "huggingface_token",
-      enabled: true,
-    },
-    {
-      name: "jwt",
-      regex: "eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
-      type_hint: "jwt",
-      enabled: true,
-    },
-    {
-      name: "pem_block",
-      regex: "-----BEGIN [A-Z ]+-----[\\s\\S]+?-----END [A-Z ]+-----",
-      type_hint: "pem_block",
-      enabled: true,
-    },
-    {
-      name: "bearer_header",
-      regex: "Bearer\\s+[A-Za-z0-9._~+/=-]{20,}",
-      type_hint: "bearer_token",
-      enabled: true,
-    },
-    {
-      name: "basic_auth_header",
-      regex: "(?<=[Aa]uthorization[\"']?\\s*:\\s*[\"']?[Bb]asic\\s+)[A-Za-z0-9+/]{8,}={0,2}",
-      type_hint: "basic_auth",
-      enabled: true,
-    },
-    {
-      name: "us_ssn",
-      regex: "\\b\\d{3}-\\d{2}-\\d{4}\\b",
-      type_hint: "us_ssn",
-      enabled: true,
-    },
-    {
-      name: "swedish_personnummer",
-      regex: "\\b(?:\\d{2})?\\d{6}[-+]\\d{4}\\b",
-      type_hint: "swedish_personnummer",
-      validator: "personnummer_check",
-      enabled: true,
-    },
-    {
-      name: "iban",
-      regex: "\\b[A-Z]{2}\\d{2}[A-Z0-9]{11,30}\\b",
-      type_hint: "iban",
-      validator: "mod97",
-      enabled: true,
-    },
-    {
-      name: "swedish_bankgiro",
-      regex: "\\b\\d{3,4}-\\d{4}\\b",
-      type_hint: "swedish_bankgiro",
-      validator: "luhn",
-      enabled: true,
-    },
-    {
-      name: "swedish_plusgiro",
-      regex: "\\b\\d{2,8}-\\d\\b",
-      type_hint: "swedish_plusgiro",
-      validator: "luhn",
-      enabled: true,
-    },
+    defaultPattern("anthropic_api_key", "sk-ant-[A-Za-z0-9_-]{20,}"),
+    defaultPattern("openai_api_key", "sk-(?:proj-)?[A-Za-z0-9_-]{20,}"),
+    defaultPattern("aws_access_key", "AKIA[0-9A-Z]{16}"),
+    defaultPattern("github_token", "gh[pousr]_[A-Za-z0-9]{36,}"),
+    defaultPattern("github_fine_grained_token", "github_pat_[A-Za-z0-9_]{50,}", "github_token"),
+    defaultPattern("gitlab_token", "glpat-[A-Za-z0-9_-]{20,}"),
+    defaultPattern("slack_token", "xox[abposr]-[A-Za-z0-9-]{10,}"),
+    defaultPattern("stripe_key", "\\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"),
+    defaultPattern("google_api_key", "AIza[A-Za-z0-9_-]{35}"),
+    defaultPattern("npm_token", "\\bnpm_[A-Za-z0-9]{36}\\b"),
+    defaultPattern("huggingface_token", "\\bhf_[A-Za-z0-9]{30,}\\b"),
+    defaultPattern("jwt", "eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"),
+    defaultPattern("pem_block", "-----BEGIN [A-Z ]+-----[\\s\\S]+?-----END [A-Z ]+-----"),
+    defaultPattern("bearer_header", "Bearer\\s+[A-Za-z0-9._~+/=-]{20,}", "bearer_token"),
+    defaultPattern("basic_auth_header", "(?<=[Aa]uthorization[\"']?\\s*:\\s*[\"']?[Bb]asic\\s+)[A-Za-z0-9+/]{8,}={0,2}", "basic_auth"),
+    defaultPattern("us_ssn", "\\b\\d{3}-\\d{2}-\\d{4}\\b"),
+    defaultPattern("swedish_personnummer", "\\b(?:\\d{2})?\\d{6}[-+]\\d{4}\\b", "swedish_personnummer", "personnummer_check"),
+    defaultPattern("iban", "\\b[A-Z]{2}\\d{2}[A-Z0-9]{11,30}\\b", "iban", "mod97"),
+    defaultPattern("swedish_bankgiro", "\\b\\d{3,4}-\\d{4}\\b", "swedish_bankgiro", "luhn"),
+    defaultPattern("swedish_plusgiro", "\\b\\d{2,8}-\\d\\b", "swedish_plusgiro", "luhn"),
     // Credential assignments mask only the value (lookbehind keeps the key
     // visible) so the model still knows what kind of value was held back.
     // `pwd` is left out on purpose: it is the shell working-directory
     // command and shows up constantly in tool output.
-    {
-      name: "password_quoted",
-      regex: `(?<=${PASSWORD_KEY}["']?\\s*[:=]\\s*["'])${QUOTED_VALUE}{3,}(?=["'])`,
-      type_hint: "password",
-      enabled: true,
-    },
-    {
-      name: "password_assignment",
-      regex: `(?<=${PASSWORD_KEY}\\s*[:=]\\s*)${UNQUOTED_VALUE}{3,}`,
-      type_hint: "password",
-      enabled: true,
-    },
-    {
-      name: "password_phrase",
-      regex: "(?<=\\b(?:[Pp]ass(?:word|phrase|code)|PASSWORD)\\s+(?:is|was)\\s+)(?![a-z]+\\b)[^\\s\"',;]{4,}(?<!\\.)",
-      type_hint: "password",
-      enabled: true,
-    },
-    {
-      name: "credential_quoted",
-      regex: `(?<=${CREDENTIAL_KEY}["']?${KEY_SEPARATOR}["'])[^"'\\r\\n]{8,}(?=["'])`,
-      type_hint: "credential",
-      validator: "credential_shape",
-      enabled: true,
-    },
-    {
-      name: "credential_assignment",
-      regex: `(?<=${CREDENTIAL_KEY}${KEY_SEPARATOR})[^\\s"',;&<>(){}\\[\\]]{8,}`,
-      type_hint: "credential",
-      validator: "credential_shape",
-      enabled: true,
-    },
-    {
-      name: "pin_code",
-      regex: "(?<=\\b(?:PIN|[Pp]in [Cc]ode|PIN [Cc]ode|[Pp]asscode|CVV|CVC|[Cc]vv|[Cc]vc|[Ss]ecurity [Cc]ode)(?:\\s+(?:is|was))?\\s*[:=#]?\\s*)\\d{3,8}\\b",
-      type_hint: "pin",
-      enabled: true,
-    },
-    {
-      name: "labelled_private_key",
-      regex: "(?<=\\b(?:[Pp]rivate[ _-]?[Kk]ey|PRIVATE_KEY|[Ss]eed)\\W{0,4}(?:0x)?)[a-fA-F0-9]{64}\\b",
-      type_hint: "private_key",
-      enabled: true,
-    },
-    {
-      name: "us_phone",
-      regex: "\\(\\d{3}\\)\\s?\\d{3}[-.\\s]\\d{4}\\b",
-      type_hint: "phone",
-      enabled: true,
-    },
-    {
-      name: "bank_account",
-      regex: "(?<=\\b(?:[Kk]onto(?:nummer|nr\\.?)?|[Bb]ank [Aa]ccount(?: [Nn]o\\.?| [Nn]umber)?|[Aa]ccount [Nn](?:o\\.?|umber))\\s*[:#]?\\s*)\\d[\\d -]{5,}\\d",
-      type_hint: "bank_account",
-      enabled: true,
-    },
-    {
-      name: "passport_number",
-      regex: "(?<=\\b[Pp]assport\\s*(?:(?:[Nn]o\\.?|[Nn]umber|#)\\s*)?[:#]?\\s*)(?=[A-Z]*\\d)[A-Z0-9]{6,9}\\b",
-      type_hint: "passport_number",
-      enabled: true,
-    },
-    {
-      name: "url_credentials",
-      regex: "(?<=\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s:/@]+:)[^\\s@/]+(?=@)",
-      type_hint: "url_password",
-      enabled: true,
-    },
+    defaultPattern("password_quoted", `(?<=${PASSWORD_KEY}["']?\\s*[:=]\\s*["'])${QUOTED_VALUE}{3,}(?=["'])`, "password"),
+    defaultPattern("password_assignment", `(?<=${PASSWORD_KEY}\\s*[:=]\\s*)${UNQUOTED_VALUE}{3,}`, "password"),
+    defaultPattern(
+      "password_phrase",
+      "(?<=\\b(?:[Pp]ass(?:word|phrase|code)|PASSWORD)\\s+(?:is|was)\\s+)(?![a-z]+\\b)[^\\s\"',;]{4,}(?<!\\.)",
+      "password",
+    ),
+    defaultPattern(
+      "credential_quoted",
+      `(?<=${CREDENTIAL_KEY}["']?${KEY_SEPARATOR}["'])[^"'\\r\\n]{8,}(?=["'])`,
+      "credential",
+      "credential_shape",
+    ),
+    defaultPattern(
+      "credential_assignment",
+      `(?<=${CREDENTIAL_KEY}${KEY_SEPARATOR})[^\\s"',;&<>(){}\\[\\]]{8,}`,
+      "credential",
+      "credential_shape",
+    ),
+    defaultPattern(
+      "pin_code",
+      "(?<=\\b(?:PIN|[Pp]in [Cc]ode|PIN [Cc]ode|[Pp]asscode|CVV|CVC|[Cc]vv|[Cc]vc|[Ss]ecurity [Cc]ode)(?:\\s+(?:is|was))?\\s*[:=#]?\\s*)\\d{3,8}\\b",
+      "pin",
+    ),
+    defaultPattern(
+      "labelled_private_key",
+      "(?<=\\b(?:[Pp]rivate[ _-]?[Kk]ey|PRIVATE_KEY|[Ss]eed)\\W{0,4}(?:0x)?)[a-fA-F0-9]{64}\\b",
+      "private_key",
+    ),
+    defaultPattern("us_phone", "\\(\\d{3}\\)\\s?\\d{3}[-.\\s]\\d{4}\\b", "phone"),
+    defaultPattern(
+      "bank_account",
+      "(?<=\\b(?:[Kk]onto(?:nummer|nr\\.?)?|[Bb]ank [Aa]ccount(?: [Nn]o\\.?| [Nn]umber)?|[Aa]ccount [Nn](?:o\\.?|umber))\\s*[:#]?\\s*)\\d[\\d -]{5,}\\d",
+    ),
+    defaultPattern("passport_number", "(?<=\\b[Pp]assport\\s*(?:(?:[Nn]o\\.?|[Nn]umber|#)\\s*)?[:#]?\\s*)(?=[A-Z]*\\d)[A-Z0-9]{6,9}\\b"),
+    defaultPattern("url_credentials", "(?<=\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s:/@]+:)[^\\s@/]+(?=@)", "url_password"),
   ],
   heuristics: {
     high_entropy: {
       enabled: true,
-      // 16 chars is the smallest length at which a random alphanumeric
-      // string can clear `min_entropy: 4.0` (max entropy of a length-N
-      // string is log2(N), so length-10 maxes at ~3.32 bits). Numeric-only
-      // secrets are handled separately by the digit_run heuristic below.
+      // Smallest length that can reach 4.0 bits (max entropy is log2(N)).
       min_length: 16,
       min_entropy: 4.0,
       char_class: "[A-Za-z0-9_=+/.-]",
       exclude_patterns: [
-        // The entropy char class includes `=`, so `key=<id>` matches as
-        // one contiguous run. Anchor each exclude with an optional
-        // `<word>=` prefix so identifiers stay excluded whether they
-        // appear bare or as the right-hand side of a key=value pair.
+        // The char class includes `=`, so allow an optional `<word>=`
+        // prefix: ids stay excluded bare or as a key=value right side.
         "^(?:\\w+=)?[a-f0-9]{40}$",
         "^(?:\\w+=)?[a-f0-9]{64}$",
         "^(?:\\w+=)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "^(?:\\w+=)?[0-9A-HJKMNP-TV-Z]{26}$",
-        // Prefixed object ids (`cus_…`, `msg_…`, `call_…`, `toolu_…`) are
-        // up to 24 chars after the prefix. Longer prefixed values are
-        // treated as tokens, which covers credential formats with an
-        // unknown vendor prefix.
+        // Prefixed object ids (`cus_…`, `toolu_…`) up to 24 chars; longer
+        // prefixed values are treated as tokens (unknown vendor prefixes).
         "^[a-z]{2,8}_[A-Za-z0-9]{14,24}$",
       ],
     },
@@ -431,18 +288,16 @@ function upgradeLegacyDefaults(config: RedactionConfig): RedactionConfig {
   };
 }
 
-// A pattern file is a snapshot of the defaults at the time it was written,
-// so built-in patterns added later would never apply. Append any default
-// pattern whose name is absent; users turn one off with `enabled: false`.
+// A pattern file snapshots the defaults when written, so append default
+// patterns added later; users disable one with `enabled: false`.
 function withMissingDefaultPatterns(config: RedactionConfig): RedactionConfig {
   const names = new Set(config.patterns.map((p) => p.name));
   const missing = DEFAULT_REDACTION_CONFIG.patterns.filter((p) => !names.has(p.name));
   return missing.length === 0 ? config : { ...config, patterns: [...config.patterns, ...missing] };
 }
 
-// Write the default config to disk if no file exists yet. Idempotent —
-// safe to call on every boot. Intended use: settings UI "open my pattern
-// file" action seeds the file before the user edits it.
+// Seed the default config file if missing (idempotent), e.g. before the
+// settings UI opens it for editing.
 export function ensureRedactionConfigFile(): string {
   const path = getRedactionConfigPath();
   if (existsSync(path)) return path;

@@ -33,13 +33,7 @@ export async function runSpillFileGc(opts: { retentionMs?: number; now?: number 
   let scanned = 0;
   let removed = 0;
   let removedBytes = 0;
-
-  let entries: string[];
-  try {
-    entries = await fsp.readdir(FILES_DIR);
-  } catch {
-    return { scanned, referenced: referenced.size, removed, removed_bytes: removedBytes };
-  }
+  const entries = await fsp.readdir(FILES_DIR).catch(() => [] as string[]);
 
   for (const name of entries) {
     if (!isSafeFileName(name)) continue;
@@ -115,34 +109,32 @@ function collectFileLinks(value: string, out: Set<string>): void {
   }
 }
 
-async function collectReferencedFileNamesFromMessages(): Promise<Set<string>> {
+type MessageRefRow = { content?: string | null; tool_events?: string | null; metadata?: string | null };
+
+const SELECT_MESSAGE_REFS = "SELECT content, tool_events, metadata FROM messages";
+
+/** Non-empty `content`, `tool_events` and `metadata` cells of the given rows. */
+function messageCells(rows: MessageRefRow[]): string[] {
+  return rows.flatMap((row) => [row.content, row.tool_events, row.metadata].filter((cell): cell is string => Boolean(cell)));
+}
+
+function collectFromCells(cells: string[]): Set<string> {
   const out = new Set<string>();
+  for (const cell of cells) collectFileRefNames(cell, out);
+  return out;
+}
+
+async function collectReferencedFileNamesFromMessages(): Promise<Set<string>> {
   // Whole-table scan that grows with the message log (measured 460ms for
   // 11k rows). On the synchronous writer it froze every handler for that
   // long, so this read runs on the worker pool.
-  const rows = await readAppRows<{ content?: string | null; tool_events?: string | null; metadata?: string | null }>(
-    "SELECT content, tool_events, metadata FROM messages",
-  );
-  for (const row of rows) {
-    collectFileRefNames(row.content, out);
-    collectFileRefNames(row.tool_events, out);
-    collectFileRefNames(row.metadata, out);
-  }
-  return out;
+  return collectFromCells(messageCells(await readAppRows<MessageRefRow>(SELECT_MESSAGE_REFS)));
 }
 
 /** Spill file names referenced by one thread's messages. Call before deleting the thread. */
 export function collectThreadFileRefNames(threadId: string): Set<string> {
-  const out = new Set<string>();
-  const rows = getDb()
-    .prepare("SELECT content, tool_events, metadata FROM messages WHERE thread_id=?")
-    .all(threadId) as Array<{ content?: string | null; tool_events?: string | null; metadata?: string | null }>;
-  for (const row of rows) {
-    collectFileRefNames(row.content, out);
-    collectFileRefNames(row.tool_events, out);
-    collectFileRefNames(row.metadata, out);
-  }
-  return out;
+  const rows = getDb().prepare(`${SELECT_MESSAGE_REFS} WHERE thread_id=?`).all(threadId) as MessageRefRow[];
+  return collectFromCells(messageCells(rows));
 }
 
 /** Every stored text that can name a spill file, read once per cleanup call. */
@@ -156,17 +148,7 @@ interface ReferenceCells {
 }
 
 async function loadReferenceCells(): Promise<ReferenceCells> {
-  const messageRows = await readAppRows<{
-    content?: string | null;
-    tool_events?: string | null;
-    metadata?: string | null;
-  }>("SELECT content, tool_events, metadata FROM messages");
-  const messages: string[] = [];
-  for (const row of messageRows) {
-    if (row.content) messages.push(row.content);
-    if (row.tool_events) messages.push(row.tool_events);
-    if (row.metadata) messages.push(row.metadata);
-  }
+  const messages = messageCells(await readAppRows<MessageRefRow>(SELECT_MESSAGE_REFS));
 
   const memory = (await readAppRows<{ value: string }>("SELECT value FROM memory_store")).map((row) => row.value);
   let decryptedMemory: string[] | null;
@@ -187,15 +169,10 @@ function escapeRegExp(value: string): string {
 /**
  * Which of `names` still appear in stored message text or memory.
  *
- * One scan of the stored text with a single alternation pattern instead of one
- * `LIKE '%name%'` full scan per file name. On an 11k-message database each of
- * those scans measured 280-350 ms, so deleting a thread with 20 attachments
- * used to block the event loop for ~6 s; this is one pass over the same text.
- *
- * Matching stays as broad as the SQL it replaces: a bare name anywhere in a
- * message column counts, whether or not it is JSON, and message/memory text is
- * compared case-insensitively. Only the decrypted memory values are compared
- * case-sensitively, as before, because they are not passed through SQL.
+ * One pass with a single alternation pattern instead of a `LIKE '%name%'` scan
+ * per name (280-350 ms each on 11k messages, ~6 s for a 20-attachment thread).
+ * Matching is as broad as that SQL: a bare name anywhere counts, compared
+ * case-insensitively; decrypted memory values (never in SQL) stay case-sensitive.
  */
 function findReferencedNames(names: string[], cells: ReferenceCells): Set<string> {
   const found = new Set<string>();
@@ -208,13 +185,9 @@ function findReferencedNames(names: string[], cells: ReferenceCells): Set<string
       if (name) found.add(name);
     }
   };
-  for (const cell of cells.messages) {
+  for (const cell of [...cells.messages, ...cells.memory]) {
     if (found.size === names.length) return found;
     scan(cell);
-  }
-  for (const value of cells.memory) {
-    if (found.size === names.length) return found;
-    scan(value);
   }
   for (const value of cells.decryptedMemory ?? []) {
     if (found.size === names.length) return found;
@@ -226,10 +199,9 @@ function findReferencedNames(names: string[], cells: ReferenceCells): Set<string
 }
 
 /**
- * Remove spill files right after their last referencing conversation is deleted,
- * instead of leaving private attachments on disk until the retention GC runs.
- * Files still mentioned by any other message or memory entry (including
- * encrypted memory) are kept.
+ * Remove spill files once their last referencing conversation is deleted rather
+ * than waiting for the retention GC. Files still mentioned by any other message
+ * or memory entry (including encrypted memory) are kept.
  */
 export async function removeFilesNoLongerReferenced(names: Iterable<string>): Promise<number> {
   const candidates = [...new Set(names)].filter(isSafeFileName);

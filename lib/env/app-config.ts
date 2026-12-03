@@ -1,15 +1,10 @@
-// Branding knobs sourced from NEXT_PUBLIC_* env vars so forks can rebrand
-// the app without patching source. NEXT_PUBLIC_* is the right
-// channel here because Next.js inlines these at build time, which lets
-// client components read them directly (no React Context, no server
-// round-trip). Server-only modules read the same keys at runtime.
+// Branding knobs from NEXT_PUBLIC_* env vars so forks can rebrand without
+// patching source. Next.js inlines these at build time, so client components
+// read them directly; keep this module client-safe (no Node/DB/FS imports).
 //
-// Keep this module client-safe — no Node-only imports, no DB/FS access.
-//
-// IMPORTANT: every read below must spell out `process.env.NEXT_PUBLIC_X` as
-// a literal member expression. Next.js performs a *textual* substitution at
-// build time, so a computed lookup (`process.env[key]`) is left untouched
-// and resolves to `undefined` in the browser bundle.
+// IMPORTANT: spell every read as the literal `process.env.NEXT_PUBLIC_X`.
+// The build-time substitution is textual, so `process.env[key]` resolves to
+// `undefined` in the browser bundle.
 
 const DEFAULT_APP_NAME = "Jarela";
 const DEFAULT_APP_DESCRIPTION = "Jarela — local chat interface for LangGraph agents";

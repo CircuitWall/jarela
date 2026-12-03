@@ -8,21 +8,17 @@ export function humanizeCron(expr: string): string | null {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 5) return null;
   const [minute, hour, dom, month, dow] = parts;
+  const everyDay = dom === "*" && month === "*" && dow === "*";
+  const fixedMinute = /^\d+$/.test(minute);
 
-  // every minute / every N minutes
-  if (hour === "*" && dom === "*" && month === "*" && dow === "*") {
+  if (everyDay && hour === "*") {
     if (minute === "*") return "every minute";
     const step = parseStep(minute);
     if (step) return `every ${step} minutes`;
+    if (fixedMinute) return `hourly at :${pad(minute)}`;
   }
 
-  // hourly at HH:MM
-  if (hour === "*" && dom === "*" && month === "*" && dow === "*" && /^\d+$/.test(minute)) {
-    return `hourly at :${pad(minute)}`;
-  }
-
-  // every N hours
-  if (dom === "*" && month === "*" && dow === "*" && /^\d+$/.test(minute)) {
+  if (everyDay && fixedMinute) {
     const step = parseStep(hour);
     if (step) return `every ${step} hours at :${pad(minute)}`;
   }
@@ -30,23 +26,16 @@ export function humanizeCron(expr: string): string | null {
   const time = formatTime(minute, hour);
   if (!time) return null;
 
-  // weekday(s) at HH:MM
   if (dom === "*" && month === "*" && dow !== "*") {
     const days = formatDow(dow);
     if (days) return `${days} at ${time}`;
   }
 
-  // monthly on day N at HH:MM
   if (month === "*" && dow === "*" && /^\d+$/.test(dom)) {
     return `monthly on day ${dom} at ${time}`;
   }
 
-  // daily at HH:MM
-  if (dom === "*" && month === "*" && dow === "*") {
-    return `daily at ${time}`;
-  }
-
-  return null;
+  return everyDay ? `daily at ${time}` : null;
 }
 
 function formatTime(minute: string, hour: string): string | null {

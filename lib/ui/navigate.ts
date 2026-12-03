@@ -1,17 +1,13 @@
-// Parse in-app deep-link hrefs into the {tab, item, hash} shape that
-// AppContext understands. Consumers (Toaster button, markdown <a> in
-// MessageBubble) call this and dispatch SET_TAB + SET_SELECTION themselves;
-// keeping the parser pure means it works outside React too.
+// Pure parser for in-app deep-link hrefs into the {tab, item, hash} shape
+// AppContext understands; callers (Toaster, MessageBubble links) dispatch.
 
 import { TABS, type Tab } from "./tabs";
 
 export interface ParsedHref {
   tab?: Tab;
   item?: string;
-  // When a `thread` query param is present, the link points at a specific
-  // chat thread. `agent` is required so the AppShell can dispatch
-  // SELECT_THREAD (which carries both ids); a thread-only href is treated
-  // as incomplete and falls back to tab navigation.
+  // A chat-thread link needs both ids (SELECT_THREAD); thread without agent
+  // falls back to tab navigation.
   thread?: string;
   agent?: string;
   hash?: string;
@@ -32,11 +28,8 @@ export function parseHref(input: string | null | undefined): ParsedHref {
     href = href.slice(0, hashIdx);
   }
 
-  let queryStr = "";
   const qIdx = href.indexOf("?");
-  if (qIdx >= 0) queryStr = href.slice(qIdx + 1);
-
-  const params = new URLSearchParams(queryStr);
+  const params = new URLSearchParams(qIdx >= 0 ? href.slice(qIdx + 1) : "");
   const tabRaw = params.get("tab");
   let tab = TABS.find((candidate) => candidate === tabRaw);
   let item = params.get("item") ?? undefined;

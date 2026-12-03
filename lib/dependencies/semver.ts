@@ -1,15 +1,9 @@
 /**
- * Minimal semver range evaluation for `node-runtime` dependencies.
- *
- * Jarela declares engine ranges (e.g. `^24.15.0 || >=26.0.0`), so this covers
- * the subset npm uses for `engines`: `||` alternatives, whitespace-separated
- * comparators, `^`, `~`, `>=`, `>`, `<=`, `<`, `=`, partial versions and
- * `x`/`X`/`*` wildcards. Prerelease/build suffixes are ignored — engine checks
- * only care about the numeric core.
- *
- * Deliberately not a general semver implementation: no prerelease ordering and
- * no `~>`/hyphen ranges. An unparseable range is reported as invalid so the
- * probe can return `unverified` instead of silently claiming "missing".
+ * Minimal semver range evaluation for `node-runtime` engine ranges (e.g.
+ * `^24.15.0 || >=26.0.0`): `||`, whitespace-separated comparators, `^ ~ >= > <=
+ * < =`, partial versions and `x`/`X`/`*` wildcards. Prerelease/build suffixes
+ * are ignored; no `~>`/hyphen ranges. An unparseable range is invalid so the
+ * probe reports `unverified` rather than "missing".
  */
 
 export interface ParsedVersion {
@@ -30,18 +24,9 @@ export type ParsedRange = Comparator[][];
 const WILDCARD = /^[xX*]$/;
 
 export function parseVersion(input: string): ParsedVersion | null {
-  const parts = coreParts(input);
-  if (!parts || parts.length === 0 || parts.length > 3) return null;
-  const nums: number[] = [];
-  for (const part of parts) {
-    if (!/^\d+$/.test(part)) return null;
-    nums.push(Number(part));
-  }
-  return version(nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0);
-}
-
-export function formatVersion(v: ParsedVersion): string {
-  return `${v.major}.${v.minor}.${v.patch}`;
+  const nums = partialOf(input);
+  if (!nums || nums.includes(null)) return null;
+  return lowest(nums);
 }
 
 export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
@@ -129,7 +114,7 @@ function lowest(nums: Array<number | null>): ParsedVersion {
   return version(nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0);
 }
 
-/** Exclusive upper bound for the band a partial version denotes. */
+/** Exclusive upper bound for the band a partial version denotes; also `~`'s bound. */
 function bandUpper(nums: Array<number | null>): ParsedVersion {
   const count = concreteCount(nums);
   if (count === 0) return version(Infinity, Infinity, Infinity);
@@ -145,13 +130,6 @@ function caretUpper(nums: Array<number | null>): ParsedVersion {
   if (major > 0 || count === 1) return version(major + 1, 0, 0);
   if (minor > 0 || count === 2) return version(0, minor + 1, 0);
   return version(0, 0, (nums[2] ?? 0) + 1);
-}
-
-function tildeUpper(nums: Array<number | null>): ParsedVersion {
-  const count = concreteCount(nums);
-  if (count === 0) return version(Infinity, Infinity, Infinity);
-  if (count === 1) return version((nums[0] ?? 0) + 1, 0, 0);
-  return version(nums[0] ?? 0, (nums[1] ?? 0) + 1, 0);
 }
 
 function expandToken(token: string): Comparator[] | null {
@@ -173,7 +151,7 @@ function expandToken(token: string): Comparator[] | null {
     case "^":
       return [{ op: ">=", version: low }, { op: "<", version: caretUpper(partial) }];
     case "~":
-      return [{ op: ">=", version: low }, { op: "<", version: tildeUpper(partial) }];
+      return [{ op: ">=", version: low }, { op: "<", version: bandUpper(partial) }];
     case ">=":
       return [{ op: ">=", version: low }];
     case ">":

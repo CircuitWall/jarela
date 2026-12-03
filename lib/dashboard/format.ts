@@ -1,6 +1,4 @@
-// Currency + number formatting used by the dashboard. Centralised so the
-// "lowest first" sorts and compact donut center labels share one
-// definition.
+// Currency + number formatting shared by dashboard sorts and donut labels.
 
 export interface CurrencyConversion {
   currency: string;
@@ -8,10 +6,8 @@ export interface CurrencyConversion {
 }
 
 export function convertUsd(usd: number, currencyInfo: CurrencyConversion): number {
-  const rate = Number.isFinite(currencyInfo.rate_from_usd) && currencyInfo.rate_from_usd > 0
-    ? currencyInfo.rate_from_usd
-    : 1;
-  return usd * rate;
+  const rate = currencyInfo.rate_from_usd;
+  return usd * (Number.isFinite(rate) && rate > 0 ? rate : 1);
 }
 
 export function formatInt(value: number): string {

@@ -1,12 +1,8 @@
-// Documented browser-cache exception for non-durable UI preferences.
-//
-// Persistent application state belongs in lib/stores. A few UI preferences
-// (theme, experience mode, currency, banner dismissal, notification cursor,
-// display filters, first-run markers) are intentionally browser-local caches.
-// Route every React-side read/write through this module so the exception is
-// auditable and SSR/quota failures are handled consistently. The only direct
-// reader is the pre-paint theme script in app/layout.tsx, which must run before
-// this module can load.
+// Documented browser-cache exception for non-durable UI preferences (theme,
+// currency, banner dismissal, first-run markers, ...); persistent state belongs
+// in lib/stores. Every React-side read/write goes through here so the exception
+// is auditable and SSR/quota failures are handled consistently. The only direct
+// reader is the pre-paint theme script in app/layout.tsx.
 
 function storage(): Storage | null {
   if (typeof window === "undefined") return null;

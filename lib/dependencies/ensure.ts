@@ -1,30 +1,17 @@
 /**
- * "Make it work" helpers: when a capability is enabled, install what it needs
- * instead of leaving it unavailable.
+ * "Make it work" helpers: enabling a capability is explicit user intent, so
+ * install what it needs. The trust model is unchanged — only allowlisted
+ * publishers install unattended; anything else reports `pending_approval`.
  *
- * Enabling is an explicit user intent, so the default is to fetch the
- * dependency. The trust model is unchanged — only allowlisted publishers
- * install unattended; anything else lands in the existing approval queue and
- * the caller reports `pending_approval`.
- *
- * Everything here is safe to call fire-and-forget:
- *   - single-flight per target (concurrent enables share one install),
- *   - a cooldown after a failure so a broken registry cannot be hammered on
- *     every turn,
- *   - the last outcome is cached for the UI to poll.
+ * Safe to call fire-and-forget: single-flight per target, a cooldown after a
+ * failure so a broken registry is not hammered every turn, and the last
+ * outcome cached for the UI to poll.
  */
-import { installDependencies, type InstallOutcome } from "./install";
-import { resolveDependencies, type DependencyTarget } from "./plan";
+import { installDependencies, type InstallOutcome, type InstallOutcomeStatus } from "./install";
+import { formatTarget as targetKey, resolveDependencies, type DependencyTarget } from "./plan";
 import type { DependencyStatus } from "./schema";
 
-export type EnsureStatus =
-  | "ready"
-  | "installed"
-  | "pending_approval"
-  | "blocked"
-  | "manual"
-  | "failed"
-  | "running";
+export type EnsureStatus = "ready" | "installed" | "pending_approval" | "blocked" | "manual" | "failed" | "running";
 
 export interface EnsureOutcome {
   target: DependencyTarget;
@@ -41,12 +28,17 @@ const FAILURE_COOLDOWN_MS = 5 * 60_000;
 const inFlight = new Map<string, Promise<EnsureOutcome>>();
 const lastOutcome = new Map<string, EnsureOutcome & { at: number }>();
 
-function targetKey(target: DependencyTarget): string {
-  return `${target.kind}:${target.id}`;
-}
+const ENSURE_STATUS_BY_INSTALL: Record<InstallOutcomeStatus, EnsureStatus> = {
+  installed: "installed",
+  already_ready: "installed",
+  pending_approval: "pending_approval",
+  blocked: "blocked",
+  manual: "manual",
+  failed: "failed",
+};
 
 function summarize(status: EnsureStatus, target: DependencyTarget, detail?: string): string {
-  const label = `${target.kind}:${target.id}`;
+  const label = targetKey(target);
   switch (status) {
     case "ready": return `${label} is ready.`;
     case "installed": return `Installed the dependencies for ${label}.`;
@@ -78,25 +70,16 @@ export interface EnsureOptions {
 
 async function runEnsure(target: DependencyTarget, options: EnsureOptions): Promise<EnsureOutcome> {
   const resolution = await resolveDependencies(target, { force: true });
-  const base = {
-    target,
-    install: null,
-    missing: resolution.missing,
-    checked_at: new Date().toISOString(),
-  };
+  const base = { target, install: null, missing: resolution.missing, checked_at: new Date().toISOString() };
 
   switch (resolution.status) {
     case "ready":
     case "unverified":
       return remember({ ...base, status: "ready", message: summarize("ready", target) });
     case "unknown_target":
-      return remember({ ...base, status: "failed", message: `${target.kind}:${target.id} is not a known target.` });
+      return remember({ ...base, status: "failed", message: `${targetKey(target)} is not a known target.` });
     case "manual":
-      return remember({
-        ...base,
-        status: "manual",
-        message: resolution.manual[0]?.hint ?? summarize("manual", target),
-      });
+      return remember({ ...base, status: "manual", message: resolution.manual[0]?.hint ?? summarize("manual", target) });
     case "install_required":
       break;
   }
@@ -105,12 +88,7 @@ async function runEnsure(target: DependencyTarget, options: EnsureOptions): Prom
   if (previous) return previous;
 
   const install = await installDependencies(target);
-  const status: EnsureStatus =
-    install.status === "installed" || install.status === "already_ready" ? "installed"
-      : install.status === "pending_approval" ? "pending_approval"
-        : install.status === "blocked" ? "blocked"
-          : install.status === "manual" ? "manual"
-            : "failed";
+  const status = ENSURE_STATUS_BY_INSTALL[install.status] ?? "failed";
 
   return remember({
     ...base,
@@ -141,10 +119,6 @@ export function getEnsureOutcome(target: DependencyTarget): EnsureOutcome | null
   if (!entry) return null;
   const { at: _at, ...outcome } = entry;
   return outcome;
-}
-
-export function isEnsureRunning(target: DependencyTarget): boolean {
-  return inFlight.has(targetKey(target));
 }
 
 /** Ensure several targets; failures do not abort the rest. */

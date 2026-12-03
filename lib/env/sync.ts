@@ -1,30 +1,18 @@
 // Env-sync orchestrator. Reads the user's FULL shell env (rc-sourced on
-// macOS/Linux, User registry on Windows), then does two things with it:
+// macOS/Linux, User registry on Windows), then:
 //
-//   1. Writes the "standard" credential vars (ENV_ALLOWLIST) into the
-//      encrypted integration store, tracking per-field provenance so
-//      user edits in the Integrations panel are never overwritten.
-//      Conflict rule: "panel-wins-once-touched" — a field whose meta
-//      source is `"user"` is skipped on every sync; one whose source is
-//      `"rc"` (or absent) gets the rc value written through. This is what
-//      makes rotation flow through automatically — the user updates
-//      `.zshrc`, the next sync picks it up, the encrypted DB row updates,
-//      and the existing env-then-store fallback in `lib/tools/packages/default-packages/atlassian.ts`
-//      / `lib/tools/packages/default-packages/github.ts` reads the fresh value on the next tool call.
-//   2. Refreshes the full shell-env snapshot cached by
-//      `lib/tools/security/subprocess-env.ts` (`setFullShellEnv`), which every
-//      subprocess Jarela spawns (exec, terminal, claude_delegate, MCP
-//      servers) merges into its own env — not just the allowlisted vars.
-//      This is what lets tools that shell out to other CLIs (gh, aws,
-//      jira, …) see credentials that only ever lived in the user's rc
-//      files, never in Jarela's own process.env.
+//   1. Writes the ENV_ALLOWLIST credential vars into the encrypted
+//      integration store with per-field provenance. "Panel-wins-once-
+//      touched": a field whose source is `"user"` is never overwritten; an
+//      `"rc"` (or absent) one is, so rotating a key in `.zshrc` flows
+//      through to the tools on the next sync.
+//   2. Refreshes the full shell-env snapshot in
+//      `lib/tools/security/subprocess-env.ts` (`setFullShellEnv`), which
+//      every subprocess Jarela spawns merges in, so CLIs (gh, aws, …) see
+//      credentials that only live in rc files.
 //
-// Triggered:
-//   - Once per process from `lib/db/index.ts` after DB init (silent,
-//     fire-and-forget). Restarting Jarela re-runs this and refreshes
-//     both the integration store and the subprocess-env snapshot.
-//   - On demand via POST /api/v1/env-sync (returns a SyncResult so the
-//     UI can show what happened) — the "Sync from environment" button.
+// Runs once per process from `lib/db/index.ts` after DB init (silent,
+// fire-and-forget) and on demand via POST /api/v1/env-sync.
 
 import { getEffectiveAllowlist, type EnvFieldMapping } from "./allowlist";
 import { discoverAllShellEnv, type DiscoveredEnv } from "./discover";
@@ -78,9 +66,7 @@ export async function applyEnvSync(): Promise<SyncResult> {
   return runSync(true);
 }
 
-// Module-level guard so we run at most once per process from the
-// fire-and-forget startup hook. The on-demand API endpoint bypasses
-// this and re-runs every call.
+// Boot-hook guard; the on-demand API endpoint bypasses it.
 let _bootRanPromise: Promise<SyncResult> | null = null;
 
 /**
@@ -124,9 +110,7 @@ async function runSync(apply: boolean): Promise<SyncResult> {
   let applied_count = 0;
   if (apply) {
     if (writesByIntegration.size > 0) {
-      for (const [name, fields] of writesByIntegration) {
-        putMemory(INTEGRATIONS_NS, name, fields);
-      }
+      for (const [name, fields] of writesByIntegration) putMemory(INTEGRATIONS_NS, name, fields);
       setFieldSources(metaUpdates, ts);
       applied_count = metaUpdates.length;
     }

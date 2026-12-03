@@ -1,11 +1,7 @@
 // Shared "find, download, expose readiness" state machine for local models.
-//
-// The embedding model (ADR-0101) and the Whisper input model (ADR-0131) have
-// identical lifecycle rules: prefer a bundled copy, otherwise download once
-// into the data directory, fail fast with a transient error while the
-// download is in flight, back off after a failure, and expose a status object
-// the UI can poll. Only the paths, labels and pinned file list differ, so
-// they share this installer instead of two copies of the same control flow.
+// The embedding (ADR-0101) and Whisper (ADR-0131) models share these rules:
+// prefer a bundled copy, else download once into the data directory, fail
+// fast while downloading, back off after a failure, expose a pollable status.
 import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
@@ -75,24 +71,8 @@ function withTrailingSep(path: string): string {
 }
 
 export function createModelInstaller(options: ModelInstallerOptions): ModelInstaller {
-  const {
-    label,
-    resolveDataDir,
-    dataSubdir,
-    bundledSubdir,
-    files,
-    totalBytes,
-    modelDir,
-    disabledEnv,
-    stateKey,
-    ensure,
-    downloadingMessage,
-    failedMessage,
-    disabledMessage,
-    logTag,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    retryCooldownMs = DEFAULT_RETRY_COOLDOWN_MS,
-  } = options;
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, retryCooldownMs = DEFAULT_RETRY_COOLDOWN_MS } = options;
+  const { label, stateKey, files, totalBytes, disabledEnv, disabledMessage, failedMessage, logTag } = options;
 
   const globals = globalThis as typeof globalThis & { [key: string]: DownloadState | undefined };
 
@@ -102,13 +82,13 @@ export function createModelInstaller(options: ModelInstallerOptions): ModelInsta
   }
 
   function downloadedRoot(): string {
-    return join(resolveDataDir(), dataSubdir);
+    return join(options.resolveDataDir(), options.dataSubdir);
   }
 
   function bundledRoots(): string[] {
     return [
-      resolve(process.cwd(), bundledSubdir),
-      resolve(process.cwd(), ".next", "standalone", bundledSubdir),
+      resolve(process.cwd(), options.bundledSubdir),
+      resolve(process.cwd(), ".next", "standalone", options.bundledSubdir),
     ];
   }
 
@@ -117,7 +97,7 @@ export function createModelInstaller(options: ModelInstallerOptions): ModelInsta
   // files is the verified model.
   function hasCompleteModel(root: string): boolean {
     return files.every((file) => {
-      const path = join(modelDir(root), file.path);
+      const path = join(options.modelDir(root), file.path);
       return existsSync(path) && statSync(path).size === file.size;
     });
   }
@@ -156,7 +136,7 @@ export function createModelInstaller(options: ModelInstallerOptions): ModelInsta
     const root = downloadedRoot();
     current.error = undefined;
     current.failedAt = undefined;
-    current.promise = ensure(root, { timeoutMs })
+    current.promise = options.ensure(root, { timeoutMs })
       .then(() => {
         console.info(`${logTag} downloaded the ${label} into ${root}`);
         return withTrailingSep(root);
@@ -186,7 +166,7 @@ export function createModelInstaller(options: ModelInstallerOptions): ModelInsta
     const status = getStatus();
     throw new ModelNotReadyError(status.state === "failed"
       ? failedMessage(status.error ?? "unknown error")
-      : downloadingMessage);
+      : options.downloadingMessage);
   }
 
   return { downloadedRoot, isDownloadDisabled, getStatus, startDownload, requireRoot };

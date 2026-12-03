@@ -1,10 +1,6 @@
-// Tool wrapper that rehydrates «SECRET:...» placeholders in tool input
-// before delegating to the real tool. The model emits the placeholder
-// (it never saw the real value), the placeholder is rehydrated against
-// the current MaskRunContext, and the wrapped tool runs with the
-// original value. This is the load-bearing piece that lets agents
-// compose with values they can't see (the "put this key in an email"
-// flow described in ADR-0064).
+// Rehydrates «SECRET:...» placeholders in tool input against the current
+// run before the real tool runs, so agents can use values they never saw
+// (the "put this key in an email" flow, ADR-0064).
 
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { getCurrentMaskContext } from "./context";
@@ -28,10 +24,8 @@ function rehydrateValue(v: unknown): unknown {
   }
 }
 
-// Wrap a single tool. Uses a Proxy so the wrapped object preserves the
-// prototype chain (LangChain's instanceof checks pass) and we only
-// intercept `invoke`. Everything else (name, description, schema, the
-// tool's own internal references) flows through unchanged.
+// A Proxy keeps the prototype chain (LangChain instanceof checks) and
+// intercepts only `invoke`.
 export function wrapToolForRehydrate(
   tool: StructuredToolInterface,
 ): StructuredToolInterface {

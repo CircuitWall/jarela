@@ -1,19 +1,12 @@
-// Mapping from "standard" environment variable names to integration store
-// fields. Used by the env-sync feature (lib/env/sync.ts) so common
-// rc-defined credentials (GITHUB_TOKEN, ATLASSIAN_API_TOKEN, …) populate
-// the encrypted DB automatically and survive rotation without the user
-// re-typing them in the Integrations panel.
+// Mapping from "standard" env var names to integration store fields, used by
+// env-sync (lib/env/sync.ts) so rc-defined credentials (GITHUB_TOKEN, …)
+// populate the encrypted DB and survive rotation.
 //
-// `ENV_ALLOWLIST` is the static, code-owned default. Users can extend any
-// row's `envVars` list at runtime via the allowlist overrides API
-// (`POST /api/v1/env-sync/allowlist`) — see ADR-0034. They cannot point a
-// new env var at a *new* (integration, field): the target side is fixed
-// here so we never write rc values into a row that has no schema.
-//
-// Adding a new mapping is one line. The integration name MUST exist in
-// `INTEGRATIONS` (lib/stores/integrations.ts) and the field key MUST
-// match — no build-time check enforces this today, so keep the static
-// list in sync by hand (lib/env/allowlist.test.ts checks its shape).
+// Users can add aliases to any row at runtime (`POST /api/v1/env-sync/allowlist`,
+// ADR-0034) but cannot point a var at a new (integration, field): targets are
+// fixed here so rc values never land in a row without a schema. The
+// integration name and field key MUST exist in `INTEGRATIONS`
+// (lib/stores/integrations.ts); nothing enforces that at build time.
 
 import { getMemory, listMemory, putMemory, deleteMemory } from "@/lib/stores/memory";
 import { INTEGRATIONS, getIntegrationRaw, isKnownIntegration, type IntegrationName } from "@/lib/stores/integrations";
@@ -152,16 +145,7 @@ export function getEffectiveAllowlist(): EnvFieldMapping[] {
   const overrides = listOverrides();
   return ENV_ALLOWLIST.map((m) => {
     const extra = overrides[OVERRIDE_KEY(m.integration, m.field)] ?? [];
-    if (extra.length === 0) return { ...m, envVars: [...m.envVars] };
-    const merged = [...m.envVars];
-    const seen = new Set(merged);
-    for (const name of extra) {
-      if (!seen.has(name)) {
-        merged.push(name);
-        seen.add(name);
-      }
-    }
-    return { ...m, envVars: merged };
+    return { ...m, envVars: [...new Set([...m.envVars, ...extra])] };
   });
 }
 

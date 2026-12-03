@@ -13,19 +13,22 @@ export function runtimeInstanceId(): string {
   return getOrCreateGlobal("__jarela_runtime_instance_id", randomUUID);
 }
 
-export function recordThreadSignal(threadId: unknown, kind: SystemSignalKind, operationId: string, payload: SignalPayload = {}): void {
-  if (typeof threadId !== "string") return;
+/** Signal ownership fields for an existing thread, or null when it is unknown. */
+function threadOwner(threadId: unknown): { agentId: string; threadId: string; originInstance: string } | null {
+  if (typeof threadId !== "string") return null;
   const thread = getThread(threadId);
-  if (!thread) return;
-  emitSystemSignal({ kind, operationId, agentId: thread.agent_id, threadId, originInstance: runtimeInstanceId(), payload });
+  return thread ? { agentId: thread.agent_id, threadId, originInstance: runtimeInstanceId() } : null;
+}
+
+export function recordThreadSignal(threadId: unknown, kind: SystemSignalKind, operationId: string, payload: SignalPayload = {}): void {
+  const owner = threadOwner(threadId);
+  if (owner) emitSystemSignal({ kind, operationId, ...owner, payload });
 }
 
 /**
- * One MCP server's toolset change, observed when the server reconnects.
- * `before`/`after` are the exact tool-name sets the server exposed before and
- * after the reconnect; `added`/`removed` describe the difference. Agents are
- * matched through the sets, not through a name prefix, so an aliased or
- * renamed tool still targets the agents that select it.
+ * One MCP server's toolset change on reconnect. Agents are matched through the
+ * exact `before`/`after` name sets, not a name prefix, so an aliased or renamed
+ * tool still targets the agents that select it.
  */
 export interface ToolsetChangeNotice {
   server: string;
@@ -68,8 +71,7 @@ function buildToolsetChangeMessage(server: string, added: string, removed: strin
   return truncateChars(message, MAX_MESSAGE_CHARS);
 }
 
-/** Split a shared character budget between two tool lists, proportionally to
- *  their current sizes so neither list wins the whole allowance by default. */
+/** Split a shared character budget between two tool lists in proportion to their sizes. */
 function splitListBudget(added: string, removed: string, budget: number): [string, string] {
   const total = added.length + removed.length;
   if (total <= budget) return [added, removed];
@@ -78,10 +80,9 @@ function splitListBudget(added: string, removed: string, budget: number): [strin
 }
 
 /**
- * Bound every field to the store payload contract. The message keeps the full
- * guidance regardless of list size; only the list fields (and the samples the
- * message embeds) shrink when `added` and `removed` would push the payload
- * past `MAX_PAYLOAD_CHARS`.
+ * Bound every field to the store payload contract: the message keeps its full
+ * guidance; only the lists (and the samples it embeds) shrink to fit
+ * `MAX_PAYLOAD_CHARS`.
  */
 function buildToolsetChangePayload(change: ToolsetChangeNotice): SignalPayload {
   const server = truncateChars(change.server, MAX_SERVER_CHARS);
@@ -100,11 +101,9 @@ function buildToolsetChangePayload(change: ToolsetChangeNotice): SignalPayload {
 }
 
 /**
- * Publish one durable, non-waking `configuration.tools_changed` signal to each
- * agent whose selected tools intersect a change's before/after toolset. The
- * signal is recorded on the agent's own thread so its next turn can see that
- * the MCP server reconnected with different tools. Never wakes a thread and
- * never aborts the whole batch because one agent or signal failed.
+ * Record a durable, non-waking `configuration.tools_changed` signal on the
+ * thread of each agent whose selected tools intersect a change's toolsets.
+ * One failing agent or signal never aborts the batch.
  */
 export function recordToolsetChangesForAgents(changes: readonly ToolsetChangeNotice[]): void {
   if (changes.length === 0) return;
@@ -139,10 +138,8 @@ export function recordToolsetChangesForAgents(changes: readonly ToolsetChangeNot
 }
 
 export function beginThreadOperation(threadId: unknown, kind: "restart" | "background_tool", operationId: string, payload: SignalPayload = {}): string | null {
-  if (typeof threadId !== "string") return null;
-  const thread = getThread(threadId);
-  if (!thread) return null;
-  return beginSystemOperation({ kind, operationId, agentId: thread.agent_id, threadId, originInstance: runtimeInstanceId(), payload });
+  const owner = threadOwner(threadId);
+  return owner ? beginSystemOperation({ kind, operationId, ...owner, payload }) : null;
 }
 
 export function startSystemSignalLifecycle(): void {

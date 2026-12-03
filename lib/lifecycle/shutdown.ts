@@ -1,16 +1,7 @@
-// Graceful shutdown coordinator.
-//
-// Registers SIGINT / SIGTERM (and SIGBREAK on Windows) so Ctrl-C in the
-// foreground and `kill`/`systemctl stop`/Task Scheduler "End task" all
-// trigger the same drain sequence:
-//
-//   1. abort every in-flight LangGraph run so stream loops bail out
-//   2. stop the scheduler tick so no new firings start
-//   3. close every bridge adapter (WhatsApp WS, future kinds) cleanly
-//   4. wait briefly for the runs to actually finish flushing
-//   5. close the SQLite handle so WAL is checkpointed
-//   6. release the single-instance PID lock
-//   7. exit 0
+// Graceful shutdown coordinator. SIGINT / SIGTERM (and SIGBREAK on Windows)
+// all trigger the same drain sequence in `runShutdown`: abort runs, stop
+// background producers, close bridges, let runs flush, close SQLite, release
+// the PID lock, exit 0.
 //
 // A hard timeout aborts the drain if any subsystem hangs — the supervisor
 // (Task Scheduler / systemd / installed-launcher.ps1) will then restart us
@@ -75,27 +66,16 @@ export function registerShutdownHandlers(): void {
   }
 }
 
-async function drainDream(): Promise<void> {
+/**
+ * Run one drain step. A failing step is logged and never blocks later steps;
+ * `quiet` steps omit the error object from the log line.
+ */
+async function step(label: string, work: () => Promise<unknown>, quiet = false): Promise<void> {
   try {
-    const { waitForDreaming } = await import("@/lib/agents/dreaming");
-    await settleWithinBudget(waitForDreaming(), 2_000, undefined);
+    await work();
   } catch (err) {
-    console.error("[jarela] waiting for an active dream failed:", err);
-  }
-}
-
-async function stopAgentRuntimes(): Promise<void> {
-  try {
-    const { closeAllAgentSessions } = await import("@/lib/tools/delegation/agent-session");
-    await closeAllAgentSessions();
-  } catch {
-    console.error("[jarela] closing agent sessions failed");
-  }
-  try {
-    const { stopCopilotRuntime } = await import("@/lib/tools/delegation/copilot-sdk-adapter");
-    await stopCopilotRuntime();
-  } catch {
-    console.error("[jarela] stopping the Copilot runtime failed");
+    if (quiet) console.error(`[jarela] ${label} failed`);
+    else console.error(`[jarela] ${label} failed:`, err);
   }
 }
 
@@ -111,130 +91,100 @@ async function runShutdown(): Promise<void> {
 
   // 1. Abort in-flight LLM runs. The route's stream loop watches this
   //    AbortController and exits early, emitting a trailing error chunk.
-  try {
+  await step("aborting runs", async () => {
     const { abortAllRuns } = await import("@/lib/agents/run-registry");
     const n = abortAllRuns("server_shutdown");
     if (n > 0) console.log(`[jarela] aborted ${n} in-flight run(s).`);
-  } catch (err) {
-    console.error("[jarela] aborting runs failed:", err);
-  }
+  });
 
-  // 2. Stop the scheduler so no firing kicks off mid-drain.
-  try {
+  // 2. Stop background producers so no firing kicks off mid-drain.
+  await step("draining advertisement generation", async () => {
     const { advertisementService } = await import("@/lib/agents/advertisement-service");
     await advertisementService().close();
-  } catch {
-    console.error("[jarela] draining advertisement generation failed");
-  }
-  await stopAgentRuntimes();
-  try {
+  }, true);
+  await step("closing agent sessions", async () => {
+    const { closeAllAgentSessions } = await import("@/lib/tools/delegation/agent-session");
+    await closeAllAgentSessions();
+  }, true);
+  await step("stopping the Copilot runtime", async () => {
+    const { stopCopilotRuntime } = await import("@/lib/tools/delegation/copilot-sdk-adapter");
+    await stopCopilotRuntime();
+  }, true);
+  await step("stopping scheduler", async () => {
     const { stopScheduler } = await import("@/lib/scheduler");
     stopScheduler();
-  } catch (err) {
-    console.error("[jarela] stopping scheduler failed:", err);
-  }
-
-  try {
+  });
+  await step("draining workflows", async () => {
     const { shutdownWorkflowService } = await import("@/lib/workflows/service");
     const drained = await shutdownWorkflowService(5000);
     if (!drained.drained) console.error("[jarela] workflow hosts did not drain before shutdown");
-  } catch (err) {
-    console.error("[jarela] draining workflows failed:", err);
-  }
-
-  try {
+  });
+  await step("draining authoring operations", async () => {
     const { shutdownAuthoringOperations } = await import("@/lib/workflows/authoring-operations");
     await shutdownAuthoringOperations();
-  } catch (err) {
-    console.error("[jarela] draining authoring operations failed:", err);
-  }
-
-  try {
+  });
+  await step("draining skill executions", async () => {
     const { shutdownSkillExecutions } = await import("@/lib/skills/execution-service");
     await shutdownSkillExecutions();
-  } catch (err) {
-    console.error("[jarela] draining skill executions failed:", err);
-  }
+  });
 
-  // 2b. Drain trigger handlers — closes fs.watch watchers and any other
-  //     handler that has timers / sockets attached. Independent of the
-  //     scheduler tick (those are run-loop ownership; this is per-handler
-  //     ownership of OS resources).
-  try {
+  // 2b. Trigger handlers own OS resources (fs.watch watchers, timers,
+  //     sockets) independent of the scheduler tick.
+  await step("stopping trigger handlers", async () => {
     const { stopAllTriggerHandlers } = await import("@/lib/triggers");
     await stopAllTriggerHandlers();
-  } catch (err) {
-    console.error("[jarela] stopping trigger handlers failed:", err);
-  }
+  });
 
   // 3. Close bridges (WhatsApp Baileys WS, etc).
-  try {
+  await step("stopping bridges", async () => {
     const { stopAllBridges } = await import("@/lib/bridges/runtime");
     await stopAllBridges();
-  } catch (err) {
-    console.error("[jarela] stopping bridges failed:", err);
-  }
+  });
 
-  // 4. Give aborted runs a beat to actually finish — they were signalled
-  //    in step 1, but the `finally` blocks need ticks to flush trailing
-  //    events and persist the partial assistant message.
-  try {
+  // 4. Give aborted runs a beat to actually finish — their `finally` blocks
+  //    need ticks to flush trailing events and persist the partial message.
+  await step("waiting for runs", async () => {
     const { waitForRunsToSettle } = await import("@/lib/agents/run-registry");
     const stuck = await waitForRunsToSettle(RUN_DRAIN_MS);
     if (stuck > 0) console.warn(`[jarela] ${stuck} run(s) still active after drain window.`);
-  } catch (err) {
-    console.error("[jarela] waiting for runs failed:", err);
-  }
+  });
 
-  // 4b. Stop the async-tool-results sweeper. Holds a setInterval that
-  //     would otherwise keep the event loop alive past closeDb().
-  try {
+  // 4b. The async-tool-results sweeper's setInterval would otherwise keep
+  //     the event loop alive past closeDb().
+  await step("stopping async-results sweeper", async () => {
     const { stopAsyncResults } = await import("@/lib/tools/support/async-results");
     stopAsyncResults();
-  } catch (err) {
-    console.error("[jarela] stopping async-results sweeper failed:", err);
-  }
+  });
 
   // 4c. Give an in-flight dream a short window to settle before its stores are
   //     closed. The absolute drain timeout still wins if it is stuck.
-  await drainDream();
+  await step("waiting for an active dream", async () => {
+    const { waitForDreaming } = await import("@/lib/agents/dreaming");
+    await settleWithinBudget(waitForDreaming(), 2_000, undefined);
+  });
 
-  // 5. Close the DB. WAL is checkpointed so the next boot is fast and we
-  //    leave no stale -shm/-wal sidecars on disk.
-  //
-  //    The document-index lifecycle uses its own writer worker for purges and
-  //    VACUUM (ADR-0133). Close it first: it waits for in-flight work, which
-  //    may still refresh source counters through the read pool.
-  try {
+  // 5. Close the DB so WAL is checkpointed and no -shm/-wal sidecars remain.
+  //    The document-index writer worker (ADR-0133) goes first: it waits for
+  //    in-flight work, which may still refresh counters through the read pool.
+  await step("closing document index maintenance pool", async () => {
     const { closeDocumentIndexMaintenancePool } = await import("@/lib/documents/lifecycle");
     await closeDocumentIndexMaintenancePool();
-  } catch (err) {
-    console.error("[jarela] closing document index maintenance pool failed:", err);
-  }
-
-  try {
+  });
+  await step("closing async read pool", async () => {
     const { closeReadPool } = await import("@/lib/db/read-pool");
     await closeReadPool();
-  } catch (err) {
-    console.error("[jarela] closing async read pool failed:", err);
-  }
-
-  try {
+  });
+  await step("closing db", async () => {
     const { closeDb } = await import("@/lib/db");
     closeDb();
-  } catch (err) {
-    console.error("[jarela] closing db failed:", err);
-  }
+  });
 
-  // 6. Release the single-instance PID lock so the next launch (dev
-  //    restart, launcher supervisor) doesn't see a stale file. Only
-  //    removed if the file still points at our own pid.
-  try {
+  // 6. Release the single-instance PID lock (only if it still points at our
+  //    pid) so the next launch doesn't see a stale file.
+  await step("releasing pid lock", async () => {
     const { releasePidLock } = await import("@/lib/lifecycle/pidfile");
     releasePidLock();
-  } catch (err) {
-    console.error("[jarela] releasing pid lock failed:", err);
-  }
+  });
 
   clearTimeout(forceExit);
   console.log("[jarela] shutdown complete.");

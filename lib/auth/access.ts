@@ -1,9 +1,7 @@
 import { isWhitelisted, touchLastSeen } from "@/lib/stores/access";
 
-// Loopback host header signal — only meaningful when the server is bound to
-// 127.0.0.1 (the default). When a reverse proxy fronts Jarela, the proxy is
-// expected to preserve the client's original Host header, so this still
-// distinguishes "local user typed localhost" from "tailnet client".
+// Loopback Host header — meaningful only on the default 127.0.0.1 bind (a
+// fronting reverse proxy is expected to preserve the client's Host).
 const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/;
 const LOOPBACK_IP = /^(127\.|::1$|::ffff:127\.)/;
 
@@ -43,12 +41,9 @@ export interface RequireAccessArgs {
 }
 
 export function requireAccess({ headers, host, remoteAddress }: RequireAccessArgs): AccessResult {
-  // If tailscaled is proxying this request through `tailscale serve` it
-  // *always* injects the Tailscale-User-Login header. Whenever the header
-  // is present, treat the request as a tailnet request and enforce the
-  // whitelist, regardless of whether the source IP / Host header looks
-  // like loopback. Otherwise a non-whitelisted tailnet user could chat
-  // just because the proxy is local.
+  // `tailscale serve` always injects Tailscale-User-Login. When present,
+  // enforce the whitelist even if the source looks like loopback — the
+  // proxy itself is local, so loopback alone would admit any tailnet user.
   const identity = readHeader(headers, "tailscale-user-login")?.trim() || null;
   if (identity) {
     if (isWhitelisted(identity)) {
@@ -58,17 +53,13 @@ export function requireAccess({ headers, host, remoteAddress }: RequireAccessArg
     return { allowed: false, identity, reason: "not-whitelisted" };
   }
 
-  // No tailscale identity → only loopback is allowed (the host machine's
-  // own user typing http://localhost:4312).
-
-  // 1. Actual TCP source available — most reliable loopback signal. Used
-  //    by callers that have the raw socket (e.g. raw Node handlers).
+  // No tailscale identity → only loopback is allowed.
+  // 1. The TCP source, when the caller has the raw socket, is most reliable.
   if (remoteAddress && LOOPBACK_IP.test(remoteAddress)) {
     return { allowed: true, identity: null, reason: "loopback" };
   }
 
-  // 2. HTTP middleware path: socket source not available, fall back to Host
-  //    header. Only trustworthy when the bind is 127.0.0.1 (default).
+  // 2. Otherwise fall back to the Host header (trustworthy on a 127.0.0.1 bind).
   if (!remoteAddress && host && LOOPBACK_HOST.test(host)) {
     return { allowed: true, identity: null, reason: "loopback" };
   }
@@ -82,30 +73,17 @@ export function isLoopbackRequest(req: Request): boolean {
   return !!host && LOOPBACK_HOST.test(host);
 }
 
-// ---------------------------------------------------------------------------
-// CSRF / cross-origin / DNS-rebinding defense
-// ---------------------------------------------------------------------------
-//
-// The proxy auth above accepts any loopback request — but every page in the
-// user's browser can issue `fetch("http://127.0.0.1:4312/...")`, and a
-// remote DNS-rebinding attacker can make `evil.com` resolve to `127.0.0.1`
-// so the request looks loopback to the kernel. We need to confirm the
-// request *originated* same-origin, not just that the socket terminated on
-// loopback.
-//
-// Defense in depth:
-//   1. `Sec-Fetch-Site` — sent by every modern browser. `same-origin` and
-//      `none` (top-level nav, address-bar) are safe; `cross-site` and
-//      `same-site` are not. Header absent = non-browser caller (curl,
-//      installer scripts) — allow, since those can't be tricked into
-//      attaching cookies/auth.
-//   2. `Origin` — when present, scheme+host+port must match `Host`. Blocks
-//      DNS rebinding because the Origin reflects the URL the attacker's
-//      page was loaded from (`https://evil.com`), not the resolved IP.
-//
-// Read-only methods (GET / HEAD / OPTIONS) skip the check: the legitimate
-// SSE attach uses GET and is intentionally cross-tab in some PWA flows,
-// and these methods shouldn't have side effects anyway.
+// CSRF / cross-origin / DNS-rebinding defense. Loopback alone is not
+// enough: any page in the browser can fetch 127.0.0.1, and DNS rebinding
+// makes `evil.com` resolve there. So confirm the request originated
+// same-origin:
+//   1. `Sec-Fetch-Site` must be `same-origin` or `none` (address bar).
+//      Absent means a non-browser caller (curl, installers), which can't be
+//      tricked into attaching cookies/auth.
+//   2. `Origin`, when present, must match `Host` — it reflects the attacker
+//      page's URL, not the resolved IP, so it blocks rebinding.
+// GET / HEAD / OPTIONS skip the check: they have no side effects, and the
+// SSE attach (GET) is intentionally cross-tab in some PWA flows.
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const SAFE_FETCH_SITES = new Set(["same-origin", "none"]);

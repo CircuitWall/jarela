@@ -1,5 +1,4 @@
-// Global session registry — same Symbol pattern as workspace-context.ts so
-// multiple Next.js module instances (HMR, route bundles) share one map.
+// Global session registry, shared across Next.js module instances via Symbol.for.
 
 import { TerminalSession } from "./session";
 

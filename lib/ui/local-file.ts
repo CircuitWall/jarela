@@ -4,6 +4,11 @@
 
 const LOCALHOST_NAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
+/** file:// scheme, Windows drive, or home-relative path. */
+function hasExplicitFilePrefix(value: string): boolean {
+  return /^file:\/\//i.test(value) || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("~/") || value.startsWith("~\\");
+}
+
 /**
  * A markdown href that points at a file on this machine rather than a web
  * page or an in-app route. Deliberately permissive: it is only used to route
@@ -12,8 +17,7 @@ const LOCALHOST_NAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 export function isLikelyLocalFileHref(href: string): boolean {
   if (!href || href.startsWith("#")) return false;
   if (/^(mailto|tel|javascript|data|blob):/i.test(href)) return false;
-  if (/^file:\/\//i.test(href)) return true;
-  if (/^[A-Za-z]:[\\/]/.test(href) || href.startsWith("~/") || href.startsWith("~\\")) return true;
+  if (hasExplicitFilePrefix(href)) return true;
   if (/^https?:\/\//i.test(href)) {
     try {
       const url = new URL(href);
@@ -41,8 +45,7 @@ export function isLocalFilePath(value: string): boolean {
   // rejects ("path is not a file"); keep that out of linkified output.
   if (/[\\/]$/.test(trimmed) && !/^[A-Za-z]:[\\/]$/.test(trimmed)) return false;
   if (/^(mailto|tel|javascript|data|blob):/i.test(trimmed)) return false;
-  if (/^file:\/\//i.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) return true;
-  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return true;
+  if (hasExplicitFilePrefix(trimmed)) return true;
   if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
   if (/^\/(api|_next)(\/|$)/.test(trimmed) || trimmed.startsWith("/?")) return false;
   return trimmed.includes("/") || trimmed.includes("\\");
@@ -56,12 +59,12 @@ export function isLocalFilePath(value: string): boolean {
 export function isLocalFileToken(value: string): boolean {
   const trimmed = value.trim();
   if (!isLocalFilePath(trimmed)) return false;
-  if (/^file:\/\//i.test(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) return true;
-  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return true;
+  if (hasExplicitFilePrefix(trimmed)) return true;
   return /\.[A-Za-z0-9]{1,12}$/.test(trimmed.replace(/[?#].*$/, ""));
 }
 
-/** Ask the local server to open `href` with the OS default program. */export async function openLocalFile(href: string, threadId?: string | null): Promise<void> {
+/** Ask the local server to open `href` with the OS default program. */
+export async function openLocalFile(href: string, threadId?: string | null): Promise<void> {
   const res = await fetch("/api/v1/local-file", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

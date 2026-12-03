@@ -1,17 +1,11 @@
 // Ephemeral state store + shared auth helpers for the in-app Microsoft OAuth
 // flow. Mirrors lib/integrations/gmail-oauth.ts but targets the Microsoft
-// identity platform (v2.0 endpoint, common tenant by default) and Microsoft
-// Graph as the downstream API surface (Outlook Mail + Calendar in v1).
+// identity platform (v2.0, common tenant by default) and Microsoft Graph.
 //
-// The user types client_id + client_secret in the Integrations panel and
-// clicks "Connect Outlook". We POST those to /oauth/start, which stashes
-// them here keyed by a random `state` token and returns the Microsoft
-// authorize URL. The browser opens that URL; MS bounces back to
-// /oauth/callback with `?code&state`, which exchanges the code for a
-// refresh_token (granted because we asked for `offline_access`) and
-// persists the integration. The panel polls /oauth/status separately.
-//
-// Pinned to globalThis so HMR in dev doesn't lose pending flows.
+// /oauth/start stashes the user's client_id + client_secret under a random
+// `state` and returns the authorize URL; /oauth/callback exchanges the code
+// for a refresh_token (granted via `offline_access`) and persists the
+// integration. Flows are pinned to globalThis so dev HMR doesn't lose them.
 
 import { getIntegrationRaw } from "@/lib/stores/integrations";
 import { createOAuthFlowStore, type OAuthFlow } from "@/lib/utils/oauth-flow-store";
@@ -27,12 +21,10 @@ export const createFlow = flowStore.create;
 export const getFlow = flowStore.get;
 export const updateFlow = flowStore.update;
 
-// Tenant selector. `common` accepts both personal Microsoft accounts
-// (@outlook.com, @hotmail.com, @live.com) and work/school M365 accounts.
-// Switch to `consumers` to lock to personal only, or `organizations` for
-// work/school only. We expose this as an env override for power users but
-// don't surface it in the UI yet.
+// `common` accepts personal and work/school accounts; power users can set
+// `consumers` or `organizations` via env (not surfaced in the UI).
 const TENANT = process.env.OUTLOOK_TENANT?.trim() || "common";
+const TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
 
 // Delegated Graph scopes the agent needs. Keep narrow:
 //   - offline_access  → required for a refresh_token (MS counterpart of
@@ -100,7 +92,7 @@ export async function exchangeCode(opts: {
     grant_type: "authorization_code",
     scope: MICROSOFT_SCOPES.join(" "),
   });
-  const res = await fetch(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, {
+  const res = await fetch(TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
@@ -179,7 +171,7 @@ export async function getMicrosoftAccessToken(
     scope: MICROSOFT_SCOPES.join(" "),
   });
   try {
-    const res = await fetch(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, {
+    const res = await fetch(TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
@@ -239,18 +231,11 @@ function backoffFor(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 4000);
 }
 
-// Shared Graph fetch helper. Used by lib/tools/communications/outlook.ts,
-// lib/tools/communications/outlook-calendar.ts, lib/tools/communications/ms-todo.ts, lib/tools/communications/ms-graph.ts.
-// Returns parsed JSON or { error: string, url? }. 204 No Content returns
-// { ok: true }.
-//
-// Built-in resilience:
-//   - 401 Unauthorized → drop the cached access token and retry once with a
-//     freshly refreshed one (covers token-revoked-mid-cache edge cases).
-//   - 429 / 503 → honour the `Retry-After` header (capped at 30s) or fall
-//     back to exponential backoff. Retries up to 3 times.
-//   - 403 Forbidden → surface a scope hint ("reconnect with X") so the
-//     operator knows what to grant.
+// Shared Graph fetch for the lib/tools/communications Microsoft tools.
+// Returns parsed JSON, `{ ok: true }` for 204, or `{ error, url? }`.
+//   - 401 → drop the cached token and retry once with a fresh one.
+//   - 429 / 503 → honour `Retry-After` (capped at 30s) or back off; up to 3 retries.
+//   - 403 → append a "reconnect with scope X" hint.
 export async function graphFetch(
   auth: MicrosoftAuth,
   path: string,
@@ -321,10 +306,8 @@ export async function graphFetch(
   }
 }
 
-// Follow @odata.nextLink across pages and concatenate `value` arrays.
-// Stops at `maxPages` (default 5) to bound context cost. Returns the same
-// shape as graphFetch (object with `.value`) but with the merged array, or
-// the original error shape if any page errored.
+// Follow @odata.nextLink (up to `maxPages`, default 5, to bound context cost)
+// and concatenate `value` arrays; returns the first page error unchanged.
 export async function graphPaged(
   auth: MicrosoftAuth,
   path: string,

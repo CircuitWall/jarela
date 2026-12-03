@@ -1,11 +1,5 @@
-// Cheap HTML → plain text. Not a parser — regex-only, deterministic, no deps.
-//
-// Two modes:
-//   - default (preserveParagraphs: false): collapses ALL whitespace to single
-//     spaces. Right for web-page summarization where the agent wants prose.
-//   - preserveParagraphs: true: keeps newline structure (br → \n, /p → \n\n)
-//     and only collapses runs of spaces/tabs. Right for email bodies where the
-//     agent benefits from paragraph breaks.
+// Cheap regex-only HTML → plain text. By default all whitespace collapses
+// (web prose); `preserveParagraphs` keeps br/p line breaks (email bodies).
 export function stripHtml(html: string, opts?: { preserveParagraphs?: boolean }): string {
   let s = html
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -17,11 +11,10 @@ export function stripHtml(html: string, opts?: { preserveParagraphs?: boolean })
     s = s
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/p>/gi, "\n\n");
-    // Strip remaining tags with empty (so the br/p newlines we just injected
-    // aren't surrounded by stray spaces from the opening tags).
+    // Remove tags without spaces so the injected newlines stay clean.
     s = s.replace(/<\/?[^>]+>/g, "");
   } else {
-    // Default mode: replace tags with spaces so adjacent words don't merge.
+    // Tags become spaces so adjacent words don't merge.
     s = s.replace(/<\/?[^>]+>/g, " ");
   }
 

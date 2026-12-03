@@ -1,20 +1,10 @@
-// Guard the credential-save endpoints against persisting a dead token.
-// The scheduler already probes every ~10min and the periodic sweep will
-// eventually flag a broken credential, but that's too late for the
-// operator sitting at the "Save" dialog — they'll hit Save, close the
-// dialog, and then get a run failure on the next chat turn with no
-// obvious causal link. Probing synchronously right after
-// createCredential / updateCredential converts "dead credentials
-// silently accepted" into "Save button shows a red banner with the
-// vendor's rejection message" — same class of check as `git commit`
-// running the pre-commit hook.
+// Probe a credential synchronously right after it is saved, so a dead token
+// shows a red banner in the Save dialog instead of a confusing run failure on
+// the next chat turn (the periodic sweep would flag it too late).
 //
-// Scope: integration-type credentials only. LLM-provider probes
-// (Anthropic/OpenAI/…) read from getIntegrationRaw() rather than
-// respecting a credential-id override, so probing them after save would
-// test whatever value was live in the integrations store, not the new
-// credential row. Adding override support to those probes is a
-// separate change (ADR-0070 tracks the delta).
+// Integration credentials only: LLM-provider probes read getIntegrationRaw()
+// and ignore credential-id overrides, so they would test the live store value
+// rather than the new row (ADR-0070 tracks the delta).
 
 import { isIntegrationProbe, runProbe, type HealthResult } from "./probes";
 import { runWithToolCredentialContext } from "@/lib/security/credential-context";

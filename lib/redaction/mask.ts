@@ -1,13 +1,7 @@
-// Masker + rehydrator. A MaskContext is a thread-scoped value:value⇆token
-// map shared across all outbound payloads in one thread run, so the LLM
-// sees a stable «SECRET:<id> type=<hint>» for the same source value
-// across successive turns.
-//
-// Rehydration scans for the placeholder syntax and substitutes the
-// original value back. This must run on:
-//   * assistant text streamed to the UI
-//   * tool-call arguments before the tool dispatcher invokes the tool
-// Missing one of those paths leaks placeholders to users / breaks tools.
+// Masker + rehydrator. A MaskContext is a run-scoped value⇆token map, so
+// the same value gets a stable «SECRET:<id> type=<hint>» across turns.
+// Rehydration must run on streamed assistant text and on tool-call
+// arguments before dispatch; missing either leaks placeholders or breaks tools.
 
 import { detectMatches, scanJson, type Match } from "./detect";
 import type { RedactionConfig } from "./patterns";
@@ -17,6 +11,15 @@ export interface RedactionSummaryEntry {
   count: number;
 }
 export type RedactionSummary = RedactionSummaryEntry[];
+
+/** Sum per-type counts across summaries, in first-seen type order. */
+export function mergeSummaries(...lists: RedactionSummary[]): RedactionSummary {
+  const totals = new Map<string, number>();
+  for (const s of lists) {
+    for (const e of s) totals.set(e.type_hint, (totals.get(e.type_hint) ?? 0) + e.count);
+  }
+  return Array.from(totals.entries()).map(([type_hint, count]) => ({ type_hint, count }));
+}
 
 export interface MaskResult {
   text: string;
@@ -39,12 +42,9 @@ export interface MaskContext {
 // additions and ignores model-emitted typos in the trailing fields.
 export const PLACEHOLDER_RE = /«SECRET:([a-z0-9]+)[^»]*»/g;
 
-// Build a non-leaking content fingerprint so the agent can tell whether two
-// placeholders refer to the same underlying value across runs / threads (the
-// `id` only does that within one MaskContext). Exposes at most ~10% of the
-// chars (floor), always at least 1 from the head and 1 from the tail, and
-// never reveals enough to reconstruct the secret. Format is part of the
-// placeholder so models see e.g. `len=51 head=sk- tail=AB`.
+// Non-leaking fingerprint so the agent can match placeholders across
+// contexts (`id` is only stable within one). Exposes ~10% of the chars,
+// at least one at each end, e.g. `len=51 head=sk- tail=AB`.
 function fingerprint(value: string): { head: string; tail: string; len: number } {
   const len = value.length;
   const tenPct = Math.floor(len * 0.1);
@@ -59,16 +59,13 @@ function fingerprint(value: string): { head: string; tail: string; len: number }
 }
 
 export function createMaskContext(config: RedactionConfig): MaskContext {
-  // value → token id; same value gets same id within this context, so
-  // placeholders are stable and the model can refer back to "the same
-  // secret" across turns.
   const valueToId = new Map<string, string>();
   const idToValue = new Map<string, string>();
   let counter = 0;
 
   function mintId(): string {
     counter += 1;
-    // base36 keeps placeholders compact; counter monotonic per context.
+    // base36 keeps placeholders compact.
     return counter.toString(36);
   }
 

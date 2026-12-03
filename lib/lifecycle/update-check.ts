@@ -1,11 +1,6 @@
-// Update check: compares the running version against the latest published
-// to npm (channel "stable") or the tip of the GitHub `main` branch
-// (channel "main", experimental). Result is cached on disk so we don't
-// hammer the registry / GitHub on every request.
-//
-// Tune with:
-//   JARELA_DISABLE_UPDATE_CHECK=1   skip entirely
-//   JARELA_UPDATE_CHANNEL=main      track the GitHub main branch instead
+// Update check: compares the running version with npm (channel "stable") or
+// the tip of GitHub `main` (channel "main", experimental), cached on disk.
+// JARELA_DISABLE_UPDATE_CHECK=1 skips it; JARELA_UPDATE_CHANNEL=main tracks main.
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -155,9 +150,7 @@ type CheckOptions = {
   force?: boolean;
 };
 
-/** Check for an update. Honours JARELA_DISABLE_UPDATE_CHECK and uses a 24h
- *  on-disk cache plus an in-memory memo. Accepts either a bare current
- *  version string (legacy) or an options object. */
+/** Check for an update (24h disk cache + in-memory memo). Accepts a bare version (legacy) or options. */
 export async function checkForUpdate(
   currentOrOpts: string | CheckOptions,
   legacyOpts?: { force?: boolean },
@@ -170,9 +163,9 @@ export async function checkForUpdate(
   const channel = opts.channel ?? resolveChannel();
   const force = opts.force === true;
 
-  if (getConfig().disableUpdateCheck) {
-    return { channel, current, latest: null, behind: false, cached: false, checkedAt: null, error: "disabled" };
-  }
+  const failed = (error: string): UpdateInfo =>
+    ({ channel, current, latest: null, behind: false, cached: false, checkedAt: null, error });
+  if (getConfig().disableUpdateCheck) return failed("disabled");
 
   const now = Date.now();
   const memoKey = `${channel}:${current}`;
@@ -183,7 +176,7 @@ export async function checkForUpdate(
   if (!force) {
     const cached = await readCache(channel);
     if (cached && now - cached.checkedAt < CACHE_TTL_MS) {
-      const info = buildInfo({ channel, current, currentCommit, cached: true, fromCache: cached, checkedAt: cached.checkedAt });
+      const info = buildInfo({ channel, current, currentCommit, cached: true, fromCache: cached });
       memo = { key: memoKey, value: info, expiresAt: now + 60_000 };
       return info;
     }
@@ -199,26 +192,11 @@ export async function checkForUpdate(
       cacheEntry = { channel, latest: version, checkedAt: now };
     }
     await writeCache(cacheEntry);
-    const info = buildInfo({
-      channel,
-      current,
-      currentCommit,
-      cached: false,
-      fromCache: cacheEntry,
-      checkedAt: now,
-    });
+    const info = buildInfo({ channel, current, currentCommit, cached: false, fromCache: cacheEntry });
     memo = { key: memoKey, value: info, expiresAt: now + 60_000 };
     return info;
   } catch (err) {
-    return {
-      channel,
-      current,
-      latest: null,
-      behind: false,
-      cached: false,
-      checkedAt: null,
-      error: errorMessage(err),
-    };
+    return failed(errorMessage(err));
   }
 }
 
@@ -228,23 +206,16 @@ function buildInfo(args: {
   currentCommit: string | null;
   cached: boolean;
   fromCache: CacheFile;
-  checkedAt: number;
 }): UpdateInfo {
-  const { channel, current, currentCommit, cached, fromCache, checkedAt } = args;
+  const { channel, current, currentCommit, cached, fromCache } = args;
   const latest = fromCache.latest;
-  let behind = false;
-  if (channel === "main") {
-    // Prefer sha comparison when we have a local checkout; otherwise fall
-    // back to comparing the published-to-main package.json version.
-    if (currentCommit && fromCache.commit?.sha) {
-      const a = currentCommit.toLowerCase();
-      const b = fromCache.commit.sha.toLowerCase();
-      behind = !(a.startsWith(b) || b.startsWith(a));
-    } else {
-      behind = compareSemver(latest, current) > 0;
-    }
-  } else {
-    behind = compareSemver(latest, current) > 0;
+  // On "main" prefer sha comparison when we have a local checkout; otherwise
+  // compare the published package.json version.
+  let behind = compareSemver(latest, current) > 0;
+  if (channel === "main" && currentCommit && fromCache.commit?.sha) {
+    const a = currentCommit.toLowerCase();
+    const b = fromCache.commit.sha.toLowerCase();
+    behind = !(a.startsWith(b) || b.startsWith(a));
   }
   return {
     channel,
@@ -252,7 +223,7 @@ function buildInfo(args: {
     latest,
     behind,
     cached,
-    checkedAt,
+    checkedAt: fromCache.checkedAt,
     ...(fromCache.commit ? { latestCommit: fromCache.commit } : {}),
     ...(currentCommit ? { currentCommit } : {}),
   };

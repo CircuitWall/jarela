@@ -8,8 +8,26 @@ import { encrypt, isEncrypted } from "./envelope";
 import { SENSITIVE_MEMORY_NAMESPACES } from "./sensitive";
 
 interface MemoryStoreRow { namespace: string; key: string; value: string }
-interface ModelConfigRow { name: string; params: string }
-interface McpServerRow { name: string; spec: string }
+
+// Encrypt every plaintext `column` value in a name-keyed table.
+function encryptNamedRows(
+  db: DatabaseSync,
+  table: "model_configs" | "mcp_servers",
+  column: "params" | "spec",
+  now: string,
+): number {
+  const rows = db
+    .prepare(`SELECT name, ${column} FROM ${table}`)
+    .all() as unknown as Array<Record<string, string>>;
+  const update = db.prepare(`UPDATE ${table} SET ${column}=?, updated_at=? WHERE name=?`);
+  let touched = 0;
+  for (const row of rows) {
+    if (isEncrypted(row[column])) continue;
+    update.run(encrypt(row[column]), now, row.name);
+    touched++;
+  }
+  return touched;
+}
 
 export function runCryptoMigration(db: DatabaseSync): void {
   let touched = 0;
@@ -30,31 +48,9 @@ export function runCryptoMigration(db: DatabaseSync): void {
     touched++;
   }
 
-  // 2) model_configs.params — every row.
-  const modelRows = db
-    .prepare("SELECT name, params FROM model_configs")
-    .all() as unknown as ModelConfigRow[];
-  const modelUpdate = db.prepare(
-    "UPDATE model_configs SET params=?, updated_at=? WHERE name=?",
-  );
-  for (const row of modelRows) {
-    if (isEncrypted(row.params)) continue;
-    modelUpdate.run(encrypt(row.params), now, row.name);
-    touched++;
-  }
-
-  // 3) mcp_servers.spec — every row.
-  const mcpRows = db
-    .prepare("SELECT name, spec FROM mcp_servers")
-    .all() as unknown as McpServerRow[];
-  const mcpUpdate = db.prepare(
-    "UPDATE mcp_servers SET spec=?, updated_at=? WHERE name=?",
-  );
-  for (const row of mcpRows) {
-    if (isEncrypted(row.spec)) continue;
-    mcpUpdate.run(encrypt(row.spec), now, row.name);
-    touched++;
-  }
+  // 2) model_configs.params and 3) mcp_servers.spec — every row.
+  touched += encryptNamedRows(db, "model_configs", "params", now);
+  touched += encryptNamedRows(db, "mcp_servers", "spec", now);
 
   if (touched > 0) {
     console.info(`[jarela] encrypted ${touched} legacy plaintext secret row(s) at rest`);

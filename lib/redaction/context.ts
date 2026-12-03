@@ -1,11 +1,9 @@
-// MaskContext propagation. A single context lives for the duration of one
-// thread-run (one user-turn that may produce multiple LLM calls and tool
-// invocations). It's stashed in AsyncLocalStorage so any code in the
-// async tree — JarelaChatModel, tool wrappers, the agent stream — can
-// reach it without threading the value through every signature.
+// One MaskContext per thread-run (a user turn with all its LLM and tool
+// calls), held in AsyncLocalStorage so the chat model, tool wrappers, and
+// agent stream reach it without threading it through signatures.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createMaskContext, type MaskContext, type RedactionSummary } from "./mask";
+import { createMaskContext, mergeSummaries, type MaskContext, type RedactionSummary } from "./mask";
 import { loadRedactionConfig } from "./patterns";
 import { isRedactionEnabled } from "@/lib/stores/app-settings";
 
@@ -29,9 +27,8 @@ export function getCurrentMaskContext(): MaskContext | undefined {
   return als.getStore()?.ctx;
 }
 
-// Run `fn` with a fresh MaskRunContext. If redaction is disabled at the
-// settings layer, the context is still created but the underlying
-// MaskContext is a no-op — keeps the call sites uniform.
+// Run `fn` with a fresh MaskRunContext (a no-op one when redaction is
+// disabled, keeping call sites uniform).
 export function withMaskRun<T>(fn: () => T): T {
   if (!isRedactionEnabled()) {
     return als.run(makeNoopRunContext(), fn);
@@ -42,15 +39,7 @@ export function withMaskRun<T>(fn: () => T): T {
   const run: MaskRunContext = {
     ctx,
     summaries,
-    totalSummary() {
-      const totals = new Map<string, number>();
-      for (const summary of summaries.values()) {
-        for (const e of summary) {
-          totals.set(e.type_hint, (totals.get(e.type_hint) ?? 0) + e.count);
-        }
-      }
-      return Array.from(totals.entries()).map(([type_hint, count]) => ({ type_hint, count }));
-    },
+    totalSummary: () => mergeSummaries(...summaries.values()),
   };
   return als.run(run, fn);
 }
@@ -63,15 +52,10 @@ function makeNoopRunContext(): MaskRunContext {
     rehydrate: (text) => text,
     hasMaskedValues: () => false,
   };
-  return {
-    ctx,
-    summaries,
-    totalSummary: () => [],
-  };
+  return { ctx, summaries, totalSummary: () => [] };
 }
 
-// Record a per-payload summary against the current run, if any. No-op
-// outside a run.
+// Record a per-payload summary against the current run, if any.
 export function recordSummary(key: string, summary: RedactionSummary): void {
   if (summary.length === 0) return;
   const run = als.getStore();

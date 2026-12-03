@@ -1,10 +1,10 @@
 /**
- * The model-facing surface of a Jarela release: every prompt text Jarela
- * sends and every built-in tool's description and parameter schema. Release
- * changesets diff two snapshots so version adoption can tell which user
- * instructions, skills, settings, and scheduled prompts may need adapting.
- * Pure functions only — collection lives in surface-collect.ts.
+ * The model-facing surface of a release (prompt texts plus built-in tool
+ * descriptions and schemas). Release changesets diff two snapshots so version
+ * adoption knows what may need adapting. Pure — collection is surface-collect.ts.
  */
+
+import { z } from "zod";
 
 export const SURFACE_SNAPSHOT_SCHEMA_VERSION = 1;
 
@@ -25,30 +25,35 @@ export interface SurfaceSnapshot {
   tools: Record<string, SurfaceTool>;
 }
 
-export type SurfaceChangeKind = "added" | "removed" | "changed";
+const changeKindSchema = z.enum(["added", "removed", "changed"]);
+export type SurfaceChangeKind = z.infer<typeof changeKindSchema>;
 
-export interface PromptChange {
-  id: string;
-  source: string;
-  change: SurfaceChangeKind;
-  added_lines: string[];
-  removed_lines: string[];
+// The diff types are inferred from these schemas, which also validate the
+// bundled changeset feed (changesets.ts), so the two cannot drift apart.
+export const promptChangeSchema = z.object({
+  id: z.string(),
+  source: z.string(),
+  change: changeKindSchema,
+  added_lines: z.array(z.string()),
+  removed_lines: z.array(z.string()),
   /** Lines beyond the excerpt cap, so readers know the excerpt is partial. */
-  omitted_lines: number;
-}
+  omitted_lines: z.number().int().nonnegative(),
+});
+export type PromptChange = z.infer<typeof promptChangeSchema>;
 
-export interface ToolChange {
-  name: string;
-  change: SurfaceChangeKind;
-  description_changed: boolean;
-  description?: string;
-  previous_description?: string;
-  params_added: string[];
-  params_removed: string[];
-  params_changed: string[];
-  required_added: string[];
-  required_removed: string[];
-}
+export const toolChangeSchema = z.object({
+  name: z.string(),
+  change: changeKindSchema,
+  description_changed: z.boolean(),
+  description: z.string().optional(),
+  previous_description: z.string().optional(),
+  params_added: z.array(z.string()),
+  params_removed: z.array(z.string()),
+  params_changed: z.array(z.string()),
+  required_added: z.array(z.string()),
+  required_removed: z.array(z.string()),
+});
+export type ToolChange = z.infer<typeof toolChangeSchema>;
 
 export interface SurfaceDelta {
   prompts: PromptChange[];
@@ -95,6 +100,14 @@ export function splitSystemPromptSections(prompt: string): Record<string, string
   return out;
 }
 
+function unionKeys(prev: object, next: object): string[] {
+  return [...new Set([...Object.keys(prev), ...Object.keys(next)])].sort();
+}
+
+function changeKind(before: unknown, after: unknown): SurfaceChangeKind {
+  return !before ? "added" : !after ? "removed" : "changed";
+}
+
 function significantLines(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
@@ -106,13 +119,9 @@ function excerpt(lines: string[]): { lines: string[]; omitted: number } {
   };
 }
 
-export function diffPrompts(
-  prev: Record<string, SurfacePrompt>,
-  next: Record<string, SurfacePrompt>,
-): PromptChange[] {
-  const ids = [...new Set([...Object.keys(prev), ...Object.keys(next)])].sort();
+export function diffPrompts(prev: Record<string, SurfacePrompt>, next: Record<string, SurfacePrompt>): PromptChange[] {
   const changes: PromptChange[] = [];
-  for (const id of ids) {
+  for (const id of unionKeys(prev, next)) {
     const before = prev[id];
     const after = next[id];
     if (before && after && before.text === after.text) continue;
@@ -127,7 +136,7 @@ export function diffPrompts(
     changes.push({
       id,
       source: (after ?? before).source,
-      change: !before ? "added" : !after ? "removed" : "changed",
+      change: changeKind(before, after),
       added_lines: before ? added.lines : [],
       removed_lines: after ? removed.lines : [],
       omitted_lines: (before ? added.omitted : 0) + (after ? removed.omitted : 0),
@@ -161,13 +170,9 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-export function diffTools(
-  prev: Record<string, SurfaceTool>,
-  next: Record<string, SurfaceTool>,
-): ToolChange[] {
-  const names = [...new Set([...Object.keys(prev), ...Object.keys(next)])].sort();
+export function diffTools(prev: Record<string, SurfaceTool>, next: Record<string, SurfaceTool>): ToolChange[] {
   const changes: ToolChange[] = [];
-  for (const name of names) {
+  for (const name of unionKeys(prev, next)) {
     const before = prev[name];
     const after = next[name];
     const beforeSchema = objectSchema(before?.parameters);
@@ -188,7 +193,7 @@ export function diffTools(
     if (before && after && !descriptionChanged && !schemaChanged) continue;
     changes.push({
       name,
-      change: !before ? "added" : !after ? "removed" : "changed",
+      change: changeKind(before, after),
       description_changed: descriptionChanged,
       ...(after && (!before || descriptionChanged) ? { description: clip(after.description.trim(), MAX_DESCRIPTION_CHARS) } : {}),
       ...(before && after && descriptionChanged ? { previous_description: clip(before.description.trim(), MAX_DESCRIPTION_CHARS) } : {}),

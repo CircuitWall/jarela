@@ -1,17 +1,8 @@
-// Image shrink helper for the attachment spill pipeline.
-//
-// The vision APIs of every provider we speak to today accept an image
-// as a base64 blob in the request body, but they don't need a 4032×3024
-// iPhone photo to answer "who's in this picture?" — the model's vision
-// encoder downsamples to a fixed grid anyway (Anthropic ~1568px, OpenAI
-// ~2048px, Gemini ~3072px). Shipping the original is pure waste: it
-// costs upload latency, tokens (image tokens scale with pixels on some
-// providers), and disk space post-spill.
-//
-// Runs at ingest inside `spillImagePart` so every ref on disk starts
-// already resized. See ADR-0065 (spill) and ADR-0066 (this).
-
-import type { ContentPart } from "@/lib/tools/runtime/types";
+// Image shrink helper for the attachment spill pipeline (ADR-0065, ADR-0066).
+// Provider vision encoders downsample to a fixed grid anyway (Anthropic
+// ~1568px, OpenAI ~2048px, Gemini ~3072px), so shipping a full-size photo only
+// costs upload latency, tokens and disk. Runs at ingest inside
+// `spillImagePart` so every ref on disk starts already resized.
 
 export interface ShrinkResult {
   buf: Buffer;
@@ -27,10 +18,7 @@ export interface ShrinkOpts {
   maxEdge?: number;
   /** JPEG re-encode quality (1..100). Default 85. */
   jpegQuality?: number;
-  /**
-   * Skip the resize when the input is already small enough that the
-   * saving isn't worth an encoder round trip. Default 64 KB.
-   */
+  /** Skip inputs this small: not worth an encoder round trip. Default 64 KB. */
   minBytesToTouch?: number;
 }
 
@@ -56,6 +44,10 @@ const ALWAYS_PASSTHROUGH = new Set([
  * Never throws — a decode failure returns the input unchanged so the
  * caller can still spill something rather than lose the attachment.
  */
+function passthrough(input: Buffer, mediaType: string, width = 0, height = 0): ShrinkResult {
+  return { buf: input, media_type: mediaType, width, height, passthrough: true };
+}
+
 export async function shrinkImage(
   input: Buffer,
   mediaType: string,
@@ -67,19 +59,17 @@ export async function shrinkImage(
   const mt = mediaType.toLowerCase();
 
   if (ALWAYS_PASSTHROUGH.has(mt)) {
-    return { buf: input, media_type: mediaType, width: 0, height: 0, passthrough: true };
+    return passthrough(input, mediaType);
   }
 
-  // Dynamic import: sharp loads a native binary, don't pay that cost on
-  // installs that never see an image ingest. Not in tsconfig paths so
-  // it resolves relative to node_modules at runtime.
+  // Dynamic import: sharp loads a native binary; don't pay for it on
+  // installs that never ingest an image.
   let sharpFn: typeof import("sharp").default;
   try {
-    const mod = await import("sharp");
-    sharpFn = mod.default;
+    sharpFn = (await import("sharp")).default;
   } catch (err) {
     console.warn("[shrink] sharp unavailable, passing image through:", (err as Error).message);
-    return { buf: input, media_type: mediaType, width: 0, height: 0, passthrough: true };
+    return passthrough(input, mediaType);
   }
 
   let meta: import("sharp").Metadata;
@@ -87,7 +77,7 @@ export async function shrinkImage(
     meta = await sharpFn(input, { failOn: "none" }).metadata();
   } catch (err) {
     console.warn("[shrink] decode failed, passing through:", (err as Error).message);
-    return { buf: input, media_type: mediaType, width: 0, height: 0, passthrough: true };
+    return passthrough(input, mediaType);
   }
 
   const width = meta.width ?? 0;
@@ -98,7 +88,7 @@ export async function shrinkImage(
 
   // Early bail-out: tiny file, in-bounds, and no forced transcode.
   if (!forceJpeg && !wantResize && input.length <= minBytesToTouch) {
-    return { buf: input, media_type: mediaType, width, height, passthrough: true };
+    return passthrough(input, mediaType, width, height);
   }
 
   // Preserve alpha by keeping PNG when the source has it — dropping to
@@ -109,12 +99,7 @@ export async function shrinkImage(
   try {
     let pipeline = sharpFn(input, { failOn: "none" });
     if (wantResize) {
-      pipeline = pipeline.resize({
-        width: maxEdge,
-        height: maxEdge,
-        fit: "inside",
-        withoutEnlargement: true,
-      });
+      pipeline = pipeline.resize({ width: maxEdge, height: maxEdge, fit: "inside", withoutEnlargement: true });
     }
     // Strip EXIF (may contain location) and re-encode.
     pipeline = pipeline.rotate(); // apply EXIF orientation before stripping metadata
@@ -122,11 +107,10 @@ export async function shrinkImage(
       ? await pipeline.png({ compressionLevel: 9, adaptiveFiltering: true }).toBuffer()
       : await pipeline.jpeg({ quality: jpegQuality, mozjpeg: true }).toBuffer();
 
-    // If the "shrink" made the file BIGGER (already-optimised small JPEG
-    // running through mozjpeg can occasionally grow) and no format change
-    // was forced, fall back to the original.
+    // mozjpeg can grow an already-optimised JPEG; keep the original unless a
+    // format change or resize was required.
     if (!forceJpeg && !wantResize && outBuf.length >= input.length) {
-      return { buf: input, media_type: mediaType, width, height, passthrough: true };
+      return passthrough(input, mediaType, width, height);
     }
 
     // Re-read metadata for the exact output dimensions.
@@ -140,9 +124,6 @@ export async function shrinkImage(
     };
   } catch (err) {
     console.warn("[shrink] encode failed, passing through:", (err as Error).message);
-    return { buf: input, media_type: mediaType, width, height, passthrough: true };
+    return passthrough(input, mediaType, width, height);
   }
 }
-
-// Re-export type so callers don't need two imports.
-export type { ContentPart };

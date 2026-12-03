@@ -1,13 +1,7 @@
-// Ephemeral record of the page the user is looking at right now.
-//
-// The browser extension pushes this while its side panel is open (see
-// ADR-0082). It is deliberately process-local and TTL'd rather than a
-// row in ~/.jarela: it describes where the user is *at this moment*, so
-// surviving a restart would only ever produce a stale claim. Losing it
-// costs nothing — the next tab activation re-establishes it.
-//
-// URL, title and host only. Page content never enters this store; the
-// agent must call a browser tool to read a page.
+// Ephemeral record of the page the user is looking at, pushed by the
+// extension while its side panel is open (ADR-0082). Process-local and TTL'd
+// on purpose: it describes *this moment*, so surviving a restart would only
+// produce a stale claim. URL, title and host only — never page content.
 
 export interface ForegroundTabPresence {
   url: string;

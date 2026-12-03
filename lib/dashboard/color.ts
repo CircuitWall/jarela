@@ -1,18 +1,11 @@
-// Pure color helpers used by dashboard chart rendering. Kept side-effect free
-// so they can be unit-tested in node and reused across visualizations.
+// Pure color helpers for dashboard chart rendering.
 
 export function parseHexColor(value: string): [number, number, number] | null {
   if (typeof value !== "string") return null;
   const hex = value.trim();
   if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) return null;
-  const normalized = hex.length === 4
-    ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
-    : hex;
-  const raw = normalized.slice(1);
-  const r = Number.parseInt(raw.slice(0, 2), 16);
-  const g = Number.parseInt(raw.slice(2, 4), 16);
-  const b = Number.parseInt(raw.slice(4, 6), 16);
-  return [r, g, b];
+  const raw = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join("") : hex.slice(1);
+  return [0, 2, 4].map((i) => Number.parseInt(raw.slice(i, i + 2), 16)) as [number, number, number];
 }
 
 export function withAlpha(value: string, alpha: number): string {

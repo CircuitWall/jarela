@@ -1,17 +1,9 @@
 /**
- * Keyed TTL cache for synchronous, expensive-to-recompute values.
- *
- * Several modules had grown their own copy of the same three lines — a
- * timestamped slot, a TTL comparison and a reset function — each with its own
- * subtly different reset name and its own tests for the same mechanics. The
- * bugs that pattern invites are always the same two: forgetting to invalidate
- * on a write, and forgetting that a value depends on something other than
- * time (a repo set, a directory list) so a stale entry survives a config
- * change.
- *
- * This encodes both. `key` is recomputed on every read and any change misses
- * the cache immediately; the TTL only bounds staleness from changes the key
- * cannot see, such as a file edited outside the app.
+ * Keyed TTL cache for synchronous, expensive-to-recompute values. It guards
+ * the two bugs hand-rolled TTL slots invite — forgetting to invalidate, and
+ * forgetting non-time dependencies: `key` is recomputed on every read and any
+ * change misses immediately; the TTL only bounds staleness the key cannot see
+ * (a file edited outside the app).
  */
 export interface KeyedCacheOptions<T> {
   /** How long a value may be served without revalidation. */
@@ -51,13 +43,10 @@ export function createKeyedCache<T>({ ttlMs, load, key }: KeyedCacheOptions<T>):
 }
 
 /**
- * Bounded content-addressed cache for values that are a pure function of their
- * key, such as an embedding vector for a piece of text. No TTL: the mapping
- * cannot go stale, so the only bound needed is memory. Callers must include
- * anything that changes the mapping (a model id, say) in the key.
- *
- * Eviction is least-recently-used, relying on Map preserving insertion order:
- * a hit re-inserts, so the oldest key is always first.
+ * Bounded LRU cache for values that are a pure function of their key (e.g. an
+ * embedding per text), so no TTL — callers put anything that changes the
+ * mapping (a model id) in the key. Relies on Map insertion order: a hit
+ * re-inserts, so the oldest key is always first.
  */
 export interface ContentCache<T> {
   get(key: string): T | undefined;

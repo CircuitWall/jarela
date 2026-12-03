@@ -1,20 +1,20 @@
-// Central runtime configuration, resolved from environment variables.
+// Central runtime configuration resolved from environment variables. Code
+// MUST NOT read these `process.env` keys directly — use `getConfig()`.
 //
-// All operational knobs (port, host, data dir, timeouts, agent limits) flow
-// through this module so there is exactly one place documenting which env
-// vars Jarela respects and what the defaults are. Code MUST NOT read these
-// `process.env` keys directly — import `config` instead.
-//
-// Resolution order for every entry: explicit JARELA_* var → legacy/standard
-// var (where one exists, e.g. PORT/HOSTNAME for Next.js compatibility) →
-// schema default (lib/env/schema.ts).
-//
-// Values are resolved lazily on first read and cached. Tests + the env-
-// override PATCH endpoint must call `resetConfigCache()` between cases.
+// Resolution order: explicit JARELA_* var → legacy/standard var where one
+// exists (PORT/HOSTNAME for Next.js) → schema default (lib/env/schema.ts).
+// Values are cached on first read; tests and the env-override PATCH endpoint
+// call `resetConfigCache()`.
 
 import { getDataDir } from "@/lib/db/data-dir";
 import { getAppName, getAppDescription, getAppIssueUrl } from "./app-config";
-import { ENV_DEFAULTS } from "./schema";
+import {
+  ENV_DEFAULTS,
+  HALLUCINATION_DETECTOR_MODES,
+  LOG_LEVEL_VALUES,
+  MODEL_ROUTER_MODES,
+  MODEL_ROUTER_POLICIES,
+} from "./schema";
 import { parseUsageStrategy as parseCanonicalUsageStrategy, type UsageStrategy } from "@/lib/agents/usage-strategy";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { join } from "node:path";
@@ -133,34 +133,10 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
-function parseHallucinationMode(
-  value: string | undefined,
-  fallback: JarelaConfig["hallucinationDetectorMode"],
-): JarelaConfig["hallucinationDetectorMode"] {
+function parseEnum<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
   if (!value) return fallback;
   const v = value.trim().toLowerCase();
-  if (v === "off" || v === "regex" || v === "model") return v;
-  return fallback;
-}
-
-function parseModelRouterMode(
-  value: string | undefined,
-  fallback: JarelaConfig["modelRouterMode"],
-): JarelaConfig["modelRouterMode"] {
-  if (!value) return fallback;
-  const v = value.trim().toLowerCase();
-  if (v === "off" || v === "heuristic") return v;
-  return fallback;
-}
-
-function parseModelRouterPolicy(
-  value: string | undefined,
-  fallback: JarelaConfig["modelRouterPolicy"],
-): JarelaConfig["modelRouterPolicy"] {
-  if (!value) return fallback;
-  const v = value.trim().toLowerCase();
-  if (v === "cheap" || v === "fast" || v === "balanced" || v === "quality") return v;
-  return fallback;
+  return (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
 }
 
 function parseUsageStrategy(
@@ -168,13 +144,6 @@ function parseUsageStrategy(
   fallback: JarelaConfig["usageStrategy"],
 ): JarelaConfig["usageStrategy"] {
   return parseCanonicalUsageStrategy(value?.trim().toLowerCase()) ?? fallback;
-}
-
-function parseLogLevel(value: string | undefined, fallback: "debug" | "info" | "warn" | "error"): JarelaConfig["logLevel"] {
-  if (!value) return fallback;
-  const v = value.trim().toLowerCase();
-  if (v === "debug" || v === "info" || v === "warn" || v === "error") return v;
-  return fallback;
 }
 
 const configState = getOrCreateGlobal("__jarela_runtime_config_snapshot", () => ({ value: null as JarelaConfig | null }));
@@ -239,7 +208,7 @@ export function getConfig(): JarelaConfig {
 
     // logging
     logsRingSize: parsePositiveInt(env.JARELA_LOGS_RING_SIZE, ENV_DEFAULTS.logsRingSize),
-    logLevel: parseLogLevel(env.JARELA_LOG_LEVEL, ENV_DEFAULTS.logLevel),
+    logLevel: parseEnum(env.JARELA_LOG_LEVEL, LOG_LEVEL_VALUES, ENV_DEFAULTS.logLevel),
     perfTelemetryEnabled: parseBool(env.JARELA_PERF_TELEMETRY_ENABLED, ENV_DEFAULTS.perfTelemetryEnabled),
 
     // scheduler
@@ -257,19 +226,14 @@ export function getConfig(): JarelaConfig {
     providerRateLimits: (env.JARELA_PROVIDER_RATE_LIMITS ?? ENV_DEFAULTS.providerRateLimits).trim(),
 
     // read/write action-claim check
-    hallucinationDetectorMode: parseHallucinationMode(
+    hallucinationDetectorMode: parseEnum(
       env.JARELA_HALLUCINATION_DETECTOR_MODE,
+      HALLUCINATION_DETECTOR_MODES,
       ENV_DEFAULTS.hallucinationDetectorMode,
     ),
     hallucinationDetectorModel: (env.JARELA_HALLUCINATION_DETECTOR_MODEL ?? ENV_DEFAULTS.hallucinationDetectorModel).trim(),
-    modelRouterMode: parseModelRouterMode(
-      env.JARELA_MODEL_ROUTER_MODE,
-      ENV_DEFAULTS.modelRouterMode,
-    ),
-    modelRouterPolicy: parseModelRouterPolicy(
-      env.JARELA_MODEL_ROUTER_POLICY,
-      ENV_DEFAULTS.modelRouterPolicy,
-    ),
+    modelRouterMode: parseEnum(env.JARELA_MODEL_ROUTER_MODE, MODEL_ROUTER_MODES, ENV_DEFAULTS.modelRouterMode),
+    modelRouterPolicy: parseEnum(env.JARELA_MODEL_ROUTER_POLICY, MODEL_ROUTER_POLICIES, ENV_DEFAULTS.modelRouterPolicy),
     usageStrategy: parseUsageStrategy(env.JARELA_USAGE_STRATEGY, ENV_DEFAULTS.usageStrategy),
     citationCheckerTailChars: parseNonNegativeInt(env.JARELA_CITATION_CHECKER_TAIL_CHARS, ENV_DEFAULTS.citationCheckerTailChars),
     citationManifestMax: parseNonNegativeInt(env.JARELA_CITATION_MANIFEST_MAX, ENV_DEFAULTS.citationManifestMax),

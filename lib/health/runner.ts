@@ -1,20 +1,11 @@
-// Periodic health-probe runner. Iterates the registered probes from
-// ./probes.ts, races each against a short timeout, and translates state
-// transitions into `health_alert` notification events.
-//
-// Why state transitions: the probe pool runs every ~10min server-side and
-// can also be triggered on demand. Without dedup the user would see the
-// same "Atlassian rejected the token" toast every cycle until they fixed
-// it. We publish:
-//   * fail → first failure since last success, OR every RE_ALERT_MS while
-//            still failing (so the user is reminded the integration is
-//            still broken even if they dismissed the toast).
-//   * recovered → the probe that was failing is now green again.
-//
-// "Unconfigured" probes (operator never set the credential) are silently
-// ignored — only configured-but-broken probes alert. State lives on
-// globalThis (per-process, in-memory) so a restart re-evaluates from
-// scratch.
+// Periodic health-probe runner. Runs the probes from ./probes.ts and turns
+// state transitions into `health_alert` notification events, so the user
+// isn't re-toasted every ~10min cycle while an integration stays broken:
+//   * fail → first failure since last success, or every RE_ALERT_MS while
+//            still failing (a reminder after a dismissed toast).
+//   * recovered → a failing probe is green again.
+// "Unconfigured" probes never alert. State is per-process on globalThis, so
+// a restart re-evaluates from scratch.
 
 import { publish } from "@/lib/notifications/bus";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
@@ -58,18 +49,22 @@ const state = getOrCreateGlobal<RunnerState>("__jarela_health_runner", () => ({
   inFlight: false,
 }));
 
+function newProbeState(name: ProbeName): ProbeState {
+  return {
+    name,
+    category: probeCategory(name),
+    label: probeLabel(name),
+    lastResult: null,
+    lastCheckedAt: 0,
+    failingSince: null,
+    lastAlertAt: 0,
+  };
+}
+
 function getOrInit(name: ProbeName): ProbeState {
   let s = state.probes.get(name);
   if (!s) {
-    s = {
-      name,
-      category: probeCategory(name),
-      label: probeLabel(name),
-      lastResult: null,
-      lastCheckedAt: 0,
-      failingSince: null,
-      lastAlertAt: 0,
-    };
+    s = newProbeState(name);
     state.probes.set(name, s);
   }
   return s;
@@ -92,24 +87,9 @@ export interface HealthSnapshot {
 }
 
 export function getHealthSnapshot(): HealthSnapshot {
-  const probes: HealthSnapshot["probes"] = [];
-  for (const name of listProbes()) {
-    const s = state.probes.get(name);
-    if (!s) {
-      probes.push({
-        name,
-        category: probeCategory(name),
-        label: probeLabel(name),
-        status: "never_checked",
-        ok: false,
-        error: null,
-        detail: null,
-        lastCheckedAt: 0,
-        failingSince: null,
-      });
-      continue;
-    }
-    probes.push({
+  const probes = listProbes().map((name): HealthSnapshot["probes"][number] => {
+    const s = state.probes.get(name) ?? newProbeState(name);
+    return {
       name: s.name,
       category: s.category,
       label: s.label,
@@ -119,26 +99,25 @@ export function getHealthSnapshot(): HealthSnapshot {
       detail: s.lastResult?.detail ?? null,
       lastCheckedAt: s.lastCheckedAt,
       failingSince: s.failingSince,
-    });
-  }
+    };
+  });
   return { ranAt: state.lastRunAt, probes };
 }
 
+function publishAlert(
+  s: ProbeState,
+  status: "recovered" | "auth_failed" | "transient" | "error",
+  error: string | null,
+  now: number,
+): void {
+  publish({ type: "health_alert", probe: s.name, label: s.label, category: s.category, status, error, ts: now });
+}
+
 // Publish-vs-skip decision for a single probe transition.
-function reconcileProbe(s: ProbeState, prev: HealthResult | null, next: HealthResult, now: number): void {
+function reconcileProbe(s: ProbeState, next: HealthResult, now: number): void {
   if (next.ok) {
-    if (s.failingSince !== null) {
-      // Was failing, now green — publish a one-shot recovery.
-      publish({
-        type: "health_alert",
-        probe: s.name,
-        label: s.label,
-        category: s.category,
-        status: "recovered",
-        error: null,
-        ts: now,
-      });
-    }
+    // Was failing, now green — publish a one-shot recovery.
+    if (s.failingSince !== null) publishAlert(s, "recovered", null, now);
     s.failingSince = null;
     s.lastAlertAt = 0;
     return;
@@ -161,18 +140,8 @@ function reconcileProbe(s: ProbeState, prev: HealthResult | null, next: HealthRe
     // Tag transient/error/auth_failed verbatim so the UI can colour-code.
     const alertStatus = next.status === "auth_failed" ? "auth_failed"
       : next.status === "transient" ? "transient" : "error";
-    publish({
-      type: "health_alert",
-      probe: s.name,
-      label: s.label,
-      category: s.category,
-      status: alertStatus,
-      error: next.error ?? "probe failed",
-      ts: now,
-    });
+    publishAlert(s, alertStatus, next.error ?? "probe failed", now);
   }
-  // Keep prev referenced for future diff logic without leaking unused param.
-  void prev;
 }
 
 /**
@@ -193,10 +162,9 @@ export async function runAllHealthProbes(now: number = Date.now()): Promise<Heal
       const next: HealthResult = r.status === "fulfilled"
         ? r.value
         : { ok: false, status: "error", error: errorMessage(r.reason) };
-      const prev = s.lastResult;
       s.lastResult = next;
       s.lastCheckedAt = now;
-      reconcileProbe(s, prev, next, now);
+      reconcileProbe(s, next, now);
       // Feed the non-secret credential health store so `list_integrations`
       // and the UI can distinguish configured from verified. Only an
       // authentication rejection marks the credential invalid; transient

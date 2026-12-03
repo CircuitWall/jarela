@@ -1,8 +1,6 @@
-// Provider-level redaction. getProvider() wraps every provider with this
-// layer so all model traffic — chat turns, background calls (compaction,
-// summaries, classifiers, pricing extraction), and embeddings — is masked
-// before it leaves the process, and responses are rehydrated so callers keep
-// working with real values locally (ADR-0064).
+// Provider-level redaction (ADR-0064): getProvider() wraps every provider so
+// all model traffic — chat, background calls, embeddings — is masked before
+// it leaves the process and responses are rehydrated for local callers.
 
 import type { ModelProvider, ProviderMessage, ProviderStreamEvent } from "@/lib/providers/types";
 import { isRedactionEnabled } from "@/lib/stores/app-settings";
@@ -143,10 +141,9 @@ export function withRedaction(provider: ModelProvider): ModelProvider {
   return wrapped;
 }
 
-// For model traffic that cannot go through a ModelProvider (image
-// generation, text-to-speech). Returns the masked text; there is nothing to
-// rehydrate because the response is not text. `speakable` swaps placeholders
-// for a plain word so TTS doesn't read the placeholder syntax aloud.
+// Mask text for non-ModelProvider traffic (image generation, TTS), whose
+// responses need no rehydration. `speakable` swaps placeholders for a plain
+// word so TTS doesn't read the syntax aloud.
 export function maskOutboundText(text: string, opts: { speakable?: boolean } = {}): string {
   const ctx = resolveMaskContext();
   if (!ctx) return text;

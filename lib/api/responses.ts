@@ -5,7 +5,6 @@
 
 import { NextResponse } from "next/server";
 import type { z } from "zod";
-import type { NextRequest } from "next/server";
 import { NOT_FOUND_ERRORS } from "./errors";
 
 export function errorJson<T extends { error: unknown }>(body: T, init: ResponseInit): NextResponse<T> {
@@ -59,7 +58,7 @@ export function noStoreJson<T>(data: T): NextResponse {
 //   if (parsed instanceof NextResponse) return parsed;
 //   // use parsed.field
 export async function validateBody<S extends z.ZodTypeAny>(
-  req: NextRequest,
+  req: Request,
   schema: S,
 ): Promise<z.infer<S> | NextResponse> {
   let raw: unknown;

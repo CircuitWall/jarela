@@ -1,20 +1,18 @@
 import type { RouteDecisionMetadata } from "@/api/types";
 
+const SOURCE_LABELS: Record<RouteDecisionMetadata["source"], string> = {
+  heuristic: "auto-routed",
+  agent_override: "agent-selected",
+  pinned: "pinned",
+  default_fallback: "default fallback",
+};
+
 export function formatRoutingDecisionSummary(decision: RouteDecisionMetadata): string {
-  const source = decision.source === "heuristic"
-    ? "auto-routed"
-    : decision.source === "agent_override"
-      ? "agent-selected"
-      : decision.source === "pinned"
-        ? "pinned"
-        : "default fallback";
+  const source = SOURCE_LABELS[decision.source] ?? "default fallback";
   const model = decision.model_config_name?.trim() || "(no model)";
   const routeClass = decision.route_class ? humanizeRouteClass(decision.route_class) : null;
-  const base = routeClass && decision.policy
-    ? `${source} to ${model} for ${routeClass} (${decision.policy})`
-    : routeClass
-      ? `${source} to ${model} for ${routeClass}`
-      : `${source} to ${model}`;
+  let base = `${source} to ${model}`;
+  if (routeClass) base += decision.policy ? ` for ${routeClass} (${decision.policy})` : ` for ${routeClass}`;
   const suffix: string[] = [];
   if (typeof decision.duration_ms === "number" && decision.duration_ms > 0) {
     suffix.push(formatRoutingDuration(decision.duration_ms));
@@ -25,15 +23,13 @@ export function formatRoutingDecisionSummary(decision: RouteDecisionMetadata): s
   return suffix.length > 0 ? `${base} · ${suffix.join(" · ")}` : base;
 }
 
+const ROUTE_CLASS_LABELS: Partial<Record<NonNullable<RouteDecisionMetadata["route_class"]>, string>> = {
+  "simple-chat": "simple chat",
+  "complex-reasoning": "complex reasoning",
+};
+
 export function humanizeRouteClass(routeClass: NonNullable<RouteDecisionMetadata["route_class"]>): string {
-  switch (routeClass) {
-    case "simple-chat":
-      return "simple chat";
-    case "complex-reasoning":
-      return "complex reasoning";
-    default:
-      return routeClass;
-  }
+  return ROUTE_CLASS_LABELS[routeClass] ?? routeClass;
 }
 
 export function formatRoutingDuration(durationMs: number): string {
