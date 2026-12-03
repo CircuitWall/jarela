@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   changesetFileSchema,
   compareVersions,
+  toolDeltaDetails,
   type ChangesetFile,
   type ReleaseChangeset,
 } from "./changesets";
@@ -99,14 +100,7 @@ export function renderChangesetsMarkdown(file: ChangesetFile): string {
     out.push("### Tools", "");
     if (entry.tools.length === 0) out.push("No tool description or schema changes.");
     for (const tool of entry.tools) {
-      const details = [
-        tool.description_changed ? "description changed" : "",
-        tool.params_added.length ? `params added: ${tool.params_added.map((p) => `\`${p}\``).join(", ")}` : "",
-        tool.params_removed.length ? `params removed: ${tool.params_removed.map((p) => `\`${p}\``).join(", ")}` : "",
-        tool.params_changed.length ? `params changed: ${tool.params_changed.map((p) => `\`${p}\``).join(", ")}` : "",
-        tool.required_added.length ? `now required: ${tool.required_added.map((p) => `\`${p}\``).join(", ")}` : "",
-        tool.required_removed.length ? `no longer required: ${tool.required_removed.map((p) => `\`${p}\``).join(", ")}` : "",
-      ].filter(Boolean);
+      const details = toolDeltaDetails(tool, (p) => `\`${p}\``);
       out.push(`- \`${tool.name}\` — ${tool.change}${details.length ? `; ${details.join("; ")}` : ""}`);
     }
     out.push("", "### Prompts", "");
@@ -137,15 +131,13 @@ export function readSnapshot(path: string): SurfaceSnapshot {
   return JSON.parse(readFileSync(path, "utf8")) as SurfaceSnapshot;
 }
 
+function git(root: string, args: string[], extra: { maxBuffer?: number } = {}): string {
+  return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], ...extra });
+}
+
 function snapshotAtTag(root: string, version: string): SurfaceSnapshot | null {
   try {
-    const raw = execFileSync("git", ["show", `v${version}:${SNAPSHOT_FILE}`], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return JSON.parse(raw) as SurfaceSnapshot;
+    return JSON.parse(git(root, ["show", `v${version}:${SNAPSHOT_FILE}`], { maxBuffer: 64 * 1024 * 1024 })) as SurfaceSnapshot;
   } catch {
     return null;
   }
@@ -153,11 +145,7 @@ function snapshotAtTag(root: string, version: string): SurfaceSnapshot | null {
 
 export function gitCommitSubjects(root: string, from: string, to: string): string[] {
   try {
-    const raw = execFileSync("git", ["log", "--no-merges", "--format=%s", `${from}..${to}`], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    const raw = git(root, ["log", "--no-merges", "--format=%s", `${from}..${to}`]);
     return raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   } catch {
     return [];

@@ -1,13 +1,8 @@
 /**
- * Process boundary for dependency installs.
- *
- * Kept apart from `install.ts` so the install *decisions* (allowlist, pending
- * approval, blocked global installs) stay unit-testable while the one place
- * that actually spawns `npm` is a thin, auditable shell. `install.ts` swaps it
- * out through `_setInstallRunnerForTests`.
- *
- * argv arrays only — never a shell string. Output is captured for the error
- * message and bounded so a chatty installer cannot flood the log.
+ * Process boundary for dependency installs, kept apart from `install.ts` so the
+ * install decisions stay unit-testable (swapped via `_setInstallRunnerForTests`)
+ * and the one place that spawns `npm` stays thin and auditable. argv arrays
+ * only — never a shell string; captured stderr is bounded.
  */
 import spawn from "cross-spawn";
 
@@ -20,11 +15,7 @@ export const runCommand: CommandRunner = (command, cwd, timeoutMs) =>
       rejectRun(new Error("empty install command"));
       return;
     }
-    const child = spawn(file, args, {
-      cwd: cwd ?? undefined,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: process.env,
-    });
+    const child = spawn(file, args, { cwd: cwd ?? undefined, stdio: ["ignore", "pipe", "pipe"], env: process.env });
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4000) stderr += chunk.toString();

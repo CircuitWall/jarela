@@ -1,16 +1,9 @@
 /**
- * Build identity for the running process versus the bundle currently on
- * disk.
- *
- * A Next.js production build writes `.next/BUILD_ID`, and the installer
- * copies the standalone bundle (including that file) into the install
- * directory. `install.json` records the source commit and install time.
- *
- * The running identity is captured once, when the process boots (the
- * instrumentation hook) so that replacing the files on disk from a
- * reinstall does not silently rewrite what this process claims to be
- * running. The installed record is read live, which is what lets the UI
- * detect "old process still serving while a new build is installed".
+ * Build identity for the running process versus the bundle on disk
+ * (`.next/BUILD_ID` plus the installer's `install.json`). The running identity
+ * is captured once at boot so a reinstall cannot rewrite what this process
+ * claims to run; the installed record is read live, which lets the UI detect
+ * "old process still serving while a new build is installed".
  */
 
 import { readFileSync } from "node:fs";
@@ -56,18 +49,14 @@ export function readBundleBuildId(root: string): string | null {
 
 /** The installer's record at `root`, with nulls for anything unreadable. */
 export function readInstallRecord(root: string): InstallRecord {
-  const raw = readText(join(root, "install.json"));
-  if (!raw) return { commit: null, installedAt: null, buildId: null };
+  let parsed: Record<string, unknown> = {};
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return {
-      commit: typeof parsed.commit === "string" ? parsed.commit : null,
-      installedAt: typeof parsed.installedAt === "string" ? parsed.installedAt : null,
-      buildId: typeof parsed.buildId === "string" ? parsed.buildId : null,
-    };
+    parsed = JSON.parse(readText(join(root, "install.json")) ?? "{}") as Record<string, unknown>;
   } catch {
-    return { commit: null, installedAt: null, buildId: null };
+    // Unreadable record: every field is unknown.
   }
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return { commit: text(parsed.commit), installedAt: text(parsed.installedAt), buildId: text(parsed.buildId) };
 }
 
 /**
@@ -75,10 +64,7 @@ export function readInstallRecord(root: string): InstallRecord {
  * the first capture wins so a later reinstall cannot change the answer for
  * the lifetime of the process. Returns a copy.
  */
-export function captureBuildIdentity(
-  root: string = process.cwd(),
-  now: number = Date.now(),
-): RunningBuildIdentity {
+export function captureBuildIdentity(root: string = process.cwd(), now: number = Date.now()): RunningBuildIdentity {
   const g = globals();
   if (g.captured) return { ...g.captured };
   const record = readInstallRecord(root);

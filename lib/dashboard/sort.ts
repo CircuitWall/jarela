@@ -67,38 +67,32 @@ export function filterModelRates<T extends ModelRateRow>(
   });
 }
 
+type RateComparator = (a: ModelRateRow, b: ModelRateRow) => number;
+
+const INF = Number.POSITIVE_INFINITY;
+
+// Confidence sorts fall back to model id on ties; every other sort returns its own result.
+const MODEL_COMPARATORS: Partial<Record<ModelSort, RateComparator>> = {
+  model_desc: (a, b) => b.model_id.localeCompare(a.model_id),
+  input_desc: (a, b) => (b.input_per_1m_usd ?? -1) - (a.input_per_1m_usd ?? -1),
+  input_asc: (a, b) => (a.input_per_1m_usd ?? INF) - (b.input_per_1m_usd ?? INF),
+  output_desc: (a, b) => (b.output_per_1m_usd ?? -1) - (a.output_per_1m_usd ?? -1),
+  output_asc: (a, b) => (a.output_per_1m_usd ?? INF) - (b.output_per_1m_usd ?? INF),
+  confidence_desc: (a, b) => confidenceRank(b.confidence) - confidenceRank(a.confidence),
+  confidence_asc: (a, b) => confidenceRank(a.confidence) - confidenceRank(b.confidence),
+};
+
 export function sortModelRates<T extends ModelRateRow>(
   rows: ReadonlyArray<T>,
   sort: ModelSort,
 ): T[] {
-  const copy = [...rows];
-  copy.sort((a, b) => {
-    if (sort === "model_desc") return b.model_id.localeCompare(a.model_id);
-    if (sort === "input_desc") return (b.input_per_1m_usd ?? -1) - (a.input_per_1m_usd ?? -1);
-    if (sort === "input_asc") {
-      return (
-        (a.input_per_1m_usd ?? Number.POSITIVE_INFINITY) -
-        (b.input_per_1m_usd ?? Number.POSITIVE_INFINITY)
-      );
-    }
-    if (sort === "output_desc") return (b.output_per_1m_usd ?? -1) - (a.output_per_1m_usd ?? -1);
-    if (sort === "output_asc") {
-      return (
-        (a.output_per_1m_usd ?? Number.POSITIVE_INFINITY) -
-        (b.output_per_1m_usd ?? Number.POSITIVE_INFINITY)
-      );
-    }
-    if (sort === "confidence_desc") {
-      const rankDiff = confidenceRank(b.confidence) - confidenceRank(a.confidence);
-      if (rankDiff !== 0) return rankDiff;
-    }
-    if (sort === "confidence_asc") {
-      const rankDiff = confidenceRank(a.confidence) - confidenceRank(b.confidence);
-      if (rankDiff !== 0) return rankDiff;
-    }
+  const compare = MODEL_COMPARATORS[sort];
+  const tieBreaks = !compare || sort.startsWith("confidence");
+  return [...rows].sort((a, b) => {
+    const primary = compare ? compare(a, b) : 0;
+    if (!tieBreaks || primary !== 0) return primary;
     return a.model_id.localeCompare(b.model_id);
   });
-  return copy;
 }
 
 export function groupModelRatesByVendor<T extends ModelRateRow>(
@@ -117,8 +111,7 @@ export function sortTools<T extends ToolRow>(
   rows: ReadonlyArray<T>,
   sort: ToolSort,
 ): T[] {
-  const copy = [...rows];
-  copy.sort((a, b) => {
+  return [...rows].sort((a, b) => {
     if (sort === "calls_desc") {
       if (b.call_count !== a.call_count) return b.call_count - a.call_count;
     } else if (sort === "errors_desc") {
@@ -136,5 +129,4 @@ export function sortTools<T extends ToolRow>(
     }
     return a.name.localeCompare(b.name);
   });
-  return copy;
 }

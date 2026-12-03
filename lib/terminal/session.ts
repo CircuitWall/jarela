@@ -1,11 +1,7 @@
-// Persistent shell session wrapping a child_process.spawn().
-//
-// Sentinel-based completion: each exec() injects a unique marker after the
-// user command so we know exactly when the shell finished processing it.
-// The sentinel carries the exit code, so we don't need a separate probe.
-//
-// All I/O is piped (no PTY). Works for REPLs and build tools; full-screen
-// apps (vim, less) would need node-pty which is a future upgrade.
+// Persistent shell session wrapping child_process.spawn(). Each exec() writes a
+// unique sentinel after the command that echoes the exit code and cwd, so we
+// know exactly when the shell finished. Piped I/O only (no PTY): fine for REPLs
+// and build tools, not full-screen apps.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { platform } from "node:os";
@@ -77,11 +73,7 @@ export class TerminalSession {
     cwd?: string;
     env?: Record<string, string>;
     workspaceRoot?: string;
-    /**
-     * Called with each stdout/stderr chunk as it arrives. Used to stream a
-     * long-running command's output to the transcript and to the background
-     * job window; the buffered readBuffer()/exec() results are unchanged.
-     */
+    /** Called with each stdout/stderr chunk as it arrives (streaming); buffered results are unchanged. */
     onOutput?: (chunk: string) => void;
   }) {
     this.sessionId = opts.sessionId;
@@ -104,22 +96,24 @@ export class TerminalSession {
     }
 
     this.proc.stdout!.on("data", (chunk: Buffer) => {
-      const t = chunk.toString("utf8");
+      const t = this.onChunk(chunk);
       this.outBuf = clip(this.outBuf + t);
       this.pendingOut += t;
-      this._lastActivity = Date.now();
-      this.emitOutput(t);
     });
-
     this.proc.stderr!.on("data", (chunk: Buffer) => {
-      const t = chunk.toString("utf8");
+      const t = this.onChunk(chunk);
       this.errBuf = clip(this.errBuf + t);
       this.pendingErr += t;
-      this._lastActivity = Date.now();
-      this.emitOutput(t);
     });
-
     this.proc.on("close", () => { this._closed = true; });
+  }
+
+  /** Decode a chunk, mark activity, and fan it out to progress sinks. */
+  private onChunk(chunk: Buffer): string {
+    const t = chunk.toString("utf8");
+    this._lastActivity = Date.now();
+    this.emitOutput(t);
+    return t;
   }
 
   private emitOutput(chunk: string): void {
@@ -127,11 +121,7 @@ export class TerminalSession {
     try { this.outputListener?.(chunk); } catch { /* progress sinks must not break the session */ }
   }
 
-  /**
-   * Attach a transient output listener for the duration of one exec call.
-   * Persistent sessions are shared per thread, so the listener is set around
-   * the call rather than at construction.
-   */
+  /** Attach a transient output listener around one exec call (sessions are shared per thread). */
   setOutputListener(fn: ((chunk: string) => void) | null): void {
     this.outputListener = fn;
   }
@@ -179,13 +169,9 @@ export class TerminalSession {
 
       const timer = setTimeout(() => {
         clearInterval(checkInterval);
-        resolve({
-          stdout: clip(this.pendingOut.trimEnd()),
-          stderr: clip(this.pendingErr.trimEnd(), 16_000),
-          exitCode: null,
-          timedOut: true,
-          cwd: this._cwd,
-        });
+        const stdout = clip(this.pendingOut.trimEnd());
+        const stderr = clip(this.pendingErr.trimEnd(), 16_000);
+        resolve({ stdout, stderr, exitCode: null, timedOut: true, cwd: this._cwd });
         this.pendingOut = "";
         this.pendingErr = "";
       }, timeoutMs);
@@ -197,7 +183,8 @@ export class TerminalSession {
   }
 
   /** Send raw input to the running process's stdin (for interactive programs). */
-  send(input: string): void {    if (this._closed) throw new Error("session is closed");
+  send(input: string): void {
+    if (this._closed) throw new Error("session is closed");
     this.proc.stdin!.write(input);
     this._lastActivity = Date.now();
   }

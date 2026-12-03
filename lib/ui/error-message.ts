@@ -1,10 +1,7 @@
 "use client";
-// Centralized human-friendly error-title mapping. Used by pushErrorToast
-// callers so the headline a user sees is consistent across the UI:
-// "Not authorized" / "Server error" / "Network unreachable" / "Cancelled".
-// The original error string still rides along as `details` for the expand
-// chevron and the Report button. Unknown errors fall back to the
-// caller-supplied label.
+// Human-friendly error titles ("Not authorized", "Server error", ...) so toast
+// headlines are consistent across the UI. The raw error still rides along as
+// toast details; unknown errors fall back to the caller-supplied label.
 
 import { pushErrorToast } from "./error-report";
 
@@ -16,9 +13,7 @@ interface HttpLikeError {
 }
 
 function asHttpLike(err: unknown): HttpLikeError | null {
-  if (err == null) return null;
-  if (typeof err === "object") return err as HttpLikeError;
-  return null;
+  return err != null && typeof err === "object" ? (err as HttpLikeError) : null;
 }
 
 function extractStatus(err: unknown): number | null {
@@ -27,58 +22,48 @@ function extractStatus(err: unknown): number | null {
   if (typeof h.status === "number") return h.status;
   // ApiError-style: status is the first 3-digit run in the message.
   const m = typeof h.message === "string" ? /\b([45]\d{2})\b/.exec(h.message) : null;
-  if (m) return Number(m[1]);
-  return null;
+  return m ? Number(m[1]) : null;
 }
 
 function isAbort(err: unknown): boolean {
   const h = asHttpLike(err);
-  if (!h) return false;
-  if (h.name === "AbortError") return true;
-  if (h.code === "ABORT_ERR" || h.code === 20) return true;
-  return false;
+  return Boolean(h && (h.name === "AbortError" || h.code === "ABORT_ERR" || h.code === 20));
 }
 
 function isNetwork(err: unknown): boolean {
   const h = asHttpLike(err);
   if (!h) return false;
   const msg = typeof h.message === "string" ? h.message.toLowerCase() : "";
-  if (/failed to fetch|networkerror|network request|econn|enotfound|etimedout|fetch failed/.test(msg)) {
-    return true;
-  }
-  if (h.code === "ECONNREFUSED" || h.code === "ENOTFOUND" || h.code === "ETIMEDOUT") return true;
-  return false;
+  if (/failed to fetch|networkerror|network request|econn|enotfound|etimedout|fetch failed/.test(msg)) return true;
+  return h.code === "ECONNREFUSED" || h.code === "ENOTFOUND" || h.code === "ETIMEDOUT";
 }
 
-/**
- * Map any error to a short, user-facing headline. Falls back to
- * `fallback` for shapes we don't recognise — the underlying error string
- * is still surfaced as toast details, so unknown errors aren't lost.
- */
+const STATUS_TITLES: Record<number, string> = {
+  401: "Not authorized",
+  403: "Not authorized",
+  404: "Not found",
+  408: "Request timed out",
+  409: "Conflict",
+  413: "Too large",
+  422: "Invalid input",
+  423: "Locked",
+  429: "Too many requests",
+};
+
+/** Map any error to a short, user-facing headline, or `fallback` when unrecognised. */
 export function friendlyErrorTitle(err: unknown, fallback: string): string {
   if (isAbort(err)) return "Cancelled";
   if (isNetwork(err)) return "Network unreachable";
   const status = extractStatus(err);
   if (status != null) {
-    if (status === 401 || status === 403) return "Not authorized";
-    if (status === 404) return "Not found";
-    if (status === 408) return "Request timed out";
-    if (status === 409) return "Conflict";
-    if (status === 413) return "Too large";
-    if (status === 422) return "Invalid input";
-    if (status === 423) return "Locked";
-    if (status === 429) return "Too many requests";
+    if (STATUS_TITLES[status]) return STATUS_TITLES[status];
     if (status >= 500 && status <= 504) return "Server error";
     if (status >= 400 && status < 500) return "Request rejected";
   }
   return fallback;
 }
 
-/**
- * One-call error-to-toast helper. Always shows a friendly headline; the
- * raw error stays in details. Provide `fallbackTitle` for the unknown-
- * error branch. `context` is echoed into the Report-an-Issue body.
- */
+/** Error toast with a friendly headline; `context` is echoed into the report body. */
 export function reportError(input: {
   error: unknown;
   fallbackTitle: string;

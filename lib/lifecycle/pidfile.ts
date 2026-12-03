@@ -1,18 +1,9 @@
-// Single-instance guard via PID file.
-//
-// Written at boot to `<dataDir>/jarela.pid` and unlinked on graceful
-// shutdown. If a live PID is already present at boot, `acquirePidLock`
-// returns `{ acquired: false }` and the caller exits with a diagnostic
-// pointing at the running instance.
-//
-// This is a best-effort guard: two launchers racing on the exact same
-// millisecond are still possible, but the window is narrow and the
-// failure mode (two processes writing to the same SQLite DB) is noisy
-// enough that operators notice immediately.
-//
-// Liveness test uses `process.kill(pid, 0)` — a no-op that just probes
-// whether the target process exists and is signalable. Works on both
-// POSIX and Windows (Node maps it to OpenProcess).
+// Single-instance guard via `<dataDir>/jarela.pid`, written at boot and
+// unlinked on graceful shutdown. If a live PID is already present,
+// `acquirePidLock` returns `{ acquired: false }` and the caller exits.
+// Best-effort: a same-millisecond race is possible, but its failure mode (two
+// processes on one SQLite DB) is noisy enough to notice. Liveness uses
+// `process.kill(pid, 0)`, which works on POSIX and Windows.
 
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -47,14 +38,8 @@ function readPidFile(path: string): PidFilePayload | null {
       return { pid: Number(raw), startedAt: "unknown" };
     }
     const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof (parsed as { pid?: unknown }).pid === "number"
-    ) {
-      return parsed as PidFilePayload;
-    }
-    return null;
+    const valid = parsed && typeof parsed === "object" && typeof (parsed as { pid?: unknown }).pid === "number";
+    return valid ? (parsed as PidFilePayload) : null;
   } catch {
     return null;
   }
@@ -67,10 +52,8 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM means the process exists but we lack permission to signal
-    // it — still counts as alive from our perspective.
-    const code = (err as NodeJS.ErrnoException).code;
-    return code === "EPERM";
+    // EPERM: the process exists but we may not signal it — still alive.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -82,8 +65,7 @@ export function acquirePidLock(): AcquireResult {
     if (existing && existing.pid !== process.pid && isProcessAlive(existing.pid)) {
       return { acquired: false, path, existing };
     }
-    // Stale (unreadable, ours, or points at a dead PID) — fall through
-    // and overwrite.
+    // Stale (unreadable, ours, or a dead PID) — overwrite.
   }
 
   const payload: PidFilePayload = {

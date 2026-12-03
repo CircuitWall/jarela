@@ -1,13 +1,8 @@
-// Pure probe functions: given a configured integration or LLM provider,
-// hit the cheapest authoritative endpoint and return a structured
-// `HealthResult`. No NextResponse coupling, no UI coupling — callable
-// from the HTTP route (/api/v1/integrations/[name]/test), the periodic
-// health runner (lib/health/runner.ts), and the on-demand /api/v1/health
-// route. See ./runner.ts for the cooldown/notification layer.
-//
-// Each probe is the lightest end-to-end auth check the vendor exposes
-// (myself / labels.list / models?pageSize=1 / etc) so it can be polled
-// every few minutes without burning quota.
+// Pure probe functions: hit the cheapest authoritative vendor endpoint for a
+// configured integration or LLM provider and return a structured
+// `HealthResult`. Used by /api/v1/integrations/[name]/test, the periodic
+// runner (./runner.ts, which owns cooldown/notifications) and /api/v1/health.
+// Each probe is light enough to poll every few minutes without burning quota.
 
 import { resolvePackageAuth } from "@/lib/tools/runtime/auth-registry";
 import { spawnSync } from "node:child_process";
@@ -16,11 +11,9 @@ import { invalidCloudIdMessage, isAtlassianCloudId } from "@/lib/integrations/at
 
 type AtlassianAuth = { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string };
 type JiraAlignAuth = { url: string; apiToken: string };
-// Trigger registration of the default LangChain package auth resolvers
-// before the first probe runs. Health probes can be invoked from the
-// scheduler before any agent tool call has caused builtins.ts to load.
-// Skip during `next build` page-data collection: parallel workers would
-// race on the SQLite migration lock when isPackageDisabled() opens the DB.
+// Register the default package auth resolvers before the first probe (the
+// scheduler can probe before any tool call loads builtins.ts). Skipped during
+// `next build`, where parallel workers would race on the SQLite migration lock.
 import { registerDefaultPackages } from "@/lib/tools/packages/default-packages";
 if (process.env.NEXT_PHASE !== "phase-production-build") {
   registerDefaultPackages();
@@ -96,6 +89,11 @@ function probeSignal(timeoutMs: number): AbortSignal {
   return AbortSignal.timeout(timeoutMs);
 }
 
+async function responseError(label: string, res: Response): Promise<HealthResult> {
+  const body = await res.text().catch(() => "");
+  return probeError(`${label} ${res.status}: ${body.slice(0, 200)}`);
+}
+
 // ────────────────────────────────────────────────────────────────────
 // Integration probes
 // ────────────────────────────────────────────────────────────────────
@@ -122,6 +120,27 @@ function atlassianGatewayFailure(product: "Jira" | "Confluence", status: number,
   return null;
 }
 
+const ATLASSIAN_REJECTED: Record<"Jira" | "Confluence", string> = {
+  Jira: "Jira rejected the Atlassian API token. Check the email, token, and token expiry.",
+  Confluence: "Confluence rejected the Atlassian API token. Check the token's Confluence scopes and expiry.",
+};
+
+async function atlassianResponseFailure(
+  product: "Jira" | "Confluence",
+  res: Response,
+  auth: AtlassianAuth,
+): Promise<HealthResult | null> {
+  const gateway = atlassianGatewayFailure(product, res.status, auth);
+  if (gateway) return gateway;
+  if (res.status === 401) return authFailed(ATLASSIAN_REJECTED[product]);
+  if (res.status === 403) {
+    return authFailed(`${product} API access is forbidden. Check the token's ${product} scopes and the account's site access.`);
+  }
+  if (res.status === 429) return transient(`${product} rate-limited the Atlassian probe (429).`);
+  if (!res.ok) return responseError(product, res);
+  return null;
+}
+
 export async function probeAtlassian(): Promise<HealthResult> {
   const resolved = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in resolved) return unconfigured(resolved.error);
@@ -142,30 +161,16 @@ export async function probeAtlassian(): Promise<HealthResult> {
       headers: authHeaders,
       signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
-    const jiraGateway = atlassianGatewayFailure("Jira", jiraRes.status, auth);
-    if (jiraGateway) return jiraGateway;
-    if (jiraRes.status === 401) return authFailed("Jira rejected the Atlassian API token. Check the email, token, and token expiry.");
-    if (jiraRes.status === 403) return authFailed("Jira API access is forbidden. Check the token's Jira scopes and the account's site access.");
-    if (jiraRes.status === 429) return transient("Jira rate-limited the Atlassian probe (429).");
-    if (!jiraRes.ok) {
-      const body = await jiraRes.text().catch(() => "");
-      return probeError(`Jira ${jiraRes.status}: ${body.slice(0, 200)}`);
-    }
+    const jiraFailure = await atlassianResponseFailure("Jira", jiraRes, auth);
+    if (jiraFailure) return jiraFailure;
     const me = await readJsonResponse<{ displayName?: string; emailAddress?: string; accountId?: string }>(jiraRes);
 
     const confluenceRes = await fetch(productUrl("confluence", "/wiki/api/v2/spaces?limit=1"), {
       headers: authHeaders,
       signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
-    const confluenceGateway = atlassianGatewayFailure("Confluence", confluenceRes.status, auth);
-    if (confluenceGateway) return confluenceGateway;
-    if (confluenceRes.status === 401) return authFailed("Confluence rejected the Atlassian API token. Check the token's Confluence scopes and expiry.");
-    if (confluenceRes.status === 403) return authFailed("Confluence API access is forbidden. Check the token's Confluence scopes and the account's site access.");
-    if (confluenceRes.status === 429) return transient("Confluence rate-limited the Atlassian probe (429).");
-    if (!confluenceRes.ok) {
-      const body = await confluenceRes.text().catch(() => "");
-      return probeError(`Confluence ${confluenceRes.status}: ${body.slice(0, 200)}`);
-    }
+    const confluenceFailure = await atlassianResponseFailure("Confluence", confluenceRes, auth);
+    if (confluenceFailure) return confluenceFailure;
     return ok({ displayName: me.displayName, email: me.emailAddress, accountId: me.accountId, confluenceAccess: true });
   } catch (err) {
     return transient(describeError(err));
@@ -186,10 +191,7 @@ export async function probeJiraAlign(): Promise<HealthResult> {
       return ok({ note: "token authenticated but has no read access on /programs — agent may still work for other endpoints" });
     }
     if (res.status === 429) return transient(`Jira Align rate-limited the probe (429).`);
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      return probeError(`Jira Align ${res.status}: ${body.slice(0, 200)}`);
-    }
+    if (!res.ok) return responseError("Jira Align", res);
     const data = await readJsonResponse<{ items?: unknown[] }>(res);
     return ok({ url: auth.url, sample_programs: Array.isArray(data.items) ? data.items.length : 0 });
   } catch (err) {
@@ -221,10 +223,7 @@ export async function probeGmail(): Promise<HealthResult> {
       const body = await tokenRes.text().catch(() => "");
       return authFailed(`Gmail refresh token rejected (${tokenRes.status}). Re-run the OAuth setup wizard. ${body.slice(0, 200)}`);
     }
-    if (!tokenRes.ok) {
-      const body = await tokenRes.text().catch(() => "");
-      return probeError(`OAuth refresh failed ${tokenRes.status}: ${body.slice(0, 200)}`);
-    }
+    if (!tokenRes.ok) return responseError("OAuth refresh failed", tokenRes);
     const { access_token } = await readJsonResponse<{ access_token?: string }>(tokenRes);
     if (!access_token) return probeError("OAuth response missing access_token");
     const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/labels", {
@@ -235,10 +234,7 @@ export async function probeGmail(): Promise<HealthResult> {
       return authFailed(`Gmail rejected the access token (${res.status}).`);
     }
     if (res.status === 429) return transient(`Gmail rate-limited the probe (429).`);
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      return probeError(`Gmail ${res.status}: ${body.slice(0, 200)}`);
-    }
+    if (!res.ok) return responseError("Gmail", res);
     const data = await readJsonResponse<{ labels?: Array<{ id: string; name: string }> }>(res);
     return ok({ labels: data.labels?.length ?? 0 });
   } catch (err) {
@@ -260,10 +256,7 @@ export async function probeOutlook(): Promise<HealthResult> {
       return authFailed(`Microsoft Graph rejected the token (${res.status}). The refresh token may have expired — re-run OAuth setup.`);
     }
     if (res.status === 429) return transient(`Microsoft Graph rate-limited the probe (429).`);
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      return probeError(`Graph ${res.status}: ${body.slice(0, 200)}`);
-    }
+    if (!res.ok) return responseError("Graph", res);
     const me = await readJsonResponse<{ displayName?: string; mail?: string; userPrincipalName?: string }>(res);
     return ok({ displayName: me.displayName, email: me.mail ?? me.userPrincipalName });
   } catch (err) {
@@ -305,10 +298,7 @@ export async function probeICloud(): Promise<HealthResult> {
     }
     if (res.status === 429) return transient("iCloud rate-limited the probe (429).");
     // iCloud returns 207 Multi-Status on success.
-    if (res.status !== 207 && !res.ok) {
-      const text = await res.text().catch(() => "");
-      return probeError(`iCloud CalDAV ${res.status}: ${text.slice(0, 200)}`);
-    }
+    if (res.status !== 207 && !res.ok) return responseError("iCloud CalDAV", res);
     return ok({ host: "caldav.icloud.com" });
   } catch (err) {
     return transient(describeError(err));
@@ -332,10 +322,7 @@ export async function probeGithubCopilot(): Promise<HealthResult> {
         return authFailed("GitHub Copilot subscription not found for this account.");
       }
       if (res.status === 429) return transient("GitHub Copilot rate-limited the probe (429).");
-      if (!res.ok) {
-        const body = await res.text().catch(() => "");
-        return probeError(`GitHub Copilot ${res.status}: ${body.slice(0, 200)}`);
-      }
+      if (!res.ok) return responseError("GitHub Copilot", res);
       const json = await readJsonResponse<{ expires_at?: string }>(res);
       return ok({ auth: "oauth", session_expires_at: json.expires_at ?? null });
     } catch (err) {

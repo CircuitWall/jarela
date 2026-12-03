@@ -1,12 +1,9 @@
-// Built-in validators referenced by name from redaction-patterns.json.
-// Keeping them as named functions (not arbitrary code from the JSON file)
-// is part of the trust model — the pattern file stays declarative.
+// Built-in validators referenced by name from redaction-patterns.json; the
+// pattern file stays declarative (no code) as part of the trust model.
 
 export type Validator = (value: string) => boolean;
 
-// Standard Luhn checksum on the digits of `value` (non-digit chars are
-// stripped first). Used by Swedish personnummer (10-digit form),
-// bankgiro, and plusgiro.
+// Luhn checksum over the digits of `value` (personnummer, bankgiro, plusgiro).
 export function luhn(value: string): boolean {
   const digits = value.replace(/\D/g, "");
   if (digits.length < 2) return false;
@@ -25,19 +22,12 @@ export function luhn(value: string): boolean {
   return sum % 10 === 0;
 }
 
-// Swedish personnummer check. Accepts 10 or 12 digit forms (with - or +
-// separator); both validate against Luhn over the 10-digit form.
-// Date sanity is enforced — rules out matches on unrelated date strings.
+// Swedish personnummer: 10 or 12 digits, Luhn over the 10-digit form, plus
+// date sanity to rule out unrelated date strings.
 export function personnummer_check(value: string): boolean {
   const cleaned = value.replace(/\D/g, "");
-  let ten: string;
-  if (cleaned.length === 10) {
-    ten = cleaned;
-  } else if (cleaned.length === 12) {
-    ten = cleaned.slice(2);
-  } else {
-    return false;
-  }
+  const ten = cleaned.length === 12 ? cleaned.slice(2) : cleaned;
+  if (ten.length !== 10) return false;
   const month = Number.parseInt(ten.slice(2, 4), 10);
   const day = Number.parseInt(ten.slice(4, 6), 10);
   // Coordination numbers ("samordningsnummer") add 60 to the day field —
@@ -47,9 +37,7 @@ export function personnummer_check(value: string): boolean {
   return luhn(ten);
 }
 
-// IBAN mod-97 check. Strips spaces, moves the first 4 chars to the end,
-// converts letters to digits (A=10..Z=35), and asserts the resulting
-// integer mod 97 equals 1.
+// IBAN mod-97: move the first 4 chars to the end, letters → 10..35, mod 97 == 1.
 export function mod97(value: string): boolean {
   const cleaned = value.replace(/\s+/g, "").toUpperCase();
   if (cleaned.length < 5) return false;
@@ -67,11 +55,7 @@ export function mod97(value: string): boolean {
     }
     // Process two-digit numbers for letters, one-digit for digits — the
     // standard incremental mod-97 algorithm.
-    if (digit >= 10) {
-      remainder = (remainder * 100 + digit) % 97;
-    } else {
-      remainder = (remainder * 10 + digit) % 97;
-    }
+    remainder = (remainder * (digit >= 10 ? 100 : 10) + digit) % 97;
   }
   return remainder === 1;
 }
@@ -81,13 +65,10 @@ export function mod97(value: string): boolean {
 // hex fragment (commit prefixes, pod hashes).
 export const WORD_PIECE = /^(?:\d+|[A-Z]+|(?:[A-Z]?[a-z]+)+|[0-9a-f]{1,10})$/;
 
-// Generic credential check for values found next to a credential-looking
-// key name (`*_key`, `*Token`, `x-api-key`, `*_SECRET`, ...). This is what
-// lets unknown credential formats be masked without hiding ordinary config
-// values: the value must be 8+ chars with no whitespace, mix at least two
-// character classes, and contain at least one piece that is not a plain
-// word, number, or short fragment. `process.env.API_KEY`, `user:123:profile`,
-// and `MyApp-Production` stay visible; `Tr0ub4dor&3` and random tokens don't.
+// Shape check for values next to a credential-looking key: 8+ chars, no
+// whitespace, 2+ character classes, and one piece that is not a plain word.
+// `process.env.API_KEY` and `MyApp-Production` pass through; `Tr0ub4dor&3`
+// and random tokens are masked.
 export function credential_shape(value: string): boolean {
   if (value.length < 8 || /\s/.test(value)) return false;
   const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(value)).length;

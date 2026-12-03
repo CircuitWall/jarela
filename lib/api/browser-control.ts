@@ -1,20 +1,12 @@
-// Browser-control command queue. The agent-side tools in
-// `lib/tools/web/browser-control.ts` enqueue a command here; the browser
-// extension long-polls `/api/v1/extension/browser/poll` to pick one up,
-// executes it in the user's active tab, then POSTs the outcome to
-// `/api/v1/extension/browser/result` which resolves the awaiting tool.
+// Browser-control command queue. Agent tools in `lib/tools/web/browser-control.ts`
+// enqueue here; the extension long-polls `/api/v1/extension/browser/poll`,
+// runs the command in the active tab, and POSTs the outcome to
+// `/api/v1/extension/browser/result`, which resolves the awaiting tool.
 //
-// Single in-process queue — the single-Next.js-process invariant from
-// CLAUDE.md means we never need cross-process coordination. All state is
-// ephemeral; a server restart aborts any in-flight commands cleanly
-// (the agent tool rejects with "server restarted").
-//
-// All routes are loopback-only (same posture as the rest of
-// `/api/v1/extension/*` and `/api/v1/page-capture`): on a default
-// 127.0.0.1 bind a malicious site cannot reach them, so the extension
-// channel does not need a separate shared secret. Operators who bind to
-// a network interface should run Jarela behind tailscale / a reverse
-// proxy as the README already documents.
+// Single in-process, ephemeral queue (single-Next.js-process invariant); a
+// restart aborts in-flight commands. All routes are loopback-only like the
+// rest of `/api/v1/extension/*`, so the channel needs no shared secret on the
+// default 127.0.0.1 bind.
 
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -30,38 +22,25 @@ import {
 import { clearForegroundTabPresence, setForegroundTabPresence } from "@/lib/api/foreground-presence";
 import { isAmbientContextEnabled } from "@/lib/stores/app-settings";
 
-// Soft cap on the number of commands sitting in the queue at once.
-// A runaway LLM that fires hundreds of click() calls in one turn would
-// otherwise just bloat memory; 32 leaves headroom for legitimate
-// multi-step flows while staying well below ridiculous.
+// Soft cap on queued commands so a runaway LLM can't bloat memory; 32 leaves
+// headroom for legitimate multi-step flows.
 export const MAX_QUEUE_DEPTH = 32;
 
-// Per-command absolute ceiling. Even when the LLM passes a longer
-// timeout_ms the queue won't keep the request pending past this.
-// Matches the upper end of the per-route SSE timeouts used elsewhere
-// in the app.
+// Per-command ceiling regardless of the requested timeout_ms (matches the
+// upper end of the per-route SSE timeouts).
 export const MAX_COMMAND_TIMEOUT_MS = 120_000;
 
-// Default per-command timeout — generous for slow page loads, tight
-// enough that a stuck extension can't pin a turn for a full minute.
+// Default per-command timeout: generous for slow loads, short of a minute.
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
-// How long the poll endpoint will hold its connection open waiting for
-// a command. Chosen so a typical idle service-worker reconnect cycle
-// (the SW gets killed at ~30s) does not abort an active poll.
+// Long-poll hold time; under the ~30s MV3 service-worker kill so an idle
+// reconnect cycle does not abort an active poll.
 export const POLL_WAIT_MS = 25_000;
 
-// Grace window for "is the extension currently connected". A healthy
-// extension long-polls every ~25s; if more than this has elapsed since
-// the last poll AND no poller is currently parked, the SW is almost
-// certainly dead (MV3 killed it, browser quit, network blip) and any
-// command we enqueue will just sit there until it times out. The fast
-// path in `enqueueCommand` rejects immediately instead — the agent gets
-// a clean "extension not connected" error in <1s rather than waiting
-// the full per-command timeout (30s default).
-//
-// Slightly larger than POLL_WAIT_MS so a healthy extension that's mid
-// long-poll-recycle doesn't get flagged as offline.
+// "Extension connected" window. Past this since the last poll, with no
+// poller parked, the SW is almost certainly dead, so `enqueueCommand` fails
+// fast instead of waiting out the per-command timeout. Larger than
+// POLL_WAIT_MS so a healthy extension mid-recycle isn't flagged offline.
 export const EXTENSION_LIVENESS_WINDOW_MS = 75_000;
 
 // --------------------------------------------------------------------- //
@@ -72,29 +51,31 @@ export const ScrollTo = z.enum(["top", "bottom", "into-view"]);
 export const ScreenshotFormat = z.enum(["png", "jpeg"]);
 export const ExtractFormat = z.enum(["text", "html", "outerHTML"]);
 
-// Wire-contract version between the app and the extension. Bump whenever a
-// command shape changes in a way an older extension cannot execute: a stale
-// service worker is otherwise indistinguishable from a code defect, which is
-// exactly the confusion this constant exists to end.
+// Wire-contract version between app and extension. Bump whenever a command
+// shape changes in a way an older extension cannot execute, so a stale
+// service worker is distinguishable from a code defect.
 export const BROWSER_PROTOCOL_VERSION = 3;
 
-// `auto_snapshot` instructs the extension to take a page snapshot after
-// a successful state-changing action and ship it back in the result. The
-// agent-side tool wrapper uses that snapshot to update its locator cache
-// and emit a diff to the LLM, eliminating the explicit follow-up
-// `browser_snapshot` call on every step.
-// Target locators are resolved by the extension against the *live* DOM at
-// execution time (ADR-0123 D1). `ref` comes from the most recent snapshot
-// for that tab, `role` + `name` is an accessible-name lookup, and
-// `selector` is the escape hatch. The extension tries ref → role + name →
-// selector in that order, so a re-render between observation and action
-// does not cost another model round trip.
+// `auto_snapshot` asks the extension to snapshot after a successful
+// state-changing action, so the tool wrapper can update its locator cache
+// and diff without a follow-up `browser_snapshot` call.
+// Locators resolve against the *live* DOM at execution time (ADR-0123 D1):
+// ref (latest snapshot) → role + name → selector, so a re-render between
+// observation and action costs no extra model round trip.
 const LocatorShape = {
   selector: z.string().min(1).max(2000).optional(),
   ref: z.number().int().min(0).optional(),
   role: z.string().min(1).max(60).optional(),
   name: z.string().min(1).max(200).optional(),
 };
+
+const FillFieldsShape = z
+  .array(z.object({
+    ...LocatorShape,
+    value: z.string().max(50_000),
+  }))
+  .min(1)
+  .max(25);
 
 export const NavigateTo = z.enum(["back", "forward", "reload"]);
 export const WaitFor = z.enum(["selector", "text", "url", "idle", "time"]);
@@ -126,13 +107,7 @@ const PressCommandShape = z.object({
 });
 const FillManyCommandShape = z.object({
   type: z.literal("fill_many"),
-  fields: z
-    .array(z.object({
-      ...LocatorShape,
-      value: z.string().max(50_000),
-    }))
-    .min(1)
-    .max(25),
+  fields: FillFieldsShape,
   submit_selector: z.string().min(1).max(2000).optional(),
   submit_ref: z.number().int().min(0).optional(),
   auto_snapshot: z.boolean().optional(),
@@ -165,14 +140,7 @@ export const BatchStepShape = z.object({
   to: z.union([NavigateTo, ScrollTo]).optional(),
   value: z.string().max(50_000).optional(),
   submit: z.boolean().optional(),
-  fields: z
-    .array(z.object({
-      ...LocatorShape,
-      value: z.string().max(50_000),
-    }))
-    .min(1)
-    .max(25)
-    .optional(),
+  fields: FillFieldsShape.optional(),
   submit_selector: z.string().min(1).max(2000).optional(),
   key: z.string().min(1).max(80).optional(),
   for: WaitFor.optional(),
@@ -305,31 +273,23 @@ export type BrowserResult =
 interface PendingEntry {
   command: BrowserCommand;
   resolve: (r: BrowserResult) => void;
-  // Hard-deadline timer; clears the entry and rejects the agent tool
-  // when fired. Cleared in submitResult / dequeueForPoll when picked.
+  // Hard-deadline timer; fails the agent tool when it fires.
   expiry: ReturnType<typeof setTimeout>;
-  // Whether a poller has already picked this command. We don't remove
-  // it from the queue map at that point so a late /result POST can
-  // still resolve the agent tool.
+  // Picked entries stay queued so a late /result POST can still resolve.
   picked: boolean;
   pickedAt: number | null;
 }
 
-// Ordered list: FIFO dispatch order. Map keyed by cmd_id for O(1)
-// result lookup. Both reference the same `PendingEntry` objects.
+// FIFO dispatch order plus an O(1) cmd_id index over the same entries.
 const queue: PendingEntry[] = [];
 const byId = new Map<string, PendingEntry>();
 
-// Waiters on the poll side. Resolved either when a command lands
-// (`enqueueInternal`) or when the long-poll wait timer fires.
+// Parked pollers, resolved by a new command or the long-poll timer.
 const pollWaiters: Array<(c: BrowserCommand | null) => void> = [];
 
 // --------------------------------------------------------------------- //
-// Extension connectivity tracking                                       //
+// Extension connectivity tracking (updated on every `/poll`)            //
 // --------------------------------------------------------------------- //
-// Updated every time the extension hits `/poll`; the enqueue path and
-// the `/status` endpoint read it to fast-fail commands when the
-// extension is offline instead of waiting for the per-command timeout.
 
 let lastPollAt = 0;
 let pollerWaiting = 0;
@@ -414,15 +374,19 @@ function findUnpicked(): PendingEntry | null {
   return null;
 }
 
+function markPicked(e: PendingEntry): BrowserCommand {
+  e.picked = true;
+  e.pickedAt = Date.now();
+  try { markBrowserCommandRunning(e.command.cmd_id); } catch { /* best-effort */ }
+  return e.command;
+}
+
 function dispatchToNextWaiter(): void {
   if (pollWaiters.length === 0) return;
   const e = findUnpicked();
   if (!e) return;
-  e.picked = true;
-  e.pickedAt = Date.now();
-  try { markBrowserCommandRunning(e.command.cmd_id); } catch { /* best-effort */ }
   const waiter = pollWaiters.shift()!;
-  waiter(e.command);
+  waiter(markPicked(e));
 }
 
 function timeoutMessage(entry: PendingEntry, requested: number): string {
@@ -448,11 +412,7 @@ function removeEntry(cmdId: string): void {
   byId.delete(cmdId);
 }
 
-/**
- * Enqueue a browser command and return a promise that resolves with the
- * extension's outcome (or rejects with an error). Caller decides the
- * per-command timeout; clamped to MAX_COMMAND_TIMEOUT_MS on the high end.
- */// How long a command waits for a known extension to come back before failing.
+// How long a command waits for a known extension to come back before failing.
 export const EXTENSION_RECONNECT_GRACE_MS = 20_000;
 
 async function waitForExtensionConnection(ms: number): Promise<boolean> {
@@ -464,6 +424,11 @@ async function waitForExtensionConnection(ms: number): Promise<boolean> {
   return getExtensionStatus().connected;
 }
 
+/**
+ * Enqueue a browser command and return a promise that resolves with the
+ * extension's outcome (or rejects with an error). Caller decides the
+ * per-command timeout; clamped to MAX_COMMAND_TIMEOUT_MS on the high end.
+ */
 export function enqueueCommand(
   payload: BrowserCommandPayload,
   opts?: { timeout_ms?: number },
@@ -478,11 +443,7 @@ export function enqueueCommand(
       }),
     };
   }
-  // Fast-fail when the extension is offline so the agent gets a clear
-  // error in <1s instead of waiting the full per-command timeout. A
-  // healthy extension long-polls every ~25s; if we haven't seen it in
-  // the liveness window AND no poller is parked right now, treat it as
-  // disconnected.
+  // Offline extension: fail fast rather than wait out the command timeout.
   const status = getExtensionStatus();
   if (!status.connected) {
     const cmd_id = randomUUID();
@@ -540,11 +501,7 @@ export function enqueueCommand(
       const error = timeoutMessage(entry, requested);
       removeEntry(cmd_id);
       try { completeBrowserCommandLog(cmd_id, { ok: false, error }); } catch { /* best-effort */ }
-      resolveOuter({
-        cmd_id,
-        ok: false,
-        error,
-      });
+      resolveOuter({ cmd_id, ok: false, error });
     }
   }, requested);
   const entry: PendingEntry = { command, resolve: resolveOuter, expiry, picked: false, pickedAt: null };
@@ -562,12 +519,7 @@ export function enqueueCommand(
  */
 export function pollNextCommand(waitMs: number = POLL_WAIT_MS): Promise<BrowserCommand | null> {
   const e = findUnpicked();
-  if (e) {
-    e.picked = true;
-    e.pickedAt = Date.now();
-    try { markBrowserCommandRunning(e.command.cmd_id); } catch { /* best-effort */ }
-    return Promise.resolve(e.command);
-  }
+  if (e) return Promise.resolve(markPicked(e));
   return new Promise((resolve) => {
     let settled = false;
     pollerWaiting += 1;
@@ -623,25 +575,33 @@ export function _queueDepth(): number {
 // HTTP handlers                                                         //
 // --------------------------------------------------------------------- //
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return Response.json(body, { status });
+}
+
 function loopbackForbidden(): Response {
-  return new Response(JSON.stringify({ error: "loopback only" }), {
-    status: 403,
-    headers: { "content-type": "application/json" },
-  });
+  return jsonResponse({ error: "loopback only" }, 403);
 }
 
 function badRequest(msg: string): Response {
-  return new Response(JSON.stringify({ error: msg }), {
-    status: 400,
-    headers: { "content-type": "application/json" },
-  });
+  return jsonResponse({ error: msg }, 400);
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
+/** Parse a JSON body against `shape`, or return the 400 response to send. */
+async function parseJsonBody<T extends z.ZodTypeAny>(
+  req: Request,
+  shape: T,
+  fallback: string,
+): Promise<z.infer<T> | Response> {
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return badRequest("Request body must be valid JSON");
+  }
+  const parsed = shape.safeParse(raw);
+  if (!parsed.success) return badRequest(parsed.error.issues[0]?.message ?? fallback);
+  return parsed.data;
 }
 
 async function awaitBrowserCommand(
@@ -656,12 +616,9 @@ async function awaitBrowserCommand(
 
 export async function handleBrowserPoll(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  // Mark the extension as seen on every poll, regardless of whether a
-  // command is delivered or the wait times out — both prove the SW is
-  // alive right now.
+  // Any poll proves the SW is alive right now.
   lastPollAt = Date.now();
-  // Honor the client's wait_ms but cap at POLL_WAIT_MS so a misbehaving
-  // caller can't pin a Next.js worker indefinitely.
+  // Cap the client's wait_ms so a misbehaving caller can't pin a worker.
   let waitMs = POLL_WAIT_MS;
   if (req.method === "POST") {
     try {
@@ -671,36 +628,17 @@ export async function handleBrowserPoll(req: Request): Promise<Response> {
       }
       recordExtensionHandshake(raw?.protocol, raw?.version);
     } catch {
-      // Empty / non-JSON body → use default. Extension is permitted to
-      // send GET; treat both shapes identically.
+      // Empty / non-JSON body → defaults, same as a GET poll.
     }
   }
   const cmd = await pollNextCommand(waitMs);
-  if (!cmd) {
-    return new Response(JSON.stringify({ ok: true, command: null }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  }
-  return new Response(JSON.stringify({ ok: true, command: cmd }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
+  return jsonResponse({ ok: true, command: cmd ?? null });
 }
 
 export async function handleBrowserResult(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  let raw: unknown;
-  try {
-    raw = await req.json();
-  } catch {
-    return badRequest("Request body must be valid JSON");
-  }
-  const parsed = ResultBodyShape.safeParse(raw);
-  if (!parsed.success) {
-    return badRequest(parsed.error.issues[0]?.message ?? "invalid result body");
-  }
-  const body = parsed.data;
+  const body = await parseJsonBody(req, ResultBodyShape, "invalid result body");
+  if (body instanceof Response) return body;
   const result: BrowserResult = body.ok
     ? { cmd_id: body.cmd_id, ok: true, data: body.data ?? null }
     : {
@@ -710,32 +648,20 @@ export async function handleBrowserResult(req: Request): Promise<Response> {
         ...(body.data !== undefined ? { data: body.data } : {}),
       };
   const { matched } = submitResult(result);
-  return new Response(JSON.stringify({ ok: true, matched }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
+  return jsonResponse({ ok: true, matched });
 }
 
 export async function handleBrowserProgress(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  let raw: unknown;
-  try {
-    raw = await req.json();
-  } catch {
-    return badRequest("Request body must be valid JSON");
-  }
-  const parsed = BrowserProgressBodyShape.safeParse(raw);
-  if (!parsed.success) return badRequest(parsed.error.issues[0]?.message ?? "invalid progress body");
-  markBrowserCommandProgress(parsed.data.cmd_id, parsed.data.phase);
+  const body = await parseJsonBody(req, BrowserProgressBodyShape, "invalid progress body");
+  if (body instanceof Response) return body;
+  markBrowserCommandProgress(body.cmd_id, body.phase);
   return jsonResponse({ ok: true });
 }
 
 export async function handleBrowserStatus(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  return new Response(JSON.stringify(getExtensionStatus()), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
+  return jsonResponse(getExtensionStatus());
 }
 
 /**
@@ -756,15 +682,9 @@ export async function handleBrowserForeground(req: Request): Promise<Response> {
     clearForegroundTabPresence();
     return jsonResponse({ ok: true, accepted: false, reason: "ambient context disabled" });
   }
-  let raw: unknown;
-  try {
-    raw = await req.json();
-  } catch {
-    return badRequest("Request body must be valid JSON");
-  }
-  const parsed = BrowserForegroundBodyShape.safeParse(raw);
-  if (!parsed.success) return badRequest(parsed.error.issues[0]?.message ?? "invalid foreground body");
-  const { url, title, host, tab_id, recorded_at } = parsed.data;
+  const body = await parseJsonBody(req, BrowserForegroundBodyShape, "invalid foreground body");
+  if (body instanceof Response) return body;
+  const { url, title, host, tab_id, recorded_at } = body;
   let derivedHost = host ?? "";
   if (!derivedHost) {
     try { derivedHost = new URL(url).hostname; } catch { derivedHost = ""; }
@@ -796,18 +716,9 @@ export async function handleBrowserTabs(req: Request): Promise<Response> {
 
 export async function handleBrowserActivate(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  let raw: unknown;
-  try {
-    raw = await req.json();
-  } catch {
-    return badRequest("Request body must be valid JSON");
-  }
-  const parsed = BrowserActivateBodyShape.safeParse(raw);
-  if (!parsed.success) return badRequest(parsed.error.issues[0]?.message ?? "invalid activate body");
-  return awaitBrowserCommand(
-    { type: "activate_tab", tab_id: parsed.data.tab_id },
-    parsed.data.timeout_ms ?? 10_000,
-  );
+  const body = await parseJsonBody(req, BrowserActivateBodyShape, "invalid activate body");
+  if (body instanceof Response) return body;
+  return awaitBrowserCommand({ type: "activate_tab", tab_id: body.tab_id }, body.timeout_ms ?? 10_000);
 }
 
 export async function handleBrowserHistory(req: Request): Promise<Response> {
@@ -820,16 +731,10 @@ export async function handleBrowserHistory(req: Request): Promise<Response> {
 
 export async function handleBrowserRetry(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  let raw: unknown;
-  try {
-    raw = await req.json();
-  } catch {
-    return badRequest("Request body must be valid JSON");
-  }
-  const parsed = BrowserRetryBodyShape.safeParse(raw);
-  if (!parsed.success) return badRequest(parsed.error.issues[0]?.message ?? "invalid retry body");
-  const entry = getBrowserCommandLog(parsed.data.cmd_id);
+  const body = await parseJsonBody(req, BrowserRetryBodyShape, "invalid retry body");
+  if (body instanceof Response) return body;
+  const entry = getBrowserCommandLog(body.cmd_id);
   if (!entry) return jsonResponse({ error: "unknown browser command" }, 404);
   if (!entry.retryable || !entry.retry_payload) return jsonResponse({ error: "browser command is not retryable" }, 409);
-  return awaitBrowserCommand(entry.retry_payload, parsed.data.timeout_ms ?? 30_000);
+  return awaitBrowserCommand(entry.retry_payload, body.timeout_ms ?? 30_000);
 }

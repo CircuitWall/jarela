@@ -26,31 +26,32 @@ export interface OverridesFile {
 
 const EMPTY: OverridesFile = { version: 1, entries: {} };
 
+// Keep only string entries the current schema knows about, so schema
+// renames / removals silently drop stale rows rather than block boot.
+function parseOverridesFile(raw: string): OverridesFile {
+  const parsed = JSON.parse(raw) as Partial<OverridesFile>;
+  if (!parsed || parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== "object") return EMPTY;
+  const known = envSchemaByName();
+  const filtered: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parsed.entries)) {
+    if (typeof v === "string" && known.has(k)) filtered[k] = v;
+  }
+  return { version: 1, entries: filtered };
+}
+
+// A missing file is normal. A corrupt one is logged and ignored rather than
+// killing boot; the operator can delete it and restart.
+function readFailure(err: unknown): OverridesFile {
+  const e = err as NodeJS.ErrnoException;
+  if (e.code !== "ENOENT") console.warn(`[env-overrides] failed to read ${overridesPath()}: ${e.message}`);
+  return EMPTY;
+}
+
 export async function readOverrides(): Promise<OverridesFile> {
   try {
-    const raw = await fs.readFile(overridesPath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<OverridesFile>;
-    if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === "object") {
-      // Defensive: keep only entries the current schema knows about.
-      // Schema renames / removals should silently drop stale rows rather
-      // than block boot.
-      const known = envSchemaByName();
-      const filtered: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed.entries)) {
-        if (typeof v !== "string") continue;
-        if (!known.has(k)) continue;
-        filtered[k] = v;
-      }
-      return { version: 1, entries: filtered };
-    }
-    return EMPTY;
+    return parseOverridesFile(await fs.readFile(overridesPath(), "utf8"));
   } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === "ENOENT") return EMPTY;
-    // Corrupt file — log + ignore. Don't kill boot over a bad overrides
-    // file; the operator can delete it and restart.
-    console.warn(`[env-overrides] failed to read ${overridesPath()}: ${e.message}`);
-    return EMPTY;
+    return readFailure(err);
   }
 }
 
@@ -59,24 +60,9 @@ export function readOverridesSync(): OverridesFile {
   // module chain to await. Used exactly once in instrumentation-node.
   const fsSync = require("node:fs") as typeof import("node:fs");
   try {
-    const raw = fsSync.readFileSync(overridesPath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<OverridesFile>;
-    if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === "object") {
-      const known = envSchemaByName();
-      const filtered: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed.entries)) {
-        if (typeof v !== "string") continue;
-        if (!known.has(k)) continue;
-        filtered[k] = v;
-      }
-      return { version: 1, entries: filtered };
-    }
-    return EMPTY;
+    return parseOverridesFile(fsSync.readFileSync(overridesPath(), "utf8"));
   } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === "ENOENT") return EMPTY;
-    console.warn(`[env-overrides] failed to read ${overridesPath()}: ${e.message}`);
-    return EMPTY;
+    return readFailure(err);
   }
 }
 

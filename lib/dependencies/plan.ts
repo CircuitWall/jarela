@@ -1,18 +1,8 @@
 /**
- * Dependency plans — turn an enabling target into "what is missing, and what
- * would fix it".
- *
- * Targets name the thing the user is trying to turn on:
- *
- *   tool:<name>          a registered built-in / package tool
- *   integration:<id>     an integration manifest
- *   package:<id>         a bundled default package
- *   manifest:<name>      an operator-authored npm manifest
- *   mcp:<name>           a configured MCP server
- *
- * The plan is pure data: probe results plus the exact argv Jarela would run.
- * Nothing here executes an install — see `lib/dependencies/install.ts` for the
- * executor and ADR-0121 for the trust model.
+ * Dependency plans — turn an enabling target (`tool:`, `integration:`,
+ * `package:`, `manifest:`, `mcp:`, `runtime:` + id) into "what is missing, and
+ * what would fix it". The plan is pure data: probe results plus the exact argv
+ * Jarela would run. Nothing here installs — see `install.ts` and ADR-0121.
  */
 import { getManifest as getIntegrationManifest } from "@/lib/integrations/registry";
 import { getMcpServer } from "@/lib/stores/mcp-servers";
@@ -38,12 +28,7 @@ export interface DependencyTarget {
   id: string;
 }
 
-export type DependencyPlanStatus =
-  | "ready"
-  | "unverified"
-  | "install_required"
-  | "manual"
-  | "unknown_target";
+export type DependencyPlanStatus = "ready" | "unverified" | "install_required" | "manual" | "unknown_target";
 
 export interface InstallStep {
   dependency: DependencyStatus;
@@ -150,9 +135,7 @@ export function buildInstallStep(
 ): InstallStep | null {
   if (spec.kind !== "node-package") return null;
   const scope = spec.scope ?? "managed";
-  const command = scope === "global"
-    ? ["npm", "install", "-g", "--no-fund", "--no-audit", specWithVersion(spec)]
-    : ["npm", "install", "--save", "--no-fund", "--no-audit", specWithVersion(spec)];
+  const command = ["npm", "install", scope === "global" ? "-g" : "--save", "--no-fund", "--no-audit", specWithVersion(spec)];
   const decision = isPackageAllowed(spec.id);
   return {
     dependency: status,
@@ -176,24 +159,15 @@ export async function resolveDependencies(
   options: ResolveOptions = {},
 ): Promise<DependencyResolution> {
   const specs = specsForTarget(target);
-  if (specs === null) {
-    return { target, status: "unknown_target", dependencies: [], missing: [], steps: [], manual: [] };
-  }
-  if (specs.length === 0) {
-    return { target, status: "ready", dependencies: [], missing: [], steps: [], manual: [] };
-  }
+  const settled = (status: DependencyPlanStatus, dependencies: DependencyStatus[] = []): DependencyResolution =>
+    ({ target, status, dependencies, missing: [], steps: [], manual: [] });
+  if (specs === null) return settled("unknown_target");
+  if (specs.length === 0) return settled("ready");
 
   const statuses = await probeDependencies(specs, options);
   const missing = missingDependencies(statuses);
   if (missing.length === 0) {
-    return {
-      target,
-      status: summarizeDependencies(statuses) === "unverified" ? "unverified" : "ready",
-      dependencies: statuses,
-      missing: [],
-      steps: [],
-      manual: [],
-    };
+    return settled(summarizeDependencies(statuses) === "unverified" ? "unverified" : "ready", statuses);
   }
 
   const steps: InstallStep[] = [];
@@ -205,11 +179,8 @@ export async function resolveDependencies(
     else manual.push(status);
   }
 
-  const status: DependencyPlanStatus = manual.length > 0
-    ? "manual"
-    : anyMissingDependencyInstallable(statuses)
-      ? "install_required"
-      : "manual";
+  const status: DependencyPlanStatus =
+    manual.length === 0 && anyMissingDependencyInstallable(statuses) ? "install_required" : "manual";
 
   return { target, status, dependencies: statuses, missing, steps, manual };
 }

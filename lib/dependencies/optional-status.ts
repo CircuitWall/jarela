@@ -1,13 +1,10 @@
 /**
  * Optional-package status, grouped by category, for the UI and the API.
- *
- * `optional-catalog.ts` stays pure data; this module adds live probe state so
- * a user can see, per category, what is installed, what it would cost, and
- * what still works without it.
+ * `optional-catalog.ts` stays pure data; this module adds live probe state.
  */
 import { probeDependencies } from "./probe";
 import {
-  OPTIONAL_PACKAGES,
+  listOptionalPackages,
   OPTIONAL_PACKAGE_CATEGORIES,
   OPTIONAL_PACKAGE_CATEGORY_LABELS,
   optionalPackageTarget,
@@ -42,20 +39,19 @@ export interface OptionalPackageCategoryGroup {
 export async function listOptionalPackageStatuses(
   options: { force?: boolean; category?: OptionalPackageCategory } = {},
 ): Promise<OptionalPackageStatus[]> {
-  const entries = options.category
-    ? OPTIONAL_PACKAGES.filter((entry) => entry.category === options.category)
-    : OPTIONAL_PACKAGES;
+  const entries = listOptionalPackages(options.category);
   const statuses = await probeDependencies(entries.map((entry) => entry.spec), { force: options.force });
 
   return entries.map((entry, index) => {
     const status = statuses[index];
+    const { id, category, label, summary, withoutIt, sizeMb } = entry;
     return {
-      id: entry.id,
-      category: entry.category,
-      label: entry.label,
-      summary: entry.summary,
-      withoutIt: entry.withoutIt,
-      sizeMb: entry.sizeMb,
+      id,
+      category,
+      label,
+      summary,
+      withoutIt,
+      sizeMb,
       docsUrl: entry.docsUrl ?? null,
       target: optionalPackageTarget(entry.id),
       state: status?.state ?? "unverified",
@@ -67,9 +63,7 @@ export async function listOptionalPackageStatuses(
 }
 
 /** Group statuses into the category order the catalogue declares. */
-export function groupOptionalPackages(
-  statuses: readonly OptionalPackageStatus[],
-): OptionalPackageCategoryGroup[] {
+export function groupOptionalPackages(statuses: readonly OptionalPackageStatus[]): OptionalPackageCategoryGroup[] {
   return OPTIONAL_PACKAGE_CATEGORIES.map((category) => {
     const packages = statuses.filter((status) => status.category === category);
     return {

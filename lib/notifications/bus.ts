@@ -1,6 +1,7 @@
 // Tiny in-process pub/sub for app events delivered through a single SSE endpoint.
 
 import { getConfig } from "@/lib/env/config";
+import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
 export type NotificationEvent =
   | {
@@ -23,10 +24,8 @@ export type NotificationEvent =
       agent_id: string;
       prompt: string;
       thread_id: string;
-      // "skipped" is emitted when a silent scheduled task ran but the agent
-      // chose not to surface a reply (NO_REPLY sentinel or empty). The chat
-      // already stays quiet via messages.hidden; downstream notification
-      // sinks can drop the ping too.
+      // "skipped": a silent scheduled task ran but the agent surfaced no reply
+      // (NO_REPLY or empty), so notification sinks can drop the ping too.
       status: "done" | "error" | "skipped" | "expired" | "cancelled";
       preview: string;
       error?: string;
@@ -50,9 +49,8 @@ export type NotificationEvent =
       ts: number;
     }
   | {
-      // Bridge received a message from a chat that has no route configured.
-      // Advisory only — surfaced in the UI as a "Add route" hint so the user
-      // can copy the JID into a new route. The message itself is dropped.
+      // Message from a chat with no route. Advisory "Add route" hint only; the
+      // message itself is dropped.
       type: "bridge_unrouted";
       bridge_id: string;
       remote_jid: string;
@@ -62,9 +60,7 @@ export type NotificationEvent =
       ts: number;
     }
   | {
-      // Bridge connection lifecycle: disconnected | pairing | connected | error.
-      // Lets the UI flip status pills and surface QR data URLs live without
-      // polling.
+      // Bridge connection lifecycle, so the UI updates status pills live.
       type: "bridge_status";
       bridge_id: string;
       status: "disconnected" | "pairing" | "connected" | "error";
@@ -73,10 +69,8 @@ export type NotificationEvent =
       ts: number;
     }
   | {
-      // A new message landed in a thread without an active LLM run firing —
-      // currently published by the browser-extension page-capture route and
-      // by extension refine/fill/rewrite turns so the open chat view
-      // re-fetches without waiting for the next run.
+      // A message landed in a thread without an LLM run (page capture,
+      // extension turns, system signals) so the open chat view re-fetches.
       type: "thread_message_added";
       thread_id: string;
       agent_id: string;
@@ -84,9 +78,7 @@ export type NotificationEvent =
       ts: number;
     }
   | {
-      // Background health probe detected a broken or recovered integration
-      // / LLM key. The runner only publishes on state transitions or on
-      // the long re-alert interval, so the UI can treat every alert as
+      // Health probe state transition (or long re-alert), so every alert is
       // worth surfacing. See lib/health/runner.ts.
       type: "health_alert";
       probe: string;            // e.g. "atlassian", "gmail", "anthropic"
@@ -103,8 +95,6 @@ export interface ActivityUpdateEvent {
 }
 
 export type AppEvent = NotificationEvent | ActivityUpdateEvent;
-
-import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
 type Listener = (ev: AppEvent) => void;
 // JARELA_NOTIFICATION_RING_SIZE overrides this. Captured at module init —

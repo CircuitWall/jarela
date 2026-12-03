@@ -1,31 +1,22 @@
 "use client";
-// Generalized user-facing error reporting. Wraps the toast pub/sub with an
-// expand-to-details treatment plus a one-click "Report this issue" path that
-// opens a pre-filled GitHub issue at the configured issue tracker. No
-// outbound network from the app — the user reviews and submits the issue
-// themselves, which keeps the no-telemetry stance intact.
-//
-// Forks set NEXT_PUBLIC_APP_ISSUE_URL to redirect "Report a bug" away from
-// upstream (CircuitWall/jarela) and to their own tracker.
+// User-facing error reporting: error toasts with expandable details and a
+// "Report this issue" link that opens a pre-filled GitHub issue. The user
+// submits it themselves, so nothing leaves the app (no telemetry). Forks set
+// NEXT_PUBLIC_APP_ISSUE_URL to point at their own tracker.
 
 import { pushToast } from "./toasts";
 import { getAppIssueUrl } from "@/lib/env/app-config";
 import { truncateBytes } from "@/lib/utils/text";
 
-// GitHub's "new issue" URL works up to ~8KB before some clients silently drop
-// the body. Stay well under that and tell the user to copy the full report
-// from clipboard if we have to truncate.
+// Some clients silently drop "new issue" bodies past ~8KB; stay under it.
 const MAX_ISSUE_BODY_BYTES = 7000;
 
 export interface ErrorReportInput {
-  // Short user-facing headline, e.g. "Couldn't toggle MCP server".
+  // Short headline, e.g. "Couldn't toggle MCP server".
   title: string;
-  // Optional plain-language one-liner under the title.
   summary?: string;
-  // The original error. Accept anything — we'll stringify safely.
   error: unknown;
-  // Free-form context echoed into the issue body. Keep keys short.
-  // e.g. { panel: "scheduled-tasks", action: "task.toggle", task_id: "t_42" }
+  // Echoed into the issue body, e.g. { panel: "scheduled-tasks", action: "task.toggle" }.
   context?: Record<string, unknown>;
 }
 
@@ -36,9 +27,7 @@ export interface ReportEnv {
   ts: string;
 }
 
-// Pure: extract the most useful string representation of an unknown error.
-// Prefer `Error.stack` (includes message + frames), fall back to message,
-// fall back to String(). Never throws.
+// Most useful string form of an unknown error (stack > message > JSON). Never throws.
 export function stringifyError(err: unknown): string {
   if (err == null) return "(no error provided)";
   if (err instanceof Error) {
@@ -59,12 +48,10 @@ function formatContext(ctx: Record<string, unknown> | undefined): string {
   if (keys.length === 0) return "";
   const lines = keys.map((k) => {
     const v = ctx[k];
-    let rendered: string;
-    if (v == null) rendered = String(v);
-    else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-      rendered = String(v);
-    } else {
-      try { rendered = JSON.stringify(v); } catch { rendered = String(v); }
+    const primitive = v == null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+    let rendered = String(v);
+    if (!primitive) {
+      try { rendered = JSON.stringify(v); } catch { /* keep String(v) */ }
     }
     return `- ${k}: ${rendered}`;
   });
@@ -96,9 +83,8 @@ export function formatReport(
   return { title: input.title, body };
 }
 
-// Pure: GitHub issue URL with title+body+labels prefilled. If the body would
-// push the URL past MAX_ISSUE_BODY_BYTES we truncate and add a footer line
-// pointing the user at the clipboard copy.
+// Pure: prefilled GitHub issue URL; over-long bodies are truncated with a
+// footer pointing at the clipboard copy.
 export function buildIssueUrl(report: { title: string; body: string }): string {
   let body = report.body;
   if (Buffer.byteLength(body, "utf8") > MAX_ISSUE_BODY_BYTES) {
@@ -106,17 +92,12 @@ export function buildIssueUrl(report: { title: string; body: string }): string {
     const room = MAX_ISSUE_BODY_BYTES - Buffer.byteLength(footer, "utf8");
     body = truncateBytes(body, room).text + footer;
   }
-  const params = new URLSearchParams({
-    title: report.title,
-    body,
-    labels: "user-report",
-  });
+  const params = new URLSearchParams({ title: report.title, body, labels: "user-report" });
   return `${getAppIssueUrl()}?${params.toString()}`;
 }
 
-// Cached app version. We fetch once on the first error, then reuse for the
-// session. Failure to read the endpoint isn't a real problem — we just
-// surface "unknown" rather than blocking the user from filing an issue.
+// App version, fetched once per session; failures report "unknown" rather
+// than blocking the user from filing an issue.
 let cachedVersion: string | null = null;
 let inFlight: Promise<string> | null = null;
 
@@ -141,40 +122,27 @@ async function readAppVersion(): Promise<string> {
 }
 
 export function buildEnv(appVersion: string): ReportEnv {
-  const ua =
-    typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
-      ? navigator.userAgent
-      : "unknown";
-  const url =
-    typeof window !== "undefined" && window.location
-      ? window.location.pathname
-      : "/";
+  const hasUserAgent = typeof navigator !== "undefined" && typeof navigator.userAgent === "string";
+  const hasLocation = typeof window !== "undefined" && window.location;
   return {
     appVersion,
-    userAgent: ua,
-    url,
+    userAgent: hasUserAgent ? navigator.userAgent : "unknown",
+    url: hasLocation ? window.location.pathname : "/",
     ts: new Date().toISOString(),
   };
 }
 
-// Push an error toast carrying the details + report payload. The Toaster
-// reads `details` and `reportInput` and renders the expand chevron plus
-// Copy / Report buttons. We don't await the version fetch — the initial
-// render uses "unknown" and the next push gets the real value.
+// Push an error toast carrying details + report payload (the Toaster renders
+// the expand chevron and Copy / Report buttons). The version fetch is not
+// awaited.
 //
-// The toast is deduped by title + optional context.dedupeKey so a
-// re-firing error (e.g. a background probe retrying every few seconds)
-// collapses to a single card instead of stacking. TTL is 30s and gets
-// refreshed on every re-push, giving us "persist while broken,
-// auto-dismiss once fixed" for free — the user doesn't have to hunt
-// down and click every duplicate to clear the queue.
+// Deduped by title, or by `context.dedupeKey` when one title covers several
+// independent failures, so a re-firing error collapses to one card. The 30s
+// TTL refreshes on every re-push: it persists while broken and auto-dismisses
+// once fixed.
 export function pushErrorToast(input: ErrorReportInput): string {
   const details = stringifyError(input.error);
-  // Kick off (or reuse) the version fetch but don't block the toast.
   void readAppVersion();
-  // Callers can pass an explicit `context.dedupeKey` (string) to override
-  // the default title-based key — useful when the same title covers
-  // multiple independent failure surfaces that shouldn't collapse.
   const explicitKey = input.context && typeof input.context.dedupeKey === "string"
     ? (input.context.dedupeKey as string)
     : null;
@@ -193,8 +161,7 @@ export function pushErrorToast(input: ErrorReportInput): string {
   });
 }
 
-// Used by Toaster when the user clicks Copy or Report. Awaits the cached
-// version (or the in-flight fetch) so the report is accurate.
+// Used by Toaster on Copy / Report; awaits the version so the report is accurate.
 export async function buildReport(
   input: ErrorReportInput,
 ): Promise<{ title: string; body: string; url: string }> {

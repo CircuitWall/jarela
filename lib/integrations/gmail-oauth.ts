@@ -1,13 +1,8 @@
-// Ephemeral state store for the in-app Gmail OAuth flow.
-//
-// The user types client_id + client_secret in the Integrations panel and clicks
-// "Connect Gmail". We POST those to /oauth/start, which stashes them here keyed
-// by a random `state` token and returns the Google authorize URL. The browser
-// opens that URL; Google bounces back to /oauth/callback with `?code&state`,
-// which exchanges the code for a refresh_token and persists the integration.
-// Meanwhile the panel polls /oauth/status to know when to refresh.
-//
-// Pinned to globalThis so HMR in dev doesn't lose pending flows.
+// Ephemeral state store for the in-app Gmail OAuth flow: /oauth/start stashes
+// the flow under a random `state` and returns the Google authorize URL;
+// /oauth/callback exchanges the code for a refresh_token and persists the
+// integration while the panel polls /oauth/status. Flows are pinned to
+// globalThis so dev HMR doesn't lose them.
 
 import { createHash, randomBytes } from "node:crypto";
 import { getIntegrationRaw } from "@/lib/stores/integrations";
@@ -42,19 +37,13 @@ export const GMAIL_SCOPES = [
 // Bundled Jarela-owned OAuth client (Desktop type)
 // ---------------------------------------------------------------------------
 //
-// Google's `oauth2.googleapis.com/token` endpoint requires `client_secret` on
-// every code-exchange and refresh call, even for Desktop clients using PKCE.
-// (Google's "Optional" wording in the OAuth-for-native-apps doc reflects the
-// RFC spec, not the production endpoint's actual behaviour.) Shipping the
-// secret in this repo would attract CVSS-7.5 reports the moment the source
-// hits GitHub, so we keep it server-side: requests for the bundled client_id
-// are routed through `functions/google-oauth-proxy/`, which injects the secret
-// from Secret Manager before forwarding to Google.
-//
-// Forks/self-hosters override the bundled client_id via JARELA_GMAIL_CLIENT_ID
-// and the proxy URL via JARELA_GOOGLE_TOKEN_PROXY. The legacy BYO Advanced
-// fields still accept a full client_id + client_secret pair for users who'd
-// rather use their own GCP project (bypasses the proxy entirely).
+// Google's token endpoint requires `client_secret` on every exchange and
+// refresh, even for PKCE Desktop clients. Shipping that secret in source is
+// not acceptable, so bundled-client requests go through
+// `functions/google-oauth-proxy/`, which injects it from Secret Manager.
+// Self-hosters override the client_id (JARELA_GMAIL_CLIENT_ID) and proxy URL
+// (JARELA_GOOGLE_TOKEN_PROXY); a BYO client_id + client_secret pair from the
+// Advanced fields bypasses the proxy entirely.
 const DEFAULT_DESKTOP_CLIENT_ID =
   process.env.JARELA_GMAIL_CLIENT_ID?.trim() ||
   "134669812881-for5e5bjirjt9s2f53cvc3lcj5q257c7.apps.googleusercontent.com";
@@ -69,21 +58,14 @@ export function getDefaultGoogleClient(): DefaultGoogleClient {
   return { client_id: DEFAULT_DESKTOP_CLIENT_ID };
 }
 
-// True when the resolved client_id is the bundled Jarela one (NOT a BYO
-// from env or the Advanced credentials panel). Used by the callback to
-// avoid persisting a redundant client_id row — `resolveGoogleAuth` reads
-// it back from the bundle on demand instead.
+// True for the bundled client_id (not a BYO one); the callback uses it to
+// skip persisting a redundant client_id that `resolveGoogleAuth` re-derives.
 export function isDefaultGoogleClient(id: string): boolean {
   return id === getDefaultGoogleClient().client_id;
 }
 
-// ---------------------------------------------------------------------------
-// Token endpoint resolution: bundled-client traffic goes through Jarela's
-// hosted proxy which injects `client_secret` from Secret Manager. BYO traffic
-// goes direct to Google — the user supplied their own secret and the proxy
-// neither has nor wants it. Self-hosters override the proxy URL via
-// JARELA_GOOGLE_TOKEN_PROXY.
-// ---------------------------------------------------------------------------
+// Token endpoint: bundled-client traffic goes through the hosted proxy; BYO
+// traffic (with the user's own secret) goes direct to Google.
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 
@@ -96,14 +78,12 @@ function selectTokenEndpoint(clientId: string, hasClientSecret: boolean): string
   return GOOGLE_TOKEN_ENDPOINT;
 }
 
-// Public re-export for callers that need to mirror the routing decision
-// without going through `getGoogleAccessToken` (e.g. the Gmail health
-// probe, which needs precise HTTP-status-aware error mapping).
+// For callers mirroring the routing decision outside `getGoogleAccessToken`
+// (e.g. the Gmail health probe, which maps HTTP statuses precisely).
 export const resolveGoogleTokenEndpoint = selectTokenEndpoint;
 
-// PKCE per RFC 7636. With no client_secret in play, the per-flow
-// code_verifier is the only thing tying the redeemed authorization code
-// to this specific Jarela process.
+// PKCE (RFC 7636): with no client_secret in play, the per-flow verifier is
+// what ties the redeemed code to this Jarela process.
 export interface PkcePair {
   verifier: string;
   challenge: string;
@@ -177,13 +157,11 @@ export async function exchangeCode(opts: {
 }
 
 // ---------------------------------------------------------------------------
-// Shared Google API auth (Gmail + Calendar + any future Google scope)
+// Shared Google API auth (Gmail + Calendar + future Google scopes)
 // ---------------------------------------------------------------------------
 //
-// The same OAuth client (stored under integration name "gmail" for back-compat)
-// grants every Google scope we ask for. Tools across `lib/tools/` share these
-// helpers so a burst of mixed Gmail+Calendar calls hits Google's token
-// endpoint once per refresh, not once per file.
+// One OAuth client (stored as integration "gmail" for back-compat) grants all
+// scopes; shared helpers mean one token refresh per burst, not per tool file.
 
 export interface GoogleAuth {
   client_id: string;
@@ -201,9 +179,8 @@ export function resolveGoogleAuth(): GoogleAuth | { error: string } {
   }
   const saved = getIntegrationRaw("gmail");
   if (saved?.refresh_token) {
-    // Stored client_id wins when present (BYO path); otherwise fall back to
-    // the bundled Jarela client_id. client_secret is only set on the BYO
-    // path — the bundled client's secret is injected server-side by the proxy.
+    // BYO client_id + secret wins; otherwise use the bundled client (whose
+    // secret the proxy injects server-side).
     if (saved.client_id && saved.client_secret) {
       return {
         client_id: saved.client_id,

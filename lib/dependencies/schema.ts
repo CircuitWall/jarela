@@ -1,14 +1,9 @@
 /**
- * Dependency declarations for optional tools and integrations — see
- * ADR-0121.
- *
- * A declaration answers two questions with data: *what* has to exist for a
- * capability to work, and *how* Jarela may obtain it. It never contains
- * commands, so a manifest cannot smuggle an executable string into the
- * installer; the kind decides both the probe and the install argv.
- *
- * This module is pure (zod + types only) so both the server runtime and the
- * extension manifests can import it without pulling in stores or processes.
+ * Dependency declarations for optional tools and integrations (ADR-0121):
+ * data saying *what* must exist and *how* Jarela may obtain it. Declarations
+ * never contain commands — the kind decides both the probe and the install
+ * argv — so a manifest cannot smuggle an executable string into the installer.
+ * Pure (zod + types only) so manifests can import it without stores.
  */
 import { z } from "zod";
 
@@ -17,13 +12,9 @@ export const DEPENDENCY_KINDS = ["node-package", "executable", "node-runtime"] a
 export type DependencyKind = (typeof DEPENDENCY_KINDS)[number];
 
 /**
- * Where a node package lives.
- *
- * - `managed`   — installed into `$JARELA_PACKAGES_DIR` by Jarela.
- * - `workspace` — bundled with the app (the `@circuitwall/*` workspace
- *                 packages); installs use the same managed location so a
- *                 slim install can acquire it on demand.
- * - `global`    — a CLI installed with `npm install -g`.
+ * Where a node package lives: `managed` (in `$JARELA_PACKAGES_DIR`),
+ * `workspace` (bundled `@circuitwall/*` packages; installs use the managed
+ * location so a slim install can acquire them), or `global` (`npm install -g`).
  */
 export const NODE_PACKAGE_SCOPES = ["managed", "workspace", "global"] as const;
 export type NodePackageScope = (typeof NODE_PACKAGE_SCOPES)[number];
@@ -36,20 +27,15 @@ export type NodePackageScope = (typeof NODE_PACKAGE_SCOPES)[number];
 export function isSafeDependencyId(value: string): boolean {
   if (value.length === 0 || value.startsWith("/") || value.includes("\\")) return false;
   const segments = value.split("/");
-  if (value.startsWith("@")) {
-    if (segments.length < 2) return false;
-    return segments.slice(1).every((segment) => segment !== "" && segment !== "." && segment !== "..");
-  }
-  return segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+  if (value.startsWith("@") && segments.length < 2) return false;
+  const checked = value.startsWith("@") ? segments.slice(1) : segments;
+  return checked.every((segment) => segment !== "" && segment !== "." && segment !== "..");
 }
 
 export const DependencySpecSchema = z
   .object({
     kind: z.enum(DEPENDENCY_KINDS),
-    /**
-     * `node-package`: npm package name. `executable`: binary name.
-     * `node-runtime`: `"node"`.
-     */
+    /** npm package name, binary name, or `"node"` for `node-runtime`. */
     id: z
       .string()
       .min(1)
@@ -69,30 +55,20 @@ export const DependencySpecSchema = z
       .optional(),
     /** `node-runtime`: a semver range, e.g. `^24.15.0 || >=26.0.0`. */
     version: z.string().min(1).max(128).optional(),
-    /**
-     * `false` marks an informational dependency: it is reported but never
-     * blocks the tool. Default `true`.
-     */
+    /** `false` marks an informational dependency that never blocks the tool. */
     required: z.boolean().optional(),
     /** Short, user-facing install/upgrade instruction. */
     hint: z.string().min(1).max(500).optional(),
     docs_url: z.string().url().optional(),
   })
   .superRefine((spec, ctx) => {
-    if (spec.kind !== "node-package" && spec.scope !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["scope"], message: "scope applies to node-package only" });
-    }
-    if (spec.kind !== "node-package" && spec.bin !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["bin"], message: "bin applies to node-package only" });
-    }
-    if (spec.kind === "node-runtime") {
-      if (spec.version === undefined) {
-        ctx.addIssue({ code: "custom", path: ["version"], message: "node-runtime requires a version range" });
-      }
-      if (spec.id !== "node") {
-        ctx.addIssue({ code: "custom", path: ["id"], message: 'node-runtime id must be "node"' });
-      }
-    }
+    const issue = (failed: boolean, field: string, message: string) => {
+      if (failed) ctx.addIssue({ code: "custom", path: [field], message });
+    };
+    issue(spec.kind !== "node-package" && spec.scope !== undefined, "scope", "scope applies to node-package only");
+    issue(spec.kind !== "node-package" && spec.bin !== undefined, "bin", "bin applies to node-package only");
+    issue(spec.kind === "node-runtime" && spec.version === undefined, "version", "node-runtime requires a version range");
+    issue(spec.kind === "node-runtime" && spec.id !== "node", "id", 'node-runtime id must be "node"');
   });
 
 export type DependencySpec = z.infer<typeof DependencySpecSchema>;
@@ -113,11 +89,7 @@ export function safeParseDependencySpecs(input: unknown): DependencySpec[] {
 
 // ── Probe results ─────────────────────────────────────────────────────
 
-/**
- * `unverified` means the probe could not decide (transient spawn/fs error, or
- * it has not run yet). Like readiness in `lib/health/probe-cache.ts`, it never
- * hides a tool.
- */
+/** `unverified`: the probe could not decide (error, or not run yet). It never hides a tool. */
 export const DEPENDENCY_STATES = ["satisfied", "missing", "unverified"] as const;
 export type DependencyState = (typeof DEPENDENCY_STATES)[number];
 
@@ -156,10 +128,7 @@ export function isRequired(spec: DependencySpec): boolean {
   return spec.required !== false;
 }
 
-/**
- * Package root of an npm specifier, dropping subpaths and versions.
- * `@scope/pkg/sub` → `@scope/pkg`; `pkg@1.2.3` → `pkg`.
- */
+/** Package root of an npm specifier: `@scope/pkg/sub` → `@scope/pkg`; `pkg@1.2.3` → `pkg`. */
 export function packageRootOf(spec: string): string {
   const trimmed = spec.trim();
   if (trimmed === "") return trimmed;

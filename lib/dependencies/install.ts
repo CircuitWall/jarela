@@ -1,19 +1,12 @@
 /**
  * Dependency installer — the only place that turns a plan into processes.
+ * Trust model (ADR-0121): allowlisted publishers install immediately; a
+ * non-allowlisted managed package goes through the `beginInstall` approval
+ * queue; a non-allowlisted global package is refused (operator action).
  *
- * Trust model (ADR-0121, shared with the package installer):
- *
- *   - allowlisted publishers (`package-allowlist.ts`) install immediately when
- *     an operator asks for them;
- *   - a non-allowlisted *managed* package goes through the existing
- *     `beginInstall` pending-approval queue, so nothing reaches `npm` until the
- *     operator approves it;
- *   - a non-allowlisted *global* package is refused — approving a global
- *     install is an operator action outside Jarela's package queue.
- *
- * Commands are argv arrays spawned without a shell. After a run the probe cache
- * and both registries are refreshed, and the plan is re-resolved so the caller
- * reports the observed outcome rather than the intent.
+ * Commands are argv arrays spawned without a shell. After a run the caches and
+ * registries are refreshed and the plan re-resolved, so callers report the
+ * observed outcome rather than the intent.
  */
 import { reloadDefaultPackages } from "@/lib/tools/packages/default-packages";
 import { reloadLangChainPackages } from "@/lib/tools/packages/langchain-packages";
@@ -31,13 +24,7 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 
 let runner: CommandRunner = runCommand;
 
-export type InstallOutcomeStatus =
-  | "installed"
-  | "already_ready"
-  | "pending_approval"
-  | "blocked"
-  | "manual"
-  | "failed";
+export type InstallOutcomeStatus = "installed" | "already_ready" | "pending_approval" | "blocked" | "manual" | "failed";
 
 export interface InstallOutcome {
   target: DependencyTarget;
@@ -91,16 +78,7 @@ export async function installDependencies(
 ): Promise<InstallOutcome> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const plan = await resolveDependencies(target, { force: true });
-  const base: InstallOutcome = {
-    target,
-    status: "already_ready",
-    plan,
-    result: plan,
-    ran: [],
-    pending: [],
-    blocked: [],
-    error: null,
-  };
+  const base: InstallOutcome = { target, status: "already_ready", plan, result: plan, ran: [], pending: [], blocked: [], error: null };
 
   if (plan.status === "ready") return base;
   if (plan.status === "manual") return { ...base, status: "manual" };
@@ -129,12 +107,7 @@ export async function installDependencies(
     return { ...base, status: "blocked", result, error: firstError ?? base.blocked[0]!.reason };
   }
   if (base.pending.length > 0) return { ...base, status: "pending_approval", result };
-  return {
-    ...base,
-    status: "failed",
-    result,
-    error: firstError ?? "install finished but the dependency is still unavailable",
-  };
+  return { ...base, status: "failed", result, error: firstError ?? "install finished but the dependency is still unavailable" };
 }
 
 /** @internal — test seam for the process runner. */

@@ -1,19 +1,8 @@
-// Persona → integration-category filter.
-//
-// The Credentials panel is overwhelming on first boot because *every*
-// integration is shown to every user. Most home users do not need Jira,
-// most work users do not need a personal LLM key separate from the
-// chat-bot keys, and a casual chat user does not want to see GitHub /
-// infrastructure tokens at all.
-//
-// Each agent's usage profile selects a discovery filter. "custom"
-// (Everything) leaves the catalog unfiltered. Saved credentials remain
-// visible independently of discovery.
-//
-// This mapping is intentionally small and conservative: a "home" user
-// still gets LLM keys (otherwise nothing works), and a "work" user
-// still gets mail/calendar/issue-tracker/infrastructure (today's
-// office toolbelt). "dev" sees everything, same as "custom".
+// Persona → integration-category filter. Showing every integration to every
+// user overwhelms first boot, so each usage profile selects a small,
+// conservative discovery filter ("home" still gets LLM keys, "work" the
+// office toolbelt; "dev" and "custom" see everything). Saved credentials
+// stay visible regardless.
 
 import type { IntegrationCategory } from "@/lib/stores/integrations";
 import type { UsageProfile } from "@/lib/agents/usage-profile";

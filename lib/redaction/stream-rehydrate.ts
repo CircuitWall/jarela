@@ -1,8 +1,5 @@
-// Stream-aware rehydrator. The model's streamed response can split a
-// «SECRET:<id> type=<hint>» placeholder across multiple deltas — yielding
-// a half-placeholder to the UI is a leak. This buffer holds back any
-// suffix that *might* be the start of a placeholder and only emits text
-// once we know the held-back portion can't form one.
+// Stream-aware rehydrator. A placeholder can split across deltas, so hold
+// back any suffix that might start one until it closes or is ruled out.
 
 import type { MaskContext } from "./mask";
 
@@ -13,19 +10,15 @@ export class StreamRehydrator {
   private buffer = "";
   constructor(private ctx: MaskContext) {}
 
-  // Feed one streamed delta. Returns rehydrated text safe to forward to
-  // the user; any unfinished placeholder candidate is held internally
-  // until enough subsequent deltas arrive to close (or rule out) it.
+  // Feed one delta; returns rehydrated text that is safe to forward.
   push(delta: string): string {
     if (!delta) return "";
     this.buffer += delta;
     return this.drain(/* final */ false);
   }
 
-  // Call once at end-of-stream to flush whatever remains. If a half-open
-  // placeholder is still hanging, it is emitted as-is — that means the
-  // model produced a malformed token, not that we're leaking secret
-  // material.
+  // End of stream: a still-open candidate is a malformed model token, not
+  // secret material, so it is emitted as-is.
   flush(): string {
     return this.drain(/* final */ true);
   }
@@ -35,17 +28,14 @@ export class StreamRehydrator {
     while (this.buffer.length > 0) {
       const openIdx = this.buffer.indexOf(OPEN);
       if (openIdx === -1) {
-        // No active placeholder candidate. Forward everything.
         out += this.ctx.rehydrate(this.buffer);
         this.buffer = "";
         break;
       }
-      // Forward everything before the candidate.
       if (openIdx > 0) {
         out += this.ctx.rehydrate(this.buffer.slice(0, openIdx));
         this.buffer = this.buffer.slice(openIdx);
       }
-      // Look for the close.
       const closeIdx = this.buffer.indexOf(CLOSE);
       if (closeIdx === -1) {
         // Open with no close yet — hold the whole buffer.

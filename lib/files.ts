@@ -1,7 +1,5 @@
-// Local file store for binary artifacts produced by tools (generated images,
-// downloads, etc.). Files live under ~/.jarela/files/ and are served by
-// GET /api/v1/files/[name]. The tool returns a relative URL the chat
-// renderer can embed as <img src="/api/v1/files/...">.
+// Local store for tool-produced artifacts (generated images, downloads) under
+// <dataDir>/files/, served by GET /api/v1/files/[name] for the chat renderer.
 
 import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -24,18 +22,19 @@ export function fileAbsPath(name: string): string | null {
   return join(FILES_DIR, name);
 }
 
-export function writeBinaryFile(name: string, data: Buffer): string {
+function writeNamedFile(name: string, data: Buffer | string): string {
   if (!isSafeFileName(name)) throw new Error(`unsafe file name: ${name}`);
   const p = join(FILES_DIR, name);
-  writeFileSync(p, data);
+  writeFileSync(p, data, typeof data === "string" ? "utf8" : undefined);
   return p;
 }
 
+export function writeBinaryFile(name: string, data: Buffer): string {
+  return writeNamedFile(name, data);
+}
+
 export function writeTextFile(name: string, data: string): string {
-  if (!isSafeFileName(name)) throw new Error(`unsafe file name: ${name}`);
-  const p = join(FILES_DIR, name);
-  writeFileSync(p, data, "utf8");
-  return p;
+  return writeNamedFile(name, data);
 }
 
 export type ArtifactKind = "browser" | "generated" | "attachment" | "other";
@@ -126,7 +125,7 @@ export function cleanupArtifactFiles(policy: ArtifactCleanupPolicy, dryRun = fal
     if (Number.isFinite(updated) && updated < cutoffMs) toDelete.set(file.name, file);
   }
 
-  let retainedBytes = before.total_bytes - Array.from(toDelete.values()).reduce((sum, file) => sum + file.size, 0);
+  let retainedBytes = before.total_bytes - totalBytes([...toDelete.values()]);
   if (retainedBytes > maxBytes) {
     const oldestFirst = eligible
       .filter((file) => !toDelete.has(file.name))
@@ -147,23 +146,20 @@ export function cleanupArtifactFiles(policy: ArtifactCleanupPolicy, dryRun = fal
     }
   }
   const after = dryRun ? before : listArtifactFiles(nowMs);
-  return {
-    deleted,
-    deleted_count: deleted.length,
-    deleted_bytes: deleted.reduce((sum, file) => sum + file.size, 0),
-    dry_run: dryRun,
-    before,
-    after,
-  };
+  return { deleted, deleted_count: deleted.length, deleted_bytes: totalBytes(deleted), dry_run: dryRun, before, after };
+}
+
+function totalBytes(files: readonly ArtifactFileInfo[]): number {
+  return files.reduce((sum, file) => sum + file.size, 0);
 }
 
 function summarizeArtifacts(files: ArtifactFileInfo[]): ArtifactInventory {
   return {
     files,
     total_files: files.length,
-    total_bytes: files.reduce((sum, file) => sum + file.size, 0),
-    browser_bytes: files.filter((file) => file.kind === "browser").reduce((sum, file) => sum + file.size, 0),
-    generated_bytes: files.filter((file) => file.kind === "generated").reduce((sum, file) => sum + file.size, 0),
+    total_bytes: totalBytes(files),
+    browser_bytes: totalBytes(files.filter((file) => file.kind === "browser")),
+    generated_bytes: totalBytes(files.filter((file) => file.kind === "generated")),
   };
 }
 

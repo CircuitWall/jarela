@@ -1,8 +1,6 @@
 "use client";
-// Tiny global loading-state store. Any component can register itself as
-// "currently busy"; the top-level progress bar reads the aggregate count and
-// shows itself whenever count > 0. Module-level state is fine here — all
-// usage is client-side and there's exactly one progress bar per page.
+// Global loading-state store: components register as busy and the single
+// top-level progress bar shows while the aggregate count is > 0.
 import { useEffect, useState } from "react";
 
 let activeCount = 0;
@@ -25,8 +23,7 @@ export function startLoading(): () => void {
   };
 }
 
-// Convenience: tracks `active` automatically. When `active` flips true, register;
-// when it flips false (or component unmounts), unregister.
+// Registers while `active` is true; unregisters when it flips false or on unmount.
 export function useTrackLoading(active: boolean): void {
   useEffect(() => {
     if (!active) return;
@@ -34,15 +31,14 @@ export function useTrackLoading(active: boolean): void {
   }, [active]);
 }
 
-// ---------------------------------------------------------------------------
-// Activity label channel. Independent of the loading count: callers that
-// want to surface a human-readable "what's happening right now" string
-// (e.g. "thinking…", "using web_search") push onto a small stack. The
-// header reads the top of the stack and renders it inline.
-// ---------------------------------------------------------------------------
+// Activity label channel, independent of the loading count: callers push a
+// human-readable "what's happening" label (e.g. "using web_search") onto a
+// stack and the header renders the top entry.
+
+interface ActivitySlot { id: number; label: string; inflightTools: number }
 
 let activitySeq = 0;
-const activityStack: Array<{ id: number; label: string; inflightTools: number }> = [];
+const activityStack: ActivitySlot[] = [];
 const activityListeners = new Set<(state: ActivityState) => void>();
 
 export interface ActivityState {
@@ -64,9 +60,8 @@ function notifyActivity() {
   for (const l of activityListeners) l(top);
 }
 
-// Push a label and return a setter+clearer for the same slot. The setter
-// keeps the same stack id so updating a label (e.g. tool name changing
-// mid-run) doesn't reorder layered activities. `clear` removes the slot.
+// Push a label and return handles for the same slot; updates keep the stack
+// position so layered activities don't reorder.
 export function pushActivity(label: string): {
   set: (next: string) => void;
   setInflightTools: (n: number) => void;
@@ -75,21 +70,16 @@ export function pushActivity(label: string): {
   const id = ++activitySeq;
   activityStack.push({ id, label, inflightTools: 0 });
   notifyActivity();
+  const update = <K extends "label" | "inflightTools">(key: K, value: ActivitySlot[K]) => {
+    const slot = activityStack.find((s) => s.id === id);
+    if (slot && slot[key] !== value) {
+      slot[key] = value;
+      notifyActivity();
+    }
+  };
   return {
-    set(next: string) {
-      const slot = activityStack.find((s) => s.id === id);
-      if (slot && slot.label !== next) {
-        slot.label = next;
-        notifyActivity();
-      }
-    },
-    setInflightTools(n: number) {
-      const slot = activityStack.find((s) => s.id === id);
-      if (slot && slot.inflightTools !== n) {
-        slot.inflightTools = n;
-        notifyActivity();
-      }
-    },
+    set: (next: string) => update("label", next),
+    setInflightTools: (n: number) => update("inflightTools", n),
     clear() {
       const idx = activityStack.findIndex((s) => s.id === id);
       if (idx >= 0) {

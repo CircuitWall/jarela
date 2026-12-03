@@ -1,16 +1,7 @@
 /**
- * Time-formatting helpers shared by UI components.
- *
- * The codebase had three near-identical "X ago" implementations across
- * BridgeEditor, ScheduledTasksPanel, and ProfileEditor. They all reduce to:
- * convert a timestamp to a delta, pick a unit, label it.
- *
- * Conventions:
- *   - Past timestamps are suffixed " ago" (unless `signed` is false).
- *   - Future timestamps are prefixed "in ".
- *   - Unit thresholds: <60s → "Ns", <60m → "Nm", <48h → "Nh", else "Nd".
- *   - For deltas older than ~7 days, callers that prefer an absolute date
- *     should use `formatRelativeOrDate()`.
+ * Relative-time helpers shared by UI components. Past is suffixed " ago"
+ * and future prefixed "in " (unless `signed` is false). Units: <60s "Ns",
+ * <60m "Nm", <48h "Nh", else "Nd".
  */
 
 export type TimeInput = number | string | Date;
@@ -28,9 +19,6 @@ interface Options {
   collapseSeconds?: boolean;
 }
 
-/**
- * Format a timestamp as a relative "X ago" / "in X" string.
- */
 export function formatRelative(input: TimeInput, opts: Options = {}): string {
   const { signed = true, collapseSeconds = false } = opts;
   const ms = toMs(input);

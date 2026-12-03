@@ -1,10 +1,7 @@
 /**
- * PATH lookup for `executable` / global-CLI dependencies.
- *
- * Deterministic, cache-backed and side-effect free: it never spawns a shell
- * and never runs the binary — it only answers "would `spawn(name)` find it?".
- * That keeps the probe cheap enough to run from the tool catalog and avoids
- * the ENOENT/EINVAL traps that come with `which`/`.cmd` shims on Windows.
+ * PATH lookup for `executable` / global-CLI dependencies. Cache-backed and
+ * side-effect free: never spawns a shell or runs the binary, which keeps it
+ * cheap for the tool catalog and avoids `which`/`.cmd` shim traps on Windows.
  */
 import { accessSync, constants, statSync } from "node:fs";
 import { join } from "node:path";
@@ -35,18 +32,6 @@ function extensionsFor(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): strin
   return ["", ...raw.split(";").map((e) => e.trim()).filter(Boolean)];
 }
 
-// PATH splitting follows the *target* platform so both branches are testable
-// from one host. File paths use the host separator because they touch the
-// local filesystem, which always matches the target platform in production.
-function pathDelimiterFor(platform: NodeJS.Platform): string {
-  return platform === "win32" ? ";" : ":";
-}
-
-function joinFor(dir: string, file: string, platform: NodeJS.Platform): string {
-  void platform;
-  return join(dir, file);
-}
-
 function isAbsoluteFor(file: string, platform: NodeJS.Platform): boolean {
   if (platform === "win32") {
     return /^[A-Za-z]:[\\/]/.test(file) || file.startsWith("\\\\");
@@ -63,10 +48,7 @@ function isExecutableFile(file: string, platform: NodeJS.Platform, env: NodeJS.P
   if (platform === "win32") {
     const ext = /(\.[^.\\/]+)$/.exec(file)?.[1]?.toUpperCase();
     if (!ext) return false;
-    const allowed = extensionsFor("win32", env)
-      .map((e) => e.toUpperCase())
-      .filter((e) => e !== "");
-    return allowed.includes(ext);
+    return extensionsFor("win32", env).some((e) => e !== "" && e.toUpperCase() === ext);
   }
   try {
     accessSync(file, constants.X_OK);
@@ -76,11 +58,7 @@ function isExecutableFile(file: string, platform: NodeJS.Platform, env: NodeJS.P
   }
 }
 
-function lookup(
-  name: string,
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
-): string | null {
+function lookup(name: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | null {
   const exts = extensionsFor(platform, env);
 
   // A path-like name is checked directly; PATH is not consulted.
@@ -94,10 +72,12 @@ function lookup(
 
   const pathVar = env.PATH ?? env.Path ?? "";
   if (pathVar.trim() === "") return null;
-  for (const dir of pathVar.split(pathDelimiterFor(platform))) {
+  // PATH splitting follows the *target* platform so both branches are testable
+  // from one host; file paths use the host separator (they touch the local fs).
+  for (const dir of pathVar.split(platform === "win32" ? ";" : ":")) {
     if (dir.trim() === "") continue;
     for (const ext of exts) {
-      const candidate = joinFor(dir, `${name}${ext}`, platform);
+      const candidate = join(dir, `${name}${ext}`);
       if (isExecutableFile(candidate, platform, env)) return candidate;
     }
   }
@@ -109,10 +89,7 @@ function lookup(
  * null when it is not present. Results are cached for 30 s per
  * (platform, name, PATH) so a catalog build stays cheap.
  */
-export function findExecutable(
-  name: string,
-  options: ExecutableLookupOptions = {},
-): string | null {
+export function findExecutable(name: string, options: ExecutableLookupOptions = {}): string | null {
   const trimmed = name.trim();
   if (trimmed === "") return null;
   const env = options.env ?? process.env;
@@ -129,10 +106,7 @@ export function findExecutable(
   return path;
 }
 
-export function isExecutableOnPath(
-  name: string,
-  options: ExecutableLookupOptions = {},
-): boolean {
+export function isExecutableOnPath(name: string, options: ExecutableLookupOptions = {}): boolean {
   return findExecutable(name, options) !== null;
 }
 

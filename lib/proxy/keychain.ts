@@ -1,16 +1,8 @@
-// macOS keychain → PEM bundle export (ADR-0020).
-//
-// macOS hosts behind a TLS-intercepting corporate proxy receive the
-// internal root (used by the proxy to re-sign outbound TLS) via MDM or
-// manual install, which lands it in the System and Login keychains. We
-// extract those certs to a single
-// PEM file under the Jarela data dir, then point both undici's
-// `requestTls.ca` (live) and the launchd plist's `NODE_EXTRA_CA_CERTS`
-// (next restart) at it. End result: one source of truth (the OS), one
-// destination (~/.jarela/system-ca.pem), zero manual paste.
-//
-// Sibling to `parseScutilProxy()` in dispatcher.ts — both turn an OS-level
-// settings surface into something the dispatcher can consume.
+// macOS keychain → PEM bundle export (ADR-0020). A TLS-intercepting
+// corporate proxy's root lands in the System/Login keychains via MDM or
+// manual install. We export those certs to one PEM file under the data dir
+// and point undici's `requestTls.ca` (live) and the launchd plist's
+// `NODE_EXTRA_CA_CERTS` (next restart) at it — no manual paste.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync, chmodSync } from "node:fs";
@@ -33,9 +25,7 @@ const KEYCHAINS_TO_TRY = [
 
 const PEM_BLOCK_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 
-// Exported for unit testing — the bare parser side, no fs / spawn.
-// Returns deduped PEM blocks in first-seen order so callers can attribute
-// "this cert came from system" vs "from login".
+// Deduped PEM blocks in first-seen order (pure parser; no fs / spawn).
 export function parseSecurityFindCertificate(stdout: string): string[] {
   const seen = new Set<string>();
   const blocks: string[] = [];
@@ -51,11 +41,8 @@ export function parseSecurityFindCertificate(stdout: string): string[] {
   return blocks;
 }
 
-// Extract all certificates from the user's macOS trust stores into a
-// single PEM bundle at <dataDir>/system-ca.pem. Returns the path + count.
-//
-// On non-darwin platforms returns { error } — callers should treat this
-// as "no system trust available, proceed without an injected bundle".
+// Write all macOS trust-store certificates to <dataDir>/system-ca.pem.
+// Returns { error } off darwin: proceed without an injected bundle.
 export function extractSystemKeychainCAs(): KeychainExtractResult | { error: string } {
   if (process.platform !== "darwin") {
     return { error: "system trust extraction is macOS-only in v1" };
@@ -68,9 +55,7 @@ export function extractSystemKeychainCAs(): KeychainExtractResult | { error: str
   for (const kc of candidates) {
     if (!existsSync(kc)) continue;
     try {
-      // -a = all matches, -p = output PEM. The path positional arg
-      // restricts the search to this keychain. Fixed argv (no shell)
-      // — safe even though no part of this is user-controlled.
+      // -a = all matches, -p = PEM, restricted to this keychain. Fixed argv, no shell.
       const out = execFileSync(
         "/usr/bin/security",
         ["find-certificate", "-a", "-p", kc],
@@ -82,15 +67,12 @@ export function extractSystemKeychainCAs(): KeychainExtractResult | { error: str
         allPem.push(...blocks);
       }
     } catch (err) {
-      // Empty keychain or permission refusal — skip and continue.
-      // We still want partial extraction (system but not login, etc.)
-      // to succeed.
+      // Empty keychain or permission refusal: skip; partial extraction is fine.
       console.warn(`[jarela/keychain] could not read ${kc}: ${(err as Error).message}`);
     }
   }
 
-  // Dedupe across keychains: the same root commonly appears in System
-  // and SystemRootCertificates.
+  // The same root commonly appears in System and SystemRootCertificates.
   const deduped = parseSecurityFindCertificate(allPem.join("\n"));
 
   if (deduped.length === 0) {
@@ -106,8 +88,7 @@ export function extractSystemKeychainCAs(): KeychainExtractResult | { error: str
     deduped.join("\n") +
     "\n";
   writeFileSync(pemPath, body, "utf8");
-  // Trust bundle is not secret but is user-scoped state; 0600 keeps it
-  // tidy alongside the SQLite file's permissions.
+  // Not secret, but user-scoped state: match the SQLite file's 0600.
   try { chmodSync(pemPath, 0o600); } catch { /* best-effort */ }
 
   return {

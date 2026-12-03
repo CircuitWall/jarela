@@ -1,7 +1,5 @@
-// Cap a string at `maxBytes` UTF-8 bytes. Returns the original (and
-// truncated:false) when already under the cap. Counting bytes — not chars —
-// matters for emoji / CJK / accented characters where char-count would let
-// the payload double the byte budget.
+// Cap a string at `maxBytes` UTF-8 bytes (bytes, not chars, so emoji / CJK
+// can't overrun the budget).
 export function truncateBytes(s: string, maxBytes: number): { text: string; truncated: boolean } {
   if (Buffer.byteLength(s, "utf8") <= maxBytes) return { text: s, truncated: false };
 

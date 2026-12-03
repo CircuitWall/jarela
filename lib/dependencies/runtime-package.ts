@@ -1,23 +1,12 @@
 /**
- * On-demand runtime packages.
+ * On-demand runtime packages (ADR-0122): large npm runtimes most installs never
+ * use (local embeddings, agent SDKs) are resolved at call time from
+ * `$JARELA_PACKAGES_DIR` (or the app root in a dev checkout) via
+ * `createRequire`, so Next never resolves them at build time and a missing
+ * package is a normal state. Installing is an explicit operator action.
  *
- * Some capabilities need a large npm runtime that most installs never use:
- * the local embedding stack (`@huggingface/transformers` + ONNX runtimes) and
- * the Copilot agent runtime (`@microsoft/copilot-sdk` + its platform package).
- * Shipping them as regular `dependencies` costs hundreds of megabytes for
- * every install (ADR-0122).
- *
- * They are therefore resolved at call time from `$JARELA_PACKAGES_DIR` (or the
- * app root in a dev checkout) through `createRequire`, so Next never resolves
- * the specifier at build time and a missing package is a normal state rather
- * than a build failure. Installing them is an explicit operator action through
- * `/api/v1/dependencies/install`, gated by the same trust model as every other
- * managed package.
- *
- * This module deliberately imports only leaf modules: it is reached from
- * `lib/embeddings/local.ts`, which sits on the module graph the tool registry
- * initializes, so pulling in the package loader (→ manifest loader → registry)
- * here would re-create a cycle.
+ * Imports only leaf modules: `lib/embeddings/local.ts` reaches this from the
+ * tool registry's module graph, so the package loader here would be a cycle.
  */
 import { join } from "node:path";
 
@@ -77,10 +66,7 @@ export function loadRuntimePackage<T extends AnyModule>(packageName: string): T 
 }
 
 /** Load a runtime package or throw a message that names the fix. */
-export function requireRuntimePackage<T extends AnyModule>(
-  packageName: string,
-  capability: string,
-): T {
+export function requireRuntimePackage<T extends AnyModule>(packageName: string, capability: string): T {
   const loaded = loadRuntimePackage<T>(packageName);
   if (!loaded) throw new RuntimePackageUnavailableError(packageName, capability);
   return loaded;

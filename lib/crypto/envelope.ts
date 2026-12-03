@@ -1,14 +1,7 @@
 // AES-256-GCM envelope for at-rest secret storage (ADR-0005).
-//
-// Wire format: `enc:v1:<base64url(iv ‖ ciphertext ‖ tag)>`
-//   - iv:         12 bytes (random per value)
-//   - ciphertext: variable
-//   - tag:        16 bytes (GCM auth tag)
-//
-// The `enc:v1:` prefix is the on-disk marker for "this value is encrypted
-// under the current scheme". `decryptIfNeeded` returns plaintext for
-// either prefixed or legacy unprefixed values, so a partially-migrated
-// DB keeps working.
+// Wire format: `enc:v1:<base64url(iv[12] ‖ ciphertext ‖ tag[16])>`, with a
+// random IV per value. Unprefixed legacy values pass through
+// `decryptIfNeeded`, so a partially-migrated DB keeps working.
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { getMasterKey } from "./master-key";
@@ -48,8 +41,7 @@ export function decrypt(envelope: string): string {
   return pt.toString("utf8");
 }
 
-// Idempotent read-side helper. Plaintext (legacy) passes through; an
-// encrypted value is decrypted; an unparseable encrypted value throws.
+// Legacy plaintext passes through; an unparseable envelope throws.
 export function decryptIfNeeded(value: string): string {
   return isEncrypted(value) ? decrypt(value) : value;
 }

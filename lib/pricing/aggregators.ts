@@ -4,16 +4,6 @@ import { readResponseTextCapped } from "@/lib/utils/http-json";
 const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const MAX_RATES_PER_SOURCE = 2000;
 
-const PROVIDERS = new Set([
-  "openai",
-  "anthropic",
-  "google",
-  "deepseek",
-  "cohere",
-  "moonshot",
-  "qwen",
-]);
-
 const PROVIDER_ALIASES: Record<string, string> = {
   openai: "openai",
   anthropic: "anthropic",
@@ -119,43 +109,43 @@ async function fetchOne(
       },
       signal: AbortSignal.timeout(20_000),
     });
-    if (!response.ok) {
-      return failed(source, fetched_at, response.status, `HTTP ${response.status}`, response.headers.get("etag"));
-    }
+    const { status } = response;
+    const etag = response.headers.get("etag");
+    if (!response.ok) return failed(source, fetched_at, status, `HTTP ${status}`, etag);
 
     const body = await readResponseTextCapped(response, MAX_RESPONSE_BYTES);
-    if (body.truncated) {
-      return failed(source, fetched_at, response.status, `Response exceeded ${MAX_RESPONSE_BYTES} bytes`, response.headers.get("etag"));
-    }
+    if (body.truncated) return failed(source, fetched_at, status, `Response exceeded ${MAX_RESPONSE_BYTES} bytes`, etag);
     let payload: unknown;
     try {
       payload = JSON.parse(body.text) as unknown;
     } catch {
-      return failed(source, fetched_at, response.status, "Aggregator returned invalid JSON", response.headers.get("etag"));
+      return failed(source, fetched_at, status, "Aggregator returned invalid JSON", etag);
     }
 
     const model_rates = source.parse(payload, providerFilter);
-    if (model_rates.length === 0) {
-      return failed(source, fetched_at, response.status, "No usable model rates found", response.headers.get("etag"));
-    }
-    return {
-      id: source.id,
-      name: source.name,
-      source_url: source.url,
-      fetched_at,
-      last_successful_at: null,
-      ok: true,
-      status: response.status,
-      error: null,
-      etag: response.headers.get("etag"),
-      model_rates,
-    };
+    if (model_rates.length === 0) return failed(source, fetched_at, status, "No usable model rates found", etag);
+    return sourceResult(source, fetched_at, { ok: true, status, error: null, etag, model_rates });
   } catch (error) {
     const message = error instanceof Error && error.name === "TimeoutError"
       ? "Request timed out"
       : "Request failed";
     return failed(source, fetched_at, null, message, null);
   }
+}
+
+function sourceResult(
+  source: AggregatorSourceDefinition,
+  fetched_at: string,
+  outcome: Pick<AggregatorPricingSource, "ok" | "status" | "error" | "etag" | "model_rates">,
+): AggregatorPricingSource {
+  return {
+    id: source.id,
+    name: source.name,
+    source_url: source.url,
+    fetched_at,
+    last_successful_at: null,
+    ...outcome,
+  };
 }
 
 function failed(
@@ -165,23 +155,12 @@ function failed(
   error: string,
   etag: string | null,
 ): AggregatorPricingSource {
-  return {
-    id: source.id,
-    name: source.name,
-    source_url: source.url,
-    fetched_at,
-    last_successful_at: null,
-    ok: false,
-    status,
-    error,
-    etag,
-    model_rates: [],
-  };
+  return sourceResult(source, fetched_at, { ok: false, status, error, etag, model_rates: [] });
 }
 
 function canonicalProvider(raw: string): string | null {
-  const provider = PROVIDER_ALIASES[raw.trim().toLowerCase()];
-  return provider && PROVIDERS.has(provider) ? provider : null;
+  const key = raw.trim().toLowerCase();
+  return Object.hasOwn(PROVIDER_ALIASES, key) ? PROVIDER_ALIASES[key] : null;
 }
 
 function modelIdWithoutProvider(rawId: string, rawProvider: string): string {

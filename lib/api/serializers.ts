@@ -1,6 +1,5 @@
-// Row → JSON-response serializers shared between list (`route.ts`) and
-// item (`[id]/route.ts`) handlers. Keeping these in one place stops the
-// list and item shapes from drifting (they were copy-pasted before).
+// Row → JSON-response serializers shared by list and item handlers so the
+// two shapes cannot drift.
 
 import { DEFAULT_HOT_TURN_LIMIT } from "@/api/types";
 import type { AgentConfigRow } from "@/lib/stores/agent-configs";
@@ -147,16 +146,10 @@ export function mcpServerToResponse(r: McpServerRow) {
 }
 
 /**
- * Shape a `message_usage` row into the over-the-wire `usage` object the
- * chat panel's `ContextUsageBar` consumes. Returns `null` for messages
- * that have no snapshot (user turns and legacy assistant rows recorded
- * before the per-turn snapshot landed in ADR-0041).
- *
- * Anthropic prompt-cache tokens (PR #181 + the cache-fidelity follow-up)
- * are surfaced as additive fields so future UI work can render a
- * "served from cache" badge without another wire change. Both are
- * `null` for rows that predate cache plumbing or for providers that
- * don't expose a cache breakdown.
+ * Shape a `message_usage` row into the wire `usage` object for
+ * `ContextUsageBar`; `null` when there is no snapshot (user turns, rows
+ * before ADR-0041). Prompt-cache token fields are `null` for older rows and
+ * providers without a cache breakdown.
  */
 export function messageUsageToResponse(u: MessageUsageRow | undefined | null) {
   if (!u) return null;
@@ -178,12 +171,7 @@ export function messageUsageToResponse(u: MessageUsageRow | undefined | null) {
   };
 }
 
-/**
- * Shape one message row into its over-the-wire form, attaching its
- * per-turn `usage` snapshot when one exists. Pure data-shaping helper
- * extracted from the threads GET route so the wire contract has unit
- * coverage.
- */
+/** Shape one message row into its wire form, with its `usage` snapshot. */
 export function messageToResponse(
   m: MessageRow,
   usageById: ReadonlyMap<string, MessageUsageRow>,
@@ -203,9 +191,7 @@ export function messageToResponse(
   };
 }
 
-/** Tolerant `tool_events` JSON parser shared with the route. Bad JSON
- *  and non-array payloads collapse to `undefined` so the wire shape
- *  always matches the typed client expectation. */
+/** Tolerant `tool_events` parser: bad JSON / non-arrays become `undefined`. */
 export function parseToolEventsForResponse(raw: string | null | undefined): unknown[] | undefined {
   if (!raw) return undefined;
   try {
@@ -216,9 +202,7 @@ export function parseToolEventsForResponse(raw: string | null | undefined): unkn
   }
 }
 
-/** Tolerant `metadata` JSON parser. Returns `null` for missing/blank/
- *  malformed/non-object payloads so the wire shape stays a plain object
- *  or null — readers can rely on `metadata?.citations?...` chaining. */
+/** Tolerant `metadata` parser: anything but a plain object becomes `null`. */
 export function parseMessageMetadataForResponse(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw) return null;
   try {
@@ -230,13 +214,7 @@ export function parseMessageMetadataForResponse(raw: string | null | undefined):
   }
 }
 
-/**
- * Resolve the bar's 100% baseline. Per-row `context_window_tokens`
- * (snapshotted at run time) wins so the bar matches the cap the agent
- * actually applied; legacy rows fall back to the model-config value;
- * unconfigured agents fall back to the default. Centralised so the
- * route and the UI share the same precedence rule.
- */
+/** Resolve the usage bar's 100% baseline: configured model tokens, else the default. */
 export function resolveContextWindowTokens(
   modelConfiguredTokens: number | null | undefined,
   defaultTokens: number,

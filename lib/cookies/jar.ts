@@ -1,9 +1,6 @@
-// Cookie helpers for HTTP-tool code. Tool implementations import from
-// here rather than reaching into lib/stores/allowed-sites directly so
-// the read surface stays narrow and the store can evolve independently.
-//
-// last_used_at on the matched allow-list row is bumped as a side effect
-// of getCookieHeaderForUrl — no separate "mark in use" call needed.
+// Narrow cookie read surface for HTTP tools, so they never reach into
+// lib/stores/allowed-sites directly. getCookieHeaderForUrl also bumps the
+// matched row's last_used_at.
 
 export {
   getCookieHeaderForUrl,

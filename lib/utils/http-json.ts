@@ -40,15 +40,8 @@ export async function readResponseTextCapped(
     prefixBytes += next.value.byteLength;
   }
 
-  const signature = new Uint8Array(2);
-  let signatureBytes = 0;
-  for (const chunk of prefix) {
-    const take = Math.min(signature.length - signatureBytes, chunk.byteLength);
-    signature.set(chunk.subarray(0, take), signatureBytes);
-    signatureBytes += take;
-    if (signatureBytes === signature.length) break;
-  }
-  const isGzip = signatureBytes === 2 && signature[0] === 0x1f && signature[1] === 0x8b;
+  const head = Buffer.concat(prefix);
+  const isGzip = head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b;
   const source = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const chunk of prefix) controller.enqueue(chunk);

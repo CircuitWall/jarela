@@ -1,18 +1,12 @@
 /**
- * Dependency probes — "is this capability's dependency installed?".
+ * Dependency probes — "is this capability's dependency installed?". Mirrors
+ * `lib/health/probe-cache.ts`: a 60 s TTL invalidated after installs,
+ * single-flight refreshes, and an `unverified` verdict (which never hides a
+ * tool) when a probe cannot decide, so a transient error cannot make an
+ * agent's toolset disappear. The sync accessor refreshes in the background.
  *
- * Mirrors the readiness model in `lib/health/probe-cache.ts`:
- *
- *   - caching has a TTL (60 s here) and is invalidated after an install;
- *   - refreshes are single-flight per dependency;
- *   - a probe that cannot decide reports `unverified`, which never hides a
- *     tool, so a transient filesystem/spawn error cannot make an agent's
- *     toolset disappear mid-conversation;
- *   - the synchronous accessor used by the tool catalog schedules a
- *     background refresh instead of blocking.
- *
- * Probes never install, never spawn a shell, and never run a binary. The one
- * process fact they read is `process.version` for `node-runtime`.
+ * Probes never install, spawn a shell, or run a binary; the only process fact
+ * they read is `process.version` for `node-runtime`.
  */
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -46,12 +40,10 @@ function backgroundRefreshEnabled(): boolean {
 
 /** Candidate npm global `node_modules` roots, most specific first. */
 function globalNodeModuleRoots(env: NodeJS.ProcessEnv): string[] {
-  const roots: string[] = [];
   const exeDir = dirname(process.execPath);
   // Version-managed installs (nvm, volta, asdf, n) keep global modules next
   // to the running node binary.
-  roots.push(join(exeDir, "node_modules"));
-  roots.push(join(exeDir, "..", "lib", "node_modules"));
+  const roots = [join(exeDir, "node_modules"), join(exeDir, "..", "lib", "node_modules")];
   if (process.platform === "win32") {
     if (env.APPDATA) roots.push(join(env.APPDATA, "npm", "node_modules"));
     if (env.LOCALAPPDATA) roots.push(join(env.LOCALAPPDATA, "npm", "node_modules"));

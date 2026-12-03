@@ -1,11 +1,6 @@
 // Static registry of all integration manifests. New integrations must be
-// added here AND ship a manifest.ts; the lint check
-// (scripts/check-integration-manifests.mjs) verifies the two stay in sync.
-//
-// We use static imports rather than a dynamic `import.meta.glob`-style
-// loader because the Next.js bundler needs the imports visible at build
-// time (the agent tools that read manifests run server-side in the same
-// runtime as the Next API routes).
+// added here AND ship a manifest.ts (scripts/check-integration-manifests.mjs
+// checks both). Static imports keep them visible to the Next.js bundler.
 
 import { atlassianManifest } from "@/lib/integrations/atlassian/manifest";
 import { deepseekWebManifest } from "@/lib/integrations/deepseek-web/manifest";
@@ -34,8 +29,7 @@ const RAW: IntegrationManifest[] = [
   outlookManifest,
 ];
 
-// Validate at module load. A bad manifest is a build-time bug we want to
-// surface immediately, not a runtime surprise the agent papers over.
+// Validate at module load so a bad manifest fails fast.
 const MANIFESTS: IntegrationManifest[] = RAW.map((m) => validateManifest(m));
 
 // Publish dependency declarations for the tool catalog without making it

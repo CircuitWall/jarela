@@ -1,11 +1,7 @@
 /**
- * Integration → dependency declarations.
- *
- * The tool catalog needs "which dependencies does this integration need?" on a
- * hot, synchronous path. Importing `lib/integrations/registry` from there would
- * pull every manifest (and, through it, stores) into the tool-registry module
- * graph and re-introduce a module cycle. Instead the integrations layer pushes
- * its declarations here at load time, mirroring `lib/tools/runtime/auth-registry`.
+ * Integration → dependency declarations, pushed here by the integrations layer
+ * at load time (like `lib/tools/runtime/auth-registry`) so the tool catalog's
+ * hot path never imports `lib/integrations/registry` and its module cycle.
  */
 import type { DependencySpec } from "./schema";
 
@@ -24,9 +20,4 @@ export function registerIntegrationDependencies(
 
 export function getIntegrationDependencies(integrationId: string): readonly DependencySpec[] {
   return declarations.get(integrationId) ?? [];
-}
-
-/** @internal — test-only: drop declarations so a fresh registry can re-register. */
-export function _resetIntegrationDependencies(): void {
-  declarations.clear();
 }

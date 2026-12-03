@@ -1,26 +1,12 @@
-// In-process log capture.
+// In-process log capture (ADR-0058). Patches console.{log,info,warn,error} so
+// every line is also pushed onto a bounded in-memory ring and broadcast to
+// subscribers (the live SSE endpoint). Terminal output is preserved verbatim;
+// the panel is purely additive. Late subscribers replay the ring first.
 //
-// Patches the four `console.{log,info,warn,error}` methods so every line
-// written to stdout/stderr is also pushed onto an in-memory ring buffer
-// and broadcast to subscribers (the live SSE endpoint). The original
-// stdout/stderr write is preserved verbatim — operators tailing the
-// terminal see exactly the same output as before; the panel is purely
-// additive.
-//
-// Bounded: ring caps at 2000 entries (~150 KB at typical line size) so a
-// runaway log spew doesn't grow memory unbounded. Late subscribers see
-// the most recent slice + everything after they connect.
-//
-// See ADR-0058.
-//
-// SECURITY NOTE: log lines often contain provider error bodies that
-// happen to include credential material. Before storing or broadcasting
-// we run each line through a redaction pass that replaces obvious
-// `Authorization: Bearer …` / `api[_-]?key=…` / `token=…` patterns with
-// `[redacted]`. This is best-effort; the underlying terminal output is
-// unchanged (operators retain full fidelity for debugging on a trusted
-// machine). The SSE endpoint is loopback-gated by the same auth rules
-// as the rest of the API.
+// SECURITY NOTE: log lines often contain provider error bodies with credential
+// material, so each line is run through a best-effort redaction pass before it
+// is stored or broadcast. Terminal output stays unredacted, and the SSE
+// endpoint is loopback-gated like the rest of the API.
 
 import { getConfig } from "@/lib/env/config";
 
@@ -54,13 +40,9 @@ function passesLogLevel(level: LogLevel): boolean {
   return LEVEL_RANK[level] >= min;
 }
 
-// Shared state lives on globalThis so every module instance of this file
-// (Next.js bundles routes separately and may hot-reload in dev) reads and
-// writes the SAME ring + subscriber set + seq counter as the console-patch
-// closure. Without this, the first sink instance to patch console owns the
-// live state, and any other instance (e.g. the one imported by the /api/v1/logs
-// route bundle) sees an empty ring + empty subscribers and the Logs panel
-// never receives anything.
+// Shared state lives on globalThis: Next.js bundles routes separately, and
+// without this the /api/v1/logs route bundle would see an empty ring while
+// another module instance owns the console patch.
 const STATE_KEY: unique symbol = Symbol.for("@jarela/log-sink-state");
 interface SinkState {
   ring: LogEntry[];
@@ -104,6 +86,16 @@ function redact(line: string): string {
   return out;
 }
 
+function formatArg(a: unknown): string {
+  if (a instanceof Error) return a.stack ?? a.message;
+  if (typeof a === "string") return a;
+  try {
+    return JSON.stringify(a);
+  } catch {
+    return String(a);
+  }
+}
+
 function pushEntry(level: LogLevel, args: unknown[]): void {
   // Filter by configured level — terminal output is never filtered (the
   // patched console wrapper invoked the original BEFORE this), so this only
@@ -111,45 +103,22 @@ function pushEntry(level: LogLevel, args: unknown[]): void {
   if (!passesLogLevel(level)) return;
   // Match Node's util.format-ish behaviour: stringify each arg and join with
   // spaces. Errors flatten to .stack when present.
-  const text = redact(
-    args
-      .map((a) => {
-        if (a instanceof Error) return a.stack ?? a.message;
-        if (typeof a === "string") return a;
-        try {
-          return JSON.stringify(a);
-        } catch {
-          return String(a);
-        }
-      })
-      .join(" "),
-  );
+  const text = redact(args.map(formatArg).join(" "));
   const s = sinkState();
-  const entry: LogEntry = {
-    seq: s.nextSeq,
-    ts: Date.now(),
-    level,
-    text,
-  };
+  const entry: LogEntry = { seq: s.nextSeq, ts: Date.now(), level, text };
   s.nextSeq += 1;
   s.ring.push(entry);
   const cap = ringCapacity();
-  if (s.ring.length > cap) {
-    s.ring.splice(0, s.ring.length - cap);
-  }
+  if (s.ring.length > cap) s.ring.splice(0, s.ring.length - cap);
   for (const sub of s.subscribers) {
     try { sub(entry); } catch { /* subscriber errored — ignore */ }
   }
 }
 
 /**
- * Patch console.{log,info,warn,error} once. Idempotent via a global
- * Symbol so dev HMR / multiple imports never double-patch.
- *
- * The original methods are kept verbatim — patched versions invoke the
- * originals first (so stdout/stderr output is unchanged), THEN push to
- * the ring + subscribers. Throws inside the ring path are swallowed so
- * a logging bug can't cascade into a console crash.
+ * Patch console.{log,info,warn,error} once (idempotent via a global Symbol).
+ * Patched methods call the originals first, then push to the ring; throws in
+ * the ring path are swallowed so a logging bug can't crash the console.
  */
 export function installConsolePatch(): void {
   const c = console as PatchedConsole;
@@ -167,11 +136,8 @@ export function installConsolePatch(): void {
 }
 
 /**
- * Subscribe to live log entries. Returns an unsubscribe function. SSE
- * route uses this to forward each new line to the connected client.
- *
- * Note: subscribers do NOT receive the historical ring — call
- * `recentEntries()` first to replay backlog, then subscribe for new lines.
+ * Subscribe to live log entries; returns an unsubscribe function. Subscribers
+ * do NOT receive the historical ring — call `recentEntries()` first.
  */
 export function subscribe(fn: Subscriber): () => void {
   const s = sinkState();

@@ -1,15 +1,7 @@
-// Ephemeral state store for in-app OAuth flows (Gmail, Microsoft, ...).
-//
-// Why this exists: the user types client_id + client_secret in the
-// Integrations panel, we POST to /oauth/start, stash them here keyed by a
-// random `state`, and return the provider's authorize URL. The browser
-// bounces back to /oauth/callback with `?code&state`, we exchange, and
-// persist the integration. Meanwhile the panel polls /oauth/status.
-//
-// Pinned to globalThis so HMR in dev doesn't lose pending flows.
-//
-// Same shape used by both gmail-oauth.ts and microsoft-oauth.ts — pass a
-// unique `globalKey` per provider so they don't share a Map.
+// Ephemeral store for in-app OAuth flows: /oauth/start stashes the client
+// credentials under a random `state`, /oauth/callback exchanges the code,
+// and the panel polls /oauth/status. Pinned to globalThis so dev HMR keeps
+// pending flows; each provider passes its own `globalKey`.
 
 import { randomBytes } from "node:crypto";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
@@ -19,31 +11,19 @@ export interface OAuthFlow {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
-  // PKCE verifier (RFC 7636). Generated per-flow on /oauth/start and sent
-  // to the token endpoint on /oauth/callback. Required for Google Desktop
-  // clients; safely ignored by providers that don't enforce PKCE.
+  // Per-flow PKCE verifier (RFC 7636); required by Google Desktop clients.
   codeVerifier?: string;
   scopes?: string[];
-  // When set, the callback writes the refresh token onto THIS specific
-  // credential row instead of the provider's default. Used by the
-  // credentials panel when re-authorizing a per-row credential.
+  // Re-authorization target: write the refresh token onto this credential row.
   credentialId?: string;
   status: "pending" | "done" | "error";
   error?: string;
 }
 
 export interface OAuthFlowStore {
-  create(input: {
-    clientId: string;
-    clientSecret: string;
-    redirectUri: string;
-    codeVerifier?: string;
-    scopes?: string[];
-    credentialId?: string;
-  }): {
-    state: string;
-    flow: OAuthFlow;
-  };
+  create(
+    input: Pick<OAuthFlow, "clientId" | "clientSecret" | "redirectUri" | "codeVerifier" | "scopes" | "credentialId">,
+  ): { state: string; flow: OAuthFlow };
   get(state: string): OAuthFlow | undefined;
   update(state: string, patch: Partial<OAuthFlow>): void;
   delete(state: string): void;

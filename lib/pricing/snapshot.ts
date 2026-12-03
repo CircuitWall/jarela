@@ -282,6 +282,15 @@ function modelRegexForSource(sourceId: string): RegExp {
   return /\b([a-z][a-z0-9.-]{2,})\b/gi;
 }
 
+const CONFIDENCE_RANK: Record<ModelPricingRate["confidence"], number> = { low: 0, medium: 1, high: 2 };
+
+function strongerConfidence(
+  a: ModelPricingRate["confidence"],
+  b: ModelPricingRate["confidence"],
+): ModelPricingRate["confidence"] {
+  return CONFIDENCE_RANK[a] >= CONFIDENCE_RANK[b] ? a : b;
+}
+
 function extractModelRates(sourceId: string, html: string): ModelPricingRate[] {
   const plain = extractPlainText(html);
   const re = modelRegexForSource(sourceId);
@@ -300,25 +309,12 @@ function extractModelRates(sourceId: string, html: string): ModelPricingRate[] {
     if (!pair) continue;
 
     const existing = byModel.get(modelId);
-    if (!existing) {
-      byModel.set(modelId, {
-        model_id: modelId,
-        input_per_1m_usd: pair.inputPer1M,
-        output_per_1m_usd: pair.outputPer1M,
-        inferred: pair.inferred,
-        confidence: pair.confidence,
-      });
-      continue;
-    }
-
     byModel.set(modelId, {
       model_id: modelId,
-      input_per_1m_usd: existing.input_per_1m_usd ?? pair.inputPer1M,
-      output_per_1m_usd: existing.output_per_1m_usd ?? pair.outputPer1M,
-      inferred: existing.inferred && pair.inferred,
-      confidence: existing.confidence === "high" || pair.confidence === "high"
-        ? "high"
-        : (existing.confidence === "medium" || pair.confidence === "medium" ? "medium" : "low"),
+      input_per_1m_usd: existing?.input_per_1m_usd ?? pair.inputPer1M,
+      output_per_1m_usd: existing?.output_per_1m_usd ?? pair.outputPer1M,
+      inferred: (existing?.inferred ?? true) && pair.inferred,
+      confidence: existing ? strongerConfidence(existing.confidence, pair.confidence) : pair.confidence,
     });
   }
 
@@ -430,56 +426,40 @@ function noteWithExtractor(base: string, llm: LlmModelRate[] | null): string {
   return `${base}; LLM-extracted (${llm.length} model${llm.length === 1 ? "" : "s"})`;
 }
 
-async function fetchSource(source: SourceDef): Promise<PricingSnapshotSource> {
-  const fetched_at = new Date().toISOString();
-  const urls = [source.pricing_url, ...(source.fallback_urls ?? [])];
-  const attempted: FetchAttempt[] = [];
-  let best: FetchAttempt | null = null;
-
-  const remember = (attempt: FetchAttempt) => {
-    attempted.push(attempt);
-    if (!best) {
-      best = attempt;
-      return;
-    }
-    if (attempt.ok && !best.ok) {
-      best = attempt;
-      return;
-    }
-    if (attempt.ok === best.ok && (attempt.body.length > best.body.length)) {
-      best = attempt;
-    }
+async function extractFromAttempt(
+  source: SourceDef,
+  attempt: FetchAttempt,
+  fetched_at: string,
+  noteSuffix: string,
+): Promise<PricingSnapshotSource | null> {
+  const signals = extractPriceSignals(attempt.body);
+  const regexRates = extractModelRates(source.id, attempt.body);
+  const llmRates = await safeLlmExtract(source, attempt.url, attempt.body);
+  const modelRates = mergeModelRates(regexRates, llmRates);
+  if (signals.length === 0 && modelRates.length === 0) return null;
+  return {
+    id: source.id,
+    name: source.name,
+    pricing_url: source.pricing_url,
+    resolved_url: attempt.url,
+    notes: `${noteWithExtractor(source.notes, llmRates)}${noteSuffix}`,
+    fetched_at,
+    ok: true,
+    status: attempt.status,
+    etag: attempt.etag,
+    last_modified: attempt.last_modified,
+    content_hash: hashContent(attempt.body),
+    content_length: attempt.body.length,
+    price_signals: signals,
+    model_rates: modelRates,
+    error: null,
   };
+}
 
-  for (const url of urls) {
-    const attempt = await fetchHtml(url);
-    remember(attempt);
-    if (!attempt.ok) continue;
-    const signals = extractPriceSignals(attempt.body);
-    const regexRates = extractModelRates(source.id, attempt.body);
-    const llmRates = await safeLlmExtract(source, attempt.url, attempt.body);
-    const modelRates = mergeModelRates(regexRates, llmRates);
-    if (signals.length > 0 || modelRates.length > 0) {
-      return {
-        id: source.id,
-        name: source.name,
-        pricing_url: source.pricing_url,
-        resolved_url: attempt.url,
-        notes: noteWithExtractor(source.notes, llmRates),
-        fetched_at,
-        ok: true,
-        status: attempt.status,
-        etag: attempt.etag,
-        last_modified: attempt.last_modified,
-        content_hash: hashContent(attempt.body),
-        content_length: attempt.body.length,
-        price_signals: signals,
-        model_rates: modelRates,
-        error: null,
-      };
-    }
-  }
-
+async function searchCandidateUrls(
+  source: SourceDef,
+  remember: (attempt: FetchAttempt) => void,
+): Promise<string[]> {
   const searchQueries = source.search_queries && source.search_queries.length > 0
     ? source.search_queries
     : [
@@ -488,52 +468,51 @@ async function fetchSource(source: SourceDef): Promise<PricingSnapshotSource> {
     ];
 
   const candidateUrls: string[] = [];
-  const seenCandidates = new Set<string>();
-
   for (const q of searchQueries) {
     const searchAttempt = await fetchHtml(buildGoogleSearchUrl(q));
     remember(searchAttempt);
     if (!searchAttempt.ok || !searchAttempt.body) continue;
-    const links = parseGoogleResultLinks(searchAttempt.body);
-    for (const link of links) {
-      if (seenCandidates.has(link)) continue;
-      seenCandidates.add(link);
+    for (const link of parseGoogleResultLinks(searchAttempt.body)) {
+      if (candidateUrls.includes(link)) continue;
       candidateUrls.push(link);
       if (candidateUrls.length >= 6) break;
     }
     if (candidateUrls.length >= 6) break;
   }
+  return candidateUrls;
+}
 
-  for (const url of candidateUrls.slice(0, 3)) {
-    const attempt = await fetchHtml(url);
-    remember(attempt);
-    if (!attempt.ok) continue;
-    const signals = extractPriceSignals(attempt.body);
-    const regexRates = extractModelRates(source.id, attempt.body);
-    const llmRates = await safeLlmExtract(source, attempt.url, attempt.body);
-    const modelRates = mergeModelRates(regexRates, llmRates);
-    if (signals.length > 0 || modelRates.length > 0) {
-      return {
-        id: source.id,
-        name: source.name,
-        pricing_url: source.pricing_url,
-        resolved_url: attempt.url,
-        notes: `${noteWithExtractor(source.notes, llmRates)}; fallback via Google search`,
-        fetched_at,
-        ok: true,
-        status: attempt.status,
-        etag: attempt.etag,
-        last_modified: attempt.last_modified,
-        content_hash: hashContent(attempt.body),
-        content_length: attempt.body.length,
-        price_signals: signals,
-        model_rates: modelRates,
-        error: null,
-      };
+async function fetchSource(source: SourceDef): Promise<PricingSnapshotSource> {
+  const fetched_at = new Date().toISOString();
+  let best: FetchAttempt | null = null;
+
+  const remember = (attempt: FetchAttempt) => {
+    if (
+      !best
+      || (attempt.ok && !best.ok)
+      || (attempt.ok === best.ok && attempt.body.length > best.body.length)
+    ) {
+      best = attempt;
     }
-  }
+  };
+  const tryUrls = async (urls: string[], noteSuffix: string) => {
+    for (const url of urls) {
+      const attempt = await fetchHtml(url);
+      remember(attempt);
+      if (!attempt.ok) continue;
+      const row = await extractFromAttempt(source, attempt, fetched_at, noteSuffix);
+      if (row) return row;
+    }
+    return null;
+  };
 
-  const fallback = best ?? {
+  const direct = await tryUrls([source.pricing_url, ...(source.fallback_urls ?? [])], "");
+  if (direct) return direct;
+  const candidateUrls = await searchCandidateUrls(source, remember);
+  const searched = await tryUrls(candidateUrls.slice(0, 3), "; fallback via Google search");
+  if (searched) return searched;
+
+  const fallback: FetchAttempt = best ?? {
     url: source.pricing_url,
     ok: false,
     status: null,

@@ -1,22 +1,15 @@
 // Cross-platform discovery of the user's FULL shell-defined environment.
+// A macOS LaunchAgent or Linux systemd user unit never runs a login shell,
+// so it misses vars from `.zshrc`/`.bashrc`; on Windows, `$PROFILE`-only vars
+// are likewise invisible while User-scope registry vars are inherited.
 //
-// The problem: Jarela installed as a macOS LaunchAgent or a Linux systemd
-// user unit doesn't run inside a login shell, so it never sees vars
-// defined in `.zshrc`/`.bashrc`. Windows is the opposite — User-scope
-// vars set via the Settings UI/registry ARE inherited by every process,
-// but vars set only inside a PowerShell `$PROFILE` are not.
+//   - macOS / Linux: `$SHELL -ic 'env -0'`, sentinel-framed and
+//     NUL-separated so rc echo / multi-line values can't poison the parser.
+//   - Windows: read the User-scope block via
+//     `[Environment]::GetEnvironmentVariables('User')`.
 //
-// Strategy:
-//   - macOS / Linux: spawn `$SHELL -ic 'env -0'`. Sourcing the rc file is
-//     the whole point of the `-i` flag. Output is framed with a unique
-//     sentinel and NUL-separated so user rc echo / multi-line values
-//     can't poison the parser.
-//   - Windows: read the entire User-scope environment block via
-//     `[Environment]::GetEnvironmentVariables('User')`. This hits the
-//     registry directly — no rc-equivalent to source.
-//
-// Always falls back gracefully to whatever is already in `process.env`.
-// Hard 4 s timeout per probe so a hung shell can't stall startup.
+// Falls back to `process.env`; a hard 4 s timeout per probe keeps a hung
+// shell from stalling startup.
 
 import { spawn } from "node:child_process";
 import { platform } from "node:os";
@@ -63,10 +56,8 @@ export async function discoverAllShellEnv(): Promise<DiscoveredEnv> {
       return null;
     });
     if (reg && Object.keys(reg).length > 0) {
-      // Registry wins over process.env: the registry is the *current*
-      // truth, while process.env is frozen at process-spawn time. This
-      // is what makes rotation pickup work after the user updates a
-      // var in the Settings UI without restarting the app.
+      // Registry wins: it is the current truth, while process.env is frozen
+      // at spawn time. This is what makes credential rotation work.
       return {
         values: { ...fromProcess, ...reg },
         source: "windows-registry",
@@ -146,10 +137,7 @@ function parseFullEnvBlock(stream: string): Record<string, string> {
 }
 
 async function queryWindowsUserEnvAll(): Promise<Record<string, string>> {
-  // Try modern PowerShell 7+ (pwsh) first, then fall back to the always-
-  // present Windows PowerShell 5.1 (powershell.exe). pwsh defaults to
-  // UTF-8 stdout; powershell.exe 5.1 defaults to UTF-16, so we force
-  // UTF-8 inside the script either way.
+  // Prefer PowerShell 7+ (pwsh), fall back to the always-present 5.1.
   try {
     return await runWindowsProbeAll("pwsh.exe");
   } catch {
@@ -159,10 +147,8 @@ async function queryWindowsUserEnvAll(): Promise<Record<string, string>> {
 
 function runWindowsProbeAll(exe: string): Promise<Record<string, string>> {
   return new Promise((resolve, reject) => {
-    // Force UTF-8 stdout — Windows PowerShell 5.1 emits UTF-16 LE by
-    // default, which would garble the sentinel parser. The
-    // `[Console]::OutputEncoding` line is a no-op on pwsh 7+ but
-    // critical on legacy powershell.exe.
+    // Force UTF-8 stdout: PowerShell 5.1 defaults to UTF-16 LE, which would
+    // garble the sentinel parser (a no-op on pwsh 7+).
     const script =
       `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ` +
       `$vars = [Environment]::GetEnvironmentVariables('User'); ` +

@@ -1,19 +1,9 @@
-// Helpers that mask LangChain → InvokeMessage[] payloads against the
-// current MaskRunContext. Returns the same shape with sensitive values
-// swapped for «SECRET:...» placeholders, and records per-payload
-// summaries on the run context for later UI surfacing.
+// Mask InvokeMessage[] payloads against a MaskContext, recording
+// per-payload summaries on the run context for the UI.
 
 import type { InvokeMessage, ContentPart } from "@/lib/tools/runtime/types";
-import type { MaskContext, RedactionSummary } from "./mask";
+import { mergeSummaries, type MaskContext, type RedactionSummary } from "./mask";
 import { getMaskRunContext, recordSummary } from "./context";
-
-function mergeSummaries(...lists: RedactionSummary[]): RedactionSummary {
-  const totals = new Map<string, number>();
-  for (const s of lists) {
-    for (const e of s) totals.set(e.type_hint, (totals.get(e.type_hint) ?? 0) + e.count);
-  }
-  return Array.from(totals.entries()).map(([type_hint, count]) => ({ type_hint, count }));
-}
 
 export function maskContentWith(ctx: MaskContext, content: string | ContentPart[]): {
   content: string | ContentPart[];
@@ -35,10 +25,8 @@ export function maskContentWith(ctx: MaskContext, content: string | ContentPart[
   return { content: parts, summary: mergeSummaries(...summaries) };
 }
 
-// Mask a JSON-stringified tool call argument. The args field is the
-// model's request to invoke a tool — we mask before sending so the
-// provider doesn't see secrets the model picked up from prior tool
-// outputs and is now passing forward.
+// Mask JSON tool-call arguments so the provider doesn't see secrets the
+// model is passing forward from earlier tool outputs.
 function maskJsonArgs(ctx: MaskContext, jsonStr: string): { args: string; summary: RedactionSummary } {
   let parsed: unknown;
   try {
@@ -78,9 +66,8 @@ export function maskInvokeMessagesWith(ctx: MaskContext, messages: InvokeMessage
   return messages.map((m) => maskMessageWith(ctx, m).message);
 }
 
-// Walk an InvokeMessage[] payload and mask sensitive content in place.
-// Records a per-message summary keyed by message index + role so the UI
-// later can attribute "what was held back" to the right bubble.
+// Mask against the current run, recording summaries keyed by index + role
+// so the UI can attribute what was held back to the right bubble.
 export function maskInvokeMessages(messages: InvokeMessage[]): InvokeMessage[] {
   const run = getMaskRunContext();
   if (!run) return messages;

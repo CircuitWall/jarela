@@ -1,22 +1,13 @@
 /**
- * Shared CommonJS plugin loader.
- *
- * Both `lib/providers/external.ts` (drop-in `ModelProvider` files) and
- * `lib/tools/runtime/external.ts` (drop-in `ExternalToolDef` files) used to
- * implement the same scan-a-directory-of-`.cjs`-files dance by hand:
- *
- *   - resolve `node:module.createRequire` via `process.getBuiltinModule`
- *     so webpack/Next can't tree-shake it,
- *   - anchor the require at `<dir>/_anchor` so operator's local
- *     `node_modules/` wins over Jarela's bundled deps,
- *   - filter `.c?js|ts$` entries that are real files,
- *   - cache-bust per scan so saved edits show up without a restart,
- *   - validate the loaded module via a domain-specific predicate,
- *   - reject duplicates and built-in name collisions.
- *
- * This module owns the boilerplate. Domain-specific logic (the
- * predicate, the name extractor, the kind label used in error
- * messages) is parameterized.
+ * Shared CommonJS plugin loader for drop-in `.cjs` files, used by
+ * `lib/providers/external.ts` (`ModelProvider`) and
+ * `lib/tools/runtime/external.ts` (`ExternalToolDef`). It resolves
+ * `createRequire` via `process.getBuiltinModule` so webpack/Next can't
+ * tree-shake it, anchors the require at `<dir>/_anchor` so the operator's
+ * local `node_modules/` wins over Jarela's bundled deps, cache-busts per scan
+ * so saved edits show up without a restart, and rejects invalid shapes,
+ * duplicates, and built-in name collisions. The predicate, name extractor,
+ * and kind label are parameterized.
  */
 import { join } from "node:path";
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -51,20 +42,14 @@ export interface PluginScanResult<T> {
   errors: PluginLoadError[];
 }
 
-/**
- * Scan a directory for CJS plugin files, validate each, and return the
- * good ones plus per-file errors. Idempotent — safe to call on every
- * request; entries cache-bust on each call.
- */
+/** Scan `dir` for plugin files; returns valid defs plus per-file errors. Safe to call per request. */
 export function scanCjsPlugins<T>(opts: PluginScanOptions<T>): PluginScanResult<T> {
   const { dir, builtins, validate, getName, kindLabel, logScope } = opts;
   const defs: Array<{ def: T; file: string }> = [];
   const errors: PluginLoadError[] = [];
   if (!existsSync(dir)) return { defs, errors };
 
-  // Reach for node:module via process.getBuiltinModule so webpack cannot
-  // see the dependency and tree-shake it. Anchor to a real on-disk path
-  // (not import.meta.url, which is rewritten to a virtual chunk URL).
+  // Anchor to a real on-disk path: import.meta.url is a virtual chunk URL.
   const { createRequire } = (
     process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
   ).getBuiltinModule("node:module");
@@ -78,6 +63,11 @@ export function scanCjsPlugins<T>(opts: PluginScanOptions<T>): PluginScanResult<
   }
 
   const seen = new Set<string>();
+  // Record a per-file error and log it at `level`; `logLine` is the console text.
+  const reject = (entry: string, error: string, level: "error" | "warn", ...logLine: unknown[]): void => {
+    errors.push({ file: entry, error });
+    console[level](...logLine);
+  };
 
   for (const entry of entries) {
     if (!/\.(c?js|ts)$/i.test(entry)) continue;
@@ -93,9 +83,7 @@ export function scanCjsPlugins<T>(opts: PluginScanOptions<T>): PluginScanResult<
       delete req.cache[req.resolve(path)];
       mod = req(path);
     } catch (err) {
-      const message = errorMessage(err);
-      errors.push({ file: entry, error: message });
-      console.error(`[${logScope}] failed to load ${entry}:`, err);
+      reject(entry, errorMessage(err), "error", `[${logScope}] failed to load ${entry}:`, err);
       continue;
     }
 
@@ -105,28 +93,25 @@ export function scanCjsPlugins<T>(opts: PluginScanOptions<T>): PluginScanResult<
       def = validate(candidate);
     } catch (err) {
       const msg = errorMessage(err);
-      errors.push({ file: entry, error: msg });
-      console.error(`[${logScope}] ${entry}: ${msg}`);
+      reject(entry, msg, "error", `[${logScope}] ${entry}: ${msg}`);
       continue;
     }
     if (def === null) {
       const msg = `does not export a valid ${kindLabel}`;
-      errors.push({ file: entry, error: msg });
-      console.error(`[${logScope}] ${entry} ${msg}`);
+      reject(entry, msg, "error", `[${logScope}] ${entry} ${msg}`);
       continue;
     }
 
     const name = getName(def);
+    const kind = logScope.replace(/s$/, "");
     if (builtins.has(name)) {
-      const msg = `name "${name}" collides with a built-in ${logScope.replace(/s$/, "")} — built-in takes precedence`;
-      errors.push({ file: entry, error: msg });
-      console.warn(`[${logScope}] external ${entry}: ${msg}`);
+      const msg = `name "${name}" collides with a built-in ${kind} — built-in takes precedence`;
+      reject(entry, msg, "warn", `[${logScope}] external ${entry}: ${msg}`);
       continue;
     }
     if (seen.has(name)) {
-      const msg = `duplicate external ${logScope.replace(/s$/, "")} "${name}"`;
-      errors.push({ file: entry, error: msg });
-      console.warn(`[${logScope}] ${entry}: ${msg}`);
+      const msg = `duplicate external ${kind} "${name}"`;
+      reject(entry, msg, "warn", `[${logScope}] ${entry}: ${msg}`);
       continue;
     }
     seen.add(name);
