@@ -1,7 +1,3 @@
-// Update check: compares the running version with npm (channel "stable") or
-// the tip of GitHub `main` (channel "main", experimental), cached on disk.
-// JARELA_DISABLE_UPDATE_CHECK=1 skips it; JARELA_UPDATE_CHANNEL=main tracks main.
-
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -16,29 +12,19 @@ const REGISTRY_URL = `https://registry.npmjs.org/${PACKAGE_NAME}/latest`;
 const GH_COMMIT_URL = `https://api.github.com/repos/${REPO}/commits/main`;
 const GH_RAW_PKG_URL = `https://raw.githubusercontent.com/${REPO}/main/package.json`;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
-// JARELA_UPDATE_CHECK_TIMEOUT_MS overrides this.
 function fetchTimeoutMs(): number { return getConfig().updateCheckTimeoutMs; }
 
 export type UpdateChannel = "stable" | "main";
 
 export type UpdateInfo = {
-  /** Which release track we're checking against. */
   channel: UpdateChannel;
-  /** Version currently running. */
   current: string;
-  /** Latest version on the selected channel, or null if the check failed. */
   latest: string | null;
-  /** True iff the channel reports newer code than what's running. */
   behind: boolean;
-  /** True iff the result came from cache rather than a fresh fetch. */
   cached: boolean;
-  /** Epoch ms of the latest successful fetch, or null. */
   checkedAt: number | null;
-  /** Tip commit on `main` (only populated for channel "main"). */
   latestCommit?: { sha: string; date: string | null };
-  /** Local HEAD sha (only populated for channel "main" + source checkout). */
   currentCommit?: string;
-  /** If something went wrong: why. */
   error?: string;
 };
 
@@ -61,8 +47,6 @@ export function resolveChannel(env: NodeJS.ProcessEnv = process.env): UpdateChan
   return raw === "main" ? "main" : "stable";
 }
 
-/** Strict-ish semver compare. Returns negative if a < b, 0 if equal, positive
- *  if a > b. Ignores pre-release tags beyond plain equality. */
 export function compareSemver(a: string, b: string): number {
   const pa = a.split("-")[0].split(".").map((n) => Number(n) || 0);
   const pb = b.split("-")[0].split(".").map((n) => Number(n) || 0);
@@ -73,8 +57,6 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-/** Best-effort: read the local git HEAD sha for a source checkout. Returns
- *  null if the path isn't a checkout, git isn't installed, or it fails. */
 export function readLocalCommit(packageRoot: string): string | null {
   if (!existsSync(join(packageRoot, ".git"))) return null;
   const r = spawnSync("git", ["rev-parse", "HEAD"], {
@@ -150,7 +132,6 @@ type CheckOptions = {
   force?: boolean;
 };
 
-/** Check for an update (24h disk cache + in-memory memo). Accepts a bare version (legacy) or options. */
 export async function checkForUpdate(
   currentOrOpts: string | CheckOptions,
   legacyOpts?: { force?: boolean },
@@ -170,15 +151,17 @@ export async function checkForUpdate(
   const now = Date.now();
   const memoKey = `${channel}:${current}`;
   if (!force && memo && memo.key === memoKey && memo.expiresAt > now) return memo.value;
+  const remember = (info: UpdateInfo): UpdateInfo => {
+    memo = { key: memoKey, value: info, expiresAt: now + 60_000 };
+    return info;
+  };
 
   const currentCommit = channel === "main" && opts.packageRoot ? readLocalCommit(opts.packageRoot) : null;
 
   if (!force) {
     const cached = await readCache(channel);
     if (cached && now - cached.checkedAt < CACHE_TTL_MS) {
-      const info = buildInfo({ channel, current, currentCommit, cached: true, fromCache: cached });
-      memo = { key: memoKey, value: info, expiresAt: now + 60_000 };
-      return info;
+      return remember(buildInfo({ channel, current, currentCommit, cached: true, fromCache: cached }));
     }
   }
 
@@ -192,9 +175,7 @@ export async function checkForUpdate(
       cacheEntry = { channel, latest: version, checkedAt: now };
     }
     await writeCache(cacheEntry);
-    const info = buildInfo({ channel, current, currentCommit, cached: false, fromCache: cacheEntry });
-    memo = { key: memoKey, value: info, expiresAt: now + 60_000 };
-    return info;
+    return remember(buildInfo({ channel, current, currentCommit, cached: false, fromCache: cacheEntry }));
   } catch (err) {
     return failed(errorMessage(err));
   }
@@ -209,8 +190,6 @@ function buildInfo(args: {
 }): UpdateInfo {
   const { channel, current, currentCommit, cached, fromCache } = args;
   const latest = fromCache.latest;
-  // On "main" prefer sha comparison when we have a local checkout; otherwise
-  // compare the published package.json version.
   let behind = compareSemver(latest, current) > 0;
   if (channel === "main" && currentCommit && fromCache.commit?.sha) {
     const a = currentCommit.toLowerCase();

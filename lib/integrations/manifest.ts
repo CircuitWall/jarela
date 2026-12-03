@@ -1,10 +1,4 @@
 // Integration manifest contract — see ADR-0010.
-//
-// Every directory under lib/integrations/ must export a `manifest` from
-// `manifest.ts` matching this schema. The manifest is the single source of
-// truth for both the agent's setup guidance and the static Integrations
-// panel. A lint check (scripts/check-integration-manifests.mjs) enforces
-// presence at build time.
 
 import { z } from "zod";
 import type { ActionKind } from "@/lib/stores/pending-actions";
@@ -20,9 +14,6 @@ export const SetupStepSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   description: z.string().min(1),
-  // Which propose_config_change kind (if any) implements this step.
-  // When unset, the step is purely instructional (e.g. "create an Azure app
-  // registration in the Azure portal" — no Jarela-side mutation).
   proposes: z
     .enum([
       "install_mcp",
@@ -34,7 +25,6 @@ export const SetupStepSchema = z.object({
       "enable_integration",
     ])
     .optional(),
-  // Optional self-test the agent can run after the step completes.
   verify: z
     .object({
       tool: z.string(),
@@ -53,19 +43,12 @@ export const IntegrationManifestSchema = z.object({
   id: z
     .string()
     .min(1)
-    // Lowercase, alnum + '-' + '_'. Underscores are allowed so the manifest
-    // id can match legacy INTEGRATIONS keys (e.g. 'jira_align') without a
-    // separate alias mapping in manifestStatus().
     .regex(/^[a-z][a-z0-9_-]*$/, "id must be lowercase alnum with '-' or '_' separators"),
   name: z.string().min(1),
   summary: z.string().min(1),
   category: z.enum(["llm", "mail", "calendar", "issue-tracker", "chat", "infrastructure", "other"]),
   prerequisites: z.array(PrerequisiteSchema),
-  /**
-   * Machine-checkable dependencies (ADR-0121). Prose prerequisites stay for
-   * browser-only steps; anything Jarela can verify belongs here so enabling
-   * the integration can gate on it.
-   */
+  // ADR-0121
   dependencies: z.array(DependencySpecSchema).optional(),
   steps: z.array(SetupStepSchema).min(1),
   troubleshooting: z.array(TroubleshootingSchema),

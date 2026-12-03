@@ -1,13 +1,4 @@
-/**
- * Dependency installer — the only place that turns a plan into processes.
- * Trust model (ADR-0121): allowlisted publishers install immediately; a
- * non-allowlisted managed package goes through the `beginInstall` approval
- * queue; a non-allowlisted global package is refused (operator action).
- *
- * Commands are argv arrays spawned without a shell. After a run the caches and
- * registries are refreshed and the plan re-resolved, so callers report the
- * observed outcome rather than the intent.
- */
+// ADR-0121
 import { reloadDefaultPackages } from "@/lib/tools/packages/default-packages";
 import { reloadLangChainPackages } from "@/lib/tools/packages/langchain-packages";
 import { beginInstall, type PendingInstall } from "@/lib/tools/packages/package-install";
@@ -29,13 +20,10 @@ export type InstallOutcomeStatus = "installed" | "already_ready" | "pending_appr
 export interface InstallOutcome {
   target: DependencyTarget;
   status: InstallOutcomeStatus;
-  /** Plan before the attempt, so the caller can show what it tried. */
   plan: DependencyResolution;
-  /** Plan re-resolved after the attempt. */
   result: DependencyResolution;
   ran: Array<{ command: string[]; cwd: string | null }>;
   pending: PendingInstall[];
-  /** Steps Jarela refuses to run, with the reason. */
   blocked: Array<{ step: InstallStep; reason: string }>;
   error: string | null;
 }
@@ -51,7 +39,6 @@ async function runStep(step: InstallStep, timeoutMs: number): Promise<StepOutcom
     return { kind: "ran" };
   }
   if (step.cwd !== null) {
-    // Managed packages reuse the existing approval queue.
     const outcome = await beginInstall({ spec: step.dependency.id, version: step.spec.version });
     if (outcome.status === "pending") return { kind: "pending", pending: outcome.pending };
     return { kind: "ran" };
@@ -110,7 +97,6 @@ export async function installDependencies(
   return { ...base, status: "failed", result, error: firstError ?? "install finished but the dependency is still unavailable" };
 }
 
-/** @internal — test seam for the process runner. */
 export function _setInstallRunnerForTests(fn: CommandRunner | null): void {
   runner = fn ?? runCommand;
 }

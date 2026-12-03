@@ -1,12 +1,4 @@
-// HTTP proxy dispatcher (ADR-0009). Routes every undici-backed `fetch`
-// through a configured proxy. Sources, in priority order:
-//   1. HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars (and lowercase aliases),
-//      captured at process start so a later DB change cannot override them.
-//   2. The proxy_config SQLite row, applied by applyProxyConfigFromDb()
-//      after DB init and again on every settings save (no restart needed).
-// Everything goes through `setGlobalDispatcher`, so the next outbound
-// request picks up a swap (ADR-0009 "Live-swap caveats" lists the two
-// exceptions: in-flight long-lived streams and child-process MCP servers).
+// HTTP proxy dispatcher (ADR-0009).
 
 import { exec } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -23,7 +15,6 @@ import { extractSystemKeychainCAs } from "@/lib/proxy/keychain";
 
 const execAsync = promisify(exec);
 
-// Env vars set before launch win over the DB config (documented: env > DB).
 const ENV_HAD_PROXY_AT_BOOT = !!(
   process.env.HTTP_PROXY ||
   process.env.HTTPS_PROXY ||
@@ -34,9 +25,6 @@ const ENV_HAD_PROXY_AT_BOOT = !!(
 let baselineDispatcher: Dispatcher | null = null;
 let envInstalled = false;
 
-// Runs at module import, before DB init, so boot-time outbound HTTP can
-// already use an env-var proxy. Captures undici's default dispatcher so
-// `mode = off` can revert to it.
 export function ensureProxyDispatcher(): void {
   if (envInstalled) return;
   envInstalled = true;
@@ -58,8 +46,6 @@ export interface ApplyResult {
   caBundleSource?: "macos-keychain";
 }
 
-// Reconcile the DB row with env vars. Idempotent; the settings save
-// handler echoes the returned descriptor to the UI.
 export async function applyProxyConfigFromDb(): Promise<ApplyResult> {
   if (ENV_HAD_PROXY_AT_BOOT) {
     return {
@@ -73,7 +59,6 @@ export async function applyProxyConfigFromDb(): Promise<ApplyResult> {
   try {
     cfg = getProxyConfigRaw();
   } catch (err) {
-    // proxy_config may not exist yet on an older DB; fall back to no-proxy.
     console.warn("[jarela/proxy] could not read proxy_config:", err);
   }
 
@@ -100,10 +85,7 @@ export async function applyProxyConfigFromDb(): Promise<ApplyResult> {
 
 type CaBundleInfo = Pick<ApplyResult, "caBundlePath" | "caBundleCertCount" | "caBundleSource">;
 
-// ADR-0020: in `system` mode the OS is the source of truth for both proxy
-// URL (System Preferences → Network → Proxies, via scutil) AND trust store
-// (System + Login keychains, via `security`). Extract the keychain bundle
-// every apply so MDM-pushed cert rotations land without manual intervention.
+// ADR-0020: in `system` mode the OS is the source of truth for proxy and trust.
 async function applySystemProxy(cfg: ProxyConfigRaw): Promise<ApplyResult> {
   const trust = extractSystemKeychainCAs();
   let caBundleText: string | null = cfg.ca_bundle;       // user-pasted override, if any
@@ -116,15 +98,11 @@ async function applySystemProxy(cfg: ProxyConfigRaw): Promise<ApplyResult> {
       console.warn("[jarela/proxy] could not read extracted keychain bundle:", err);
     }
   } else {
-    // Non-fatal: keep the user-pasted bundle, if any.
     console.info(`[jarela/proxy] keychain extraction skipped: ${trust.error}`);
   }
 
   const detected = await detectSystemProxy();
   if (!detected) {
-    // No OS-level HTTPS proxy (PAC URL, or an on-host agent such as
-    // Zscaler/Netskope steering egress). Apply any keychain bundle to
-    // direct egress so the agent's TLS interception still validates.
     if (caBundleText) {
       installDirectWithCa(caBundleText);
       return {
@@ -147,7 +125,6 @@ async function applySystemProxy(cfg: ProxyConfigRaw): Promise<ApplyResult> {
       ...ca,
     };
   }
-  // scutil only reports host/port — the proxy hop is plain http.
   const url = buildProxyUrl("http", detected.host, detected.port, null, null);
   installProxy(url, cfg.no_proxy, caBundleText);
   return {
@@ -180,9 +157,6 @@ function buildProxyUrl(
   return `${scheme}://${auth}${urlHost}:${port}`;
 }
 
-// undici's EnvHttpProxyAgent has no implicit loopback exemption, so without
-// these a configured proxy would also receive local traffic (Ollama, the
-// WhatsApp bridge sidecar, the app's own loopback API).
 const LOOPBACK_NO_PROXY = ["localhost", "127.0.0.1", "::1"];
 
 function mergeNoProxy(noProxy: string | null): string {
@@ -191,16 +165,11 @@ function mergeNoProxy(noProxy: string | null): string {
 }
 
 function installProxy(url: string, noProxy: string | null, caBundle: string | null): void {
-  // Set process.env so EnvHttpProxyAgent applies NO_PROXY matching. Only
-  // reached when no env proxy was set at launch, so "env beats DB" holds.
   const merged = mergeNoProxy(noProxy);
   process.env.HTTP_PROXY = url;
   process.env.HTTPS_PROXY = url;
   process.env.NO_PROXY = merged;
-  // ADR-0012: a pasted corporate root CA goes on both TLS legs — the
-  // proxy hop (proxyTls) and the MITM'd upstream tunnel (requestTls).
-  // Values are passed explicitly because undici prefers lowercase
-  // http_proxy / no_proxy env vars over the uppercase ones set above.
+  // ADR-0012: a pasted corporate root CA goes on both TLS legs.
   const opts = {
     httpProxy: url,
     httpsProxy: url,
@@ -216,11 +185,7 @@ function resetToBaseline(): void {
   if (baselineDispatcher) setGlobalDispatcher(baselineDispatcher);
 }
 
-// ADR-0020 follow-up: direct egress that trusts `caBundle`, for on-host
-// agents (Zscaler, Netskope, Umbrella, GlobalProtect) that re-sign TLS
-// without an OS-level proxy. Without it the user gets
-// UNABLE_TO_GET_ISSUER_CERT_LOCALLY despite a green "N certs" status.
-// Proxy env is cleared so no import path re-summons EnvHttpProxyAgent.
+// ADR-0020 follow-up: direct egress that trusts `caBundle`.
 function installDirectWithCa(caBundle: string): void {
   clearProxyEnv();
   setGlobalDispatcher(new Agent({ connect: { ca: caBundle } }));
@@ -252,15 +217,12 @@ async function detectSystemProxy(): Promise<DetectedProxy | null> {
   }
 }
 
-// Parse `scutil --proxy` stdout (`key : value` lines) for the HTTPS
-// proxy. Returns null when HTTPSEnable is 0 or host/port is missing.
 export function parseScutilProxy(output: string): DetectedProxy | null {
   const fields = new Map<string, string>();
   for (const raw of output.split("\n")) {
     const line = raw.trim();
     const m = /^([A-Za-z0-9]+)\s*:\s*(.+?)\s*$/.exec(line);
     if (!m) continue;
-    // First occurrence wins: later sections (FTP, SOCKS) reuse names.
     if (!fields.has(m[1])) fields.set(m[1], m[2]);
   }
   if (fields.get("HTTPSEnable") !== "1") return null;
@@ -272,7 +234,6 @@ export function parseScutilProxy(output: string): DetectedProxy | null {
   return { host, port };
 }
 
-// Test-only / diagnostics export: was an env-var proxy set at boot?
 export function envProxyWasSetAtBoot(): boolean {
   return ENV_HAD_PROXY_AT_BOOT;
 }

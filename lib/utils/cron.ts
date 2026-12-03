@@ -1,8 +1,3 @@
-// Minimal best-effort humanizer for 5-field cron expressions
-// (`minute hour day-of-month month day-of-week`). Returns null when the
-// expression is too exotic to summarize accurately so the UI falls back
-// to the raw expression instead of misleading text.
-
 export function humanizeCron(expr: string): string | null {
   if (!expr) return null;
   const parts = expr.trim().split(/\s+/);
@@ -31,9 +26,7 @@ export function humanizeCron(expr: string): string | null {
     if (days) return `${days} at ${time}`;
   }
 
-  if (month === "*" && dow === "*" && /^\d+$/.test(dom)) {
-    return `monthly on day ${dom} at ${time}`;
-  }
+  if (month === "*" && dow === "*" && /^\d+$/.test(dom)) return `monthly on day ${dom} at ${time}`;
 
   return everyDay ? `daily at ${time}` : null;
 }

@@ -1,7 +1,3 @@
-/**
- * Optional-package status, grouped by category, for the UI and the API.
- * `optional-catalog.ts` stays pure data; this module adds live probe state.
- */
 import { probeDependencies } from "./probe";
 import {
   listOptionalPackages,
@@ -20,7 +16,6 @@ export interface OptionalPackageStatus {
   withoutIt: string;
   sizeMb: number;
   docsUrl: string | null;
-  /** `runtime:<package>` — the value accepted by the install endpoint. */
   target: string;
   state: DependencyState;
   installable: boolean;
@@ -31,7 +26,6 @@ export interface OptionalPackageStatus {
 export interface OptionalPackageCategoryGroup {
   id: OptionalPackageCategory;
   label: string;
-  /** Sum of the not-yet-installed sizes in this category. */
   pendingSizeMb: number;
   packages: OptionalPackageStatus[];
 }
@@ -62,7 +56,6 @@ export async function listOptionalPackageStatuses(
   });
 }
 
-/** Group statuses into the category order the catalogue declares. */
 export function groupOptionalPackages(statuses: readonly OptionalPackageStatus[]): OptionalPackageCategoryGroup[] {
   return OPTIONAL_PACKAGE_CATEGORIES.map((category) => {
     const packages = statuses.filter((status) => status.category === category);

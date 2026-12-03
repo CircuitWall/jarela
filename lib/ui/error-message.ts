@@ -1,7 +1,4 @@
 "use client";
-// Human-friendly error titles ("Not authorized", "Server error", ...) so toast
-// headlines are consistent across the UI. The raw error still rides along as
-// toast details; unknown errors fall back to the caller-supplied label.
 
 import { pushErrorToast } from "./error-report";
 
@@ -20,7 +17,6 @@ function extractStatus(err: unknown): number | null {
   const h = asHttpLike(err);
   if (!h) return null;
   if (typeof h.status === "number") return h.status;
-  // ApiError-style: status is the first 3-digit run in the message.
   const m = typeof h.message === "string" ? /\b([45]\d{2})\b/.exec(h.message) : null;
   return m ? Number(m[1]) : null;
 }
@@ -50,7 +46,6 @@ const STATUS_TITLES: Record<number, string> = {
   429: "Too many requests",
 };
 
-/** Map any error to a short, user-facing headline, or `fallback` when unrecognised. */
 export function friendlyErrorTitle(err: unknown, fallback: string): string {
   if (isAbort(err)) return "Cancelled";
   if (isNetwork(err)) return "Network unreachable";
@@ -63,7 +58,6 @@ export function friendlyErrorTitle(err: unknown, fallback: string): string {
   return fallback;
 }
 
-/** Error toast with a friendly headline; `context` is echoed into the report body. */
 export function reportError(input: {
   error: unknown;
   fallbackTitle: string;

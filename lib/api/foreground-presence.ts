@@ -1,27 +1,19 @@
-// Ephemeral record of the page the user is looking at, pushed by the
-// extension while its side panel is open (ADR-0082). Process-local and TTL'd
-// on purpose: it describes *this moment*, so surviving a restart would only
-// produce a stale claim. URL, title and host only — never page content.
+// ADR-0082
 
 export interface ForegroundTabPresence {
   url: string;
   title: string;
   host: string;
   tab_id: number | null;
-  /** When the extension observed the tab, in epoch ms. */
   recorded_at: number;
-  /** When the server accepted the push, in epoch ms. */
   received_at: number;
 }
 
-/** Presence older than this is treated as unknown rather than reported. */
 export const FOREGROUND_PRESENCE_TTL_MS = 5 * 60_000;
 
 let current: ForegroundTabPresence | null = null;
 
-export function setForegroundTabPresence(
-  input: Omit<ForegroundTabPresence, "received_at">,
-): ForegroundTabPresence {
+export function setForegroundTabPresence(input: Omit<ForegroundTabPresence, "received_at">): ForegroundTabPresence {
   current = { ...input, received_at: Date.now() };
   return current;
 }

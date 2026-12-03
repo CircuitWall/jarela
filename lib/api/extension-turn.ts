@@ -39,12 +39,6 @@ function normalizeAgentIconKey(raw: string | null | undefined): "blue" | "white"
   return k === "blue" || k === "white" ? k : null;
 }
 
-// All extension calls land on the agent's most recent thread (or a fresh
-// "Extension turns" thread if there isn't one yet). LLM-side context
-// isolation is handled by the per-category context profile in
-// `lib/agents/turn-profile.ts`, with focused-field fills opting into the
-// foreground profile so they can use conversation context and memory.
-// Spinning a new thread per call would just spam the chat list.
 export function pickThread(agentId?: string): PickResult | { error: "no-agent" } {
   const requested: AgentConfigRow | null = agentId ? getAgentConfig(agentId) : null;
   const def: AgentConfigRow | null = getDefaultAgentConfig();
@@ -77,13 +71,9 @@ async function runExtensionAction(action: z.infer<typeof ExtensionAction>, input
     message: prompt,
     user_category: "extension",
     assistant_category: "extension",
-    // The extension types `assistantContent` straight into the user's
-    // field; the stall-retry and citation-audit gates would inject `↻`
-    // separators and retry prose into it. Skip them for one-shot writes.
     disable_quality_gates: true,
   });
 
-  // Ping the events bus so any open chat view on this thread re-fetches.
   publishNotification({
     type: "thread_message_added",
     thread_id: picked.thread_id,

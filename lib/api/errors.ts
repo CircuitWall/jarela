@@ -1,4 +1,3 @@
-// Preserve existing v1 wording, including legacy capitalization.
 export const NOT_FOUND_ERRORS = {
   DEFAULT: "Not found",
   LEGACY: "not found",

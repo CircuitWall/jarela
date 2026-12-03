@@ -1,8 +1,4 @@
-// Attachment spill store: turns inline `image`/`file` ContentParts into
-// `image_ref`/`file_ref` parts pointing at `<dataDir>/files/`, so the bytes
-// never enter the message row, checkpoint store or warm summariser
-// (ADR-0090). Files are content-addressed (`<sha256>.<ext>`) so a re-ingested
-// attachment collapses to one file (ADR-0065).
+// ADR-0065, ADR-0090
 
 import { promises as fsp, statSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -61,16 +57,10 @@ async function writeContentAddressedFile(buf: Buffer, ext: string): Promise<{ na
     exists = false;
   }
   if (!exists) await fsp.writeFile(abs, buf);
-  // Callers (and the agent) must never rebuild this from FILES_DIR + name.
   return { name, path: abs, sha256 };
 }
 
-/**
- * Persist one image blob to the files dir, keyed by its content hash, and
- * return the `image_ref` to store instead. Idempotent. The blob is run
- * through `shrinkImage` first (ADR-0066) so what lands on disk is already
- * vision-sized and transcoded off HEIC/BMP/TIFF; `opts.shrink` overrides it.
- */
+// ADR-0066
 export async function spillImageBuffer(
   raw: Buffer,
   media_type: string,
@@ -115,17 +105,7 @@ export async function spillFileBuffer(
   };
 }
 
-/**
- * Return a new ContentPart[] with every inline `image`/`file` part replaced
- * by its `image_ref`/`file_ref`; other parts (including refs) pass through.
- *
- * `file.data` is UTF-8 text for text/json attachments (the InputBar reads
- * them with `readAsText`) and base64 otherwise, matching lib/agents/llm.ts.
- */
-export async function spillAttachments(
-  parts: ContentPart[],
-  opts?: { shrink?: ShrinkOpts },
-): Promise<ContentPart[]> {
+export async function spillAttachments(parts: ContentPart[], opts?: { shrink?: ShrinkOpts }): Promise<ContentPart[]> {
   const out: ContentPart[] = [];
   for (const p of parts) {
     if (p.type === "image") out.push(await spillImagePart(p, opts));
@@ -142,12 +122,6 @@ function readSpillFile(caller: string, name: string): Promise<Buffer> {
   return fsp.readFile(join(FILES_DIR, name));
 }
 
-/**
- * Read an `image_ref` back off disk at LLM invocation time (`toBaseMessages`
- * in lib/agents/llm.ts); base64 lives only on the provider block. Throws when
- * the file is missing so the caller can surface a clear error instead of a
- * provider 400.
- */
 export async function readImageRef(ref: {
   media_type: string;
   name: string;

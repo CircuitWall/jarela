@@ -1,8 +1,3 @@
-// Ephemeral store for in-app OAuth flows: /oauth/start stashes the client
-// credentials under a random `state`, /oauth/callback exchanges the code,
-// and the panel polls /oauth/status. Pinned to globalThis so dev HMR keeps
-// pending flows; each provider passes its own `globalKey`.
-
 import { randomBytes } from "node:crypto";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
@@ -11,10 +6,8 @@ export interface OAuthFlow {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
-  // Per-flow PKCE verifier (RFC 7636); required by Google Desktop clients.
   codeVerifier?: string;
   scopes?: string[];
-  // Re-authorization target: write the refresh token onto this credential row.
   credentialId?: string;
   status: "pending" | "done" | "error";
   error?: string;
@@ -46,7 +39,6 @@ export function createOAuthFlowStore(opts: {
     for (const [k, v] of flows) {
       if (now - v.createdAt > ttlMs) flows.delete(k);
     }
-    // Hard cap so a stuck UI can't grow this unbounded.
     if (flows.size > maxFlows) {
       const oldest = [...flows.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt);
       for (let i = 0; i < oldest.length - maxFlows; i++) flows.delete(oldest[i][0]);

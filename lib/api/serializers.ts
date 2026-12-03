@@ -1,6 +1,3 @@
-// Row → JSON-response serializers shared by list and item handlers so the
-// two shapes cannot drift.
-
 import { DEFAULT_HOT_TURN_LIMIT } from "@/api/types";
 import type { AgentConfigRow } from "@/lib/stores/agent-configs";
 import { normalizeSttEngine } from "@/lib/voice/stt/types";
@@ -39,6 +36,10 @@ export function pendingActionToResponse(row: PendingActionRow) {
   };
 }
 
+function oneOf<T extends string>(value: string | null | undefined, allowed: readonly T[]): T | null {
+  return (allowed as readonly unknown[]).includes(value) ? (value as T) : null;
+}
+
 export function agentToResponse(a: AgentConfigRow) {
   return {
     id: a.id,
@@ -71,19 +72,13 @@ export function agentToResponse(a: AgentConfigRow) {
     harness_id: a.harness_id,
     delegate_targets: parseDelegateTargets(a.delegate_targets),
     context_tier_proportions: getAgentTierProportions(a),
-    anti_hallucination_mode: (a.anti_hallucination_mode === "off" || a.anti_hallucination_mode === "regex" || a.anti_hallucination_mode === "model")
-      ? a.anti_hallucination_mode
-      : null,
+    anti_hallucination_mode: oneOf(a.anti_hallucination_mode, ["off", "regex", "model"] as const),
     anti_hallucination_model_config: a.anti_hallucination_model_config,
     citation_strictness: parseCitationStrictness(a.citation_strictness) ?? "off",
     tool_credentials: getAgentToolCredentials(a),
-    router_policy: (a.router_policy === "cheap" || a.router_policy === "fast" || a.router_policy === "balanced" || a.router_policy === "quality")
-      ? a.router_policy
-      : null,
+    router_policy: oneOf(a.router_policy, ["cheap", "fast", "balanced", "quality"] as const),
     router_enabled: a.router_enabled === 1 ? true : a.router_enabled === 0 ? false : null,
-    usage_strategy: (a.usage_strategy === "cost_saving" || a.usage_strategy === "balanced" || a.usage_strategy === "high_reasoning")
-      ? a.usage_strategy
-      : null,
+    usage_strategy: oneOf(a.usage_strategy, ["cost_saving", "balanced", "high_reasoning"] as const),
     created_at: a.created_at,
     updated_at: a.updated_at,
   };
@@ -145,12 +140,7 @@ export function mcpServerToResponse(r: McpServerRow) {
   };
 }
 
-/**
- * Shape a `message_usage` row into the wire `usage` object for
- * `ContextUsageBar`; `null` when there is no snapshot (user turns, rows
- * before ADR-0041). Prompt-cache token fields are `null` for older rows and
- * providers without a cache breakdown.
- */
+// ADR-0041
 export function messageUsageToResponse(u: MessageUsageRow | undefined | null) {
   if (!u) return null;
   return {
@@ -171,11 +161,7 @@ export function messageUsageToResponse(u: MessageUsageRow | undefined | null) {
   };
 }
 
-/** Shape one message row into its wire form, with its `usage` snapshot. */
-export function messageToResponse(
-  m: MessageRow,
-  usageById: ReadonlyMap<string, MessageUsageRow>,
-) {
+export function messageToResponse(m: MessageRow, usageById: ReadonlyMap<string, MessageUsageRow>) {
   return {
     id: m.msg_id,
     seq: m.seq,
@@ -191,7 +177,6 @@ export function messageToResponse(
   };
 }
 
-/** Tolerant `tool_events` parser: bad JSON / non-arrays become `undefined`. */
 export function parseToolEventsForResponse(raw: string | null | undefined): unknown[] | undefined {
   if (!raw) return undefined;
   try {
@@ -202,7 +187,6 @@ export function parseToolEventsForResponse(raw: string | null | undefined): unkn
   }
 }
 
-/** Tolerant `metadata` parser: anything but a plain object becomes `null`. */
 export function parseMessageMetadataForResponse(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw) return null;
   try {
@@ -214,13 +198,6 @@ export function parseMessageMetadataForResponse(raw: string | null | undefined):
   }
 }
 
-/** Resolve the usage bar's 100% baseline: configured model tokens, else the default. */
-export function resolveContextWindowTokens(
-  modelConfiguredTokens: number | null | undefined,
-  defaultTokens: number,
-): number {
-  if (typeof modelConfiguredTokens === "number" && modelConfiguredTokens > 0) {
-    return modelConfiguredTokens;
-  }
-  return defaultTokens;
+export function resolveContextWindowTokens(modelConfiguredTokens: number | null | undefined, defaultTokens: number): number {
+  return typeof modelConfiguredTokens === "number" && modelConfiguredTokens > 0 ? modelConfiguredTokens : defaultTokens;
 }

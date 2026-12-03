@@ -1,9 +1,3 @@
-// Event-loop starvation diagnostics. node:sqlite and local embedding inference
-// run on the main thread, so one call can freeze every handler and timer; the
-// only symptom is timed-out requests unless a log line names the operation.
-// `withBlockingWork` labels synchronous regions; `startEventLoopWatchdog`
-// samples loop delay and logs the active region plus recent slow SQL.
-
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
@@ -12,9 +6,6 @@ const DEFAULT_SAMPLE_MS = 10_000;
 const SLOW_WORK_MS = 250;
 const MAX_RECENT_STATEMENTS = 5;
 const MAX_SQL_CHARS = 200;
-// Two sample windows of history, so a stall that straddles a sample boundary
-// still names the statement that caused it. Anything older is history from a
-// previous stall and must not be reported as this stall's cause.
 const REPORT_WINDOW_FACTOR = 2;
 
 interface BlockingRegion {
@@ -60,7 +51,6 @@ function pushBounded<T>(list: T[], entry: T, max: number): void {
   if (list.length > max) list.splice(0, list.length - max);
 }
 
-/** Marks a synchronous region that can block the loop; a stall inside it is attributed even if it never returns. */
 export function withBlockingWork<Result>(label: string, work: () => Result): Result {
   const end = enterRegion(label);
   try {
@@ -71,7 +61,6 @@ export function withBlockingWork<Result>(label: string, work: () => Result): Res
   }
 }
 
-/** Push a labelled region; the returned function pops it and returns its duration. */
 function enterRegion(label: string): () => number {
   const s = state();
   const region: BlockingRegion = { label, started_at: performance.now() };
@@ -87,17 +76,11 @@ function enterRegion(label: string): () => number {
   };
 }
 
-/** Innermost labelled region, or null when the stall happened elsewhere. */
 export function currentBlockingWork(): string | null {
   const s = state();
   return s.regions.length > 0 ? s.regions[s.regions.length - 1].label : null;
 }
 
-/**
- * Async variant for in-process CPU work behind an `await` (local ONNX
- * embeddings). The label stays active while pending, so a stall reported here
- * can also mean idle I/O; the slow-statement lines distinguish the two.
- */
 export async function withBlockingWorkAsync<Result>(label: string, work: () => Promise<Result>): Promise<Result> {
   const end = enterRegion(label);
   try {
@@ -107,7 +90,6 @@ export async function withBlockingWorkAsync<Result>(label: string, work: () => P
   }
 }
 
-/** Records a slow node:sqlite statement (from the DB timing wrapper) for the next watchdog report. */
 export function noteSlowStatement(sql: string, ms: number, rows: number | null): void {
   const s = state();
   const flattened = sql.replace(/\s+/g, " ").trim();
@@ -123,9 +105,7 @@ export function noteSlowStatement(sql: string, ms: number, rows: number | null):
 }
 
 export interface EventLoopWatchdogOptions {
-  /** Report a stall at or above this delay (ms). 0 disables the watchdog. */
   stallMs?: number;
-  /** How often the histogram is read, in ms. */
   sampleMs?: number;
 }
 
@@ -139,10 +119,6 @@ export interface EventLoopSample {
   slowStatements: readonly SlowStatement[];
 }
 
-/**
- * Slow work recorded at or after `sinceMs`. Without the window the watchdog
- * blamed work that had ended long before (once, 42 minutes earlier).
- */
 export function recentDiagnostics(sinceMs: number): { slowWork: SlowWorkEntry[]; slowStatements: SlowStatement[] } {
   const s = state();
   const fresh = (entry: { at: string }): boolean => {
@@ -152,7 +128,6 @@ export function recentDiagnostics(sinceMs: number): { slowWork: SlowWorkEntry[];
   return { slowWork: s.slow_work.filter(fresh), slowStatements: s.slow_statements.filter(fresh) };
 }
 
-/** Pure formatter so the report shape is testable without a real stall. */
 export function formatStallReport(sample: EventLoopSample): string {
   const active = sample.currentWork ? ` while running "${sample.currentWork}"` : "";
   const lines = [
@@ -186,7 +161,6 @@ function readSample(
   };
 }
 
-/** Starts the watchdog once per process (repeat calls are no-ops); returns a stop function. */
 export function startEventLoopWatchdog(options: EventLoopWatchdogOptions = {}): () => void {
   const s = state();
   const stallMs = options.stallMs ?? numberFromEnv("JARELA_EVENT_LOOP_STALL_MS", DEFAULT_STALL_MS);
@@ -204,8 +178,6 @@ export function startEventLoopWatchdog(options: EventLoopWatchdogOptions = {}): 
     if (sample.maxMs < stallMs) return;
     s.stall_count += 1;
     console.warn(formatStallReport(sample));
-    // Consumed: a statement reported as this stall's cause must not be listed
-    // again for the next one.
     s.slow_work.length = 0;
     s.slow_statements.length = 0;
   }, sampleMs);
@@ -219,7 +191,6 @@ export function startEventLoopWatchdog(options: EventLoopWatchdogOptions = {}): 
   };
 }
 
-/** Test seam: clears recorded state between assertions. */
 export function __resetBlockingWorkDiagnosticsForTests(): void {
   const s = state();
   s.regions.length = 0;

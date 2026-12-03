@@ -4,11 +4,7 @@ export interface ServerTimingMetric {
   description?: string;
 }
 
-/** Attach standard Server-Timing details for inspection in browser DevTools. */
-export function withServerTiming<T extends Response>(
-  response: T,
-  metrics: readonly ServerTimingMetric[],
-): T {
+export function withServerTiming<T extends Response>(response: T, metrics: readonly ServerTimingMetric[]): T {
   const value = metrics
     .filter(({ name, durationMs }) => /^[a-z][a-z0-9_-]*$/i.test(name) && Number.isFinite(durationMs))
     .map(({ name, durationMs, description }) => {

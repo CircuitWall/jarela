@@ -1,13 +1,8 @@
-// Pure parser for in-app deep-link hrefs into the {tab, item, hash} shape
-// AppContext understands; callers (Toaster, MessageBubble links) dispatch.
-
 import { TABS, type Tab } from "./tabs";
 
 export interface ParsedHref {
   tab?: Tab;
   item?: string;
-  // A chat-thread link needs both ids (SELECT_THREAD); thread without agent
-  // falls back to tab navigation.
   thread?: string;
   agent?: string;
   hash?: string;
@@ -18,7 +13,6 @@ export function parseHref(input: string | null | undefined): ParsedHref {
   if (!input) return { external: false };
   let href = input;
 
-  // Absolute URL with scheme (http, https, mailto, tel, …) → external.
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return { external: true };
 
   let hash: string | undefined;
@@ -46,7 +40,6 @@ export function parseHref(input: string | null | undefined): ParsedHref {
   return { tab, item, thread, agent, hash, external: false };
 }
 
-// Build the URL we want to push when the reducer is the source of truth.
 export function buildHref(tab: Tab, item?: string | null, hash?: string | null): string {
   const params = new URLSearchParams();
   if (tab !== "chat") params.set("tab", tab);

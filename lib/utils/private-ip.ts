@@ -1,8 +1,3 @@
-// SSRF guard for agent-controlled fetches (`web_fetch` etc.): classify
-// addresses an agent must never reach — loopback (our own unauthenticated
-// admin API), link-local / cloud metadata (169.254.169.254), and RFC1918 /
-// CGNAT LAN ranges. Operators can opt out with JARELA_ALLOW_PRIVATE_FETCH=1.
-
 import { promises as dns } from "node:dns";
 import { getConfig } from "@/lib/env/config";
 import net from "node:net";
@@ -33,7 +28,6 @@ function ipv4ToNumber(ip: string): number | null {
   return n >>> 0;
 }
 
-// Checked in order; first match wins.
 const IPV4_RANGES: ReadonlyArray<[prefix: string, bits: number, cls: PrivateClassification]> = [
   ["0.0.0.0", 8, "unspecified"], // "this network"
   ["127.0.0.0", 8, "loopback"],
@@ -41,8 +35,6 @@ const IPV4_RANGES: ReadonlyArray<[prefix: string, bits: number, cls: PrivateClas
   ["172.16.0.0", 12, "private"],
   ["192.168.0.0", 16, "private"],
   ["169.254.0.0", 16, "link-local"], // incl. cloud metadata at 169.254.169.254
-  // CGNAT / Tailscale carrier-grade NAT range. Treat as private: anything
-  // reachable here is a tailnet peer, not a public URL.
   ["100.64.0.0", 10, "private"],
   ["224.0.0.0", 4, "reserved"], // multicast
   ["240.0.0.0", 4, "reserved"], // reserved, incl. 255.255.255.255 broadcast
@@ -58,20 +50,15 @@ function classifyIPv4(ip: string): PrivateClassification {
 }
 
 function classifyIPv6(ip: string): PrivateClassification {
-  // Normalise: lower-case, drop zone id (fe80::1%eth0).
   const bare = ip.toLowerCase().split("%")[0];
   if (bare === "::" || bare === "::0") return "unspecified";
   if (bare === "::1") return "loopback";
-  // IPv4-mapped (::ffff:a.b.c.d) — classify the embedded v4.
   if (bare.startsWith("::ffff:")) {
     const v4 = bare.slice(7);
     if (net.isIPv4(v4)) return classifyIPv4(v4);
   }
-  // fe80::/10 — link-local
   if (/^fe[89ab][0-9a-f]?:/.test(bare)) return "link-local";
-  // fc00::/7 — unique local addresses
   if (/^f[cd][0-9a-f]{0,2}:/.test(bare)) return "private";
-  // ff00::/8 — multicast
   if (bare.startsWith("ff")) return "reserved";
   return "public";
 }
@@ -93,25 +80,15 @@ export interface UrlCheckResult {
   resolved?: string[];
 }
 
-/**
- * Pre-flight check for an agent-driven fetch: allowed only when every
- * resolved IP is public (or JARELA_ALLOW_PRIVATE_FETCH=1). Unresolvable
- * hosts are rejected rather than left to undici to re-resolve uninspected.
- */
 export async function checkPublicUrl(rawUrl: string): Promise<UrlCheckResult> {
-  if (getConfig().allowPrivateFetch) {
-    return { allowed: true };
-  }
+  if (getConfig().allowPrivateFetch) return { allowed: true };
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
     return { allowed: false, reason: "invalid-url" };
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return { allowed: false, reason: "unsupported-scheme" };
-  }
-  // Strip [] from IPv6 literals so net.isIP / dns.lookup work.
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { allowed: false, reason: "unsupported-scheme" };
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host)) {
     const cls = classifyAddress(host);

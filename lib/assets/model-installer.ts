@@ -1,7 +1,4 @@
-// Shared "find, download, expose readiness" state machine for local models.
-// The embedding (ADR-0101) and Whisper (ADR-0131) models share these rules:
-// prefer a bundled copy, else download once into the data directory, fail
-// fast while downloading, back off after a failure, expose a pollable status.
+// ADR-0101, ADR-0131
 import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
@@ -14,7 +11,6 @@ export interface ModelStatus {
   error?: string;
 }
 
-/** Thrown while a model is not available yet; callers surface a retry. */
 export class ModelNotReadyError extends Error {
   readonly transient = true;
 }
@@ -26,24 +22,15 @@ interface DownloadState {
 }
 
 export interface ModelInstallerOptions {
-  /** Human label used in log lines and error messages, e.g. "Whisper model". */
   label: string;
-  /** Resolved lazily so tests can redirect the data directory. */
   resolveDataDir: () => string;
-  /** Path under the data directory, e.g. `models/whisper`. */
   dataSubdir: string;
-  /** Path under `process.cwd()` that holds an offline bundled copy. */
   bundledSubdir: string;
-  /** Pinned files, used for the completeness check. */
   files: ReadonlyArray<{ path: string; size: number }>;
   totalBytes: number;
-  /** Directory that actually contains the model files, inside an assets root. */
   modelDir: (assetsRoot: string) => string;
-  /** Environment variable that disables downloading when set to "0". */
   disabledEnv: string;
-  /** `globalThis` key holding the memoized download state. */
   stateKey: string;
-  /** Verifies, then downloads (and re-verifies) the pinned assets. */
   ensure: (assetsRoot: string, options: { timeoutMs: number }) => Promise<unknown>;
   downloadingMessage: string;
   failedMessage: (error: string) => string;
@@ -54,12 +41,10 @@ export interface ModelInstallerOptions {
 }
 
 export interface ModelInstaller {
-  /** `<data>/<dataSubdir>` — the assets root for this family. */
   downloadedRoot(): string;
   isDownloadDisabled(): boolean;
   getStatus(): ModelStatus;
   startDownload(options?: { force?: boolean }): Promise<string>;
-  /** Installed root with a trailing separator, or a transient throw. */
   requireRoot(): string;
 }
 
@@ -92,9 +77,6 @@ export function createModelInstaller(options: ModelInstallerOptions): ModelInsta
     ];
   }
 
-  // Size-only check: cheap enough for every call. Downloads are hash-verified
-  // before they are swapped into place, so a complete set of correctly sized
-  // files is the verified model.
   function hasCompleteModel(root: string): boolean {
     return files.every((file) => {
       const path = join(options.modelDir(root), file.path);
@@ -153,11 +135,6 @@ export function createModelInstaller(options: ModelInstallerOptions): ModelInsta
     return current.promise;
   }
 
-  /**
-   * Installed root when present. Otherwise start the download in the
-   * background and throw a transient error so the caller fails fast instead
-   * of holding a request open for a multi-megabyte download.
-   */
   function requireRoot(): string {
     const found = findRoot();
     if (found) return withTrailingSep(found.root);

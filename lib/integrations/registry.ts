@@ -1,7 +1,3 @@
-// Static registry of all integration manifests. New integrations must be
-// added here AND ship a manifest.ts (scripts/check-integration-manifests.mjs
-// checks both). Static imports keep them visible to the Next.js bundler.
-
 import { atlassianManifest } from "@/lib/integrations/atlassian/manifest";
 import { deepseekWebManifest } from "@/lib/integrations/deepseek-web/manifest";
 import { githubManifest } from "@/lib/integrations/github/manifest";
@@ -29,11 +25,8 @@ const RAW: IntegrationManifest[] = [
   outlookManifest,
 ];
 
-// Validate at module load so a bad manifest fails fast.
 const MANIFESTS: IntegrationManifest[] = RAW.map((m) => validateManifest(m));
 
-// Publish dependency declarations for the tool catalog without making it
-// import this module (see lib/dependencies/integration-declaration.ts).
 for (const manifest of MANIFESTS) {
   registerIntegrationDependencies(manifest.id, manifest.dependencies);
 }

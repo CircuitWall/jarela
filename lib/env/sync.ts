@@ -1,19 +1,3 @@
-// Env-sync orchestrator. Reads the user's FULL shell env (rc-sourced on
-// macOS/Linux, User registry on Windows), then:
-//
-//   1. Writes the ENV_ALLOWLIST credential vars into the encrypted
-//      integration store with per-field provenance. "Panel-wins-once-
-//      touched": a field whose source is `"user"` is never overwritten; an
-//      `"rc"` (or absent) one is, so rotating a key in `.zshrc` flows
-//      through to the tools on the next sync.
-//   2. Refreshes the full shell-env snapshot in
-//      `lib/tools/security/subprocess-env.ts` (`setFullShellEnv`), which
-//      every subprocess Jarela spawns merges in, so CLIs (gh, aws, …) see
-//      credentials that only live in rc files.
-//
-// Runs once per process from `lib/db/index.ts` after DB init (silent,
-// fire-and-forget) and on demand via POST /api/v1/env-sync.
-
 import { getEffectiveAllowlist, type EnvFieldMapping } from "./allowlist";
 import { discoverAllShellEnv, type DiscoveredEnv } from "./discover";
 import {
@@ -36,14 +20,11 @@ export type SyncAction =
   | "absent";       // env var not set in any allowlist alias
 
 export interface SyncCandidate {
-  /** Which env var name actually held the value (first present alias). */
   envVar: string | null;
   integration: string;
   field: string;
-  /** Current meta source for this field — what's in the DB right now. */
   current_source: FieldSource | "absent";
   current_value_present: boolean;
-  /** Masked preview of the rc value (full value for non-secret fields). */
   rc_value_preview: string | null;
   action: SyncAction;
 }
@@ -51,29 +32,20 @@ export interface SyncCandidate {
 export interface SyncResult {
   discovered: DiscoveredEnv;
   candidates: SyncCandidate[];
-  /** Subset of `candidates` where action === "would-write" and apply=true. */
   applied_count: number;
   ts: string;
 }
 
-/** Public — non-mutating; lets the UI show what *would* happen. */
 export async function previewEnvSync(): Promise<SyncResult> {
   return runSync(false);
 }
 
-/** Public — mutates the DB (writes "rc"-sourced fields). */
 export async function applyEnvSync(): Promise<SyncResult> {
   return runSync(true);
 }
 
-// Boot-hook guard; the on-demand API endpoint bypasses it.
 let _bootRanPromise: Promise<SyncResult> | null = null;
 
-/**
- * Idempotent boot-time apply. First call kicks off; subsequent calls
- * within the same process return the same promise. Errors are
- * swallowed (logged) — env-sync is best-effort, never blocks startup.
- */
 export function runEnvSyncOnce(): Promise<SyncResult | null> {
   if (_bootRanPromise) return _bootRanPromise.catch(() => null);
   _bootRanPromise = applyEnvSync();
@@ -88,7 +60,6 @@ async function runSync(apply: boolean): Promise<SyncResult> {
   const ts = new Date().toISOString();
   const candidates: SyncCandidate[] = [];
 
-  // Group writes by integration so we issue one putMemory per row.
   const writesByIntegration = new Map<string, Record<string, string>>();
   const metaUpdates: Array<{ name: string; field: string; source: FieldSource }> = [];
 
@@ -120,10 +91,7 @@ async function runSync(apply: boolean): Promise<SyncResult> {
   return { discovered, candidates, applied_count, ts };
 }
 
-function evaluateCandidate(
-  m: EnvFieldMapping,
-  values: Record<string, string>,
-): SyncCandidate {
+function evaluateCandidate(m: EnvFieldMapping, values: Record<string, string>): SyncCandidate {
   const envVar = m.envVars.find((n) => values[n]) ?? null;
   const rcValue = envVar ? values[envVar] : null;
   const meta = getIntegrationMeta(m.integration);

@@ -1,13 +1,3 @@
-// Browser-control command queue. Agent tools in `lib/tools/web/browser-control.ts`
-// enqueue here; the extension long-polls `/api/v1/extension/browser/poll`,
-// runs the command in the active tab, and POSTs the outcome to
-// `/api/v1/extension/browser/result`, which resolves the awaiting tool.
-//
-// Single in-process, ephemeral queue (single-Next.js-process invariant); a
-// restart aborts in-flight commands. All routes are loopback-only like the
-// rest of `/api/v1/extension/*`, so the channel needs no shared secret on the
-// default 127.0.0.1 bind.
-
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { isLoopbackRequest } from "@/lib/auth/access";
@@ -22,46 +12,23 @@ import {
 import { clearForegroundTabPresence, setForegroundTabPresence } from "@/lib/api/foreground-presence";
 import { isAmbientContextEnabled } from "@/lib/stores/app-settings";
 
-// Soft cap on queued commands so a runaway LLM can't bloat memory; 32 leaves
-// headroom for legitimate multi-step flows.
 export const MAX_QUEUE_DEPTH = 32;
 
-// Per-command ceiling regardless of the requested timeout_ms (matches the
-// upper end of the per-route SSE timeouts).
 export const MAX_COMMAND_TIMEOUT_MS = 120_000;
 
-// Default per-command timeout: generous for slow loads, short of a minute.
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
-// Long-poll hold time; under the ~30s MV3 service-worker kill so an idle
-// reconnect cycle does not abort an active poll.
 export const POLL_WAIT_MS = 25_000;
 
-// "Extension connected" window. Past this since the last poll, with no
-// poller parked, the SW is almost certainly dead, so `enqueueCommand` fails
-// fast instead of waiting out the per-command timeout. Larger than
-// POLL_WAIT_MS so a healthy extension mid-recycle isn't flagged offline.
 export const EXTENSION_LIVENESS_WINDOW_MS = 75_000;
-
-// --------------------------------------------------------------------- //
-// Command / result type contracts (shared with the extension via JSON)  //
-// --------------------------------------------------------------------- //
 
 export const ScrollTo = z.enum(["top", "bottom", "into-view"]);
 export const ScreenshotFormat = z.enum(["png", "jpeg"]);
 export const ExtractFormat = z.enum(["text", "html", "outerHTML"]);
 
-// Wire-contract version between app and extension. Bump whenever a command
-// shape changes in a way an older extension cannot execute, so a stale
-// service worker is distinguishable from a code defect.
 export const BROWSER_PROTOCOL_VERSION = 3;
 
-// `auto_snapshot` asks the extension to snapshot after a successful
-// state-changing action, so the tool wrapper can update its locator cache
-// and diff without a follow-up `browser_snapshot` call.
-// Locators resolve against the *live* DOM at execution time (ADR-0123 D1):
-// ref (latest snapshot) → role + name → selector, so a re-render between
-// observation and action costs no extra model round trip.
+// Locators resolve against the live DOM at execution time (ADR-0123 D1).
 const LocatorShape = {
   selector: z.string().min(1).max(2000).optional(),
   ref: z.number().int().min(0).optional(),
@@ -122,9 +89,6 @@ const WaitCommandShape = z.object({
   timeout_ms: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
 });
 
-// Expectations for a batch step. The step is considered failed when an
-// expectation is not met within its own budget, which stops the batch
-// instead of letting the model discover the desync one turn later.
 const BatchExpectShape = z.object({
   selector: z.string().min(1).max(2000).optional(),
   text: z.string().min(1).max(2000).optional(),
@@ -255,9 +219,6 @@ export type BrowserCommand = BrowserCommandPayload & {
 const ResultBodyShape = z.object({
   cmd_id: z.string().min(1).max(128),
   ok: z.boolean(),
-  // Free-form result data — each command type returns its own shape.
-  // The agent tool stringifies whatever lands here, so we deliberately
-  // keep this loose; per-type assertions happen tool-side.
   data: z.unknown().optional(),
   error: z.string().max(4000).optional(),
 });
@@ -266,30 +227,18 @@ export type BrowserResult =
   | { cmd_id: string; ok: true; data: unknown }
   | { cmd_id: string; ok: false; error: string; data?: unknown };
 
-// --------------------------------------------------------------------- //
-// In-memory queue                                                       //
-// --------------------------------------------------------------------- //
-
 interface PendingEntry {
   command: BrowserCommand;
   resolve: (r: BrowserResult) => void;
-  // Hard-deadline timer; fails the agent tool when it fires.
   expiry: ReturnType<typeof setTimeout>;
-  // Picked entries stay queued so a late /result POST can still resolve.
   picked: boolean;
   pickedAt: number | null;
 }
 
-// FIFO dispatch order plus an O(1) cmd_id index over the same entries.
 const queue: PendingEntry[] = [];
 const byId = new Map<string, PendingEntry>();
 
-// Parked pollers, resolved by a new command or the long-poll timer.
 const pollWaiters: Array<(c: BrowserCommand | null) => void> = [];
-
-// --------------------------------------------------------------------- //
-// Extension connectivity tracking (updated on every `/poll`)            //
-// --------------------------------------------------------------------- //
 
 let lastPollAt = 0;
 let pollerWaiting = 0;
@@ -302,12 +251,9 @@ export interface ExtensionStatus {
   lastSeenMs: number;            // ms since the last `/poll` hit, or -1 if never
   pendingCommands: number;
   liveness_window_ms: number;
-  /** Protocol the extension reported, or null when it reported none (a pre-handshake build). */
   protocol: number | null;
   protocol_expected: number;
-  /** True when the extension is older or newer than this server's contract. */
   protocol_mismatch: boolean;
-  /** Extension build string, when it reports one. */
   version: string | null;
 }
 
@@ -327,25 +273,13 @@ export function getExtensionStatus(): ExtensionStatus {
   };
 }
 
-/**
- * Record the handshake an extension sends with each poll.
- *
- * A reloaded extension and a stale service worker look identical from the
- * outside; both poll, both answer with the last code they loaded. The
- * protocol a build reports is the only way to tell "this command failed"
- * apart from "this command was never understood". Callers use
- * `mismatchHint` to say which.
- */
 export function recordExtensionHandshake(protocol: unknown, version: unknown): void {
   lastExtensionProtocol =
     typeof protocol === "number" && Number.isFinite(protocol) ? Math.floor(protocol) : null;
   lastExtensionVersion = typeof version === "string" ? version.slice(0, 40) : null;
 }
 
-/** Sentence to append when a browser command fails while the extension reports an older contract. */
 export function extensionMismatchHint(): string | null {
-  // Nothing has polled yet: we know nothing about the build, so guessing is
-  // worse than staying quiet.
   if (lastPollAt === 0) return null;
   if (lastExtensionProtocol === BROWSER_PROTOCOL_VERSION) return null;
   const reported = lastExtensionProtocol === null ? "no protocol" : `protocol ${lastExtensionProtocol}`;
@@ -356,7 +290,6 @@ export function extensionMismatchHint(): string | null {
   );
 }
 
-/** @internal — test-only: reset the connectivity tracker. */
 export function _resetExtensionStatus(): void {
   lastPollAt = 0;
   pollerWaiting = 0;
@@ -364,14 +297,12 @@ export function _resetExtensionStatus(): void {
   lastExtensionVersion = null;
 }
 
-/** @internal — test-only: simulate that the extension just polled. */
 export function _markExtensionSeen(at: number = Date.now()): void {
   lastPollAt = at;
 }
 
 function findUnpicked(): PendingEntry | null {
-  for (const e of queue) if (!e.picked) return e;
-  return null;
+  return queue.find((e) => !e.picked) ?? null;
 }
 
 function markPicked(e: PendingEntry): BrowserCommand {
@@ -412,7 +343,6 @@ function removeEntry(cmdId: string): void {
   byId.delete(cmdId);
 }
 
-// How long a command waits for a known extension to come back before failing.
 export const EXTENSION_RECONNECT_GRACE_MS = 20_000;
 
 async function waitForExtensionConnection(ms: number): Promise<boolean> {
@@ -424,11 +354,6 @@ async function waitForExtensionConnection(ms: number): Promise<boolean> {
   return getExtensionStatus().connected;
 }
 
-/**
- * Enqueue a browser command and return a promise that resolves with the
- * extension's outcome (or rejects with an error). Caller decides the
- * per-command timeout; clamped to MAX_COMMAND_TIMEOUT_MS on the high end.
- */
 export function enqueueCommand(
   payload: BrowserCommandPayload,
   opts?: { timeout_ms?: number },
@@ -443,7 +368,6 @@ export function enqueueCommand(
       }),
     };
   }
-  // Offline extension: fail fast rather than wait out the command timeout.
   const status = getExtensionStatus();
   if (!status.connected) {
     const cmd_id = randomUUID();
@@ -451,9 +375,6 @@ export function enqueueCommand(
       status.lastSeenMs < 0
         ? "no poll has arrived on this server since it started"
         : `last poll was ${Math.round(status.lastSeenMs / 1000)}s ago`;
-    // A restart, a suspended MV3 worker, or one missed alarm cycle all look
-    // "disconnected" for a few seconds. Failing instantly here is what made a
-    // recoverable channel hand the user a "click the toolbar icon" errand.
     if (status.lastSeenMs >= 0) {
       return {
         cmd_id,
@@ -507,16 +428,10 @@ export function enqueueCommand(
   const entry: PendingEntry = { command, resolve: resolveOuter, expiry, picked: false, pickedAt: null };
   queue.push(entry);
   byId.set(cmd_id, entry);
-  // Wake any waiting poller.
   dispatchToNextWaiter();
   return { cmd_id, promise };
 }
 
-/**
- * Block until a command is available, or the poll-wait window elapses.
- * Resolves with `null` on idle expiry so the extension can immediately
- * re-poll without any error path.
- */
 export function pollNextCommand(waitMs: number = POLL_WAIT_MS): Promise<BrowserCommand | null> {
   const e = findUnpicked();
   if (e) return Promise.resolve(markPicked(e));
@@ -537,11 +452,6 @@ export function pollNextCommand(waitMs: number = POLL_WAIT_MS): Promise<BrowserC
   });
 }
 
-/**
- * Deliver an extension-side outcome back to the awaiting agent tool.
- * No-op when the cmd_id is unknown — the agent may have already timed
- * out, or the extension may be replaying a result after a server restart.
- */
 export function submitResult(result: BrowserResult): { matched: boolean } {
   const entry = byId.get(result.cmd_id);
   if (!entry) return { matched: false };
@@ -552,7 +462,6 @@ export function submitResult(result: BrowserResult): { matched: boolean } {
   return { matched: true };
 }
 
-/** @internal — test-only: drop every pending command and wake pollers with null. */
 export function _resetQueue(): void {
   for (const e of queue) {
     clearTimeout(e.expiry);
@@ -560,20 +469,12 @@ export function _resetQueue(): void {
   }
   queue.length = 0;
   byId.clear();
-  while (pollWaiters.length > 0) {
-    const w = pollWaiters.shift()!;
-    w(null);
-  }
+  for (const w of pollWaiters.splice(0)) w(null);
 }
 
-/** @internal — test-only: how many commands are currently buffered. */
 export function _queueDepth(): number {
   return queue.length;
 }
-
-// --------------------------------------------------------------------- //
-// HTTP handlers                                                         //
-// --------------------------------------------------------------------- //
 
 function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -587,7 +488,6 @@ function badRequest(msg: string): Response {
   return jsonResponse({ error: msg }, 400);
 }
 
-/** Parse a JSON body against `shape`, or return the 400 response to send. */
 async function parseJsonBody<T extends z.ZodTypeAny>(
   req: Request,
   shape: T,
@@ -604,10 +504,7 @@ async function parseJsonBody<T extends z.ZodTypeAny>(
   return parsed.data;
 }
 
-async function awaitBrowserCommand(
-  payload: BrowserCommandPayload,
-  timeout_ms: number | undefined,
-): Promise<Response> {
+async function awaitBrowserCommand(payload: BrowserCommandPayload, timeout_ms: number | undefined): Promise<Response> {
   const { promise } = enqueueCommand(payload, { timeout_ms });
   const result = await promise;
   if (!result.ok) return jsonResponse({ error: result.error }, 503);
@@ -616,9 +513,7 @@ async function awaitBrowserCommand(
 
 export async function handleBrowserPoll(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
-  // Any poll proves the SW is alive right now.
   lastPollAt = Date.now();
-  // Cap the client's wait_ms so a misbehaving caller can't pin a worker.
   let waitMs = POLL_WAIT_MS;
   if (req.method === "POST") {
     try {
@@ -664,12 +559,7 @@ export async function handleBrowserStatus(req: Request): Promise<Response> {
   return jsonResponse(getExtensionStatus());
 }
 
-/**
- * Ambient surroundings ingest (ADR-0082). The extension pushes the page the
- * user is looking at while its side panel is open; DELETE retracts it when
- * the panel closes. Metadata only — page content stays behind the explicit
- * browser_snapshot / browser_extract tools.
- */
+// ADR-0082
 export async function handleBrowserForeground(req: Request): Promise<Response> {
   if (!isLoopbackRequest(req)) return loopbackForbidden();
   if (req.method === "DELETE") {
@@ -677,8 +567,6 @@ export async function handleBrowserForeground(req: Request): Promise<Response> {
     return jsonResponse({ ok: true, cleared: true });
   }
   if (!isAmbientContextEnabled()) {
-    // Retract anything already held so turning the setting off takes effect
-    // immediately rather than at the next TTL expiry.
     clearForegroundTabPresence();
     return jsonResponse({ ok: true, accepted: false, reason: "ambient context disabled" });
   }

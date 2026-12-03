@@ -25,9 +25,7 @@ const SOURCES: SourceDef[] = [
     name: "OpenAI",
     pricing_url: "https://openai.com/api/pricing/",
     notes: "Official pricing page (HTML)",
-    fallback_urls: [
-      "https://platform.openai.com/docs/pricing",
-    ],
+    fallback_urls: ["https://platform.openai.com/docs/pricing"],
   },
   {
     id: "anthropic",
@@ -46,9 +44,7 @@ const SOURCES: SourceDef[] = [
     name: "DeepSeek",
     pricing_url: "https://platform.deepseek.com/pricing",
     notes: "Official pricing page (HTML)",
-    fallback_urls: [
-      "https://api-docs.deepseek.com/quick_start/pricing",
-    ],
+    fallback_urls: ["https://api-docs.deepseek.com/quick_start/pricing"],
   },
   {
     id: "cohere",
@@ -65,10 +61,7 @@ const SOURCES: SourceDef[] = [
       "https://github.com/marketplace/models/pricing",
       "https://docs.github.com/en/billing/concepts/product-billing/github-models",
     ],
-    search_queries: [
-      "GitHub Copilot pricing",
-      "GitHub Models pricing per token",
-    ],
+    search_queries: ["GitHub Copilot pricing", "GitHub Models pricing per token"],
   },
 ] as const;
 
@@ -169,7 +162,6 @@ export async function refreshPricingSnapshot(opts?: { force?: boolean; ttlDays?:
   const existing = await readPricingSnapshot();
   if (!force && existing) {
     const ageDays = (Date.now() - Date.parse(existing.generated_at)) / (24 * 60 * 60 * 1000);
-    // A future generated_at (clock skew, copied snapshot) must not pin the cache as fresh.
     if (Number.isFinite(ageDays) && ageDays >= 0 && ageDays < ttlDays) {
       return { refreshed: false, reason: "fresh", snapshot: existing };
     }
@@ -180,10 +172,7 @@ export async function refreshPricingSnapshot(opts?: { force?: boolean; ttlDays?:
     : SOURCES;
 
   const fetched: PricingSnapshotSource[] = [];
-  for (const source of selected) {
-    const row = await fetchSource(source);
-    fetched.push(row);
-  }
+  for (const source of selected) fetched.push(await fetchSource(source));
 
   let sources: PricingSnapshotSource[] = fetched;
   if (providerFilter.size > 0 && existing?.sources?.length) {
@@ -330,7 +319,6 @@ function parseGoogleResultLinks(html: string): string[] {
   const seen = new Set<string>();
 
   let m: RegExpExecArray | null;
-  // Shared /g regex: an early break leaves lastIndex mid-string for the next page.
   GOOGLE_RESULT_RE.lastIndex = 0;
   while ((m = GOOGLE_RESULT_RE.exec(html)) !== null) {
     const raw = m[1] ?? "";
@@ -377,23 +365,15 @@ async function fetchHtml(url: string): Promise<FetchAttempt> {
       error: res.ok ? null : `HTTP ${res.status}`,
     };
   } catch (error) {
-    return {
-      url,
-      ok: false,
-      status: null,
-      body: "",
-      etag: null,
-      last_modified: null,
-      error: errorMessage(error),
-    };
+    return failedAttempt(url, errorMessage(error));
   }
 }
 
-async function safeLlmExtract(
-  source: SourceDef,
-  resolvedUrl: string,
-  html: string,
-): Promise<LlmModelRate[] | null> {
+function failedAttempt(url: string, error: string): FetchAttempt {
+  return { url, ok: false, status: null, body: "", etag: null, last_modified: null, error };
+}
+
+async function safeLlmExtract(source: SourceDef, resolvedUrl: string, html: string): Promise<LlmModelRate[] | null> {
   if (!getConfig().pricingLlmExtract) return null;
   try {
     return await llmExtractModelRates({
@@ -407,16 +387,10 @@ async function safeLlmExtract(
   }
 }
 
-function mergeModelRates(
-  regex: ModelPricingRate[],
-  llm: LlmModelRate[] | null,
-): ModelPricingRate[] {
+function mergeModelRates(regex: ModelPricingRate[], llm: LlmModelRate[] | null): ModelPricingRate[] {
   if (!llm || llm.length === 0) return regex;
   const merged = new Map<string, ModelPricingRate>();
   for (const row of regex) merged.set(row.model_id, row);
-  // LLM wins per model_id: its confidence ladder is stricter (prompt-enforced)
-  // and it can read context the regex window misses. Regex rows for models
-  // the LLM didn't return stay as a safety net.
   for (const row of llm) merged.set(row.model_id, row);
   return [...merged.values()].slice(0, 100);
 }
@@ -460,12 +434,9 @@ async function searchCandidateUrls(
   source: SourceDef,
   remember: (attempt: FetchAttempt) => void,
 ): Promise<string[]> {
-  const searchQueries = source.search_queries && source.search_queries.length > 0
+  const searchQueries = source.search_queries?.length
     ? source.search_queries
-    : [
-      `${source.name} API pricing per 1M tokens`,
-      `${source.name} model pricing`,
-    ];
+    : [`${source.name} API pricing per 1M tokens`, `${source.name} model pricing`];
 
   const candidateUrls: string[] = [];
   for (const q of searchQueries) {
@@ -512,15 +483,7 @@ async function fetchSource(source: SourceDef): Promise<PricingSnapshotSource> {
   const searched = await tryUrls(candidateUrls.slice(0, 3), "; fallback via Google search");
   if (searched) return searched;
 
-  const fallback: FetchAttempt = best ?? {
-    url: source.pricing_url,
-    ok: false,
-    status: null,
-    body: "",
-    etag: null,
-    last_modified: null,
-    error: "no fetch attempts completed",
-  };
+  const fallback: FetchAttempt = best ?? failedAttempt(source.pricing_url, "no fetch attempts completed");
 
   return {
     id: source.id,

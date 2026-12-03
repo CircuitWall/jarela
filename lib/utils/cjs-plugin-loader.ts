@@ -19,21 +19,11 @@ export interface PluginLoadError {
 }
 
 export interface PluginScanOptions<T> {
-  /** Absolute directory to scan. May not exist yet — that yields zero results. */
   dir: string;
-  /** Names that already belong to built-in objects of the same kind. */
   builtins: ReadonlySet<string>;
-  /**
-   * Validate a loaded module. Return the validated object on success,
-   * or `null` to skip with a generic "invalid shape" error. Throw to
-   * surface a custom error message via `error.message`.
-   */
   validate: (mod: unknown) => T | null;
-  /** Extract the unique name of a validated object. */
   getName: (def: T) => string;
-  /** Human-readable kind for the generic invalid-shape error message. */
   kindLabel: string;
-  /** Console-prefix scope, e.g. `"providers"` / `"tools"`. */
   logScope: string;
 }
 
@@ -42,14 +32,12 @@ export interface PluginScanResult<T> {
   errors: PluginLoadError[];
 }
 
-/** Scan `dir` for plugin files; returns valid defs plus per-file errors. Safe to call per request. */
 export function scanCjsPlugins<T>(opts: PluginScanOptions<T>): PluginScanResult<T> {
   const { dir, builtins, validate, getName, kindLabel, logScope } = opts;
   const defs: Array<{ def: T; file: string }> = [];
   const errors: PluginLoadError[] = [];
   if (!existsSync(dir)) return { defs, errors };
 
-  // Anchor to a real on-disk path: import.meta.url is a virtual chunk URL.
   const { createRequire } = (
     process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
   ).getBuiltinModule("node:module");
@@ -63,7 +51,6 @@ export function scanCjsPlugins<T>(opts: PluginScanOptions<T>): PluginScanResult<
   }
 
   const seen = new Set<string>();
-  // Record a per-file error and log it at `level`; `logLine` is the console text.
   const reject = (entry: string, error: string, level: "error" | "warn", ...logLine: unknown[]): void => {
     errors.push({ file: entry, error });
     console[level](...logLine);

@@ -1,9 +1,3 @@
-/**
- * The model-facing surface of a release (prompt texts plus built-in tool
- * descriptions and schemas). Release changesets diff two snapshots so version
- * adoption knows what may need adapting. Pure — collection is surface-collect.ts.
- */
-
 import { z } from "zod";
 
 export const SURFACE_SNAPSHOT_SCHEMA_VERSION = 1;
@@ -28,15 +22,12 @@ export interface SurfaceSnapshot {
 const changeKindSchema = z.enum(["added", "removed", "changed"]);
 export type SurfaceChangeKind = z.infer<typeof changeKindSchema>;
 
-// The diff types are inferred from these schemas, which also validate the
-// bundled changeset feed (changesets.ts), so the two cannot drift apart.
 export const promptChangeSchema = z.object({
   id: z.string(),
   source: z.string(),
   change: changeKindSchema,
   added_lines: z.array(z.string()),
   removed_lines: z.array(z.string()),
-  /** Lines beyond the excerpt cap, so readers know the excerpt is partial. */
   omitted_lines: z.number().int().nonnegative(),
 });
 export type PromptChange = z.infer<typeof promptChangeSchema>;
@@ -61,7 +52,6 @@ export interface SurfaceDelta {
 }
 
 const SECTION_HEADER = /^--- (.+) ---$/;
-/** Sections whose content depends on the host machine or the moment of collection. */
 const VOLATILE_SECTIONS = new Set(["Host environment", "System signals"]);
 const VOLATILE_LINES = [/^Current time:/, /^Current local date and time:/];
 const MAX_EXCERPT_LINES = 12;
@@ -72,11 +62,6 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/**
- * Splits an assembled agent system prompt into its `--- Title ---` sections,
- * dropping host- and time-dependent content so two snapshots of the same code
- * compare equal on any machine.
- */
 export function splitSystemPromptSections(prompt: string): Record<string, string> {
   const sections: Record<string, string[]> = {};
   let current = "Preamble";
@@ -131,7 +116,6 @@ export function diffPrompts(prev: Record<string, SurfacePrompt>, next: Record<st
     const afterSet = new Set(afterLines);
     const added = excerpt(afterLines.filter((line) => !beforeSet.has(line)));
     const removed = excerpt(beforeLines.filter((line) => !afterSet.has(line)));
-    // Whitespace-only edits change the text but not what the model reads.
     if (before && after && added.lines.length === 0 && removed.lines.length === 0) continue;
     changes.push({
       id,

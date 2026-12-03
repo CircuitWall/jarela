@@ -1,12 +1,3 @@
-// Periodic health-probe runner. Runs the probes from ./probes.ts and turns
-// state transitions into `health_alert` notification events, so the user
-// isn't re-toasted every ~10min cycle while an integration stays broken:
-//   * fail → first failure since last success, or every RE_ALERT_MS while
-//            still failing (a reminder after a dismissed toast).
-//   * recovered → a failing probe is green again.
-// "Unconfigured" probes never alert. State is per-process on globalThis, so
-// a restart re-evaluates from scratch.
-
 import { publish } from "@/lib/notifications/bus";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import {
@@ -28,18 +19,13 @@ export interface ProbeState {
   label: string;
   lastResult: HealthResult | null;
   lastCheckedAt: number;
-  // null when never failed; set to first-failure timestamp while failing.
   failingSince: number | null;
-  // last time we published an alert for this probe — drives the re-alert
-  // backoff. Reset to 0 on recovery.
   lastAlertAt: number;
 }
 
 interface RunnerState {
   probes: Map<ProbeName, ProbeState>;
   lastRunAt: number;
-  // Set while a run is in flight so two concurrent triggers (scheduler +
-  // /api/v1/health/probes?refresh=1) don't double-probe every vendor.
   inFlight: boolean;
 }
 
@@ -70,7 +56,6 @@ function getOrInit(name: ProbeName): ProbeState {
   return s;
 }
 
-// Public: snapshot for the /api/v1/health/probes route.
 export interface HealthSnapshot {
   ranAt: number;
   probes: Array<{
@@ -113,42 +98,30 @@ function publishAlert(
   publish({ type: "health_alert", probe: s.name, label: s.label, category: s.category, status, error, ts: now });
 }
 
-// Publish-vs-skip decision for a single probe transition.
 function reconcileProbe(s: ProbeState, next: HealthResult, now: number): void {
   if (next.ok) {
-    // Was failing, now green — publish a one-shot recovery.
     if (s.failingSince !== null) publishAlert(s, "recovered", null, now);
     s.failingSince = null;
     s.lastAlertAt = 0;
     return;
   }
-  // Unconfigured probes never alert — operator hasn't configured them.
   if (next.status === "unconfigured") {
     s.failingSince = null;
     s.lastAlertAt = 0;
     return;
   }
-  // Failing: alert on first failure since last green, OR on re-alert
-  // interval. Don't compare equal error strings — a flapping vendor
-  // shouldn't fall through the cracks.
   const wasFailing = s.failingSince !== null;
   if (!wasFailing) s.failingSince = now;
   const sinceLastAlert = now - s.lastAlertAt;
   const shouldAlert = !wasFailing || sinceLastAlert >= RE_ALERT_MS;
   if (shouldAlert) {
     s.lastAlertAt = now;
-    // Tag transient/error/auth_failed verbatim so the UI can colour-code.
     const alertStatus = next.status === "auth_failed" ? "auth_failed"
       : next.status === "transient" ? "transient" : "error";
     publishAlert(s, alertStatus, next.error ?? "probe failed", now);
   }
 }
 
-/**
- * Run every registered probe in parallel and reconcile state. Returns the
- * fresh snapshot. Safe to call concurrently — re-entrant calls return the
- * stale snapshot until the in-flight run finishes.
- */
 export async function runAllHealthProbes(now: number = Date.now()): Promise<HealthSnapshot> {
   if (state.inFlight) return getHealthSnapshot();
   state.inFlight = true;
@@ -165,10 +138,6 @@ export async function runAllHealthProbes(now: number = Date.now()): Promise<Heal
       s.lastResult = next;
       s.lastCheckedAt = now;
       reconcileProbe(s, next, now);
-      // Feed the non-secret credential health store so `list_integrations`
-      // and the UI can distinguish configured from verified. Only an
-      // authentication rejection marks the credential invalid; transient
-      // and network errors leave the previous observation alone.
       if (next.ok) recordCredentialSuccess(name, "probe");
       else if (next.status === "auth_failed") {
         recordCredentialFailure(name, { source: "probe", message: next.error ?? "authentication failed" });
@@ -181,7 +150,6 @@ export async function runAllHealthProbes(now: number = Date.now()): Promise<Heal
   }
 }
 
-/** Exposed for tests so they can reset state between cases. */
 export function _resetHealthRunner(): void {
   state.probes.clear();
   state.lastRunAt = 0;

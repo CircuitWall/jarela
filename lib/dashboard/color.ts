@@ -1,5 +1,3 @@
-// Pure color helpers for dashboard chart rendering.
-
 export function parseHexColor(value: string): [number, number, number] | null {
   if (typeof value !== "string") return null;
   const hex = value.trim();

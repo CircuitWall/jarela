@@ -1,12 +1,3 @@
-// Persistent env-var overrides written to ~/.jarela/env-overrides.json
-// (or $JARELA_DB_DIR/env-overrides.json). Read once at boot and injected
-// into process.env before any module reads its config. Mutated at runtime
-// by /api/v1/env PATCH/DELETE; a hot-reload path resets the config cache
-// so non-restart-required vars take effect immediately.
-//
-// Format: a flat JSON object of `JARELA_*` → string. Anything not in
-// ENV_SCHEMA is rejected at write time (no free-form keys).
-
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { getDataDir } from "@/lib/db/data-dir";
@@ -26,8 +17,6 @@ export interface OverridesFile {
 
 const EMPTY: OverridesFile = { version: 1, entries: {} };
 
-// Keep only string entries the current schema knows about, so schema
-// renames / removals silently drop stale rows rather than block boot.
 function parseOverridesFile(raw: string): OverridesFile {
   const parsed = JSON.parse(raw) as Partial<OverridesFile>;
   if (!parsed || parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== "object") return EMPTY;
@@ -39,8 +28,6 @@ function parseOverridesFile(raw: string): OverridesFile {
   return { version: 1, entries: filtered };
 }
 
-// A missing file is normal. A corrupt one is logged and ignored rather than
-// killing boot; the operator can delete it and restart.
 function readFailure(err: unknown): OverridesFile {
   const e = err as NodeJS.ErrnoException;
   if (e.code !== "ENOENT") console.warn(`[env-overrides] failed to read ${overridesPath()}: ${e.message}`);
@@ -56,8 +43,6 @@ export async function readOverrides(): Promise<OverridesFile> {
 }
 
 export function readOverridesSync(): OverridesFile {
-  // Sync read for the boot path, where async would force callers up the
-  // module chain to await. Used exactly once in instrumentation-node.
   const fsSync = require("node:fs") as typeof import("node:fs");
   try {
     return parseOverridesFile(fsSync.readFileSync(overridesPath(), "utf8"));
@@ -72,15 +57,10 @@ export async function writeOverrides(next: OverridesFile): Promise<void> {
   const filtered: Record<string, string> = {};
   for (const [k, v] of Object.entries(next.entries)) {
     if (typeof v !== "string") continue;
-    if (!known.has(k)) {
-      throw new Error(`unknown env var: ${k}`);
-    }
+    if (!known.has(k)) throw new Error(`unknown env var: ${k}`);
     filtered[k] = v;
   }
   const out: OverridesFile = { version: 1, entries: filtered };
-  // Validate every entry against its schema before persisting; refuse
-  // bad values at write time so we never write garbage that boot would
-  // then have to reject silently.
   for (const [name, value] of Object.entries(filtered)) {
     const def = known.get(name);
     if (!def) continue;
@@ -96,17 +76,6 @@ export function validateForSchema(def: EnvVarDef, value: string): string | null 
   return parsed.success ? null : parsed.error.issues[0]?.message ?? "invalid value";
 }
 
-/**
- * Apply persisted overrides into process.env. Called once at boot from
- * instrumentation-node BEFORE any module reads env. Idempotent — safe to
- * call multiple times (subsequent calls overwrite earlier values when
- * the file changes on disk).
- *
- * Skips keys that already have a non-empty value in process.env: the
- * env Jarela was launched with always wins over the persisted overrides.
- * That keeps explicit `JARELA_PORT=… npm start` behavior predictable
- * regardless of what's in the overrides file.
- */
 export function applyOverridesToProcessEnv(): { applied: number; skipped: number } {
   const file = readOverridesSync();
   let applied = 0;
@@ -123,14 +92,7 @@ export function applyOverridesToProcessEnv(): { applied: number; skipped: number
   return { applied, skipped };
 }
 
-/**
- * Set or unset a single override and persist the result. value === null
- * unsets. Returns the resulting overrides snapshot.
- */
-export async function patchOverride(
-  name: string,
-  value: string | null,
-): Promise<OverridesFile> {
+export async function patchOverride(name: string, value: string | null): Promise<OverridesFile> {
   return patchOverrides([{ name, value }]);
 }
 

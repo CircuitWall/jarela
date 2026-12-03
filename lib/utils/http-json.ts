@@ -4,15 +4,8 @@ export interface CappedResponseText {
   truncated: boolean;
 }
 
-// Node's fetch decodes correctly labelled gzip responses. Some upstreams
-// omit Content-Encoding, so detect and decode raw gzip bodies as a fallback.
-export async function readResponseTextCapped(
-  res: Response,
-  maxBytes: number,
-): Promise<CappedResponseText> {
-  if (!Number.isFinite(maxBytes)) {
-    throw new RangeError("maxBytes must be finite.");
-  }
+export async function readResponseTextCapped(res: Response, maxBytes: number): Promise<CappedResponseText> {
+  if (!Number.isFinite(maxBytes)) throw new RangeError("maxBytes must be finite.");
   const limit = Math.max(0, Math.floor(maxBytes));
 
   if (!res.body) {

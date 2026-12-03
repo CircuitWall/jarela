@@ -1,27 +1,5 @@
-// PIN-wrapped keyfile format (ADR-0063 v1).
-//
-// Wraps the 32-byte at-rest master key with a Key Encryption Key (KEK)
-// derived from a 6-digit PIN via scrypt. The wrapped blob is what gets
-// written to `${JARELA_DB_DIR}/.secret-key.enc` when the user opts in
-// from the Security panel.
-//
-// On-disk layout (90 bytes total, all numbers big-endian):
-//
-//   offset  bytes  field
-//   0       1      version           // 0x01
-//   1       1      kdf               // 0x01 = scrypt
-//   2       4      kdf_log2_n        // scrypt cost (N = 2 ** kdf_log2_n)
-//   6       4      kdf_r             // scrypt block size
-//   10      4      kdf_p             // scrypt parallelism
-//   14      16     kdf_salt
-//   30      12     aes_nonce         // GCM nonce
-//   42      32     wrapped_key       // AES-256-GCM(master_key, KEK)
-//   74      16     auth_tag
-//   90      <end>
-//
-// The KDF parameters are stored inline so v2 can tune them without a
-// destructive migration: unwrap reads kdf_* out of the blob and feeds
-// them straight to crypto.scrypt.
+// PIN-wrapped keyfile format (ADR-0063 v1). 90-byte big-endian layout:
+// version(1) kdf(1) log2_n(4) r(4) p(4) salt(16) nonce(12) wrapped_key(32) tag(16).
 
 import {
   createCipheriv,
@@ -34,9 +12,6 @@ import { errorMessage } from "@/lib/utils/error";
 const VERSION_V1 = 0x01;
 const KDF_SCRYPT = 0x01;
 
-// OWASP 2024 scrypt parameters: N=2^17 (~128 MiB), r=8, p=1 — ~500 ms
-// per derivation, so brute-forcing the 1 M-PIN keyspace offline is
-// memory-bandwidth bound.
 const SCRYPT_LOG2_N = 17;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
@@ -46,7 +21,6 @@ const SALT_LENGTH = 16;
 const NONCE_LENGTH = 12;
 const MASTER_KEY_LENGTH = 32;
 
-// ~128 * r * N bytes exceeds Node's default 32 MiB scrypt maxmem.
 const SCRYPT_MAXMEM = 256 * 1024 * 1024;
 
 export const PIN_WRAPPED_KEYFILE_SIZE = 90;
@@ -72,9 +46,7 @@ export function isWrappedKeyfile(buf: Buffer): boolean {
 }
 
 export function wrapMasterKey(masterKey: Buffer, pin: string): Buffer {
-  if (masterKey.length !== MASTER_KEY_LENGTH) {
-    throw new Error(`master key must be ${MASTER_KEY_LENGTH} bytes`);
-  }
+  if (masterKey.length !== MASTER_KEY_LENGTH) throw new Error(`master key must be ${MASTER_KEY_LENGTH} bytes`);
   assertValidPin(pin);
 
   const salt = randomBytes(SALT_LENGTH);
@@ -85,8 +57,6 @@ export function wrapMasterKey(masterKey: Buffer, pin: string): Buffer {
   const wrappedKey = Buffer.concat([cipher.update(masterKey), cipher.final()]);
   const tag = cipher.getAuthTag();
 
-  // Zero the KEK promptly to shorten the window where two pieces of key
-  // material sit in memory together.
   kek.fill(0);
 
   return serialize({
@@ -102,9 +72,7 @@ export function wrapMasterKey(masterKey: Buffer, pin: string): Buffer {
   });
 }
 
-// Throws `InvalidPinError` on bad PIN (the AES-GCM auth tag is what
-// fails — there is no separate verifier, the tag IS the verifier).
-// Throws other errors for malformed blob, unsupported version, etc.
+// The GCM auth tag is the PIN verifier: a tag mismatch throws InvalidPinError.
 export function unwrapMasterKey(buf: Buffer, pin: string): Buffer {
   assertValidPin(pin);
   const parsed = parse(buf);
@@ -118,18 +86,11 @@ export function unwrapMasterKey(buf: Buffer, pin: string): Buffer {
       decipher.update(parsed.wrappedKey),
       decipher.final(),
     ]);
-    if (masterKey.length !== MASTER_KEY_LENGTH) {
-      // Defensive: catches a blob crafted with a different wrappedKey length.
-      throw new Error(`unwrapped key wrong length: ${masterKey.length}`);
-    }
+    if (masterKey.length !== MASTER_KEY_LENGTH) throw new Error(`unwrapped key wrong length: ${masterKey.length}`);
     return masterKey;
   } catch (err) {
-    // A GCM tag mismatch ("unable to authenticate data") means a wrong
-    // PIN; the typed error lets the route answer 401 instead of 500.
     const msg = errorMessage(err);
-    if (/authenticate|state|tag/i.test(msg)) {
-      throw new InvalidPinError();
-    }
+    if (/authenticate|state|tag/i.test(msg)) throw new InvalidPinError();
     throw err;
   } finally {
     kek.fill(0);
@@ -143,11 +104,8 @@ export class InvalidPinError extends Error {
   }
 }
 
-// 6 ASCII digits, checked before spending the ~500 ms scrypt cost.
 function assertValidPin(pin: string): void {
-  if (typeof pin !== "string" || !/^\d{6}$/.test(pin)) {
-    throw new Error("PIN must be exactly 6 digits");
-  }
+  if (typeof pin !== "string" || !/^\d{6}$/.test(pin)) throw new Error("PIN must be exactly 6 digits");
 }
 
 function deriveKek(pin: string, salt: Buffer, log2N: number, r: number, p: number): Buffer {
@@ -170,15 +128,9 @@ function serialize(w: WrappedKeyfile): Buffer {
 }
 
 function parse(buf: Buffer): WrappedKeyfile {
-  if (buf.length !== PIN_WRAPPED_KEYFILE_SIZE) {
-    throw new Error(`wrapped keyfile wrong size: ${buf.length}`);
-  }
-  if (buf[0] !== VERSION_V1) {
-    throw new Error(`unsupported wrapped keyfile version: 0x${buf[0].toString(16)}`);
-  }
-  if (buf[1] !== KDF_SCRYPT) {
-    throw new Error(`unsupported KDF id: 0x${buf[1].toString(16)}`);
-  }
+  if (buf.length !== PIN_WRAPPED_KEYFILE_SIZE) throw new Error(`wrapped keyfile wrong size: ${buf.length}`);
+  if (buf[0] !== VERSION_V1) throw new Error(`unsupported wrapped keyfile version: 0x${buf[0].toString(16)}`);
+  if (buf[1] !== KDF_SCRYPT) throw new Error(`unsupported KDF id: 0x${buf[1].toString(16)}`);
   return {
     version: buf[0],
     kdf: buf[1],

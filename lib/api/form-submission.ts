@@ -17,11 +17,7 @@ const Body = z.object({
   agent_id: z.string().trim().min(1).max(200).optional(),
 });
 
-function response(
-  body: Record<string, unknown> | null,
-  status: number,
-  origin: string | null,
-): Response {
+function response(body: Record<string, unknown> | null, status: number, origin: string | null): Response {
   return new Response(body ? JSON.stringify(body) : null, {
     status,
     headers: {
@@ -59,12 +55,8 @@ function composePreferencePrompt(
 
 export async function handleFormSubmission(req: Request): Promise<Response> {
   const origin = req.headers.get("origin");
-  if (!isExtensionOrigin(origin)) {
-    return response({ error: "browser extension origin required" }, 403, null);
-  }
-  if (!isLoopbackRequest(req)) {
-    return response({ error: "loopback only" }, 403, origin);
-  }
+  if (!isExtensionOrigin(origin)) return response({ error: "browser extension origin required" }, 403, null);
+  if (!isLoopbackRequest(req)) return response({ error: "loopback only" }, 403, origin);
 
   let raw: unknown;
   try {
@@ -74,9 +66,7 @@ export async function handleFormSubmission(req: Request): Promise<Response> {
   }
 
   const parsed = Body.safeParse(raw);
-  if (!parsed.success) {
-    return response({ error: parsed.error.issues[0]?.message ?? "invalid body" }, 400, origin);
-  }
+  if (!parsed.success) return response({ error: parsed.error.issues[0]?.message ?? "invalid body" }, 400, origin);
 
   const input = parsed.data;
   const safeUrl = sanitizeSubmissionUrl(input.url);
@@ -88,9 +78,7 @@ export async function handleFormSubmission(req: Request): Promise<Response> {
   if (fields.length === 0) return response(null, 204, origin);
 
   const picked = pickThread(input.agent_id);
-  if ("error" in picked) {
-    return response({ error: "no agent configured" }, 503, origin);
-  }
+  if ("error" in picked) return response({ error: "no agent configured" }, 503, origin);
 
   try {
     await runAgentTurn({
@@ -122,9 +110,7 @@ export async function handleFormSubmission(req: Request): Promise<Response> {
 
 export function handleFormSubmissionOptions(req: Request): Response {
   const origin = req.headers.get("origin");
-  if (!isExtensionOrigin(origin)) {
-    return response({ error: "browser extension origin required" }, 403, null);
-  }
+  if (!isExtensionOrigin(origin)) return response({ error: "browser extension origin required" }, 403, null);
   return new Response(null, {
     status: 204,
     headers: {

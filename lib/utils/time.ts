@@ -1,9 +1,3 @@
-/**
- * Relative-time helpers shared by UI components. Past is suffixed " ago"
- * and future prefixed "in " (unless `signed` is false). Units: <60s "Ns",
- * <60m "Nm", <48h "Nh", else "Nd".
- */
-
 export type TimeInput = number | string | Date;
 
 function toMs(input: TimeInput): number {
@@ -13,9 +7,7 @@ function toMs(input: TimeInput): number {
 }
 
 interface Options {
-  /** Append " ago" / prefix "in " for past / future. Default true. */
   signed?: boolean;
-  /** Use "<1m" rather than "Ns" for sub-minute deltas. Default false. */
   collapseSeconds?: boolean;
 }
 
@@ -41,10 +33,6 @@ export function formatRelative(input: TimeInput, opts: Options = {}): string {
   return past ? `${txt} ago` : `in ${txt}`;
 }
 
-/**
- * Like `formatRelative`, but falls back to an absolute locale date once the
- * delta exceeds `maxDays` (default 7).
- */
 export function formatRelativeOrDate(input: TimeInput, maxDays = 7): string {
   const ms = toMs(input);
   const abs = Math.abs(ms - Date.now());

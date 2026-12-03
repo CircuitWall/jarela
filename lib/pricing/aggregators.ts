@@ -61,16 +61,11 @@ interface AggregatorSourceDefinition {
   id: AggregatorPricingSource["id"];
   name: string;
   url: string;
-  parse: (payload: unknown, providerFilter: ReadonlySet<string>) => AggregatorModelRate[];
+  parse: (payload: unknown) => AggregatorModelRate[];
 }
 
 const SOURCES: AggregatorSourceDefinition[] = [
-  {
-    id: "openrouter",
-    name: "OpenRouter",
-    url: "https://openrouter.ai/api/v1/models",
-    parse: parseOpenRouter,
-  },
+  { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1/models", parse: parseOpenRouter },
   {
     id: "litellm",
     name: "LiteLLM catalog",
@@ -84,7 +79,7 @@ export async function fetchAggregatorPricingSources(
 ): Promise<AggregatorPricingSource[]> {
   const previousById = new Map(previous.map((source) => [source.id, source]));
   return Promise.all(SOURCES.map(async (source) => {
-    const result = await fetchOne(source, new Set());
+    const result = await fetchOne(source);
     const old = previousById.get(source.id);
     if (result.ok) return { ...result, last_successful_at: result.fetched_at };
     if (!old) return result;
@@ -96,10 +91,7 @@ export async function fetchAggregatorPricingSources(
   }));
 }
 
-async function fetchOne(
-  source: AggregatorSourceDefinition,
-  providerFilter: ReadonlySet<string>,
-): Promise<AggregatorPricingSource> {
+async function fetchOne(source: AggregatorSourceDefinition): Promise<AggregatorPricingSource> {
   const fetched_at = new Date().toISOString();
   try {
     const response = await fetch(source.url, {
@@ -122,13 +114,11 @@ async function fetchOne(
       return failed(source, fetched_at, status, "Aggregator returned invalid JSON", etag);
     }
 
-    const model_rates = source.parse(payload, providerFilter);
+    const model_rates = source.parse(payload);
     if (model_rates.length === 0) return failed(source, fetched_at, status, "No usable model rates found", etag);
     return sourceResult(source, fetched_at, { ok: true, status, error: null, etag, model_rates });
   } catch (error) {
-    const message = error instanceof Error && error.name === "TimeoutError"
-      ? "Request timed out"
-      : "Request failed";
+    const message = error instanceof Error && error.name === "TimeoutError" ? "Request timed out" : "Request failed";
     return failed(source, fetched_at, null, message, null);
   }
 }
@@ -180,7 +170,7 @@ function hasConditionalPricing(record: Record<string, unknown>): boolean {
   return Object.keys(record).some((key) => /^(?:overrides|pricing_tiers)$|(?:input|output|cache).*?(?:above|below|tier|threshold)|(?:above|below|tier|threshold).*?(?:input|output|cache)/i.test(key));
 }
 
-function parseOpenRouter(payload: unknown, providerFilter: ReadonlySet<string>): AggregatorModelRate[] {
+function parseOpenRouter(payload: unknown): AggregatorModelRate[] {
   const parsed = OpenRouterPayloadSchema.safeParse(payload);
   if (!parsed.success) return [];
   const rates: AggregatorModelRate[] = [];
@@ -190,7 +180,7 @@ function parseOpenRouter(payload: unknown, providerFilter: ReadonlySet<string>):
     const [rawProvider, ...modelParts] = modelResult.data.id.split("/");
     if (!rawProvider || modelParts.length === 0 || modelResult.data.id.includes(":")) continue;
     const provider = canonicalProvider(rawProvider.replace(/^~/, ""));
-    if (!provider || (providerFilter.size > 0 && !providerFilter.has(provider))) continue;
+    if (!provider) continue;
     const model_id = modelParts.join("/").trim().toLowerCase();
     const pricing = modelResult.data.pricing ?? {};
     const input = perMillion(pricing.prompt);
@@ -211,7 +201,7 @@ function parseOpenRouter(payload: unknown, providerFilter: ReadonlySet<string>):
   return rates.sort(compareRates);
 }
 
-function parseLiteLlm(payload: unknown, providerFilter: ReadonlySet<string>): AggregatorModelRate[] {
+function parseLiteLlm(payload: unknown): AggregatorModelRate[] {
   const parsed = z.record(z.string(), z.unknown()).safeParse(payload);
   if (!parsed.success) return [];
   const rates: AggregatorModelRate[] = [];
@@ -220,7 +210,7 @@ function parseLiteLlm(payload: unknown, providerFilter: ReadonlySet<string>): Ag
     if (!entryResult.success || !entryResult.data.litellm_provider) continue;
     const rawProvider = entryResult.data.litellm_provider;
     const provider = canonicalProvider(rawProvider);
-    if (!provider || (providerFilter.size > 0 && !providerFilter.has(provider))) continue;
+    if (!provider) continue;
     const model_id = modelIdWithoutProvider(rawId, rawProvider);
     const input = perMillion(entryResult.data.input_cost_per_token);
     const output = perMillion(entryResult.data.output_cost_per_token);

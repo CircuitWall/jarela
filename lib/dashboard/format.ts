@@ -1,5 +1,3 @@
-// Currency + number formatting shared by dashboard sorts and donut labels.
-
 export interface CurrencyConversion {
   currency: string;
   rate_from_usd: number;

@@ -1,13 +1,4 @@
-/**
- * On-demand runtime packages (ADR-0122): large npm runtimes most installs never
- * use (local embeddings, agent SDKs) are resolved at call time from
- * `$JARELA_PACKAGES_DIR` (or the app root in a dev checkout) via
- * `createRequire`, so Next never resolves them at build time and a missing
- * package is a normal state. Installing is an explicit operator action.
- *
- * Imports only leaf modules: `lib/embeddings/local.ts` reaches this from the
- * tool registry's module graph, so the package loader here would be a cycle.
- */
+// ADR-0122
 import { join } from "node:path";
 
 import { getPackagesDir } from "@/lib/tools/packages/packages-dir";
@@ -39,7 +30,6 @@ function runtimeRequire(anchor: string): NodeJS.Require {
   return moduleBuiltin.createRequire(anchor);
 }
 
-/** Load a runtime package from the packages dir (or the app root), or null. */
 export function loadRuntimePackage<T extends AnyModule>(packageName: string): T | null {
   const override = testOverrides.get(packageName);
   if (override) return override as T;
@@ -48,24 +38,19 @@ export function loadRuntimePackage<T extends AnyModule>(packageName: string): T 
     const managed = runtimeRequire(join(getPackagesDir(), "_anchor"));
     return managed(managed.resolve(join(getPackagesDir(), "node_modules", packageName))) as T;
   } catch {
-    // Fall through to the app root (dev checkouts, and the first run after an
-    // upgrade before the on-demand install happens).
+    // Fall through to the app root.
   }
 
-  // An operator-set packages dir is authoritative: never silently fall back to
-  // a developer checkout.
   if (process.env.JARELA_PACKAGES_DIR?.trim()) return null;
 
   try {
     const app = runtimeRequire(join(process.cwd(), "package.json"));
     return app(app.resolve(packageName)) as T;
   } catch {
-    // Not installed anywhere — the caller decides whether that blocks.
     return null;
   }
 }
 
-/** Load a runtime package or throw a message that names the fix. */
 export function requireRuntimePackage<T extends AnyModule>(packageName: string, capability: string): T {
   const loaded = loadRuntimePackage<T>(packageName);
   if (!loaded) throw new RuntimePackageUnavailableError(packageName, capability);
@@ -76,12 +61,10 @@ export function isRuntimePackageInstalled(packageName: string): boolean {
   return loadRuntimePackage(packageName) !== null;
 }
 
-/** @internal — test-only seam for modules loaded through createRequire. */
 export function _setRuntimePackageForTests(packageName: string, module: AnyModule): void {
   testOverrides.set(packageName, module);
 }
 
-/** @internal — test-only. */
 export function _clearRuntimePackageTestOverrides(): void {
   testOverrides.clear();
 }

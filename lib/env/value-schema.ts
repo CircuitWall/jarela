@@ -20,9 +20,7 @@ export function envValueSchema(def: EnvVarDef): z.ZodType<string> {
       .describe(integerDescription(def));
   }
 
-  if (def.type === "bool") {
-    return booleanStringSchema();
-  }
+  if (def.type === "bool") return booleanStringSchema();
 
   if (def.type === "enum") {
     const choices = def.enumValues ?? [];

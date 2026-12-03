@@ -1,10 +1,4 @@
-// Master key management for at-rest encryption (ADR-0005): the 32-byte
-// AES-256-GCM key used by lib/crypto/envelope.ts. Primary storage is the OS
-// keychain via @napi-rs/keyring, reached through a one-shot child process
-// so the store API stays synchronous. When the keychain fails (headless
-// Linux, locked keychain, missing native binary) the key lives in a 0600
-// file at ${dataDir}/.secret-key — same threat model as a plaintext DB for
-// filesystem readers, but the encrypt/decrypt path stays single-shape.
+// Master key management for at-rest encryption (ADR-0005).
 
 import { execFileSync } from "node:child_process";
 import {
@@ -43,9 +37,6 @@ export class MasterKeyLockedError extends Error {
 
 export { InvalidPinError };
 
-// Pinned to globalThis: Next.js dev bundles proxy.ts and route handlers
-// separately, and without shared state the proxy's gate and the routes
-// would disagree about locked/unlocked.
 type MasterKeyGlobals = {
   key: Buffer | null;
   source: MasterKeySource | null;
@@ -73,27 +64,18 @@ function setUnlockedKey(key: Buffer, source: MasterKeySource, label: string): Ma
   return currentStatus();
 }
 
-// Owner-only (0600) write; chmod again in case the file already existed.
+// Owner-only (0600); chmod again in case the file already existed.
 function writePrivateFile(path: string, data: Buffer): void {
   writeFileSync(path, data, { mode: 0o600 });
   try { chmodSync(path, 0o600); } catch { /* */ }
 }
 
-/** Path of the PIN-wrapped keyfile; `caller` names the API in the not-initialized error. */
 function wrappedKeyfilePath(caller: string): string {
   if (!_globals.dataDir) throw new Error(`initMasterKey() must run before ${caller}()`);
   return join(_globals.dataDir, WRAPPED_KEYFILE_NAME);
 }
 
-// Synchronously read or generate the master key (idempotent). Returns
-// where the key lives so callers can warn about the keyfile fallback.
-// Resolution order:
-//   1. ${dataDir}/.secret-key.enc → PIN-wrapped (ADR-0063). Not decrypted:
-//      state is "locked" and getMasterKey() throws until unlockMasterKey().
-//   2. ${dataDir}/.secret-key → authoritative once present; switching key
-//      source would orphan rows encrypted with it (no migration ships yet).
-//   3. The OS keychain via keytar (child process).
-//   4. A freshly generated keyfile.
+// Key source order: PIN-wrapped keyfile (ADR-0063), plaintext keyfile, OS keychain, new keyfile.
 export function initMasterKey(dataDir: string): MasterKeyStatus {
   if (_globals.source && _globals.state) return currentStatus();
 
@@ -101,21 +83,16 @@ export function initMasterKey(dataDir: string): MasterKeyStatus {
   const wrappedPath = join(dataDir, WRAPPED_KEYFILE_NAME);
   const path = join(dataDir, KEYFILE_NAME);
 
-  // 1) PIN-wrapped keyfile â€” stay locked until unlockMasterKey() runs.
   if (existsSync(wrappedPath)) {
     const buf = readFileSync(wrappedPath);
-    if (!isWrappedKeyfile(buf)) {
-      throw new Error(`malformed wrapped keyfile at ${wrappedPath}`);
-    }
+    if (!isWrappedKeyfile(buf)) throw new Error(`malformed wrapped keyfile at ${wrappedPath}`);
     _globals.source = "pin-wrapped-keyfile";
     _globals.state = "locked";
     return currentStatus();
   }
 
-  // 2) Existing plaintext keyfile â€” authoritative.
   if (existsSync(path)) return setUnlockedKey(readFileSync(path), "keyfile", "keyfile");
 
-  // 3) Try keychain via a one-shot child process so we can stay sync.
   try {
     return setUnlockedKey(Buffer.from(loadOrCreateViaKeychain(), "base64"), "keychain", "keychain key");
   } catch (err) {
@@ -124,16 +101,13 @@ export function initMasterKey(dataDir: string): MasterKeyStatus {
     );
   }
 
-  // 4) Fallback: generate a fresh keyfile.
   const key = randomBytes(32);
   writePrivateFile(path, key);
   return setUnlockedKey(key, "keyfile", "keyfile");
 }
 
 export function getMasterKey(): Buffer {
-  if (_globals.state === "locked") {
-    throw new MasterKeyLockedError();
-  }
+  if (_globals.state === "locked") throw new MasterKeyLockedError();
   if (!_globals.key) {
     throw new Error(
       "master key not initialized â€” initMasterKey() must run before any encrypted store access",
@@ -154,8 +128,6 @@ export function isMasterKeyLocked(): boolean {
   return _globals.state === "locked";
 }
 
-// Run `cb` once the key is unlocked (immediately if it already is). Used to
-// defer runCryptoMigration() and background jobs until the PIN is entered.
 export function onMasterKeyUnlocked(cb: () => void): void {
   if (_globals.state === "unlocked") {
     runUnlockListener(cb);
@@ -170,26 +142,17 @@ function runUnlockListener(cb: () => void): void {
   }
 }
 
-// Decrypt the wrapped key with `pin`; throws when not locked and
-// InvalidPinError on a wrong PIN.
 export function unlockMasterKey(pin: string): void {
-  if (_globals.state !== "locked") {
-    throw new Error("master key is not locked");
-  }
+  if (_globals.state !== "locked") throw new Error("master key is not locked");
   const wrappedPath = wrappedKeyfilePath("unlockMasterKey");
   _globals.key = unwrapMasterKey(readFileSync(wrappedPath), pin);
   _globals.state = "unlocked";
   drainUnlockListeners();
 }
 
-// Check a PIN against the wrapped keyfile WITHOUT touching in-memory key
-// state (screen-lock overlay: the key stays loaded). Throws without a
-// wrapped keyfile, and InvalidPinError on a wrong PIN.
 export function verifyPin(pin: string): void {
   const wrappedPath = wrappedKeyfilePath("verifyPin");
-  if (_globals.source !== "pin-wrapped-keyfile") {
-    throw new Error("no PIN-wrapped keyfile");
-  }
+  if (_globals.source !== "pin-wrapped-keyfile") throw new Error("no PIN-wrapped keyfile");
   unwrapMasterKey(readFileSync(wrappedPath), pin).fill(0);
 }
 
@@ -198,19 +161,12 @@ function drainUnlockListeners(): void {
   for (const cb of listeners) runUnlockListener(cb);
 }
 
-// Enable or change the PIN while unlocked. Changing requires currentPin,
-// verified by unwrapping the existing blob. The new wrap is written
-// atomically (tmp + rename), then the keyfile / keychain copy is removed.
 export function setPin(args: { currentPin?: string; newPin: string }): void {
-  if (_globals.state !== "unlocked" || !_globals.key) {
-    throw new MasterKeyLockedError();
-  }
+  if (_globals.state !== "unlocked" || !_globals.key) throw new MasterKeyLockedError();
   const wrappedPath = wrappedKeyfilePath("setPin");
   const keyfilePath = join(_globals.dataDir!, KEYFILE_NAME);
 
   if (_globals.source === "pin-wrapped-keyfile") {
-    // Change-PIN flow: verify the current PIN by unwrapping the blob.
-    // Throws InvalidPinError if wrong â€” propagate to the route.
     if (!args.currentPin) throw new Error("currentPin is required when PIN is already set");
     unwrapMasterKey(readFileSync(wrappedPath), args.currentPin);
   }
@@ -221,7 +177,6 @@ export function setPin(args: { currentPin?: string; newPin: string }): void {
   renameSync(tmp, wrappedPath);
   try { chmodSync(wrappedPath, 0o600); } catch { /* */ }
 
-  // Drop the prior key material so the wrapped file is the only path in.
   if (_globals.source === "keychain") {
     try { deleteFromKeychain(); } catch (err) {
       console.warn(`[jarela] setPin: failed to delete keychain entry: ${(err as Error).message}`);
@@ -236,19 +191,12 @@ export function setPin(args: { currentPin?: string; newPin: string }): void {
   _globals.source = "pin-wrapped-keyfile";
 }
 
-// Disable the PIN while unlocked: verify currentPin, move the key back to
-// the keychain (or a plaintext keyfile), then delete the wrapped blob.
 export function disablePin(currentPin: string): { source: MasterKeySource } {
-  if (_globals.state !== "unlocked" || !_globals.key) {
-    throw new MasterKeyLockedError();
-  }
-  if (_globals.source !== "pin-wrapped-keyfile") {
-    throw new Error("PIN is not enabled");
-  }
+  if (_globals.state !== "unlocked" || !_globals.key) throw new MasterKeyLockedError();
+  if (_globals.source !== "pin-wrapped-keyfile") throw new Error("PIN is not enabled");
   const wrappedPath = wrappedKeyfilePath("disablePin");
   const keyfilePath = join(_globals.dataDir!, KEYFILE_NAME);
 
-  // Verify currentPin by unwrap â€” throws InvalidPinError on mismatch.
   unwrapMasterKey(readFileSync(wrappedPath), currentPin);
 
   let nextSource: MasterKeySource = "keychain";
@@ -270,7 +218,6 @@ export function disablePin(currentPin: string): { source: MasterKeySource } {
   return { source: nextSource };
 }
 
-// Test-only: reset module state so each test gets a fresh init.
 export function __resetMasterKeyForTests(): void {
   _globals.key = null;
   _globals.source = null;
@@ -279,10 +226,6 @@ export function __resetMasterKeyForTests(): void {
   _globals.unlockListeners.length = 0;
 }
 
-// Run `body` in a one-shot child Node process with `keytar`, `SERVICE` and
-// `ACCOUNT` in scope; returns its stdout. Synchronous from the caller's
-// perspective. Capped at 10s in case keytar hangs (e.g. macOS prompt with
-// no user).
 function runKeychainScript(body: string, args: string[] = []): string {
   const script = `
     const keytar = require('@napi-rs/keyring/keytar');
@@ -303,8 +246,6 @@ function runKeychainScript(body: string, args: string[] = []): string {
   });
 }
 
-// Read the existing keyring entry, or generate and store a new one, and
-// return it base64-encoded.
 function loadOrCreateViaKeychain(): string {
   return runKeychainScript(`
       let v = await keytar.getPassword(SERVICE, ACCOUNT);
