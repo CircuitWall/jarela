@@ -1,16 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { UnifiedHookResult } from "@/hooks/useListState";
+import { unified } from "@/hooks/hookUtils";
 import { readBrowserValue, removeBrowserValue, writeBrowserValue } from "@/lib/ui/browser-store";
 
-// ADR-0022: per-agent message-channel display filters.
-//
-// Canonical channel keys — single source of truth for the chat-panel
-// filter toolbar. The first three correspond 1:1 to the persisted
-// `messages.category` column; `tool_use` and `thinking` are pure UI
-// toggles that hide already-rendered sub-content without touching
-// persistence. Mirrors `DISPLAY_FILTER_KEYS` in
-// `lib/stores/agent-configs.ts` — keep both lists in sync.
+// ADR-0022: per-agent message-channel display filters. Mirrors `DISPLAY_FILTER_KEYS` in
+// `lib/stores/agent-configs.ts` — keep both lists in sync. `tool_use` and `thinking` are UI-only.
 export const MESSAGE_FILTER_KEYS = [
   "scheduled_task",
   "watcher",
@@ -29,118 +23,85 @@ const LEGACY_GLOBAL_KEY = "jarela:msg-category-filters";
 const CACHE_KEY_PREFIX = "jarela:msg-filters:"; // + agentId
 const MIGRATION_FLAG_KEY = "jarela:msg-filters:legacy-migrated";
 
-const DEFAULTS: MessageFilters = {
-  scheduled_task: true,
-  watcher: true,
-  bridge: true,
-  extension: true,
-  page_capture: true,
-  synthetic: true,
-  tool_use: true,
-  thinking: true,
-};
+const DEFAULTS = Object.fromEntries(MESSAGE_FILTER_KEYS.map((key) => [key, true])) as MessageFilters;
 
-function readCache(agentId: string): MessageFilters | null {
-  const raw = readBrowserValue(CACHE_KEY_PREFIX + agentId);
+function readJson<T>(key: string): T | null {
+  const raw = readBrowserValue(key);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<MessageFilters>;
-    return { ...DEFAULTS, ...parsed };
+    return JSON.parse(raw) as T;
   } catch {
     return null;
   }
+}
+
+function readCache(agentId: string): MessageFilters | null {
+  const parsed = readJson<Partial<MessageFilters>>(CACHE_KEY_PREFIX + agentId);
+  return parsed ? { ...DEFAULTS, ...parsed } : null;
 }
 
 function writeCache(agentId: string, filters: MessageFilters): void {
   writeBrowserValue(CACHE_KEY_PREFIX + agentId, JSON.stringify(filters));
 }
 
-function readLegacyGlobal(): Partial<MessageFilters> | null {
-  const raw = readBrowserValue(LEGACY_GLOBAL_KEY);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as Partial<MessageFilters>;
-  } catch {
-    return null;
-  }
+function filtersUrl(agentId: string): string {
+  return `/api/v1/agents/${encodeURIComponent(agentId)}/display-filters`;
+}
+
+// Server merges partial PUTs so multi-tab toggles don't clobber; failures keep the optimistic state.
+function putFilters(agentId: string, filters: Partial<MessageFilters> | null): Promise<unknown> {
+  return fetch(filtersUrl(agentId), {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ filters }),
+  }).catch(() => {});
+}
+
+// One-shot: move the legacy global localStorage filters onto the agent being viewed.
+async function migrateLegacyFilters(agentId: string): Promise<void> {
+  const legacy = readBrowserValue(MIGRATION_FLAG_KEY) ? null : readJson<Partial<MessageFilters>>(LEGACY_GLOBAL_KEY);
+  if (!legacy) return;
+  await putFilters(agentId, legacy);
+  writeBrowserValue(MIGRATION_FLAG_KEY, "1");
+  removeBrowserValue(LEGACY_GLOBAL_KEY);
 }
 
 /**
- * Per-agent message-channel display filters.
- *
- * Source of truth lives on `agent_configs.display_filters` (JSON column).
- * The hook fetches on mount / when `agentId` changes, caches in
- * localStorage keyed by agent id to avoid toolbar flicker on reload, and
- * writes through to `PUT /api/v1/agents/:id/display-filters` on every
- * toggle (merged server-side so multi-tab toggles don't clobber).
- *
- * If `agentId` is null/undefined (e.g. agent list still loading) the hook
- * falls back to defaults — toggling is a no-op until an id is provided.
- *
- * Legacy migration: the previous build used a single global localStorage
- * key (`jarela:msg-category-filters`). On first run we copy that value
- * into the first agent's filters, set a one-shot migration flag, and
- * remove the global key. After that the agent column is canonical.
+ * Per-agent message-channel display filters. `agent_configs.display_filters` is canonical;
+ * localStorage caches per agent to avoid toolbar flicker. Without an agent id the hook
+ * shows defaults and toggles are local only.
  */
-export function useMessageFilters(agentId?: string | null): UnifiedHookResult<
-  { filters: MessageFilters },
-  { toggle: (key: MessageFilterKey) => void; reset: () => void }
-> {
+export function useMessageFilters(agentId?: string | null) {
   const [filters, setFilters] = useState<MessageFilters>(() =>
     agentId ? readCache(agentId) ?? DEFAULTS : DEFAULTS,
   );
   const filtersRef = useRef(filters);
-  // Guard against late-arriving GET responses overwriting a more-recent
-  // user toggle. We bump this on every toggle; stale fetches are dropped.
+  // Bumped on every agent change and toggle so late GET responses are dropped.
   const seqRef = useRef(0);
 
-  // Sync from server when the agent changes.
+  const apply = useCallback((next: MessageFilters) => {
+    filtersRef.current = next;
+    setFilters(next);
+  }, []);
+
   useEffect(() => {
-    // Invalidate every prior request before displaying this agent's cached
-    // filters. Without this, an older agent's delayed GET can overwrite the
-    // newly selected Bridge Listener toolbar and make a toggle bounce back.
     const mySeq = ++seqRef.current;
     if (!agentId) {
-      // Agent switched to none — reset to defaults. setState in effect is
-      // intentional here: agentId is the external key driving this state.
-      filtersRef.current = DEFAULTS;
-      setFilters(DEFAULTS);
+      apply(DEFAULTS);
       return;
     }
-    const cached = readCache(agentId);
-    const initial = cached ?? DEFAULTS;
-    filtersRef.current = initial;
-    setFilters(initial);
+    apply(readCache(agentId) ?? DEFAULTS);
     let cancelled = false;
 
     (async () => {
       try {
-        // One-shot legacy migration: if we still have the old global key
-        // AND we haven't migrated yet, push it onto THIS agent (the user
-        // is interacting with it now, so it's the most reasonable owner)
-        // and clear both the global key and the flag's reverse case.
-        const legacy = !readBrowserValue(MIGRATION_FLAG_KEY) ? readLegacyGlobal() : null;
-
-        if (legacy) {
-          await fetch(`/api/v1/agents/${encodeURIComponent(agentId)}/display-filters`, {
-            method: "PUT",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ filters: legacy }),
-          }).catch(() => {});
-          writeBrowserValue(MIGRATION_FLAG_KEY, "1");
-          removeBrowserValue(LEGACY_GLOBAL_KEY);
-        }
-
-        const res = await fetch(
-          `/api/v1/agents/${encodeURIComponent(agentId)}/display-filters`,
-          { method: "GET" },
-        );
+        await migrateLegacyFilters(agentId);
+        const res = await fetch(filtersUrl(agentId), { method: "GET" });
         if (!res.ok) return;
         const body = (await res.json()) as { filters: Partial<MessageFilters> };
         if (cancelled || mySeq !== seqRef.current) return;
         const merged = { ...DEFAULTS, ...body.filters };
-        filtersRef.current = merged;
-        setFilters(merged);
+        apply(merged);
         writeCache(agentId, merged);
       } catch {
         /* offline / first-launch race — defaults are fine */
@@ -150,47 +111,24 @@ export function useMessageFilters(agentId?: string | null): UnifiedHookResult<
     return () => {
       cancelled = true;
     };
-  }, [agentId]);
+  }, [agentId, apply]);
 
-  const toggle = useCallback(
-    (key: MessageFilterKey) => {
-      const next = { ...filtersRef.current, [key]: !filtersRef.current[key] };
-      filtersRef.current = next;
-      setFilters(next);
-      if (!agentId) return;
-      writeCache(agentId, next);
-      seqRef.current++;
-      // Fire-and-forget; cache + state already reflect the new value.
-      // If the request fails we keep the optimistic state — next page
-      // load will reconcile from the server.
-      void fetch(`/api/v1/agents/${encodeURIComponent(agentId)}/display-filters`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ filters: { [key]: next[key] } }),
-      }).catch(() => {});
-    },
-    [agentId],
-  );
+  const toggle = useCallback((key: MessageFilterKey) => {
+    const next = { ...filtersRef.current, [key]: !filtersRef.current[key] };
+    apply(next);
+    if (!agentId) return;
+    writeCache(agentId, next);
+    seqRef.current++;
+    void putFilters(agentId, { [key]: next[key] });
+  }, [agentId, apply]);
 
   const reset = useCallback(() => {
-    if (!agentId) {
-      filtersRef.current = DEFAULTS;
-      setFilters(DEFAULTS);
-      return;
-    }
-    filtersRef.current = DEFAULTS;
-    setFilters(DEFAULTS);
+    apply(DEFAULTS);
+    if (!agentId) return;
     writeCache(agentId, DEFAULTS);
     seqRef.current++;
-    void fetch(`/api/v1/agents/${encodeURIComponent(agentId)}/display-filters`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ filters: null }),
-    }).catch(() => {});
-  }, [agentId]);
+    void putFilters(agentId, null);
+  }, [agentId, apply]);
 
-  const state = { filters };
-  const commands = { toggle, reset };
-
-  return { state, commands, filters, toggle, reset };
+  return unified({ filters }, { toggle, reset });
 }

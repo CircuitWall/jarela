@@ -1,67 +1,55 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { UnifiedHookResult } from "@/hooks/useListState";
+import { unified } from "@/hooks/hookUtils";
 import { pushToast, type NotifSource } from "@/lib/ui/toasts";
 import { readBrowserValue, writeBrowserValue } from "@/lib/ui/browser-store";
 import { SERVER_ACTIVITY_UPDATE_EVENT } from "@/api/health";
 
-interface RunCompleted {
-  type: "run_completed";
+interface ThreadEvent {
   thread_id: string;
-  agent_id: string | null;
-  status: "done" | "error";
-  preview: string;
+  agent_id: string;
   ts: number;
 }
 
-interface TaskCompleted {
+interface RunCompleted extends Omit<ThreadEvent, "agent_id"> {
+  type: "run_completed";
+  agent_id: string | null;
+  status: "done" | "error";
+  preview: string;
+}
+
+interface TaskCompleted extends ThreadEvent {
   type: "task_completed";
   task_id: string;
-  agent_id: string;
   prompt: string;
-  thread_id: string;
   status: "done" | "error" | "skipped" | "expired" | "cancelled";
   preview: string;
   error?: string;
   silent?: boolean;
   cancel_actor?: "user" | "system";
   cancel_reason?: string;
-  ts: number;
 }
 
-interface BridgeMessageReceived {
+interface BridgeMessageReceived extends ThreadEvent {
   type: "bridge_message_received";
   bridge_id: string;
   remote_jid: string;
   push_name: string | null;
   is_group: boolean;
-  thread_id: string;
-  agent_id: string;
   preview: string;
-  ts: number;
 }
 
-// Browser-extension page-capture pushed a new user message into a thread.
-// Surfaces only as a thread refresh — no toast, no OS notification, since
-// the user just made the capture themselves and is already aware of it.
-interface ThreadMessageAdded {
+// Extension/page-capture pushed a user message; refreshes the thread (toast only for page captures).
+interface ThreadMessageAdded extends ThreadEvent {
   type: "thread_message_added";
-  thread_id: string;
-  agent_id: string;
   source: "page_capture" | "extension" | "system_signal";
-  ts: number;
 }
 
-interface AutomationActivity {
+interface AutomationActivity extends ThreadEvent {
   type: "automation_activity";
-  thread_id: string;
-  agent_id: string;
-  ts: number;
 }
 
-// Background health probe state-transition. Surfaced as a sticky toast
-// so the user can act on an expired token / unreachable vendor before
-// the next agent run hits the same failure mid-conversation.
+// Background health-probe transition, surfaced as a sticky toast.
 interface HealthAlert {
   type: "health_alert";
   probe: string;
@@ -80,56 +68,44 @@ interface ActivityUpdate {
 type NotifEvent = RunCompleted | TaskCompleted | BridgeMessageReceived;
 type StreamEvent = NotifEvent | ThreadMessageAdded | AutomationActivity | HealthAlert | ActivityUpdate;
 
-interface AgentSummary {
-  id: string;
-  name: string;
-}
-
 interface Options {
-  // Predicate: should this event surface as a toast / OS notification?
-  // Returning false suppresses both — used when the user is currently
-  // viewing the agent that completed (the message is already on screen).
+  // False suppresses toast and OS notification (e.g. the user is viewing that agent).
   shouldNotify: (ev: NotifEvent) => boolean;
-  // For titling the toast / notification.
   resolveAgentName: (agentId: string | null) => string;
-  // Optional: return a URL to the agent's avatar so OS notifications show
-  // the agent icon instead of the generic Jarela logo. Null/undefined →
-  // fall back to /icon-192.png.
+  // Avatar URL for OS notifications; falls back to /icon-192.png.
   resolveAgentIcon?: (agentId: string | null) => string | null | undefined;
 }
 
-// Subscribes to /api/v1/events. Each event:
-//   - Always pushes an in-app toast (Teams-style card, bottom-right of the
-//     Jarela window). Works whenever the window is visible — including in
-//     the Edge sidebar.
-//   - Additionally fires a Web Notification when the window is NOT focused
-//     (background tab, minimized, focused-on-another-app). The OS surfaces
-//     it even when Jarela isn't visible. Requires browser permission;
-//     gracefully no-op when not granted.
-// Persist the last-seen-event timestamp across reloads/relaunches.
-// Without this, mobile users who background the PWA (which suspends SSE on
-// iOS) miss every scheduler/cron event that fires while they were away,
-// because the next mount initialised `lastTs` to Date.now() and the
-// server's recentSince() replay returned nothing.
+type Formatted = {
+  title: string;
+  body: string;
+  kind: "info" | "success" | "error";
+  source: NotifSource;
+  sourceLabel: string;
+};
+
+const REPLAY_EVENTS = new Set([
+  "automation_activity", "thread_message_added", "health_alert",
+  "run_completed", "task_completed", "bridge_message_received",
+]);
+
+// Persist the replay cursor so a suspended PWA replays events it missed, clamped to the
+// bus's 6h recent window.
 const LAST_TS_KEY = "jarela.notif.lastTs";
+const MAX_REPLAY_WINDOW_MS = 6 * 60 * 60 * 1000;
+
 function loadLastTs(): number {
   const raw = readBrowserValue(LAST_TS_KEY);
   const n = raw ? Number(raw) : 0;
   if (!Number.isFinite(n) || n <= 0) return 0;
-  // Clamp to the bus's RECENT_LIMIT window — older events are gone from
-  // memory anyway, and we don't want to spam the user with day-old toasts
-  // on the first reopen of a long-idle PWA.
-  const MAX_WINDOW_MS = 6 * 60 * 60 * 1000; // 6h
-  return Math.max(n, Date.now() - MAX_WINDOW_MS);
-}
-function saveLastTs(ts: number): void {
-  writeBrowserValue(LAST_TS_KEY, String(ts));
+  return Math.max(n, Date.now() - MAX_REPLAY_WINDOW_MS);
 }
 
-export function useEventNotifications(options: Options): UnifiedHookResult<
-  { connected: boolean; lastEventTs: number; lastError: string | null },
-  { reconnectNow: () => void }
-> {
+/**
+ * Subscribes to /api/v1/events: every notifiable event pushes an in-app toast, plus a Web
+ * Notification when permission is granted.
+ */
+export function useEventNotifications(options: Options) {
   const lastTsRef = useRef<number>(loadLastTs());
   const optsRef = useRef(options);
   optsRef.current = options;
@@ -147,26 +123,23 @@ export function useEventNotifications(options: Options): UnifiedHookResult<
     let es: EventSource | null = null;
     let cancelled = false;
     let backoff = 500;
-    // Tracked so we can cancel a pending reconnect on unmount; otherwise
-    // the timer fires after the component is gone and the resulting
-    // EventSource leaks (and the cancelled-check doesn't help — we need
-    // to also stop the timer that scheduled it).
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = () => {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    };
 
     function connect() {
       if (cancelled) return;
-      const url = `/api/v1/events?since=${lastTsRef.current}`;
-      es = new EventSource(url);
+      es = new EventSource(`/api/v1/events?since=${lastTsRef.current}`);
       es.onopen = () => {
         setConnected(true);
         setLastError(null);
       };
-
       es.onmessage = (msg) => {
         backoff = 500;
         routeStreamMessage(msg.data, lastTsRef, setLastEventTs, optsRef.current);
       };
-
       es.onerror = () => {
         setConnected(false);
         setLastError("event stream disconnected");
@@ -182,7 +155,7 @@ export function useEventNotifications(options: Options): UnifiedHookResult<
     // iOS can suspend SSE without an error, so replay missed events on foreground.
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      clearTimer();
       try { es?.close(); } catch { /* */ }
       es = null;
       backoff = 500;
@@ -192,23 +165,17 @@ export function useEventNotifications(options: Options): UnifiedHookResult<
     return () => {
       cancelled = true;
       setConnected(false);
-      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      clearTimer();
       document.removeEventListener("visibilitychange", onVisible);
       es?.close();
     };
   }, [reconnectNonce]);
 
-  const state = { connected, lastEventTs, lastError };
-  const commands = { reconnectNow };
+  return unified({ connected, lastEventTs, lastError }, { reconnectNow });
+}
 
-  return {
-    state,
-    commands,
-    connected,
-    lastEventTs,
-    lastError,
-    reconnectNow,
-  };
+function emitThreadUpdated(detail: { thread_id: string; agent_id: string | null; replace_existing?: boolean }) {
+  window.dispatchEvent(new CustomEvent("jarela:thread-updated", { detail }));
 }
 
 function routeStreamMessage(
@@ -229,121 +196,78 @@ function routeStreamMessage(
   }
   if (!ev.ts) return;
   setLastEventTs(ev.ts);
-  // Unknown bus events may update connection diagnostics, but must not
-  // advance the replay cursor or create unread badges.
-  if (![
-    "automation_activity", "thread_message_added", "health_alert",
-    "run_completed", "task_completed", "bridge_message_received",
-  ].includes(ev.type)) return;
+  // Unknown events update diagnostics but must not advance the replay cursor or badges.
+  if (!REPLAY_EVENTS.has(ev.type)) return;
   lastTsRef.current = Math.max(lastTsRef.current, ev.ts);
-  saveLastTs(lastTsRef.current);
+  writeBrowserValue(LAST_TS_KEY, String(lastTsRef.current));
 
   if (ev.type === "automation_activity") {
-    window.dispatchEvent(new CustomEvent("jarela:thread-updated", {
-      detail: {
-        thread_id: ev.thread_id,
-        agent_id: ev.agent_id,
-        replace_existing: true,
-      },
-    }));
+    emitThreadUpdated({ thread_id: ev.thread_id, agent_id: ev.agent_id, replace_existing: true });
     return;
   }
-
-  // Page-capture push: re-fetch the affected thread AND drop a small
-  // toast so the user can see *which* agent received the capture
-  // without having to switch to the chat view first. The capture
-  // itself was made by the user, but the routing target (default
-  // agent's most-recent thread) isn't necessarily the agent they're
-  // currently looking at.
   if (ev.type === "thread_message_added") {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("jarela:thread-updated", {
-        detail: { thread_id: ev.thread_id, agent_id: ev.agent_id },
-      }));
-    }
-    // Extension refine/fill/rewrite turns share this bus only to
-    // refresh open chat views — they don't warrant a toast since the
-    // user just triggered the action from the extension popup/menu.
-    if (ev.source !== "page_capture") return;
-    const agentName = options.resolveAgentName(ev.agent_id);
-    pushToast({
-      kind: "info",
-      source: "system",
-      sourceLabel: "Page capture",
-      title: `📎 Captured to ${agentName}`,
-      body: "A page snippet was added to the most recent thread. Open Jarela to follow up.",
-      agent_id: ev.agent_id,
-      thread_id: ev.thread_id,
-      ttl: 5000,
-    });
+    emitThreadUpdated({ thread_id: ev.thread_id, agent_id: ev.agent_id });
+    // Extension refine/fill turns were triggered by the user; only page captures toast.
+    if (ev.source === "page_capture") toastPageCapture(ev, options);
     return;
   }
-
-  // Background health probes: surface as a sticky toast so the user
-  // notices before the agent burns a turn on an expired token. The
-  // runner already dedups so every health_alert is worth showing.
-  // We add a dedupeKey per (category,label) so a failing→recovered
-  // transition REPLACES the failing card (turning it green and
-  // scheduling a 6s auto-dismiss) instead of stacking a second
-  // toast that the user has to click away manually.
   if (ev.type === "health_alert") {
-    const recovered = ev.status === "recovered";
-    pushToast({
-      kind: recovered ? "success" : "error",
-      source: "system",
-      sourceLabel: ev.category === "llm" ? "LLM provider" : "Integration",
-      title: recovered ? `${ev.label} recovered` : `${ev.label} is failing`,
-      body: ev.error ?? (recovered ? "Probe is green again." : "Probe failed."),
-      agent_id: null,
-      thread_id: null,
-      href: "/setup",
-      hrefLabel: "Open setup",
-      ttl: recovered ? 6000 : 0,
-      dedupeKey: `health:${ev.category}:${ev.label}`,
-    });
+    toastHealthAlert(ev);
     return;
   }
 
-  // Broadcast a thread-updated event regardless of whether we'll
-  // surface a toast / OS notification. Other tabs / devices that
-  // have the chat open for the same thread need to refetch their
-  // message list even when shouldNotify() suppresses the ping
-  // (e.g. the user is actively viewing this agent on the PC while
-  // sending the message from iOS — without this they had to refresh
-  // the chat window to see what they typed on the phone).
-  const evThreadId = (ev as { thread_id?: string }).thread_id;
-  if (evThreadId && typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("jarela:thread-updated", {
-      detail: {
-        thread_id: evThreadId,
-        agent_id: ev.agent_id ?? null,
-        replace_existing: ev.type === "task_completed",
-      },
-    }));
+  // Refresh other open views of the thread even when shouldNotify() suppresses the ping.
+  if (ev.thread_id) {
+    emitThreadUpdated({
+      thread_id: ev.thread_id,
+      agent_id: ev.agent_id ?? null,
+      replace_existing: ev.type === "task_completed",
+    });
   }
-  // No-action checks still refresh the inline activity row, but do not
-  // create a toast, badge, or OS notification.
+  // No-action checks refresh the activity row only: no toast, badge, or OS notification.
   if (
     ev.type === "task_completed"
-    && (
-      ev.status === "skipped"
-      || (ev.silent && ev.status !== "error" && ev.status !== "expired")
-    )
+    && (ev.status === "skipped" || (ev.silent && ev.status !== "error" && ev.status !== "expired"))
   ) return;
   handleEvent(ev, options);
 }
 
+function toastPageCapture(ev: ThreadMessageAdded, options: Options) {
+  pushToast({
+    kind: "info",
+    source: "system",
+    sourceLabel: "Page capture",
+    title: `📎 Captured to ${options.resolveAgentName(ev.agent_id)}`,
+    body: "A page snippet was added to the most recent thread. Open Jarela to follow up.",
+    agent_id: ev.agent_id,
+    thread_id: ev.thread_id,
+    ttl: 5000,
+  });
+}
+
+// The dedupeKey lets a recovery replace the failing card instead of stacking.
+function toastHealthAlert(ev: HealthAlert) {
+  const recovered = ev.status === "recovered";
+  pushToast({
+    kind: recovered ? "success" : "error",
+    source: "system",
+    sourceLabel: ev.category === "llm" ? "LLM provider" : "Integration",
+    title: recovered ? `${ev.label} recovered` : `${ev.label} is failing`,
+    body: ev.error ?? (recovered ? "Probe is green again." : "Probe failed."),
+    agent_id: null,
+    thread_id: null,
+    href: "/setup",
+    hrefLabel: "Open setup",
+    ttl: recovered ? 6000 : 0,
+    dedupeKey: `health:${ev.category}:${ev.label}`,
+  });
+}
+
 function handleEvent(ev: NotifEvent, options: Options) {
   if (!options.shouldNotify(ev)) return;
+  const { title, body, kind, source, sourceLabel } = format(ev, options.resolveAgentName);
 
-  const { title, body, kind, source, sourceLabel } =
-    format(ev, options.resolveAgentName);
-
-  // Always push an in-app toast — it is the source of truth for the
-  // per-agent unread badge (header menu icon, gear panel, chat agent
-  // selector). The OS Web Notification is layered on top when permission
-  // is granted so the user still gets a system ping if Jarela isn't
-  // focused.
+  // The in-app toast drives the per-agent unread badge; the OS notification is layered on top.
   pushToast({
     kind,
     source,
@@ -356,106 +280,75 @@ function handleEvent(ev: NotifEvent, options: Options) {
     ttl: 6000,
   });
 
-  const canOSNotify =
-        typeof Notification !== "undefined" && Notification.permission === "granted";
-  if (canOSNotify) {
-    try {
-      const customIcon = options.resolveAgentIcon?.(ev.agent_id) ?? null;
-      // Tag uniquely per source/identity so a new run replaces the old
-      // run-toast for the same thread, but doesn't collide with a task
-      // or bridge ping that happens to share an id.
-      const tag =
-            ev.type === "run_completed"    ? `run:${ev.thread_id}` :
-              ev.type === "task_completed"   ? `task:${ev.task_id}` :
-              /* bridge_message_received */   `bridge:${ev.bridge_id}:${ev.remote_jid}`;
-      const n = new Notification(title, {
-        body: ev.preview ? `${body}\n\n${ev.preview}` : body,
-        tag,
-        icon: customIcon || "/icon-192.png",
-      });
-      // Click handler: focus the Jarela window, jump to the exact thread
-      // the event happened in (or fall back to just the agent), dismiss
-      // the OS notification.
-      n.onclick = () => {
-        window.focus();
-        const agentId = ev.agent_id;
-        const threadId = (ev as { thread_id?: string }).thread_id ?? null;
-        if (agentId) {
-          window.dispatchEvent(new CustomEvent("jarela:focus-agent", {
-            detail: { agentId, threadId },
-          }));
-        }
-        n.close();
-      };
-    } catch { /* OS rejected — toast is already up, nothing else to do */ }
-  }
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    const tag =
+      ev.type === "run_completed" ? `run:${ev.thread_id}` :
+        ev.type === "task_completed" ? `task:${ev.task_id}` :
+          `bridge:${ev.bridge_id}:${ev.remote_jid}`;
+    const n = new Notification(title, {
+      body: ev.preview ? `${body}\n\n${ev.preview}` : body,
+      tag,
+      icon: options.resolveAgentIcon?.(ev.agent_id) || "/icon-192.png",
+    });
+    n.onclick = () => {
+      window.focus();
+      if (ev.agent_id) {
+        window.dispatchEvent(new CustomEvent("jarela:focus-agent", {
+          detail: { agentId: ev.agent_id, threadId: ev.thread_id ?? null },
+        }));
+      }
+      n.close();
+    };
+  } catch { /* OS rejected — the toast is already up */ }
 }
 
-function format(ev: NotifEvent, resolveName: (id: string | null) => string): {
-  title: string; body: string; kind: "info" | "success" | "error";
-  source: NotifSource; sourceLabel: string;
-} {
-  const name = resolveName(ev.agent_id);
-  if (ev.type === "run_completed") {
-    return ev.status === "error"
-      ? { title: `${name} — error`, body: ev.preview || "Run failed.",
-        kind: "error", source: "run", sourceLabel: "Reply" }
-      : { title: `${name} replied`, body: ev.preview || "Response ready.",
-        kind: "info", source: "run", sourceLabel: "Reply" };
-  }
-  if (ev.type === "task_completed") {
-    if (ev.status === "expired") {
-      return {
-        title: `${name} — background task expired`,
-        body: "The queued check became stale before it could start.",
-        kind: "error", source: "task", sourceLabel: "Scheduled task",
-      };
-    }
-    if (ev.status === "cancelled") {
-      return ev.cancel_actor === "system"
-        ? {
-          title: `${name} — background task cancelled by the system`,
-          body: ev.cancel_reason
-            ? `Stopped automatically: ${ev.cancel_reason}.`
-            : "Stopped automatically before it finished.",
-          kind: "info", source: "task", sourceLabel: "Scheduled task",
-        }
-        : {
-          title: `${name} — background task cancelled`,
-          body: "The active check was stopped.",
-          kind: "info", source: "task", sourceLabel: "Scheduled task",
-        };
-    }
-    if (ev.status === "error") {
-      return {
-        title: `${name} — scheduled task failed`,
-        body: ev.error ?? "Task failed.",
-        kind: "error", source: "task", sourceLabel: "Scheduled task",
-      };
-    }
+function formatTask(ev: TaskCompleted, name: string): Pick<Formatted, "title" | "body" | "kind"> {
+  if (ev.status === "expired") {
     return {
-      // Show only the assistant reply preview — the prompt is what the user
-      // already knows they scheduled, the value of the notification is the
-      // answer that just arrived.
-      title: `${name} — scheduled task completed`,
-      body: ev.preview || "(no output)",
-      kind: "success", source: "task", sourceLabel: "Scheduled task",
+      title: `${name} — background task expired`,
+      body: "The queued check became stale before it could start.",
+      kind: "error",
     };
   }
-  // bridge_message_received
-  // Direction matches the data flow: the inbound side messaged the agent.
-  // Title reads "<sender> → <agent>" so the user sees who reached out to
-  // which of their agents at a glance. For group chats the channel label
-  // already says "WhatsApp group"; we also tag the sender with "(group)"
-  // inside the title so it still reads correctly without the source pill.
-  const who = ev.push_name || ev.remote_jid;
-  const sender = ev.is_group ? `${who} (group)` : who;
-  const channel = ev.is_group ? "WhatsApp group" : "WhatsApp";
-  return {
-    title: `${sender} → ${name}`,
-    body: ev.preview || "(no reply)",
-    kind: "info", source: "bridge", sourceLabel: channel,
-  };
+  if (ev.status === "cancelled" && ev.cancel_actor === "system") {
+    return {
+      title: `${name} — background task cancelled by the system`,
+      body: ev.cancel_reason ? `Stopped automatically: ${ev.cancel_reason}.` : "Stopped automatically before it finished.",
+      kind: "info",
+    };
+  }
+  if (ev.status === "cancelled") {
+    return { title: `${name} — background task cancelled`, body: "The active check was stopped.", kind: "info" };
+  }
+  if (ev.status === "error") {
+    return { title: `${name} — scheduled task failed`, body: ev.error ?? "Task failed.", kind: "error" };
+  }
+  return { title: `${name} — scheduled task completed`, body: ev.preview || "(no output)", kind: "success" };
 }
 
-export type { NotifEvent, AgentSummary };
+function format(ev: NotifEvent, resolveName: (id: string | null) => string): Formatted {
+  const name = resolveName(ev.agent_id);
+  if (ev.type === "run_completed") {
+    const failed = ev.status === "error";
+    return {
+      title: failed ? `${name} — error` : `${name} replied`,
+      body: ev.preview || (failed ? "Run failed." : "Response ready."),
+      kind: failed ? "error" : "info",
+      source: "run",
+      sourceLabel: "Reply",
+    };
+  }
+  if (ev.type === "task_completed") {
+    return { ...formatTask(ev, name), source: "task", sourceLabel: "Scheduled task" };
+  }
+  // Bridge: "<sender> → <agent>"; group senders are tagged so the title reads alone.
+  const who = ev.push_name || ev.remote_jid;
+  return {
+    title: `${ev.is_group ? `${who} (group)` : who} → ${name}`,
+    body: ev.preview || "(no reply)",
+    kind: "info",
+    source: "bridge",
+    sourceLabel: ev.is_group ? "WhatsApp group" : "WhatsApp",
+  };
+}

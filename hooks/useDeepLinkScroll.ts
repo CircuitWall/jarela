@@ -1,12 +1,6 @@
 "use client";
-// Shared scroll-to + highlight effect for settings panels. Each panel renders
-// its rows with stable DOM ids (e.g. id="integration-gmail"); this hook reads
-// state.selectedItem[tab] and, when it changes, scrolls that row into view
-// and adds a one-shot highlight ring.
-//
-// We use querySelector inside the panel's container ref to avoid colliding
-// with id collisions across panels (a memory key shouldn't match an mcp
-// server name even if the strings overlap).
+// Scrolls the row matching state.selectedItem[tab] into view with a one-shot highlight.
+// The lookup is scoped to the panel's container so ids from different panels can't collide.
 
 import { useEffect, useRef, type RefObject } from "react";
 import { useAppContext, type Tab } from "@/contexts/AppContext";

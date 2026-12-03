@@ -1,25 +1,15 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
-import type { UnifiedHookResult } from "@/hooks/useListState";
+import { unified } from "@/hooks/hookUtils";
 
-// When the user has opted in to location sharing, this hook acquires a
-// browser geolocation fix and posts it to the server. It also watches for
-// movement while the tab is open (watchPosition), so the agent's view of
-// the user's location stays roughly fresh without manual refresh.
-//
-// Privacy:
-//   - Nothing is requested or sent unless `consent` is true.
-//   - Disabling consent clears stored coordinates server-side.
-//   - We avoid high-accuracy mode by default — saves battery and is plenty
-//     for "what's nearby" / weather use-cases. Caller can opt in.
+// With consent, posts a geolocation fix and keeps it fresh via watchPosition.
+// Privacy: nothing is requested or sent without `consent`; revoking consent clears the
+// stored coordinates server-side; high accuracy is opt-in.
 export function useLocationSharing(
   consent: boolean,
   opts?: { highAccuracy?: boolean },
-): UnifiedHookResult<
-  { consent: boolean; watching: boolean; lastPostedAt: number | null; lastError: string | null },
-  { clearSharedLocation: () => Promise<void> }
-> {
+) {
   const lastPostedAt = useRef(0);
   const [watching, setWatching] = useState(false);
   const [lastPostedAtMs, setLastPostedAtMs] = useState<number | null>(null);
@@ -67,37 +57,15 @@ export function useLocationSharing(
     };
 
     // One-shot first fix (fast), then a watcher for updates.
-    navigator.geolocation.getCurrentPosition(post, onError, {
-      enableHighAccuracy: opts?.highAccuracy ?? false,
-      maximumAge: 60_000,
-      timeout: 15_000,
-    });
+    const enableHighAccuracy = opts?.highAccuracy ?? false;
+    navigator.geolocation.getCurrentPosition(post, onError, { enableHighAccuracy, maximumAge: 60_000, timeout: 15_000 });
     setWatching(true);
-    const watchId = navigator.geolocation.watchPosition(post, onError, {
-      enableHighAccuracy: opts?.highAccuracy ?? false,
-      maximumAge: 60_000,
-    });
+    const watchId = navigator.geolocation.watchPosition(post, onError, { enableHighAccuracy, maximumAge: 60_000 });
     return () => {
       setWatching(false);
       navigator.geolocation.clearWatch(watchId);
     };
   }, [clearSharedLocation, consent, opts?.highAccuracy]);
 
-  const state = {
-    consent,
-    watching,
-    lastPostedAt: lastPostedAtMs,
-    lastError,
-  };
-  const commands = { clearSharedLocation };
-
-  return {
-    state,
-    commands,
-    consent,
-    watching,
-    lastPostedAt: lastPostedAtMs,
-    lastError,
-    clearSharedLocation,
-  };
+  return unified({ consent, watching, lastPostedAt: lastPostedAtMs, lastError }, { clearSharedLocation });
 }

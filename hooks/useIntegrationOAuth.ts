@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
+import { unified } from "@/hooks/hookUtils";
 import { errorMessage } from "@/lib/utils/error";
 import { isMaskedSecret } from "@/lib/utils/secret-mask";
 import { sanitizeOAuthInput } from "@/lib/utils/oauth-input";
@@ -21,6 +22,20 @@ interface IntegrationOAuthOptions {
   onChanged: () => void;
   onError: (message: string | null) => void;
   onResult: (result: { ok: boolean; message: string } | null) => void;
+}
+
+const POLL_MS = 1500;
+const DEADLINE_MS = 10 * 60_000;
+
+// Resolved per call so spies installed on the API client are honoured.
+function oauthFlow(provider: OAuthProvider) {
+  const i = api.integrations;
+  const flows = {
+    gmail: { label: "Gmail", start: i.gmailOauthStart, status: i.gmailOauthStatus },
+    outlook: { label: "Outlook", start: i.outlookOauthStart, status: i.outlookOauthStatus },
+    atlassian: { label: "Atlassian", start: i.atlassianOauthStart, status: i.atlassianOauthStatus },
+  };
+  return flows[provider];
 }
 
 /** Owns one card's OAuth session; stale requests cannot affect a later session. */
@@ -48,8 +63,7 @@ export function useIntegrationOAuth({
     // Keep pasted zero-width characters and saved mask sentinels off the wire.
     const clientId = sanitizeOAuthInput(values.client_id);
     const clientSecret = sanitizeOAuthInput(values.client_secret);
-    // Gmail has a bundled desktop client; Outlook and Atlassian require a
-    // saved or BYO app.
+    // Gmail has a bundled desktop client; Outlook and Atlassian need a saved or BYO app.
     if (provider !== "gmail" && !credentialId && !configured && (!clientId || !clientSecret)) {
       onError("Enter the OAuth client ID and client secret first.");
       return;
@@ -70,24 +84,7 @@ export function useIntegrationOAuth({
     setConnecting(true);
 
     try {
-      const startMap: Record<OAuthProvider, typeof api.integrations.gmailOauthStart> = {
-        gmail: api.integrations.gmailOauthStart,
-        outlook: api.integrations.outlookOauthStart,
-        atlassian: api.integrations.atlassianOauthStart,
-      };
-      const statusMap: Record<OAuthProvider, (state: string) => ReturnType<typeof api.integrations.gmailOauthStatus>> = {
-        gmail: api.integrations.gmailOauthStatus,
-        outlook: api.integrations.outlookOauthStatus,
-        atlassian: api.integrations.atlassianOauthStatus,
-      };
-      const labelMap: Record<OAuthProvider, string> = {
-        gmail: "Gmail",
-        outlook: "Outlook",
-        atlassian: "Atlassian",
-      };
-      const start = startMap[provider];
-      const status = statusMap[provider];
-      const label = labelMap[provider];
+      const { label, start, status } = oauthFlow(provider);
       const response = await start({
         client_id: clientId && !isMaskedSecret(clientId) ? clientId : undefined,
         client_secret: clientSecret && !isMaskedSecret(clientSecret) ? clientSecret : undefined,
@@ -100,12 +97,22 @@ export function useIntegrationOAuth({
         return;
       }
 
+      const succeed = () => {
+        finish();
+        onResult({ ok: true, message: `Connected to ${label}. Refresh token saved.` });
+        try { popup.close(); } catch {
+          console.warn("Could not close the OAuth popup; close it manually.");
+        }
+        try { onChangedRef.current(); } catch (e) {
+          onError(errorMessage(e));
+        }
+      };
       const startedAt = Date.now();
       let polling = false;
       session.timer = setInterval(async () => {
         if (!isActive()) return;
         // Check the deadline even while a status request is stuck.
-        if (Date.now() - startedAt > 10 * 60_000) {
+        if (Date.now() - startedAt > DEADLINE_MS) {
           fail("Timed out waiting for authorization.");
           return;
         }
@@ -114,32 +121,19 @@ export function useIntegrationOAuth({
         try {
           const result = await status(response.state);
           if (!isActive()) return;
-          if (result.status === "done") {
-            finish();
-            onResult({ ok: true, message: `Connected to ${label}. Refresh token saved.` });
-            try { popup.close(); } catch {
-              console.warn("Could not close the OAuth popup; close it manually.");
-            }
-            try { onChangedRef.current(); } catch (e) {
-              onError(errorMessage(e));
-            }
-          } else if (result.status === "error") {
-            fail(result.error ?? "Authorization failed.");
-          } else if (result.status === "unknown") {
-            fail("Authorization session expired.");
-          }
+          if (result.status === "done") succeed();
+          else if (result.status === "error") fail(result.error ?? "Authorization failed.");
+          else if (result.status === "unknown") fail("Authorization session expired.");
         } catch (e) {
           if (isActive()) fail(errorMessage(e));
         } finally {
           polling = false;
         }
-      }, 1500);
+      }, POLL_MS);
     } catch (e) {
       if (isActive()) fail(errorMessage(e));
     }
   }
 
-  const state = { connecting };
-  const commands = { connectOAuth };
-  return { state, commands, ...state, ...commands };
+  return unified({ connecting }, { connectOAuth });
 }

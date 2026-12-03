@@ -1,30 +1,18 @@
 "use client";
-// Bidirectional sync between AppContext (tab + selectedItem) and the URL's
-// search params. Mounted once in AppShell.
-//
-// On mount: read window.location → dispatch SET_TAB + SET_SELECTION so a
-// fresh load lands on the deep-linked surface. On reducer change: replace
-// the URL via history.replaceState so reload preserves the surface.
-//
-// We use history.replaceState directly rather than next/navigation's
-// router.replace() because the latter triggers a soft navigation that can
-// re-mount route segments — we just want the address bar to mirror state
-// without disturbing the <Activity>-based tab keepalive in AppShell.
+// Bidirectional sync between AppContext (tab + selectedItem) and the URL, mounted once in
+// AppShell. Uses history.replaceState rather than router.replace(), whose soft navigation
+// can re-mount route segments and disturb the <Activity> tab keepalive.
 
 import { useCallback, useEffect, useRef } from "react";
 import { useAppContext, type Tab } from "@/contexts/AppContext";
-import type { UnifiedHookResult } from "@/hooks/useListState";
+import { unified } from "@/hooks/hookUtils";
 import { buildHref, parseHref } from "@/lib/ui/navigate";
 
 const TABS: Tab[] = ["chat", "dashboard", "agents", "memory", "documents", "models", "credentials", "mcp", "extensions", "tools", "tasks", "bridges", "profile", "harness", "settings"];
 
-export function useUrlSync(): UnifiedHookResult<
-  { lastWrittenHref: string | null },
-  { syncFromUrl: () => void; syncToUrl: () => void }
-> {
+export function useUrlSync() {
   const { state, dispatch } = useAppContext();
-  // Idempotency guard: avoid re-firing the initial dispatch when the URL we
-  // just wrote matches the state that wrote it.
+  // Idempotency guard: skip rewriting a URL this hook just wrote.
   const lastWrittenRef = useRef<string | null>(null);
 
   const syncFromUrl = useCallback(() => {
@@ -38,12 +26,8 @@ export function useUrlSync(): UnifiedHookResult<
       tab = "tools";
       item = "packages";
     }
-    // Browser-extension "Open Jarela" passes ?agent=<id> (and optionally
-    // ?thread=<id>) so the app lands on the user's currently-picked
-    // target agent instead of whichever chat was last open. The agent
-    // hint is one-shot — the SET_AGENT / SELECT_THREAD dispatch below
-    // triggers the second effect, which rewrites the URL via buildHref
-    // and drops the hint.
+    // One-shot ?agent=<id>[&thread=<id>] hint from the browser extension; the URL rewrite
+    // triggered by these dispatches drops it.
     if (parsed.thread && parsed.agent) {
       dispatch({ type: "SELECT_THREAD", threadId: parsed.thread, agentId: parsed.agent });
     } else if (parsed.agent) {
@@ -75,20 +59,10 @@ export function useUrlSync(): UnifiedHookResult<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Mirror reducer → URL. Preserve any existing #fragment so message anchors
-  // survive tab toggles.
+  // Mirror reducer → URL, preserving any #fragment so message anchors survive tab toggles.
   useEffect(() => {
     syncToUrl();
   }, [syncToUrl]);
 
-  const stateView = { lastWrittenHref: lastWrittenRef.current };
-  const commands = { syncFromUrl, syncToUrl };
-
-  return {
-    state: stateView,
-    commands,
-    lastWrittenHref: lastWrittenRef.current,
-    syncFromUrl,
-    syncToUrl,
-  };
+  return unified({ lastWrittenHref: lastWrittenRef.current }, { syncFromUrl, syncToUrl });
 }

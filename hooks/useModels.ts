@@ -1,116 +1,56 @@
 "use client";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { api } from "@/api/client";
 import type { ModelConfig, ModelConfigIn, TaskAssignment, ToolPolicy } from "@/api/types";
-import { useListState, type UnifiedHookResult } from "@/hooks/useListState";
+import { thenRefresh, unified } from "@/hooks/hookUtils";
+import { useListState } from "@/hooks/useListState";
 
-export function useModels(): UnifiedHookResult<
-  {
-    models: ModelConfig[];
-    assignments: TaskAssignment[];
-    loading: boolean;
-    error: string | null;
-  },
-  {
-    refresh: () => Promise<void>;
-    create: (name: string, data: ModelConfigIn) => Promise<ModelConfig>;
-    update: (name: string, data: ModelConfigIn) => Promise<ModelConfig>;
-    setDefault: (name: string) => Promise<ModelConfig>;
-    setEnabled: (name: string, enabled: boolean) => Promise<ModelConfig>;
-    remove: (name: string) => Promise<void>;
-    assign: (agent_id: string, model_config_name: string, tool_policy?: ToolPolicy) => Promise<TaskAssignment>;
-    unassign: (agent_id: string) => Promise<void>;
-  }
-> {
-  const {
-    items: models,
-    loading: modelsLoading,
-    error: modelsError,
-    refresh: refreshModels,
-  } = useListState<ModelConfig>({
+export function useModels() {
+  const modelList = useListState<ModelConfig>({
     loader: () => api.models.list(),
     eventName: "jarela:models-changed",
   });
-
-  const {
-    items: assignments,
-    setItems: setAssignments,
-    loading: assignmentsLoading,
-    error: assignmentsError,
-    refresh: refreshAssignments,
-  } = useListState<TaskAssignment>({
+  const assignmentList = useListState<TaskAssignment>({
     loader: () => api.tasks.list(),
     eventName: "jarela:models-changed",
   });
-
-  const loading = modelsLoading || assignmentsLoading;
-  const error = modelsError ?? assignmentsError;
+  const { items: models, refresh: refreshModels } = modelList;
+  const { items: assignments, setItems: setAssignments, refresh: refreshAssignments } = assignmentList;
 
   const refresh = useCallback(async () => {
     await Promise.all([refreshModels(), refreshAssignments()]);
   }, [refreshAssignments, refreshModels]);
 
-  const create = useCallback(async (name: string, data: ModelConfigIn) => {
-    const m = await api.models.create(name, data);
-    await refreshModels();
-    return m;
-  }, [refreshModels]);
+  const commands = useMemo(() => ({
+    refresh,
+    create: thenRefresh((name: string, data: ModelConfigIn) => api.models.create(name, data), refreshModels),
+    update: thenRefresh((name: string, data: ModelConfigIn) => api.models.update(name, data), refreshModels),
+    setDefault: thenRefresh((name: string) => api.models.patch(name, { is_default: true }), refreshModels),
+    setEnabled: thenRefresh((name: string, enabled: boolean) => api.models.patch(name, { enabled }), refreshModels),
+    remove: async (name: string): Promise<void> => {
+      await api.models.delete(name);
+      await refreshModels();
+      setAssignments((p) => p.filter((x) => x.model_config_name !== name));
+    },
+    assign: async (agent_id: string, model_config_name: string, tool_policy?: ToolPolicy) => {
+      const a = await api.tasks.assign(agent_id, model_config_name, tool_policy);
+      setAssignments((p) => {
+        const exists = p.find((x) => x.agent_id === agent_id);
+        return exists ? p.map((x) => (x.agent_id === agent_id ? a : x)) : [...p, a];
+      });
+      return a;
+    },
+    unassign: async (agent_id: string) => {
+      await api.tasks.unassign(agent_id);
+      setAssignments((p) => p.filter((x) => x.agent_id !== agent_id));
+    },
+  }), [refresh, refreshModels, setAssignments]);
 
-  const update = useCallback(async (name: string, data: ModelConfigIn) => {
-    const m = await api.models.update(name, data);
-    await refreshModels();
-    return m;
-  }, [refreshModels]);
-
-  const setDefault = useCallback(async (name: string) => {
-    const m = await api.models.patch(name, { is_default: true });
-    await refreshModels();
-    return m;
-  }, [refreshModels]);
-
-  const setEnabled = useCallback(async (name: string, enabled: boolean) => {
-    const m = await api.models.patch(name, { enabled });
-    await refreshModels();
-    return m;
-  }, [refreshModels]);
-
-  const remove = useCallback(async (name: string): Promise<void> => {
-    await api.models.delete(name);
-    await refreshModels();
-    setAssignments((p) => p.filter((x) => x.model_config_name !== name));
-  }, [refreshModels, setAssignments]);
-
-  const assign = useCallback(async (agent_id: string, model_config_name: string, tool_policy?: ToolPolicy) => {
-    const a = await api.tasks.assign(agent_id, model_config_name, tool_policy);
-    setAssignments((p) => {
-      const exists = p.find((x) => x.agent_id === agent_id);
-      return exists ? p.map((x) => (x.agent_id === agent_id ? a : x)) : [...p, a];
-    });
-    return a;
-  }, [setAssignments]);
-
-  const unassign = useCallback(async (agent_id: string) => {
-    await api.tasks.unassign(agent_id);
-    setAssignments((p) => p.filter((x) => x.agent_id !== agent_id));
-  }, [setAssignments]);
-
-  const state = { models, assignments, loading, error };
-  const commands = { refresh, create, update, setDefault, setEnabled, remove, assign, unassign };
-
-  return {
-    state,
-    commands,
+  const state = {
     models,
     assignments,
-    loading,
-    error,
-    refresh,
-    create,
-    update,
-    setDefault,
-    setEnabled,
-    remove,
-    assign,
-    unassign,
+    loading: modelList.loading || assignmentList.loading,
+    error: modelList.error ?? assignmentList.error,
   };
+  return unified(state, commands);
 }

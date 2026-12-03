@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useWindowEvents } from "@/hooks/hookUtils";
 
 export interface UseListStateOptions<T> {
   loader: () => Promise<T[]>;
@@ -24,12 +25,8 @@ export type UnifiedHookResult<TState extends object, TCommands extends object> =
 } & TState & TCommands;
 
 /**
- * Shared async list state primitive used by UI hooks.
- *
- * Keeps the command/query surface consistent:
- * - `items` for current list snapshot
- * - `loading` and `error` as explicit query state
- * - `refresh()` as the single reload command
+ * Shared async list state primitive: `items`, explicit `loading`/`error`, and `refresh()`
+ * as the single reload command. Late results from superseded requests are dropped.
  */
 export function useListState<T>({
   loader,
@@ -49,17 +46,11 @@ export function useListState<T>({
 
   useEffect(() => {
     loaderRef.current = loader;
-  }, [loader]);
-
-  useEffect(() => {
     eventLoaderRef.current = eventLoader;
-  }, [eventLoader]);
-
-  useEffect(() => {
     onDisabledRef.current = onDisabled;
-  }, [onDisabled]);
+  }, [loader, eventLoader, onDisabled]);
 
-  const refresh = useCallback(async () => {
+  const load = useCallback(async (source: () => Promise<T[]>) => {
     if (!enabled) {
       requestIdRef.current += 1;
       onDisabledRef.current?.();
@@ -69,7 +60,7 @@ export function useListState<T>({
     setLoading(true);
     setError(null);
     try {
-      const nextItems = await loaderRef.current();
+      const nextItems = await source();
       if (requestId === requestIdRef.current) setItems(nextItems);
     } catch (e) {
       if (requestId === requestIdRef.current) {
@@ -81,45 +72,15 @@ export function useListState<T>({
     }
   }, [enabled]);
 
+  const refresh = useCallback(() => load(() => loaderRef.current()), [load]);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  const refreshFromEvent = useCallback(async () => {
-    if (!enabled) {
-      requestIdRef.current += 1;
-      onDisabledRef.current?.();
-      return;
-    }
-    if (!eventLoaderRef.current) {
-      await refresh();
-      return;
-    }
-
-    const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const nextItems = await eventLoaderRef.current();
-      if (requestId === requestIdRef.current) setItems(nextItems);
-    } catch (e) {
-      if (requestId === requestIdRef.current) {
-        setError(e instanceof Error ? e.message : "Failed to load list");
-        setItems([]);
-      }
-    } finally {
-      if (requestId === requestIdRef.current) setLoading(false);
-    }
-  }, [enabled, refresh]);
-
-  useEffect(() => {
-    if (!eventName || typeof window === "undefined") return;
-    const hasEventLoader = Boolean(eventLoaderRef.current);
-    const onChange = () => { void refresh(); };
-    const onEvent = () => { void refreshFromEvent(); };
-    window.addEventListener(eventName, hasEventLoader ? onEvent : onChange);
-    return () => window.removeEventListener(eventName, hasEventLoader ? onEvent : onChange);
-  }, [eventName, refresh, refreshFromEvent]);
+  useWindowEvents(eventName ? [eventName] : [], () => {
+    void load(() => (eventLoaderRef.current ?? loaderRef.current)());
+  });
 
   return { items, setItems, loading, error, refresh };
 }
