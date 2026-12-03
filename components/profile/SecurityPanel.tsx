@@ -6,9 +6,7 @@ import { SettingsCard } from "@/components/ui/SettingsCard";
 import { errorMessage } from "@/lib/utils/error";
 import { SkillExecutionSettings } from "./SkillExecutionSettings";
 
-// SecurityPanel — UI for enabling, changing, or disabling the at-rest
-// PIN (ADR-0063). Talks to /api/v1/security/{state,pin}. The unlock
-// route is exercised by the splash screen, not here.
+// Enable, change, or disable the at-rest PIN (ADR-0063); unlocking happens on the splash screen.
 
 type State = {
   state: "locked" | "unlocked" | null;
@@ -18,23 +16,16 @@ type State = {
 
 type Mode = "idle" | "enable" | "change" | "disable";
 
+const SUCCESS_MESSAGES: Record<Exclude<Mode, "idle">, string> = {
+  enable: "PIN enabled. You'll be asked for it on next launch.",
+  change: "PIN changed.",
+  disable: "PIN disabled.",
+};
+
 export function SecurityPanel() {
   const {
-    state,
-    okMsg,
-    mode,
-    reset,
-    setMode,
-    setOkMsg,
-    currentPin,
-    setCurrentPin,
-    submitting,
-    newPin,
-    setNewPin,
-    confirmPin,
-    setConfirmPin,
-    error,
-    submit,
+    state, okMsg, mode, start, reset, error, submit, submitting,
+    currentPin, setCurrentPin, newPin, setNewPin, confirmPin, setConfirmPin,
   } = useSecurityPin();
 
   if (!state) {
@@ -64,7 +55,7 @@ export function SecurityPanel() {
           {!state.pin_enabled && (
             <button
               type="button"
-              onClick={() => { reset(); setMode("enable"); setOkMsg(null); }}
+              onClick={() => start("enable")}
               className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg flex items-center gap-1.5"
             >
               <Lock size={12} /> Enable PIN
@@ -74,14 +65,14 @@ export function SecurityPanel() {
             <>
               <button
                 type="button"
-                onClick={() => { reset(); setMode("change"); setOkMsg(null); }}
+                onClick={() => start("change")}
                 className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg"
               >
                 Change PIN
               </button>
               <button
                 type="button"
-                onClick={() => { reset(); setMode("disable"); setOkMsg(null); }}
+                onClick={() => start("disable")}
                 className="text-xs px-3 py-1.5 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-400"
               >
                 Disable PIN
@@ -129,12 +120,7 @@ export function SecurityPanel() {
   );
 }
 
-function PinInput({
-  label,
-  value,
-  onChange,
-  disabled,
-}: {
+function PinInput({ label, value, onChange, disabled }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
@@ -178,6 +164,12 @@ function useSecurityPin() {
     } catch { /* ignore */ }
   }
 
+  function start(next: Exclude<Mode, "idle">) {
+    reset();
+    setMode(next);
+    setOkMsg(null);
+  }
+
   function reset() {
     setMode("idle");
     setCurrentPin("");
@@ -218,12 +210,7 @@ function useSecurityPin() {
         body: JSON.stringify(body),
       });
       if (res.ok) {
-        const successMsg = mode === "enable"
-          ? "PIN enabled. You'll be asked for it on next launch."
-          : mode === "change"
-            ? "PIN changed."
-            : "PIN disabled.";
-        setOkMsg(successMsg);
+        setOkMsg(SUCCESS_MESSAGES[mode as Exclude<Mode, "idle">]);
         reset();
         await refresh();
       } else {
@@ -240,20 +227,7 @@ function useSecurityPin() {
   }
 
   return {
-    state,
-    okMsg,
-    mode,
-    reset,
-    setMode,
-    setOkMsg,
-    currentPin,
-    setCurrentPin,
-    submitting,
-    newPin,
-    setNewPin,
-    confirmPin,
-    setConfirmPin,
-    error,
-    submit,
+    state, okMsg, mode, start, reset, error, submit, submitting,
+    currentPin, setCurrentPin, newPin, setNewPin, confirmPin, setConfirmPin,
   };
 }

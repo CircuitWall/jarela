@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Upload, Plus, Trash2, Shield, MapPin, Globe, Check, Copy } from "lucide-react";
 import { api } from "@/api/client";
 import type { UserProfile, AccessWhitelistEntry, TailscaleStatus } from "@/api/types";
@@ -140,19 +140,26 @@ export function ProfileEditor() {
   );
 }
 
-// â”€â”€â”€ Location sharing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// User-facing toggle backed by user_profile.location_consent. When enabled,
-// the useLocationSharing hook acquires a browser geolocation fix and POSTs
-// it to /api/v1/profile/location. The agent sees the latest position in
-// every system prompt and can also call the get_user_location tool.
-
-function LocationSharing({
-  profile,
-  onChange,
-}: {
-  profile: UserProfile | null;
-  onChange: (p: UserProfile) => void;
+// Location consent (user_profile.location_consent); useLocationSharing POSTs browser fixes while on.
+function ProfileSection({ icon: Icon, title, aside, children }: {
+  icon: typeof Shield;
+  title: string;
+  aside?: ReactNode;
+  children: ReactNode;
 }) {
+  return (
+    <div className="pt-4 border-t border-border space-y-2">
+      <div className="flex items-center gap-2">
+        <Icon size={14} className="text-fg-subtle" />
+        <h3 className={`text-sm font-semibold text-fg${aside ? " mr-auto" : ""}`}>{title}</h3>
+        {aside}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function LocationSharing({ profile, onChange }: { profile: UserProfile | null; onChange: (p: UserProfile) => void }) {
   const consent = profile?.location_consent === 1;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -190,26 +197,23 @@ function LocationSharing({
   const updatedAt = profile?.location_updated_at;
 
   return (
-    <div className="pt-4 border-t border-border space-y-2">
-      <div className="flex items-center gap-2">
-        <MapPin size={14} className="text-fg-subtle" />
-        <h3 className="text-sm font-semibold text-fg mr-auto">Share my location</h3>
-        <button
-          onClick={toggle}
-          disabled={busy}
-          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-            consent ? "bg-accent" : "bg-surface-3 border border-border"
-          } disabled:opacity-40`}
-          title={consent ? "Stop sharing" : "Start sharing"}
-          aria-pressed={consent}
-        >
-          <span
-            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-              consent ? "translate-x-5" : "translate-x-1"
-            }`}
-          />
-        </button>
-      </div>
+    <ProfileSection icon={MapPin} title="Share my location" aside={(
+      <button
+        onClick={toggle}
+        disabled={busy}
+        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+          consent ? "bg-accent" : "bg-surface-3 border border-border"
+        } disabled:opacity-40`}
+        title={consent ? "Stop sharing" : "Start sharing"}
+        aria-pressed={consent}
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+            consent ? "translate-x-5" : "translate-x-1"
+          }`}
+        />
+      </button>
+    )}>
       <p className="text-[11px] text-fg-faint">
         When enabled, your browser sends your current coordinates to Jarela so the agent can answer
         location-aware questions (weather, nearby places, directions). Stored locally only; never sent
@@ -237,7 +241,7 @@ function LocationSharing({
       )}
 
       {error && <p className="text-rose-700 dark:text-rose-400 text-[11px]">{error}</p>}
-    </div>
+    </ProfileSection>
   );
 }
 
@@ -254,32 +258,29 @@ function AccessWhitelist() {
   }
   useEffect(() => { void refresh(); }, []);
 
-  async function add() {
-    setError(null);
-    if (!identity.trim()) return;
+  async function mutate(action: () => Promise<unknown>) {
     setBusy(true);
-    try {
-      await api.access.add(identity.trim(), displayName.trim() || null);
-      setIdentity(""); setDisplayName("");
-      await refresh();
-    } catch (e) { setError(errorMessage(e)); }
-    finally { setBusy(false); }
-  }
-
-  async function remove(id: string) {
-    setError(null);
-    setBusy(true);
-    try { await api.access.remove(id); await refresh(); }
+    try { await action(); await refresh(); }
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   }
 
+  async function add() {
+    setError(null);
+    if (!identity.trim()) return;
+    await mutate(async () => {
+      await api.access.add(identity.trim(), displayName.trim() || null);
+      setIdentity(""); setDisplayName("");
+    });
+  }
+
+  async function remove(id: string) {
+    setError(null);
+    await mutate(() => api.access.remove(id));
+  }
+
   return (
-    <div className="pt-4 border-t border-border space-y-2">
-      <div className="flex items-center gap-2">
-        <Shield size={14} className="text-fg-subtle" />
-        <h3 className="text-sm font-semibold text-fg">Tailscale access whitelist</h3>
-      </div>
+    <ProfileSection icon={Shield} title="Tailscale access whitelist">
       <p className="text-[11px] text-fg-faint">
         Identities allowed to reach Jarela through <code className="text-fg-subtle">tailscale serve</code>.
         Local access (<code className="text-fg-subtle">localhost</code>) is always allowed.
@@ -345,15 +346,11 @@ function AccessWhitelist() {
           </li>
         ))}
       </ul>
-    </div>
+    </ProfileSection>
   );
 }
 
-// â”€â”€â”€ Tailscale serve status â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Companion to the access whitelist: surfaces whether `tailscale serve` is
-// currently forwarding to this node, the tailnet FQDN, and a one-click
-// copy of the configuration recipe. See ADR-0008 for the recipe rationale.
-
+// `tailscale serve` status, tailnet FQDN, and the copyable recipe (ADR-0008).
 function TailscaleServe() {
   const [status, setStatus] = useState<TailscaleStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -376,25 +373,16 @@ function TailscaleServe() {
 
   const reachableUrl = status?.fqdn ? `https://${status.fqdn}/` : null;
 
+  const tone = status?.serving
+    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+    : status?.installed ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-surface-3 text-fg-faint";
+
   return (
-    <div className="pt-4 border-t border-border space-y-2">
-      <div className="flex items-center gap-2">
-        <Globe size={14} className="text-fg-subtle" />
-        <h3 className="text-sm font-semibold text-fg mr-auto">Tailscale serve</h3>
-        {status && (
-          <span
-            className={`text-[10px] uppercase tracking-wide font-semibold px-1.5 py-0.5 rounded ${
-              status.serving
-                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                : status.installed
-                ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
-                : "bg-surface-3 text-fg-faint"
-            }`}
-          >
-            {!status.installed ? "not installed" : status.serving ? "serving" : status.logged_in ? "idle" : "logged out"}
-          </span>
-        )}
-      </div>
+    <ProfileSection icon={Globe} title="Tailscale serve" aside={status && (
+      <span className={`text-[10px] uppercase tracking-wide font-semibold px-1.5 py-0.5 rounded ${tone}`}>
+        {!status.installed ? "not installed" : status.serving ? "serving" : status.logged_in ? "idle" : "logged out"}
+      </span>
+    )}>
 
       <p className="text-[11px] text-fg-faint">
         Expose this Jarela on your tailnet so phones (iOS PWA included) can reach it over a
@@ -456,13 +444,14 @@ function TailscaleServe() {
       )}
 
       {error && <p className="text-red-700 dark:text-red-400 text-xs">{error}</p>}
-    </div>
+    </ProfileSection>
   );
 }
-// â”€â”€â”€ Tailscale serve status â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Companion to the access whitelist: surfaces whether `tailscale serve` is
-// currently forwarding to this node, the tailnet FQDN, and a one-click
-// copy of the configuration recipe. See ADR-0008 for the recipe rationale.
+
+const EXPERIENCE_MODES = [
+  { mode: "essential", label: "Essential", hint: "Cleaner layout, fewer technical controls" },
+  { mode: "full", label: "Full", hint: "Per-function controls and full tuning" },
+] as const;
 
 function ExperienceModeSettings() {
   const { state, dispatch } = useAppContext();
@@ -481,32 +470,22 @@ function ExperienceModeSettings() {
         Essential hides technical panels and advanced model controls.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => dispatch({ type: "SET_EXPERIENCE_MODE", mode: "essential" })}
-          aria-pressed={mode === "essential"}
-          className={`text-left px-3 py-2.5 rounded-xl border transition-colors ${
-            mode === "essential"
-              ? "border-accent/60 bg-accent/15 text-fg shadow-sm"
-              : "border-border bg-surface-3 text-fg-muted hover:text-fg hover:border-border-strong"
-          }`}
-        >
-          <div className="text-xs font-medium">Essential</div>
-          <div className="text-[10px] text-fg-faint leading-tight mt-0.5">Cleaner layout, fewer technical controls</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => dispatch({ type: "SET_EXPERIENCE_MODE", mode: "full" })}
-          aria-pressed={mode === "full"}
-          className={`text-left px-3 py-2.5 rounded-xl border transition-colors ${
-            mode === "full"
-              ? "border-accent/60 bg-accent/15 text-fg shadow-sm"
-              : "border-border bg-surface-3 text-fg-muted hover:text-fg hover:border-border-strong"
-          }`}
-        >
-          <div className="text-xs font-medium">Full</div>
-          <div className="text-[10px] text-fg-faint leading-tight mt-0.5">Per-function controls and full tuning</div>
-        </button>
+        {EXPERIENCE_MODES.map((option) => (
+          <button
+            key={option.mode}
+            type="button"
+            onClick={() => dispatch({ type: "SET_EXPERIENCE_MODE", mode: option.mode })}
+            aria-pressed={mode === option.mode}
+            className={`text-left px-3 py-2.5 rounded-xl border transition-colors ${
+              mode === option.mode
+                ? "border-accent/60 bg-accent/15 text-fg shadow-sm"
+                : "border-border bg-surface-3 text-fg-muted hover:text-fg hover:border-border-strong"
+            }`}
+          >
+            <div className="text-xs font-medium">{option.label}</div>
+            <div className="text-[10px] text-fg-faint leading-tight mt-0.5">{option.hint}</div>
+          </button>
+        ))}
       </div>
       </div>
     </div>

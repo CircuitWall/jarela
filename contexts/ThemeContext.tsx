@@ -2,40 +2,24 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { readBrowserValue, removeBrowserValue, writeBrowserValue } from "@/lib/ui/browser-store";
 
-export type Theme = "light" | "dark" | "system";
-export type AccentColor = "default" | "blue" | "teal" | "violet" | "rose";
-export type SurfaceStyle = "ambient" | "calm" | "liquid";
+const THEMES = ["light", "dark", "system"] as const;
+const ACCENT_COLORS = ["default", "blue", "teal", "violet", "rose"] as const;
+const SURFACE_STYLES = ["ambient", "calm", "liquid"] as const;
+
+export type Theme = (typeof THEMES)[number];
+export type AccentColor = (typeof ACCENT_COLORS)[number];
+export type SurfaceStyle = (typeof SURFACE_STYLES)[number];
 
 const STORAGE_KEY = "jarela-theme";
 const ACCENT_STORAGE_KEY = "jarela-accent-color";
 const SURFACE_STORAGE_KEY = "jarela-surface-style";
 
-function isTheme(v: unknown): v is Theme {
-  return v === "light" || v === "dark" || v === "system";
+function readChoice<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  const value = readBrowserValue(key);
+  return allowed.includes(value as T) ? (value as T) : fallback;
 }
 
-function isAccentColor(v: unknown): v is AccentColor {
-  return v === "default" || v === "blue" || v === "teal" || v === "violet" || v === "rose";
-}
-
-function isSurfaceStyle(v: unknown): v is SurfaceStyle {
-  return v === "ambient" || v === "calm" || v === "liquid";
-}
-
-function readStored(): Theme {
-  const v = readBrowserValue(STORAGE_KEY);
-  return isTheme(v) ? v : "system";
-}
-
-function readStoredAccent(): AccentColor {
-  const value = readBrowserValue(ACCENT_STORAGE_KEY);
-  return isAccentColor(value) ? value : "default";
-}
-
-function readStoredSurface(): SurfaceStyle {
-  const value = readBrowserValue(SURFACE_STORAGE_KEY);
-  return isSurfaceStyle(value) ? value : "ambient";
-}
+const readStored = () => readChoice(STORAGE_KEY, THEMES, "system");
 
 const LIGHT_CHROME = "#ffffff";
 const DARK_CHROME = "#09090b";
@@ -47,9 +31,7 @@ function resolveChrome(theme: Theme): string {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? DARK_CHROME : LIGHT_CHROME;
 }
 
-// Keep the single <meta name="theme-color"> tag (installed by the pre-paint
-// script in app/layout.tsx) aligned with the active surface so the PWA's
-// desktop title bar and mobile address bar match the theme.
+// Keep <meta name="theme-color"> (from the pre-paint script in app/layout.tsx) matching the theme.
 function syncChrome(theme: Theme) {
   if (typeof document === "undefined") return;
   const meta = document.querySelector('meta[name="theme-color"]');
@@ -88,17 +70,15 @@ interface Ctx {
 const ThemeContext = createContext<Ctx | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  // Initial state stays "system" on the server to match the pre-paint script,
-  // which writes data-theme before React hydrates. The effect below syncs the
-  // React state to whatever the script (or localStorage) decided.
+  // Server state matches the pre-paint script; the effect syncs to the stored values.
   const [theme, setThemeState] = useState<Theme>("system");
   const [accentColor, setAccentColorState] = useState<AccentColor>("blue");
   const [surfaceStyle, setSurfaceStyleState] = useState<SurfaceStyle>("ambient");
 
   useEffect(() => {
     const stored = readStored();
-    const storedAccent = readStoredAccent();
-    const storedSurface = readStoredSurface();
+    const storedAccent = readChoice(ACCENT_STORAGE_KEY, ACCENT_COLORS, "default");
+    const storedSurface = readChoice(SURFACE_STORAGE_KEY, SURFACE_STYLES, "ambient");
     setThemeState(stored);
     setAccentColorState(storedAccent);
     setSurfaceStyleState(storedSurface);

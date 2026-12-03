@@ -49,54 +49,68 @@ function normalizedRanking(score: number, match: PassageMatch, floor: number): n
   return (score - floor) / (1 - floor);
 }
 
-function groupDocumentHits(hits: DocumentHit[], minSimilarity: number): DocumentGroup[] {
-  const groups = new Map<string, DocumentGroup>();
+// Groups passages per document/thread, capping groups per channel and passages per group.
+function groupHits<H, G extends { passages: H[] }>(hits: H[], keyOf: (hit: H) => string | null, create: (hit: H) => G): G[] {
+  const groups = new Map<string, G>();
   for (const hit of hits) {
-    let group = groups.get(hit.document_id);
+    const key = keyOf(hit);
+    if (key === null) continue;
+    let group = groups.get(key);
     if (!group) {
       if (groups.size >= MAX_GROUPS_PER_CHANNEL) continue;
-      const match = hit.match as PassageMatch;
-      group = {
-        id: `document:${hit.document_id}`,
-        channel: "Documents",
-        path: hit.rel_path,
-        absPath: hit.abs_path,
-        sourceLabel: hit.source_label,
-        score: hit.score,
-        match,
-        ranking: normalizedRanking(hit.score, match, minSimilarity),
-        passages: [],
-      };
-      groups.set(hit.document_id, group);
+      group = create(hit);
+      groups.set(key, group);
     }
     if (group.passages.length < MAX_PASSAGES_PER_GROUP) group.passages.push(hit);
   }
   return Array.from(groups.values());
 }
 
-function groupChatHits(hits: MemorySearchHit[], minSimilarity: number): ChatGroup[] {
-  const groups = new Map<string, ChatGroup>();
-  for (const hit of hits) {
-    if (hit.source !== "message" || !hit.thread_id) continue;
-    let group = groups.get(hit.thread_id);
-    if (!group) {
-      if (groups.size >= MAX_GROUPS_PER_CHANNEL) continue;
-      const match = (hit.match ?? "semantic") as PassageMatch;
-      group = {
-        id: `chat:${hit.thread_id}`,
-        channel: "Chats",
-        threadId: hit.thread_id,
-        score: hit.score,
-        match,
-        ranking: normalizedRanking(hit.score, match, minSimilarity),
-        passages: [],
-      };
-      groups.set(hit.thread_id, group);
-    }
-    if (group.passages.length < MAX_PASSAGES_PER_GROUP) group.passages.push(hit);
-  }
-  return Array.from(groups.values());
+function groupDocumentHits(hits: DocumentHit[], minSimilarity: number): DocumentGroup[] {
+  return groupHits<DocumentHit, DocumentGroup>(hits, (hit) => hit.document_id, (hit) => {
+    const match = hit.match as PassageMatch;
+    return {
+      id: `document:${hit.document_id}`,
+      channel: "Documents",
+      path: hit.rel_path,
+      absPath: hit.abs_path,
+      sourceLabel: hit.source_label,
+      score: hit.score,
+      match,
+      ranking: normalizedRanking(hit.score, match, minSimilarity),
+      passages: [],
+    };
+  });
 }
+
+function groupChatHits(hits: MemorySearchHit[], minSimilarity: number): ChatGroup[] {
+  return groupHits<MemorySearchHit, ChatGroup>(hits, (hit) => (hit.source === "message" && hit.thread_id ? hit.thread_id : null), (hit) => {
+    const match = (hit.match ?? "semantic") as PassageMatch;
+    return {
+      id: `chat:${hit.thread_id}`,
+      channel: "Chats",
+      threadId: hit.thread_id!,
+      score: hit.score,
+      match,
+      ranking: normalizedRanking(hit.score, match, minSimilarity),
+      passages: [],
+    };
+  });
+}
+
+function Passage({ text }: { text: string }) {
+  return (
+    <pre className="whitespace-pre-wrap text-fg-muted text-[11px] leading-relaxed font-sans line-clamp-5 mt-1.5">
+      {truncate(text)}
+    </pre>
+  );
+}
+
+const SECTIONS = [
+  { title: "Saved facts", icon: Brain, Panel: MemoryPanel },
+  { title: "Documents", icon: FolderSearch, Panel: DocumentsPanel },
+  { title: "Dreams", icon: Moon, Panel: DreamsPanel },
+];
 
 function truncate(text: string): string {
   return text.length > MAX_PASSAGE_CHARS
@@ -192,18 +206,14 @@ export function UnifiedMemoryPanel() {
                       </LocalFileAction>
                     </div>
                     {result.passages.map((passage) => (
-                      <pre key={`${passage.document_id}:${passage.chunk_index}`} className="whitespace-pre-wrap text-fg-muted text-[11px] leading-relaxed font-sans line-clamp-5 mt-1.5">
-                        {truncate(passage.text)}
-                      </pre>
+                      <Passage key={`${passage.document_id}:${passage.chunk_index}`} text={passage.text} />
                     ))}
                   </>
                 ) : (
                   <>
                     <div className="font-mono text-[10px] text-fg-faint mb-1">Conversation {result.threadId.slice(0, 8)}</div>
                     {result.passages.map((passage) => (
-                      <pre key={`${result.threadId}:${passage.created_at}`} className="whitespace-pre-wrap text-fg-muted text-[11px] leading-relaxed font-sans line-clamp-5 mt-1.5">
-                        {truncate(passage.content)}
-                      </pre>
+                      <Passage key={`${result.threadId}:${passage.created_at}`} text={passage.content} />
                     ))}
                   </>
                 )}
@@ -215,30 +225,16 @@ export function UnifiedMemoryPanel() {
           <p className="text-fg-faint text-sm text-center py-8">No matching results</p>
         )}
 
-        <details className="group border-t border-border">
-          <summary className="workspace-gutter flex items-center gap-2 py-3 cursor-pointer select-none text-sm font-medium text-fg hover:bg-surface-3/30">
-            <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
-            <Brain size={14} className="text-fg-faint" />
-            Saved facts
-          </summary>
-          <MemoryPanel embedded />
-        </details>
-        <details className="group border-t border-border">
-          <summary className="workspace-gutter flex items-center gap-2 py-3 cursor-pointer select-none text-sm font-medium text-fg hover:bg-surface-3/30">
-            <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
-            <FolderSearch size={14} className="text-fg-faint" />
-            Documents
-          </summary>
-          <DocumentsPanel embedded />
-        </details>
-        <details className="group border-t border-border">
-          <summary className="workspace-gutter flex items-center gap-2 py-3 cursor-pointer select-none text-sm font-medium text-fg hover:bg-surface-3/30">
-            <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
-            <Moon size={14} className="text-fg-faint" />
-            Dreams
-          </summary>
-          <DreamsPanel embedded />
-        </details>
+        {SECTIONS.map(({ title, icon: Icon, Panel }) => (
+          <details key={title} className="group border-t border-border">
+            <summary className="workspace-gutter flex items-center gap-2 py-3 cursor-pointer select-none text-sm font-medium text-fg hover:bg-surface-3/30">
+              <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
+              <Icon size={14} className="text-fg-faint" />
+              {title}
+            </summary>
+            <Panel embedded />
+          </details>
+        ))}
       </div>
     </div>
   );

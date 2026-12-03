@@ -15,6 +15,14 @@ const emptyTrust = (): SkillRevisionTrust => ({
 });
 const inputClass = "w-full rounded-lg border border-border bg-surface-3 px-2 py-1.5 text-sm text-fg";
 
+const TRUST_FIELDS: Array<{ key: Exclude<keyof SkillRevisionTrust, "approval">; label: string; numeric?: { type: "number"; min: number; max: number; step: number } }> = [
+  { key: "revision", label: "Revision (SHA-256)" },
+  { key: "agent_id", label: "Agent ID" },
+  { key: "workspace", label: "Resolved workspace path" },
+  { key: "max_timeout_ms", label: "Maximum timeout (ms)", numeric: { type: "number", min: 1000, max: 120000, step: 1 } },
+  { key: "max_output_bytes", label: "Maximum output (bytes)", numeric: { type: "number", min: 1, max: 262144, step: 1 } },
+];
+
 async function loadPolicy(method: "GET" | "PUT", policy?: SkillExecutionPolicy) {
   const res = await fetch(endpoint, {
     method, cache: "no-store",
@@ -49,14 +57,18 @@ export function SkillExecutionSettings() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
+  function applyResult(result: Awaited<ReturnType<typeof loadPolicy>>) {
+    setPolicy(result.policy);
+    setSafetyMode(result.safetyMode);
+    setAvailable(result.available);
+    setUnavailableReason(result.unavailableReason);
+  }
+
   useEffect(() => {
     let active = true;
     loadPolicy("GET").then((result) => {
       if (!active) return;
-      setPolicy(result.policy);
-      setSafetyMode(result.safetyMode);
-      setAvailable(result.available);
-      setUnavailableReason(result.unavailableReason);
+      applyResult(result);
       setLoaded(true);
     }).catch((err: unknown) => { if (active) setError(errorMessage(err)); });
     return () => { active = false; };
@@ -84,10 +96,7 @@ export function SkillExecutionSettings() {
     setMessage(null);
     try {
       const result = await loadPolicy("PUT", policy);
-      setPolicy(result.policy);
-      setSafetyMode(result.safetyMode);
-      setAvailable(result.available);
-      setUnavailableReason(result.unavailableReason);
+      applyResult(result);
       setAcknowledged(false);
       setMessage(result.available ? "Skill execution policy saved. Explicit script requests still require the selected consent policy."
         : "Skill execution policy saved. Script execution is unavailable on this host.");
@@ -144,23 +153,16 @@ export function SkillExecutionSettings() {
                   onClick={() => changePolicy({ ...policy, trusted_revisions: policy.trusted_revisions.filter((_, i) => i !== index) })}>Remove</button>
               </div>
             ))}
-            <label className="block text-xs">Revision (SHA-256)
-              <input className={inputClass} value={trust.revision} onChange={(e) => setTrust({ ...trust, revision: e.target.value })} />
-            </label>
-            <label className="block text-xs">Agent ID
-              <input className={inputClass} value={trust.agent_id} onChange={(e) => setTrust({ ...trust, agent_id: e.target.value })} />
-            </label>
-            <label className="block text-xs">Resolved workspace path
-              <input className={inputClass} value={trust.workspace} onChange={(e) => setTrust({ ...trust, workspace: e.target.value })} />
-            </label>
-            <label className="block text-xs">Maximum timeout (ms)
-              <input type="number" min={1000} max={120000} step={1} className={inputClass} value={trust.max_timeout_ms}
-                onChange={(e) => setTrust({ ...trust, max_timeout_ms: Number(e.target.value) })} />
-            </label>
-            <label className="block text-xs">Maximum output (bytes)
-              <input type="number" min={1} max={262144} step={1} className={inputClass} value={trust.max_output_bytes}
-                onChange={(e) => setTrust({ ...trust, max_output_bytes: Number(e.target.value) })} />
-            </label>
+            {TRUST_FIELDS.map(({ key, label, numeric }) => (
+              <label key={key} className="block text-xs">{label}
+                <input
+                  className={inputClass}
+                  value={trust[key]}
+                  {...numeric}
+                  onChange={(e) => setTrust({ ...trust, [key]: numeric ? Number(e.target.value) : e.target.value })}
+                />
+              </label>
+            ))}
             <button type="button" onClick={addTrust} className="rounded-lg border border-border px-3 py-1.5 text-xs">Add trust scope to draft</button>
           </div>
           {policy.mode === "trusted_revisions" && policy.trusted_revisions.length > 0 && (

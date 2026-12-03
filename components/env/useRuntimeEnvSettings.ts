@@ -142,20 +142,7 @@ export function useRuntimeEnvSettings(scope: "network" | "runtime", restartReaso
     }
   }, [load, restartReason]);
 
-  return {
-    rows,
-    loading,
-    error,
-    setError,
-    editing,
-    setEditing,
-    saving,
-    restartNeeded,
-    restarting,
-    onSave,
-    onReset,
-    onRestart,
-  };
+  return { rows, loading, error, setError, editing, setEditing, saving, restartNeeded, restarting, onSave, onReset, onRestart };
 }
 
 async function checkResponse(response: Response): Promise<void> {

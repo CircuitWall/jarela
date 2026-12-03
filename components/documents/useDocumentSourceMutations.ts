@@ -14,17 +14,23 @@ interface Options {
   setBusy: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }
 
-export interface UseDocumentSourceMutationsResult {
-  addSource: (payload: Parameters<typeof api.documents.createSource>[0]) => Promise<boolean>;
-  reindex: (id: string) => Promise<void>;
-  removeSource: (id: string, summary: string, kind: DocumentSourceKind) => Promise<void>;
-  toggleSource: (source: DocumentSource) => Promise<void>;
-  confirmEmbeddingDisclosure: () => Promise<boolean>;
+function documentsToast(title: string, body: string, ttl: number) {
+  pushToast({ kind: "info", source: "system", sourceLabel: "Documents", title, body, agent_id: null, thread_id: null, ttl });
 }
 
-export function useDocumentSourceMutations({
-  load, onError, setLocalEmbeddings, setBusy,
-}: Options): UseDocumentSourceMutationsResult {
+export function useDocumentSourceMutations({ load, onError, setLocalEmbeddings, setBusy }: Options) {
+  // Marks a source busy while `action` runs; failures are reported through onError.
+  async function withBusy(id: string, action: () => Promise<void>) {
+    setBusy((b) => ({ ...b, [id]: true }));
+    try {
+      await action();
+    } catch (e) {
+      onError(errorMessage(e));
+    } finally {
+      setBusy((b) => ({ ...b, [id]: false }));
+    }
+  }
+
   async function confirmEmbeddingDisclosure(): Promise<boolean> {
     const current = await api.documents.getRecallPolicy();
     setLocalEmbeddings(current.local_embeddings);
@@ -47,9 +53,8 @@ export function useDocumentSourceMutations({
     }
   }
 
-  async function reindex(id: string) {
-    setBusy((b) => ({ ...b, [id]: true }));
-    try {
+  function reindex(id: string) {
+    return withBusy(id, async () => {
       if (!(await confirmEmbeddingDisclosure())) return;
       const result = await api.documents.reindex(id);
       if ((result.stats.embed_failed ?? 0) > 0) {
@@ -58,23 +63,10 @@ export function useDocumentSourceMutations({
           (result.stats.embed_error ? ` (${result.stats.embed_error})` : ""),
         );
       } else {
-        pushToast({
-          kind: "info",
-          source: "system",
-          sourceLabel: "Documents",
-          title: "Source re-indexed",
-          body: `Re-scanned ${result.stats.scanned} files (${result.stats.added} added, ${result.stats.updated} updated).`,
-          agent_id: null,
-          thread_id: null,
-          ttl: 4000,
-        });
+        documentsToast("Source re-indexed", `Re-scanned ${result.stats.scanned} files (${result.stats.added} added, ${result.stats.updated} updated).`, 4000);
       }
       await load();
-    } catch (e) {
-      onError(errorMessage(e));
-    } finally {
-      setBusy((b) => ({ ...b, [id]: false }));
-    }
+    });
   }
 
   async function removeSource(id: string, summary: string, kind: DocumentSourceKind) {
@@ -84,25 +76,11 @@ export function useDocumentSourceMutations({
         ? "The upstream mailbox is untouched."
         : "The upstream content is untouched.";
     if (!(await confirmAction({ message: `Stop indexing ${summary}? This deletes all chunks for this source. ${tail}`, destructive: true, confirmLabel: "Stop indexing" }))) return;
-    setBusy((b) => ({ ...b, [id]: true }));
-    try {
+    await withBusy(id, async () => {
       await api.documents.deleteSource(id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Documents",
-        title: "Source removed",
-        body: `Stopped indexing "${summary}".`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      documentsToast("Source removed", `Stopped indexing "${summary}".`, 3000);
       await load();
-    } catch (e) {
-      onError(errorMessage(e));
-    } finally {
-      setBusy((b) => ({ ...b, [id]: false }));
-    }
+    });
   }
 
   async function toggleSource(source: DocumentSource) {

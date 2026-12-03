@@ -5,25 +5,66 @@ import { useTheme, type AccentColor, type SurfaceStyle, type Theme } from "@/con
 import { useAppContext, type ExperienceMode } from "@/contexts/AppContext";
 import { getAppAccentColor } from "@/lib/env/app-config";
 
-// Visual + chrome settings that used to live in the MenuPanel footer
-// (theme) and the top of the menu (Workspace mode). Hoisted here so
-// every settings surface has the same shape: a Settings sub-tab with
-// its own header.
+interface CardOption<T extends string> {
+  value: T;
+  label: string;
+  description: string;
+  icon?: React.ReactNode;
+}
+
+const SECTION_TITLE = "text-[11px] uppercase tracking-wide text-fg-faint mb-2 px-1";
+
+function OptionCards<T extends string>({ title, columns, options, value, onSelect }: {
+  title: string;
+  columns: string;
+  options: CardOption<T>[];
+  value: T;
+  onSelect: (value: T) => void;
+}) {
+  return (
+    <section>
+      <h3 className={SECTION_TITLE}>{title}</h3>
+      <div className={`grid grid-cols-1 ${columns} gap-2`}>
+        {options.map((o) => {
+          const active = value === o.value;
+          return (
+            <button
+              key={o.value}
+              type="button"
+              onClick={() => onSelect(o.value)}
+              aria-pressed={active}
+              className={`text-left rounded-lg border px-3 py-2.5 transition-colors ${
+                active ? "border-accent bg-accent/10 text-fg" : "border-border bg-surface-2 text-fg-muted hover:bg-surface-3"
+              }`}
+            >
+              {o.icon ? (
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-fg-subtle">{o.icon}</span>
+                  <span className="text-sm font-medium text-fg">{o.label}</span>
+                </div>
+              ) : <div className="text-sm font-medium text-fg mb-1">{o.label}</div>}
+              <p className="text-[11px] text-fg-faint leading-snug">{o.description}</p>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 export function AppearancePanel() {
   const { state, dispatch } = useAppContext();
   const { theme, setTheme, accentColor, setAccentColor, surfaceStyle, setSurfaceStyle } = useTheme();
-  const isFullMode = state.experienceMode === "full";
   const brandAccentColor = getAppAccentColor();
   const defaultAccent = brandAccentColor ?? "#2563eb";
 
-  const themeOptions: { value: Theme; label: string; icon: React.ReactNode; description: string }[] = [
+  const themeOptions: CardOption<Theme>[] = [
     { value: "light",  label: "Light",  icon: <Sun size={14} />,     description: "Bright UI; ignores system preference." },
     { value: "dark",   label: "Dark",   icon: <Moon size={14} />,    description: "Dimmed UI; ignores system preference." },
     { value: "system", label: "System", icon: <Monitor size={14} />, description: "Follow the OS-level light/dark preference." },
   ];
 
-  const modeOptions: { value: ExperienceMode; label: string; description: string }[] = [
+  const modeOptions: CardOption<ExperienceMode>[] = [
     { value: "essential", label: "Essential", description: "Day-to-day surfaces only. Hides Memory, Bridges, Harness, Logs, Defaults from the menu." },
     { value: "full",      label: "Full",      description: "Everything visible: engine-room tabs, power-user settings, all advanced sub-tabs." },
   ];
@@ -37,7 +78,7 @@ export function AppearancePanel() {
     { value: "rose", label: "Rose", swatch: "#be123c" },
   ];
 
-  const surfaceOptions: { value: SurfaceStyle; label: string; description: string }[] = [
+  const surfaceOptions: CardOption<SurfaceStyle>[] = [
     { value: "ambient", label: "Atmospheric", description: "Keep the background glow and current glass surfaces." },
     { value: "calm", label: "Calm", description: "Keep navigation glass subtle and the background quiet." },
     { value: "liquid", label: "Liquid Glass", description: "Let background colors show through with brighter edge reflections." },
@@ -54,7 +95,7 @@ export function AppearancePanel() {
 
       <div className="workspace-gutter flex-1 overflow-y-auto no-scrollbar py-4 space-y-6">
         <section>
-          <h3 className="text-[11px] uppercase tracking-wide text-fg-faint mb-2 px-1">Accent color</h3>
+          <h3 className={SECTION_TITLE}>Accent color</h3>
           <div className="flex flex-wrap gap-2">
             {accentOptions.map((option) => {
               const active = accentColor === option.value;
@@ -80,79 +121,9 @@ export function AppearancePanel() {
           </div>
         </section>
 
-        <section>
-          <h3 className="text-[11px] uppercase tracking-wide text-fg-faint mb-2 px-1">Theme</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {themeOptions.map((o) => {
-              const active = theme === o.value;
-              return (
-                <button
-                  key={o.value}
-                  onClick={() => setTheme(o.value)}
-                  aria-pressed={active}
-                  className={`text-left rounded-lg border px-3 py-2.5 transition-colors ${
-                    active
-                      ? "border-accent bg-accent/10 text-fg"
-                      : "border-border bg-surface-2 text-fg-muted hover:bg-surface-3"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-fg-subtle">{o.icon}</span>
-                    <span className="text-sm font-medium text-fg">{o.label}</span>
-                  </div>
-                  <p className="text-[11px] text-fg-faint leading-snug">{o.description}</p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section>
-          <h3 className="text-[11px] uppercase tracking-wide text-fg-faint mb-2 px-1">Surface style</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {surfaceOptions.map((option) => {
-              const active = surfaceStyle === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => setSurfaceStyle(option.value)}
-                  aria-pressed={active}
-                  className={`text-left rounded-lg border px-3 py-2.5 transition-colors ${
-                    active ? "border-accent bg-accent/10 text-fg" : "border-border bg-surface-2 text-fg-muted hover:bg-surface-3"
-                  }`}
-                >
-                  <div className="text-sm font-medium text-fg mb-1">{option.label}</div>
-                  <p className="text-[11px] text-fg-faint leading-snug">{option.description}</p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section>
-          <h3 className="text-[11px] uppercase tracking-wide text-fg-faint mb-2 px-1">Workspace mode</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {modeOptions.map((o) => {
-              const active = isFullMode ? o.value === "full" : o.value === "essential";
-              return (
-                <button
-                  key={o.value}
-                  onClick={() => setMode(o.value)}
-                  aria-pressed={active}
-                  className={`text-left rounded-lg border px-3 py-2.5 transition-colors ${
-                    active
-                      ? "border-accent bg-accent/10 text-fg"
-                      : "border-border bg-surface-2 text-fg-muted hover:bg-surface-3"
-                  }`}
-                >
-                  <div className="text-sm font-medium text-fg mb-1">{o.label}</div>
-                  <p className="text-[11px] text-fg-faint leading-snug">{o.description}</p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+        <OptionCards title="Theme" columns="sm:grid-cols-3" options={themeOptions} value={theme} onSelect={setTheme} />
+        <OptionCards title="Surface style" columns="sm:grid-cols-2" options={surfaceOptions} value={surfaceStyle} onSelect={setSurfaceStyle} />
+        <OptionCards title="Workspace mode" columns="sm:grid-cols-2" options={modeOptions} value={state.experienceMode} onSelect={setMode} />
       </div>
     </div>
   );

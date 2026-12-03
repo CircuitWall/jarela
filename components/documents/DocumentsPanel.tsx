@@ -16,6 +16,12 @@ export function DocumentsPanel({ embedded = false }: { embedded?: boolean } = {}
   const panel = useDocumentsPanel();
   const [refreshing, setRefreshing] = useState(false);
 
+  async function refresh() {
+    setRefreshing(true);
+    try { await panel.load(); }
+    finally { setRefreshing(false); }
+  }
+
   return (
     <div className={embedded ? "" : "flex flex-col h-full"}>
       {!embedded && (
@@ -25,14 +31,7 @@ export function DocumentsPanel({ embedded = false }: { embedded?: boolean } = {}
             label="Refresh"
             title="Refresh source list"
             disabled={refreshing || panel.loading}
-            onClick={async () => {
-              setRefreshing(true);
-              try {
-                await panel.load();
-              } finally {
-                setRefreshing(false);
-              }
-            }}
+            onClick={refresh}
           />
         </PanelHeader>
       )}
@@ -63,14 +62,7 @@ export function DocumentsPanel({ embedded = false }: { embedded?: boolean } = {}
         {embedded && (
           <button
             type="button"
-            onClick={async () => {
-              setRefreshing(true);
-              try {
-                await panel.load();
-              } finally {
-                setRefreshing(false);
-              }
-            }}
+            onClick={refresh}
             disabled={refreshing || panel.loading}
             className="text-xs text-accent hover:text-accent-hover disabled:opacity-50"
           >

@@ -1,14 +1,13 @@
 "use client";
-import { AlertCircle, Bell, CheckCircle2, EyeOff, Loader2, Play, Power, Trash2, Zap } from "lucide-react";
+import { AlertCircle, Bell, CheckCircle2, Loader2, Play, Power, Trash2, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/api/client";
 import type { AgentConfig, ModelConfig, Watcher } from "@/api/types";
 import { useListState } from "@/hooks/useListState";
 import { formatRelative as sharedFormatRelative } from "@/lib/utils/time";
 import { pushErrorToast } from "@/lib/ui/error-report";
-import { pushToast } from "@/lib/ui/toasts";
 import { agentModelStatus } from "@/lib/agents/effective-model";
-import { AgentModelBadge } from "./AgentModelBadge";
+import { AgentOptions, CardMeta, cardStatusItems, isOverdue, systemToast, useCardActions } from "./card-parts";
 import { Row } from "./Row";
 import { KindPill, ReactionScriptEditor } from "@/components/triggers/ReactionEditor";
 import { MarkdownTextarea } from "@/components/ui/MarkdownTextarea";
@@ -18,28 +17,14 @@ import { errorMessage } from "@/lib/utils/error";
 import { PanelMessage } from "@/components/ui/PanelMessage";
 import { confirmAction } from "@/lib/ui/confirm";
 
-// Event-driven tasks (ADR-0027). Sibling to ScheduledTasksPanel — same
-// card aesthetic, but rows describe a tool poll + diff detector, not a
-// cron firing. Watchers are agent-created via the `schedule_watcher`
-// tool; the UI is read-only-ish (cancel / pause / run-now / silent).
+// Event-driven tasks (ADR-0027): agent-created tool polls with a diff detector.
 export function WatchersSection({ agents, models }: { agents: Record<string, AgentConfig>; models: ModelConfig[] }) {
-  // Surface load failures instead of silently rendering "No watchers" — a
-  // swallowed catch here was masking real list errors and made it look
-  // like the panel was filtering watchers it actually wasn't.
+  // Surface load failures instead of rendering an empty "No watchers" list.
   const load = useCallback(async () => {
     try {
       return await api.watchers.list();
     } catch (e) {
-      pushToast({
-        kind: "error",
-        source: "system",
-        sourceLabel: "Watchers",
-        title: "Couldn't load watchers",
-        body: errorMessage(e),
-        agent_id: null,
-        thread_id: null,
-        ttl: 6000,
-      });
+      systemToast("Watchers", "Couldn't load watchers", errorMessage(e), 6000, "error");
       throw e;
     }
   }, []);
@@ -54,16 +39,7 @@ export function WatchersSection({ agents, models }: { agents: Record<string, Age
     if (!(await confirmAction({ message: `Cancel watcher "${w.label}"?`, destructive: true, confirmLabel: "Cancel watcher", cancelLabel: "Keep" }))) return;
     try {
       await api.watchers.cancel(w.id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Watchers",
-        title: "Watcher canceled",
-        body: `"${w.label}"`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      systemToast("Watchers", "Watcher canceled", `"${w.label}"`);
     } catch (e) {
       pushErrorToast({
         title: "Couldn't cancel watcher",
@@ -78,16 +54,7 @@ export function WatchersSection({ agents, models }: { agents: Record<string, Age
   async function runNow(w: Watcher) {
     try {
       await api.watchers.runNow(w.id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Watchers",
-        title: "Watcher polled",
-        body: `Polled "${w.label}". Agent will fire if a diff is detected.`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 4000,
-      });
+      systemToast("Watchers", "Watcher polled", `Polled "${w.label}". Agent will fire if a diff is detected.`, 4000);
     } catch (e) {
       pushErrorToast({
         title: "Couldn't run watcher",
@@ -146,13 +113,34 @@ export function WatchersSection({ agents, models }: { agents: Record<string, Age
   );
 }
 
-function watcherTiming(watcher: Watcher) {
-  return {
-    nextRun: sharedFormatRelative(watcher.next_run_at, { collapseSeconds: true }),
-    lastRun: watcher.last_run_at ? sharedFormatRelative(watcher.last_run_at, { collapseSeconds: true }) : null,
-    lastFired: watcher.last_fired_at ? sharedFormatRelative(watcher.last_fired_at, { collapseSeconds: true }) : null,
-    overdue: !watcher.last_error && new Date(watcher.next_run_at).getTime() < Date.now() - 60_000,
-  };
+function relative(value: string | null | undefined) {
+  return value ? sharedFormatRelative(value, { collapseSeconds: true }) : null;
+}
+
+function TimeRow({ label, value }: { label: string; value: string | null | undefined }) {
+  if (!value) return null;
+  return (
+    <Row label={label}>
+      <span>{new Date(value).toLocaleString()}</span>
+      <span className="ml-1 text-fg-faint">({relative(value)})</span>
+    </Row>
+  );
+}
+
+function WatcherStatus({ watcher }: { watcher: Watcher }) {
+  if (watcher.last_error) {
+    return (
+      <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
+        <AlertCircle size={11} /> error
+      </span>
+    );
+  }
+  if (!watcher.enabled) return <span className="text-fg-faint">disabled</span>;
+  return (
+    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+      <CheckCircle2 size={11} /> active
+    </span>
+  );
 }
 
 function WatcherCard({
@@ -167,15 +155,10 @@ function WatcherCard({
   onChanged: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [toggling, setToggling] = useState(false);
-  const [canceling, setCanceling] = useState(false);
-  const { nextRun, lastRun, lastFired, overdue } = watcherTiming(watcher);
-  // Pre-flight model availability for the assigned agent; only relevant
-  // when the watcher reacts via an agent prompt (not a pure script).
-  const modelStatus = watcher.reaction_kind === "agent_prompt"
-    ? agentModelStatus(agent ?? null, models)
-    : null;
+  const actions = useCardActions();
+  const overdue = isOverdue(watcher);
+  // Model availability only matters when the reaction runs an agent prompt.
+  const modelStatus = watcher.reaction_kind === "agent_prompt" ? agentModelStatus(agent ?? null, models) : null;
 
   return (
     <div data-deep-link-id={watcher.id} className="mb-2 rounded-lg border border-border bg-surface-2 overflow-hidden">
@@ -187,38 +170,15 @@ function WatcherCard({
           <Bell size={12} className="mt-1 text-amber-700 dark:text-amber-400 shrink-0" />
           <div className="flex-1 min-w-0">
             <p className="text-sm text-fg truncate">{watcher.label}</p>
-            <div className="flex items-center gap-2 mt-1 text-[11px] text-fg-faint flex-wrap">
-              <span className="font-mono">{watcher.tool}</span>
-              <span>·</span>
-              <span>every {formatInterval(watcher.interval_seconds)}</span>
-              <span>·</span>
-              <span className={overdue ? "text-amber-700 dark:text-amber-400" : ""}>
-                {overdue ? "overdue" : `next: ${nextRun}`}
-              </span>
-              {agent && (
-                <>
-                  <span>·</span>
-                  <span className="truncate">{agent.name}</span>
-                </>
-              )}
-              {modelStatus && modelStatus.state !== "ok" && (
-                <>
-                  <span>·</span>
-                  <AgentModelBadge status={modelStatus} />
-                </>
-              )}
-              {watcher.silent && (
-                <>
-                  <span>·</span>
-                  <span
-                    className="inline-flex items-center gap-0.5 text-fg-faint"
-                    title="Silent: suppresses the task_completed notification and tells the agent to reply only on material diffs. Errors still notify."
-                  >
-                    <EyeOff size={10} /> silent
-                  </span>
-                </>
-              )}
-            </div>
+            <CardMeta items={[
+              <span key="tool" className="font-mono">{watcher.tool}</span>,
+              <span key="interval">every {formatInterval(watcher.interval_seconds)}</span>,
+              <span key="next" className={overdue ? "text-amber-700 dark:text-amber-400" : ""}>
+                {overdue ? "overdue" : `next: ${relative(watcher.next_run_at)}`}
+              </span>,
+              ...cardStatusItems(agent, modelStatus, watcher.silent,
+                "Silent: suppresses the task_completed notification and tells the agent to reply only on material diffs. Errors still notify."),
+            ]} />
           </div>
         </div>
       </button>
@@ -242,52 +202,18 @@ function WatcherCard({
           <Row label="Interval">
             <span>{formatInterval(watcher.interval_seconds)}</span>
           </Row>
-          <Row label="Next poll">
-            <span>{new Date(watcher.next_run_at).toLocaleString()}</span>
-            <span className="ml-1 text-fg-faint">({nextRun})</span>
-          </Row>
-          {lastRun && (
-            <Row label="Last poll">
-              <span>{new Date(watcher.last_run_at!).toLocaleString()}</span>
-              <span className="ml-1 text-fg-faint">({lastRun})</span>
-            </Row>
-          )}
-          {lastFired && (
-            <Row label="Last fire">
-              <span>{new Date(watcher.last_fired_at!).toLocaleString()}</span>
-              <span className="ml-1 text-fg-faint">({lastFired})</span>
-            </Row>
-          )}
+          <TimeRow label="Next poll" value={watcher.next_run_at} />
+          <TimeRow label="Last poll" value={watcher.last_run_at} />
+          <TimeRow label="Last fire" value={watcher.last_fired_at} />
           <Row label="Status">
-            {watcher.last_error ? (
-              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
-                <AlertCircle size={11} /> error
-              </span>
-            ) : watcher.enabled ? (
-              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 size={11} /> active
-              </span>
-            ) : (
-              <span className="text-fg-faint">disabled</span>
-            )}
+            <WatcherStatus watcher={watcher} />
           </Row>
           {watcher.last_error && (
             <Row label="Error">
               <pre className="whitespace-pre-wrap break-words text-rose-700 dark:text-rose-300/90">{watcher.last_error}</pre>
             </Row>
           )}
-          <WatcherControls
-            watcher={watcher}
-            onChanged={onChanged}
-            onRunNow={onRunNow}
-            onCancel={onCancel}
-            running={running}
-            setRunning={setRunning}
-            toggling={toggling}
-            setToggling={setToggling}
-            canceling={canceling}
-            setCanceling={setCanceling}
-          />
+          <WatcherControls watcher={watcher} actions={actions} onChanged={onChanged} onRunNow={onRunNow} onCancel={onCancel} />
         </div>
       )}
     </div>
@@ -318,134 +244,80 @@ function WatcherAgentSelector({ watcher, agents, onChanged }: {
         }
       }}
     >
-      {Object.values(agents).length === 0 && (
-        <option value={watcher.agent_id}>{watcher.agent_id}</option>
-      )}
-      {Object.values(agents)
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((a) => (
-          <option key={a.id} value={a.id}>{a.name}</option>
-        ))}
+      <AgentOptions agents={agents} currentId={watcher.agent_id} />
     </Select>
   );
 }
 
-function WatcherControls({
-  watcher, onChanged, onRunNow, onCancel, running, setRunning, toggling, setToggling, canceling, setCanceling,
-}: {
+const CONTROL_BUTTON = "inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border disabled:opacity-50 transition-colors";
+
+function WatcherControls({ watcher, actions, onChanged, onRunNow, onCancel }: {
   watcher: Watcher;
+  actions: ReturnType<typeof useCardActions>;
   onChanged: () => void;
   onRunNow: () => Promise<void> | void;
   onCancel: () => Promise<void> | void;
-  running: boolean;
-  setRunning: (value: boolean) => void;
-  toggling: boolean;
-  setToggling: (value: boolean) => void;
-  canceling: boolean;
-  setCanceling: (value: boolean) => void;
 }) {
+  const { busy, run } = actions;
+
+  async function toggle() {
+    try {
+      await api.watchers.update(watcher.id, { enabled: !watcher.enabled });
+      systemToast("Watchers", watcher.enabled ? "Watcher paused" : "Watcher resumed", `"${watcher.label}"`);
+      onChanged();
+    } catch (e) {
+      pushErrorToast({
+        title: "Couldn't toggle watcher",
+        error: e,
+        context: { panel: "scheduled-tasks", action: "watcher.toggle", watcher_id: watcher.id, target_enabled: !watcher.enabled },
+      });
+    }
+  }
+
   return (
     <div className="flex justify-end pt-1 gap-2">
       <button
-        onClick={async () => {
-          if (toggling) return;
-          setToggling(true);
-          try {
-            await api.watchers.update(watcher.id, { enabled: !watcher.enabled });
-            pushToast({
-              kind: "info",
-              source: "system",
-              sourceLabel: "Watchers",
-              title: watcher.enabled ? "Watcher paused" : "Watcher resumed",
-              body: `"${watcher.label}"`,
-              agent_id: null,
-              thread_id: null,
-              ttl: 3000,
-            });
-            onChanged();
-          } catch (e) {
-            pushErrorToast({
-              title: "Couldn't toggle watcher",
-              error: e,
-              context: { panel: "scheduled-tasks", action: "watcher.toggle", watcher_id: watcher.id, target_enabled: !watcher.enabled },
-            });
-          } finally {
-            setToggling(false);
-          }
-        }}
-        disabled={toggling || running || canceling}
-        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-muted hover:text-fg hover:border-fg-muted disabled:opacity-50 transition-colors"
+        onClick={() => void run("toggle", toggle)}
+        disabled={busy !== null}
+        className={`${CONTROL_BUTTON} text-fg-muted hover:text-fg hover:border-fg-muted`}
         title={watcher.enabled ? "Pause this watcher" : "Resume this watcher"}
       >
-        {toggling ? <Loader2 size={11} className="animate-spin text-fg-muted" /> : <Power size={11} />}
-        {toggling ? "Saving…" : watcher.enabled ? "Pause" : "Resume"}
+        {busy === "toggle" ? <Loader2 size={11} className="animate-spin text-fg-muted" /> : <Power size={11} />}
+        {busy === "toggle" ? "Saving…" : watcher.enabled ? "Pause" : "Resume"}
       </button>
       <button
-        onClick={async () => {
-          if (running) return;
-          setRunning(true);
-          try {
-            await onRunNow();
-          } finally {
-            setRunning(false);
-          }
-        }}
-        disabled={running || toggling || canceling}
-        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-muted hover:text-emerald-700 dark:hover:text-emerald-400 hover:border-emerald-700 disabled:opacity-50 transition-colors"
+        onClick={() => void run("run", onRunNow)}
+        disabled={busy !== null}
+        className={`${CONTROL_BUTTON} text-fg-muted hover:text-emerald-700 dark:hover:text-emerald-400 hover:border-emerald-700`}
         title="Poll the tool right now. If the result differs from the last poll, the agent fires."
       >
-        {running ? <Loader2 size={11} className="animate-spin text-emerald-600 dark:text-emerald-400" /> : <Play size={11} />}
-        {running ? "Polling…" : "Poll now"}
+        {busy === "run" ? <Loader2 size={11} className="animate-spin text-emerald-600 dark:text-emerald-400" /> : <Play size={11} />}
+        {busy === "run" ? "Polling…" : "Poll now"}
       </button>
       <button
-        onClick={async () => {
-          if (canceling) return;
-          setCanceling(true);
-          try {
-            await onCancel();
-          } finally {
-            setCanceling(false);
-          }
-        }}
-        disabled={canceling || running || toggling}
-        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-subtle hover:text-rose-700 dark:hover:text-rose-400 hover:border-rose-700 disabled:opacity-50 transition-colors"
+        onClick={() => void run("cancel", onCancel)}
+        disabled={busy !== null}
+        className={`${CONTROL_BUTTON} text-fg-subtle hover:text-rose-700 dark:hover:text-rose-400 hover:border-rose-700`}
       >
-        {canceling ? <Loader2 size={11} className="animate-spin text-rose-600 dark:text-rose-400" /> : <Trash2 size={11} />}
-        {canceling ? "Canceling…" : "Cancel watcher"}
+        {busy === "cancel" ? <Loader2 size={11} className="animate-spin text-rose-600 dark:text-rose-400" /> : <Trash2 size={11} />}
+        {busy === "cancel" ? "Canceling…" : "Cancel watcher"}
       </button>
     </div>
   );
 }
 
-// ADR-0030 + ADR-0031. The Reaction row routes between two editors based on
-// `reaction_kind`. A kind toggle at the top swaps the column atomically via
-// PATCH (reaction_kind: ...). The store enforces the discriminated-union
-// rules — switching to 'script' clears reaction_prompt and vice versa.
+// ADR-0030 + ADR-0031: the kind toggle PATCHes reaction_kind; the store clears the other column.
 const REACTION_PROMPT_MAX = 4000;
 
-function ReactionEditor({
-  watcher, onSaved,
-}: {
-  watcher: Watcher;
-  onSaved: () => void;
-}) {
+function ReactionEditor({ watcher, onSaved }: { watcher: Watcher; onSaved: () => void }) {
   const [switching, setSwitching] = useState(false);
 
   async function switchKind(next: "agent_prompt" | "script", scriptName?: string) {
     setSwitching(true);
     try {
-      if (next === "script") {
-        await api.watchers.update(watcher.id, {
-          reaction_kind: "script",
-          reaction_script: scriptName ?? null,
-          reaction_script_args: null,
-        });
-      } else {
-        await api.watchers.update(watcher.id, {
-          reaction_kind: "agent_prompt",
-          reaction_prompt: null,
-        });
-      }
+      await api.watchers.update(watcher.id, next === "script"
+        ? { reaction_kind: "script", reaction_script: scriptName ?? null, reaction_script_args: null }
+        : { reaction_kind: "agent_prompt", reaction_prompt: null });
       onSaved();
     } catch (e) {
       pushErrorToast({
@@ -489,10 +361,7 @@ function ReactionEditor({
             initialScript={watcher.reaction_script}
             initialArgs={watcher.reaction_script_args}
             onSave={async ({ script, args }) => {
-              await api.watchers.update(watcher.id, {
-                reaction_script: script,
-                reaction_script_args: args,
-              });
+              await api.watchers.update(watcher.id, { reaction_script: script, reaction_script_args: args });
               onSaved();
             }}
             errorContext={{ panel: "scheduled-tasks", action: "watcher.reaction_script", watcher_id: watcher.id }}
@@ -504,17 +373,11 @@ function ReactionEditor({
   );
 }
 
-function ReactionPromptEditor({
-  watcher, onSaved,
-}: {
-  watcher: Watcher;
-  onSaved: () => void;
-}) {
+function ReactionPromptEditor({ watcher, onSaved }: { watcher: Watcher; onSaved: () => void }) {
   const initial = watcher.reaction_prompt ?? "";
   const [value, setValue] = useState(initial);
   const [saving, setSaving] = useState(false);
-  // Reset local state if the watcher was refetched and the prompt
-  // changed (e.g. agent edited it via the tool while this card was open).
+  // Resync when a refetch brings a changed prompt (e.g. the agent edited it).
   useEffect(() => { setValue(watcher.reaction_prompt ?? ""); }, [watcher.reaction_prompt]);
   const dirty = value.trim() !== initial.trim();
   const tooLong = value.length > REACTION_PROMPT_MAX;

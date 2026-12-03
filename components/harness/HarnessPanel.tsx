@@ -17,18 +17,7 @@ import { PanelMessage } from "@/components/ui/PanelMessage";
 import { confirmAction } from "@/lib/ui/confirm";
 
 export function HarnessPanel() {
-  const {
-    setEditing,
-    loading,
-    harnesses,
-    error,
-    defaultId,
-    handleSetDefault,
-    handleClone,
-    handleDelete,
-    editing,
-    handleSave,
-  } = useHarnessLibrary();
+  const { harnesses, defaultId, loading, error, editing, setEditing, handleSetDefault, handleClone, handleDelete, handleSave } = useHarnessLibrary();
 
   return (
     <div className="flex flex-col h-full">
@@ -146,9 +135,7 @@ function useHarnessLibrary() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   async function handleSetDefault(id: string) {
     try {
@@ -195,16 +182,5 @@ function useHarnessLibrary() {
     await load();
   }
 
-  return {
-    setEditing,
-    loading,
-    harnesses,
-    error,
-    defaultId,
-    handleSetDefault,
-    handleClone,
-    handleDelete,
-    editing,
-    handleSave,
-  };
+  return { harnesses, defaultId, loading, error, editing, setEditing, handleSetDefault, handleClone, handleDelete, handleSave };
 }

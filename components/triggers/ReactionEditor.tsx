@@ -3,26 +3,12 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/api/client";
 import { pushErrorToast } from "@/lib/ui/error-report";
 
-// Shared reaction-discriminator UI for triggers (ADR-0031 + ADR-0032).
-// - `KindPill`             — small pill button used for the agent_prompt /
-//                            script toggle.
-// - `ReactionScriptEditor` — kind='script' editor: pick a registered
-//                            reaction.* script + edit JSON args. Pass
-//                            `diffContext={true}` for watchers (where
-//                            previous/current are auto-merged) and
-//                            `false` for scheduled tasks.
-//
-// The agent_prompt branch differs per target (watchers use a dedicated
-// reaction_prompt column; scheduled tasks reuse their existing prompt
-// field), so each caller still renders its own prompt editor inline. This
-// module only owns the parts that genuinely repeat: the kind toggle and
-// the script editor.
+// Shared reaction-kind toggle and script editor for triggers (ADR-0031 + ADR-0032);
+// each caller renders its own agent_prompt editor.
 
 const REACTION_SCRIPT_ARGS_MAX = 4000;
 
-export function KindPill({
-  active, onClick, disabled, title, children,
-}: {
+export function KindPill({ active, onClick, disabled, title, children }: {
   active: boolean;
   onClick: () => void;
   disabled?: boolean;
@@ -47,6 +33,25 @@ export function KindPill({
   );
 }
 
+function validateArgs(text: string): { value: Record<string, unknown> | null; error: string | null } {
+  const trimmed = text.trim();
+  if (!trimmed) return { value: null, error: null };
+  if (trimmed.length > REACTION_SCRIPT_ARGS_MAX) {
+    return { value: null, error: `Args JSON too long (${trimmed.length}/${REACTION_SCRIPT_ARGS_MAX} chars)` };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { value: null, error: "Args must be a JSON object" };
+    }
+    return { value: parsed as Record<string, unknown>, error: null };
+  } catch (e) {
+    return { value: null, error: e instanceof Error ? e.message : "Invalid JSON" };
+  }
+}
+
+const FIELD = "w-full text-[11px] font-mono rounded border border-border bg-surface-1 px-2 py-1 text-fg-muted focus:outline-none focus:border-fg-muted";
+
 export interface ReactionScriptEditorProps {
   initialScript: string | null;
   initialArgs: unknown | null;
@@ -58,9 +63,7 @@ export interface ReactionScriptEditorProps {
   diffContext: boolean;
 }
 
-export function ReactionScriptEditor({
-  initialScript, initialArgs, onSave, errorContext, diffContext,
-}: ReactionScriptEditorProps) {
+export function ReactionScriptEditor({ initialScript, initialArgs, onSave, errorContext, diffContext }: ReactionScriptEditorProps) {
   const [scripts, setScripts] = useState<string[] | null>(null);
   const initialArgsText = useMemo(() => {
     if (initialArgs === null || initialArgs === undefined) return "";
@@ -80,29 +83,10 @@ export function ReactionScriptEditor({
     api.watchers.listReactionScripts()
       .then((r) => { if (alive) setScripts(r.scripts); })
       .catch((e) => {
-        if (!alive) return;
-        console.error(e);
-        setScripts([]);
+        if (alive) { console.error(e); setScripts([]); }
       });
     return () => { alive = false; };
   }, []);
-
-  function validateArgs(text: string): { value: Record<string, unknown> | null; error: string | null } {
-    const trimmed = text.trim();
-    if (!trimmed) return { value: null, error: null };
-    if (trimmed.length > REACTION_SCRIPT_ARGS_MAX) {
-      return { value: null, error: `Args JSON too long (${trimmed.length}/${REACTION_SCRIPT_ARGS_MAX} chars)` };
-    }
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return { value: null, error: "Args must be a JSON object" };
-      }
-      return { value: parsed as Record<string, unknown>, error: null };
-    } catch (e) {
-      return { value: null, error: e instanceof Error ? e.message : "Invalid JSON" };
-    }
-  }
 
   const dirty = script !== (initialScript ?? "") || argsText.trim() !== initialArgsText.trim();
 
@@ -133,7 +117,7 @@ export function ReactionScriptEditor({
       <select
         value={script}
         onChange={(e) => setScript(e.target.value)}
-        className="w-full text-[11px] font-mono rounded border border-border bg-surface-1 px-2 py-1 text-fg-muted focus:outline-none focus:border-fg-muted"
+        className={FIELD}
       >
         <option value="">— pick a reaction script —</option>
         {scripts?.map((s) => (
@@ -145,7 +129,7 @@ export function ReactionScriptEditor({
         onChange={(e) => { setArgsText(e.target.value); if (argsError) setArgsError(null); }}
         rows={3}
         placeholder='Optional args JSON, e.g. { "title": "Trigger fired", "level": "warning" }'
-        className="w-full text-[11px] font-mono rounded border border-border bg-surface-1 px-2 py-1 text-fg-muted focus:outline-none focus:border-fg-muted resize-y"
+        className={`${FIELD} resize-y`}
       />
       <div className="flex items-center gap-2 text-[10px] text-fg-faint">
         {argsError ? (

@@ -27,40 +27,27 @@ interface Props {
   onClose: () => void;
 }
 
-function emptySections(): Record<HarnessSectionKey, HarnessSection> {
+type Sections = Record<HarnessSectionKey, HarnessSection>;
+
+function copySections(source?: Harness): Sections {
   return Object.fromEntries(
-    HARNESS_SECTION_KEYS.map((k) => [k, { enabled: true, body: "" }]),
-  ) as Record<HarnessSectionKey, HarnessSection>;
+    HARNESS_SECTION_KEYS.map((k) => [k, source ? { ...source.sections[k] } : { enabled: true, body: "" }]),
+  ) as Sections;
 }
 
 export function HarnessEditor({ harness, builtins, onSave, onClose }: Props) {
   const isEdit = !!harness;
   const [name, setName] = useState(harness?.name ?? "");
   const [description, setDescription] = useState(harness?.description ?? "");
-  const [sections, setSections] = useState<Record<HarnessSectionKey, HarnessSection>>(() => {
-    if (!harness) {
-      // Seed a new harness from the built-in default so users see something to edit.
-      const seed = builtins.find((b) => b.id === DEFAULT_HARNESS_ID) ?? builtins[0];
-      if (seed) {
-        return Object.fromEntries(
-          HARNESS_SECTION_KEYS.map((k) => [k, { ...seed.sections[k] }]),
-        ) as Record<HarnessSectionKey, HarnessSection>;
-      }
-      return emptySections();
-    }
-    return Object.fromEntries(
-      HARNESS_SECTION_KEYS.map((k) => [k, { ...harness.sections[k] }]),
-    ) as Record<HarnessSectionKey, HarnessSection>;
-  });
+  // New harnesses start from the built-in default so there is something to edit.
+  const [sections, setSections] = useState<Sections>(() =>
+    copySections(harness ?? builtins.find((b) => b.id === DEFAULT_HARNESS_ID) ?? builtins[0]));
   const [openSection, setOpenSection] = useState<HarnessSectionKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const dirty = useDirty({ name, description, sections });
   const requestClose = useDismissGuard({ dirty, busy: saving, onClose });
-  const builtinDefault = useMemo(
-    () => builtins.find((b) => b.id === DEFAULT_HARNESS_ID),
-    [builtins],
-  );
+  const builtinDefault = useMemo(() => builtins.find((b) => b.id === DEFAULT_HARNESS_ID), [builtins]);
 
   function patchSection(key: HarnessSectionKey, patch: Partial<HarnessSection>) {
     setSections((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
@@ -76,12 +63,7 @@ export function HarnessEditor({ harness, builtins, onSave, onClose }: Props) {
     if (!name.trim()) { setError("Name is required"); return; }
     setSaving(true);
     try {
-      const payload: HarnessIn | HarnessPatch = {
-        name: name.trim(),
-        description: description.trim() || undefined,
-        sections,
-      };
-      await onSave(payload, harness?.id);
+      await onSave({ name: name.trim(), description: description.trim() || undefined, sections }, harness?.id);
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -102,21 +84,11 @@ export function HarnessEditor({ harness, builtins, onSave, onClose }: Props) {
       <div className="grid grid-cols-1 gap-3">
         <label className="block">
           <span className="text-xs text-fg-subtle mb-1 block">Name</span>
-          <TextInput
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. strict-citation"
-            maxLength={120}
-          />
+          <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. strict-citation" maxLength={120} />
         </label>
         <label className="block">
           <span className="text-xs text-fg-subtle mb-1 block">Description</span>
-          <TextInput
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Shown in the picker"
-            maxLength={500}
-          />
+          <TextInput value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Shown in the picker" maxLength={500} />
         </label>
       </div>
 
@@ -141,10 +113,7 @@ export function HarnessEditor({ harness, builtins, onSave, onClose }: Props) {
                   onClick={() => setOpenSection(isOpen ? null : key)}
                   className="flex-1 flex items-center gap-2 text-left min-w-0"
                 >
-                  <ChevronDown
-                    size={12}
-                    className={`shrink-0 transition-transform ${isOpen ? "rotate-0" : "-rotate-90"}`}
-                  />
+                  <ChevronDown size={12} className={`shrink-0 transition-transform ${isOpen ? "rotate-0" : "-rotate-90"}`} />
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-fg truncate">{display.title}</p>
                     <p className="text-[11px] text-fg-faint truncate">{display.hint}</p>

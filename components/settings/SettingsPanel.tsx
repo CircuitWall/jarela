@@ -20,41 +20,24 @@ import { SettingsCard, SettingsGroup } from "@/components/ui/SettingsCard";
 
 import { confirmAction } from "@/lib/ui/confirm";
 
-// Settings is the consolidated home for everything that used to live as
-// its own top-level tab (credentials, models, harness, logs, defaults)
-// plus appearance/networking. The individual Tab values still exist so
-// deep links like ?tab=credentials and ?tab=models keep working — this
-// surface is the new top-of-funnel for menu navigation.
-//
-// Sub-tab order is user-flow ordered: most operators visit Settings for
-// "add an API key" or "wire a model" first, then occasionally tweak
-// appearance / network, and only rarely dip into the advanced tier.
+// Consolidated home for former top-level tabs; legacy ?tab= deep links still resolve.
+// Sub-tabs are ordered by how often operators need them.
+const SUBS = [
+  { id: "credentials", label: "Credentials", icon: <Key size={13} />, Panel: CredentialsListPanel },
+  { id: "models", label: "Models", icon: <Cpu size={13} />, Panel: ModelsPanel },
+  { id: "harness", label: "Harnesses", icon: <Cpu size={13} />, Panel: HarnessPanel, advancedOnly: true },
+  { id: "privacy", label: "Privacy & security", icon: <ShieldCheck size={13} />, Panel: PrivacySecurityPanel },
+  { id: "appearance", label: "Appearance", icon: <Palette size={13} />, Panel: AppearancePanel },
+  { id: "networking", label: "Networking", icon: <Globe size={13} />, Panel: NetworkPanel },
+  { id: "environment", label: "Environment", icon: <ServerCog size={13} />, Panel: EnvVarsPanel, advancedOnly: true },
+  { id: "logs", label: "Logs", icon: <ScrollText size={13} />, Panel: LogsPanel, advancedOnly: true },
+] as const;
 
-type Sub =
-  | "credentials"
-  | "models"
-  | "harness"
-  | "privacy"
-  | "appearance"
-  | "networking"
-  | "environment"
-  | "logs";
+type Sub = (typeof SUBS)[number]["id"];
 
-const SUBS: ReadonlyArray<{ id: Sub; label: string; icon: React.ReactNode; advancedOnly?: boolean }> = [
-  { id: "credentials", label: "Credentials", icon: <Key size={13} /> },
-  { id: "models", label: "Models", icon: <Cpu size={13} /> },
-  { id: "harness", label: "Harnesses", icon: <Cpu size={13} />, advancedOnly: true },
-  { id: "privacy", label: "Privacy & security", icon: <ShieldCheck size={13} /> },
-  { id: "appearance", label: "Appearance", icon: <Palette size={13} /> },
-  { id: "networking", label: "Networking", icon: <Globe size={13} /> },
-  { id: "environment", label: "Environment", icon: <ServerCog size={13} />, advancedOnly: true },
-  { id: "logs", label: "Logs", icon: <ScrollText size={13} />, advancedOnly: true },
-];
+const VALID = new Set<string>(SUBS.map((s) => s.id));
 
-const VALID = new Set<Sub>(SUBS.map((s) => s.id));
-
-// Old sub-tab ids (pre-reorder) redirect to their new home so existing
-// deep links and saved selections keep resolving.
+// Pre-reorder sub-tab ids keep resolving for old deep links and saved selections.
 const LEGACY_SUBS: Record<string, Sub> = {
   defaults: "environment",
   harness: "harness",
@@ -63,8 +46,7 @@ const LEGACY_SUBS: Record<string, Sub> = {
 function parseSub(raw: string | undefined): Sub {
   if (!raw) return "credentials";
   const mapped = LEGACY_SUBS[raw] ?? raw;
-  if (VALID.has(mapped as Sub)) return mapped as Sub;
-  return "credentials";
+  return VALID.has(mapped) ? (mapped as Sub) : "credentials";
 }
 
 export function SettingsPanel() {
@@ -76,7 +58,7 @@ export function SettingsPanel() {
   const setSub = (s: Sub) =>
     dispatch({ type: "SET_SELECTION", tab: "settings", itemId: s });
 
-  const visibleSubs = SUBS.filter((s) => isFullMode || !s.advancedOnly);
+  const visibleSubs = SUBS.filter((s) => isFullMode || !("advancedOnly" in s));
 
   const needsAttention = (id: Sub): boolean =>
     (id === "credentials" && attention.credentials) ||
@@ -100,24 +82,13 @@ export function SettingsPanel() {
         onChange={setSub}
       />
       <div className="flex-1 min-h-0 overflow-hidden">
-        {active === "credentials" && <CredentialsListPanel />}
-        {active === "models" && <ModelsPanel />}
-        {active === "harness" && <HarnessPanel />}
-        {active === "privacy" && <PrivacySecurityPanel />}
-        {active === "appearance" && <AppearancePanel />}
-        {active === "networking" && <NetworkPanel />}
-        {active === "environment" && <EnvVarsPanel />}
-        {active === "logs" && <LogsPanel />}
+        {SUBS.filter((s) => s.id === active).map(({ id, Panel }) => <Panel key={id} />)}
       </div>
     </div>
   );
 }
 
-// Privacy & security groups the local-encryption PIN / master-key flow
-// with the per-conversation redaction rules. Both used to live under
-// Profile, but neither is "about you" — they're settings the operator
-// configures once and forgets. Composed inline so the route survives a
-// future change to either panel without touching this file.
+// Encryption PIN, redaction, artifact lifecycle, and system controls.
 function PrivacySecurityPanel() {
   return (
     <div className="workspace-gutter h-full w-full overflow-y-auto py-3 no-scrollbar">
@@ -131,50 +102,43 @@ function PrivacySecurityPanel() {
   );
 }
 
-// Danger-zone controls: soft abort (kills every in-flight run without
-// restarting the process) and full restart (relies on the supervisor to
-// relaunch). Sits at the bottom of Privacy & security so it's out of
-// the way for daily use but reachable when something is stuck.
+// Danger zone: abort every in-flight run, or restart via the supervisor.
 function SystemControlCard() {
   const [busy, setBusy] = useState<"abort" | "restart" | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const onAbort = async () => {
+  async function run(kind: "abort" | "restart", message: string, confirmLabel: string, action: () => Promise<string>) {
     if (busy) return;
-    if (!(await confirmAction({ message: "Abort every ongoing agent run and tool call?\n\nThe process keeps running; bridges, scheduler, and the DB stay up.", destructive: true, confirmLabel: "Abort" }))) {
-      return;
-    }
-    setBusy("abort");
+    if (!(await confirmAction({ message, destructive: true, confirmLabel }))) return;
+    setBusy(kind);
     setError(null);
     setStatus(null);
     try {
-      const body = await api.system.abort("user clicked Abort in Settings");
-      setStatus(`Aborted ${body.aborted} run(s).`);
+      setStatus(await action());
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(null);
     }
-  };
+  }
 
-  const onRestart = async () => {
-    if (busy) return;
-    if (!(await confirmAction({ message: "Restart the Jarela server?\n\nIn-flight runs will be aborted; the supervisor (Task Scheduler / systemd / launchd) will relaunch the process. If you're running via `npm start`, you will have to relaunch manually.", destructive: true, confirmLabel: "Restart" }))) {
-      return;
-    }
-    setBusy("restart");
-    setError(null);
-    setStatus(null);
-    try {
+  const onAbort = () => run(
+    "abort",
+    "Abort every ongoing agent run and tool call?\n\nThe process keeps running; bridges, scheduler, and the DB stay up.",
+    "Abort",
+    async () => `Aborted ${(await api.system.abort("user clicked Abort in Settings")).aborted} run(s).`,
+  );
+
+  const onRestart = () => run(
+    "restart",
+    "Restart the Jarela server?\n\nIn-flight runs will be aborted; the supervisor (Task Scheduler / systemd / launchd) will relaunch the process. If you're running via `npm start`, you will have to relaunch manually.",
+    "Restart",
+    async () => {
       await api.system.restart("user clicked Restart in Settings");
-      setStatus("Restart requested. The server will exit shortly; refresh once it is back up.");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
+      return "Restart requested. The server will exit shortly; refresh once it is back up.";
+    },
+  );
 
   return (
     <SettingsCard

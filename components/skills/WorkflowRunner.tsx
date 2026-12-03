@@ -1,14 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "@/api/client";
-import type { AgentConfig, WorkflowRun } from "@/api/types";
+import type { WorkflowRun } from "@/api/types";
 import { errorMessage } from "@/lib/utils/error";
+import { fieldClass, useAgentChoice } from "./runner-shared";
 
-const fieldClass = "w-full rounded border border-border bg-surface-2 p-2 text-xs text-fg";
 export function WorkflowRunner() {
-  const [agents, setAgents] = useState<AgentConfig[]>([]);
-  const [agentId, setAgentId] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [definition, setDefinition] = useState("");
   const [invocation, setInvocation] = useState("{}");
@@ -16,13 +14,7 @@ export function WorkflowRunner() {
   const [answer, setAnswer] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    api.agents.list().then((items) => {
-      if (active) { setAgents(items); setAgentId(items[0]?.id ?? ""); }
-    }).catch((failure: unknown) => { if (active) setError(errorMessage(failure)); });
-    return () => { active = false; };
-  }, []);
+  const { agents, agentId, setAgentId } = useAgentChoice(setError);
   async function perform(operation: () => Promise<WorkflowRun | void>) {
     setBusy(true); setError("");
     try {

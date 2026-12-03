@@ -1,16 +1,15 @@
 "use client";
-import { Calendar, Clock, EyeOff, Loader2, Play, Power, Repeat, Save, Trash2, X } from "lucide-react";
+import { Calendar, Clock, Loader2, Play, Power, Repeat, Save, Trash2, X } from "lucide-react";
 import { PanelHeader } from "@/components/ui/PanelHeader";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
 import type { AgentConfig, ModelConfig, ScheduledTask } from "@/api/types";
 import { useDeepLinkScroll } from "@/hooks/useDeepLinkScroll";
 import { formatRelative } from "@/lib/utils/time";
 import { humanizeCron } from "@/lib/utils/cron";
 import { pushErrorToast } from "@/lib/ui/error-report";
-import { pushToast } from "@/lib/ui/toasts";
 import { agentModelStatus } from "@/lib/agents/effective-model";
-import { AgentModelBadge } from "./AgentModelBadge";
+import { AgentOptions, CardMeta, cardStatusItems, clip, isOverdue, systemToast, useCardActions, type CardAction } from "./card-parts";
 import { Row } from "./Row";
 import { WatchersSection } from "./WatchersSection";
 import { MarkdownTextarea } from "@/components/ui/MarkdownTextarea";
@@ -42,27 +41,17 @@ export function ScheduledTasksPanel() {
   }
   useEffect(() => { void load(); }, []);
 
-  // Refresh every 15s — scheduler ticks every 30s, so this catches firings
-  // before the user opens/closes the panel and missing them.
+  // Refresh every 15s; the scheduler ticks every 30s.
   useEffect(() => {
     const t = setInterval(() => void load(), 15_000);
     return () => clearInterval(t);
   }, []);
 
   async function cancel(task: ScheduledTask) {
-    if (!(await confirmAction({ message: `Cancel scheduled task?\n\n${task.prompt.slice(0, 200)}${task.prompt.length > 200 ? "…" : ""}`, destructive: true, confirmLabel: "Cancel task", cancelLabel: "Keep" }))) return;
+    if (!(await confirmAction({ message: `Cancel scheduled task?\n\n${clip(task.prompt, 200)}`, destructive: true, confirmLabel: "Cancel task", cancelLabel: "Keep" }))) return;
     try {
       await api.scheduledTasks.cancel(task.id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Scheduled Tasks",
-        title: "Task canceled",
-        body: `"${task.prompt.slice(0, 50)}${task.prompt.length > 50 ? "…" : ""}"`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      systemToast("Scheduled Tasks", "Task canceled", `"${clip(task.prompt, 50)}"`);
     } catch (e) {
       pushErrorToast({
         title: "Couldn't cancel scheduled task",
@@ -77,16 +66,7 @@ export function ScheduledTasksPanel() {
   async function runNow(task: ScheduledTask) {
     try {
       await api.scheduledTasks.runNow(task.id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Scheduled Tasks",
-        title: "Task triggered",
-        body: `"${task.prompt.slice(0, 60)}${task.prompt.length > 60 ? "…" : ""}" is running now.`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 4000,
-      });
+      systemToast("Scheduled Tasks", "Task triggered", `"${clip(task.prompt, 60)}" is running now.`, 4000);
     } catch (e) {
       pushErrorToast({
         title: "Couldn't run scheduled task",
@@ -98,11 +78,7 @@ export function ScheduledTasksPanel() {
     }
   }
 
-  const sorted = useMemo(() => {
-    // Pending (next_run_at >= now) first, sorted by next-fire ascending.
-    // Then completed (last_run_at set, but for cron these will keep cycling).
-    return [...tasks].sort((a, b) => a.next_run_at.localeCompare(b.next_run_at));
-  }, [tasks]);
+  const sorted = useMemo(() => [...tasks].sort((a, b) => a.next_run_at.localeCompare(b.next_run_at)), [tasks]);
 
   return (
     <div className="flex flex-col h-full">
@@ -135,6 +111,12 @@ export function ScheduledTasksPanel() {
   );
 }
 
+const TASK_ACTIONS: Array<{ key: CardAction; icon: typeof Power; hover: string; spinner: string }> = [
+  { key: "toggle", icon: Power, hover: "hover:text-fg", spinner: "text-fg-muted" },
+  { key: "run", icon: Play, hover: "hover:text-emerald-700 dark:hover:text-emerald-400", spinner: "text-emerald-600 dark:text-emerald-400" },
+  { key: "cancel", icon: Trash2, hover: "hover:text-rose-700 dark:hover:text-rose-400", spinner: "text-rose-600 dark:text-rose-400" },
+];
+
 function TaskCard({
   task, agent, agents, models, onCancel, onRunNow, onChanged,
 }: {
@@ -146,16 +128,28 @@ function TaskCard({
   onRunNow: () => Promise<void> | void;
   onChanged: () => void;
 }) {
-  const [running, setRunning] = useState(false);
-  const [toggling, setToggling] = useState(false);
-  const [canceling, setCanceling] = useState(false);
+  const { busy, run } = useCardActions();
   const [editing, setEditing] = useState(false);
   const isCron = task.kind === "cron";
-  const nextRun = formatRelative(task.next_run_at, { collapseSeconds: true });
-  const overdue = !task.last_error && new Date(task.next_run_at).getTime() < Date.now() - 60_000;
-  const modelStatus = task.reaction_kind === "agent_prompt"
-    ? agentModelStatus(agent ?? null, models)
-    : null;
+  const overdue = isOverdue(task);
+  const humanized = isCron ? humanizeCron(task.schedule) : null;
+  const modelStatus = task.reaction_kind === "agent_prompt" ? agentModelStatus(agent ?? null, models) : null;
+
+  async function toggle() {
+    try {
+      await api.scheduledTasks.update(task.id, { enabled: !task.enabled });
+      systemToast("Scheduled Tasks", task.enabled ? "Task paused" : "Task resumed", `"${clip(task.prompt, 50)}"`);
+      onChanged();
+    } catch (err) {
+      pushErrorToast({ title: "Couldn't toggle scheduled task", error: err, context: { panel: "scheduled-tasks", action: "task.toggle", task_id: task.id } });
+    }
+  }
+  const handlers: Record<CardAction, () => Promise<void> | void> = { toggle, run: onRunNow, cancel: onCancel };
+  const titles: Record<CardAction, string> = {
+    toggle: busy === "toggle" ? "Saving…" : task.enabled ? "Pause" : "Resume",
+    run: busy === "run" ? "Running task…" : "Run now",
+    cancel: busy === "cancel" ? "Canceling…" : "Cancel task",
+  };
 
   return (
     <div data-deep-link-id={task.id} className="mb-2 rounded-lg border border-border bg-surface-2 overflow-hidden group">
@@ -170,104 +164,29 @@ function TaskCard({
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm text-fg truncate">{task.prompt}</p>
-          <div className="flex items-center gap-2 mt-1 text-[11px] text-fg-faint flex-wrap">
-            <span className="font-mono">
-              {isCron ? task.schedule : new Date(task.schedule).toLocaleString()}
-            </span>
-            {isCron && humanizeCron(task.schedule) && (
-              <span className="text-fg-muted">({humanizeCron(task.schedule)})</span>
-            )}
-            <span>·</span>
-            <span className={overdue ? "text-amber-700 dark:text-amber-400" : ""}>
-              {overdue ? "overdue" : `next: ${nextRun}`}
-            </span>
-            {agent && (
-              <>
-                <span>·</span>
-                <span className="truncate">{agent.name}</span>
-              </>
-            )}
-            {modelStatus && modelStatus.state !== "ok" && (
-              <>
-                <span>·</span>
-                <AgentModelBadge status={modelStatus} />
-              </>
-            )}
-            {task.silent && (
-              <>
-                <span>·</span>
-                <span className="inline-flex items-center gap-0.5 text-fg-faint" title="Silent mode">
-                  <EyeOff size={10} /> silent
-                </span>
-              </>
-            )}
-          </div>
+          <CardMeta items={[
+            <Fragment key="schedule">
+              <span className="font-mono">{isCron ? task.schedule : new Date(task.schedule).toLocaleString()}</span>
+              {humanized && <span className="text-fg-muted">({humanized})</span>}
+            </Fragment>,
+            <span key="next" className={overdue ? "text-amber-700 dark:text-amber-400" : ""}>
+              {overdue ? "overdue" : `next: ${formatRelative(task.next_run_at, { collapseSeconds: true })}`}
+            </span>,
+            ...cardStatusItems(agent, modelStatus, task.silent, "Silent mode"),
+          ]} />
         </div>
         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
-          <button
-            onClick={async (e) => {
-              e.stopPropagation();
-              if (toggling) return;
-              setToggling(true);
-              try {
-                await api.scheduledTasks.update(task.id, { enabled: !task.enabled });
-                pushToast({
-                  kind: "info",
-                  source: "system",
-                  sourceLabel: "Scheduled Tasks",
-                  title: task.enabled ? "Task paused" : "Task resumed",
-                  body: `"${task.prompt.slice(0, 50)}${task.prompt.length > 50 ? "…" : ""}"`,
-                  agent_id: null,
-                  thread_id: null,
-                  ttl: 3000,
-                });
-                onChanged();
-              } catch (err) {
-                pushErrorToast({ title: "Couldn't toggle scheduled task", error: err, context: { panel: "scheduled-tasks", action: "task.toggle", task_id: task.id } });
-              } finally {
-                setToggling(false);
-              }
-            }}
-            disabled={toggling || running || canceling}
-            className="p-1 text-fg-subtle hover:text-fg transition-colors disabled:opacity-50"
-            title={toggling ? "Saving…" : task.enabled ? "Pause" : "Resume"}
-          >
-            {toggling ? <Loader2 size={11} className="animate-spin text-fg-muted" /> : <Power size={11} />}
-          </button>
-          <button
-            onClick={async (e) => {
-              e.stopPropagation();
-              if (running) return;
-              setRunning(true);
-              try {
-                await onRunNow();
-              } finally {
-                setRunning(false);
-              }
-            }}
-            disabled={running || toggling || canceling}
-            className="p-1 text-fg-subtle hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors disabled:opacity-50"
-            title={running ? "Running task…" : "Run now"}
-          >
-            {running ? <Loader2 size={11} className="animate-spin text-emerald-600 dark:text-emerald-400" /> : <Play size={11} />}
-          </button>
-          <button
-            onClick={async (e) => {
-              e.stopPropagation();
-              if (canceling) return;
-              setCanceling(true);
-              try {
-                await onCancel();
-              } finally {
-                setCanceling(false);
-              }
-            }}
-            disabled={canceling || running || toggling}
-            className="p-1 text-fg-subtle hover:text-rose-700 dark:hover:text-rose-400 transition-colors disabled:opacity-50"
-            title={canceling ? "Canceling…" : "Cancel task"}
-          >
-            {canceling ? <Loader2 size={11} className="animate-spin text-rose-600 dark:text-rose-400" /> : <Trash2 size={11} />}
-          </button>
+          {TASK_ACTIONS.map(({ key, icon: Icon, hover, spinner }) => (
+            <button
+              key={key}
+              onClick={(e) => { e.stopPropagation(); void run(key, handlers[key]); }}
+              disabled={busy !== null}
+              className={`p-1 text-fg-subtle ${hover} transition-colors disabled:opacity-50`}
+              title={titles[key]}
+            >
+              {busy === key ? <Loader2 size={11} className={`animate-spin ${spinner}`} /> : <Icon size={11} />}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -280,10 +199,7 @@ function TaskCard({
   );
 }
 
-// Editable form for an existing task. Keeps inline within the expanded
-// card. For "once" tasks the schedule field is a datetime-local input
-// (ISO conversion happens on save); for "cron" it's a free-text cron expr
-// the server validates with cron-parser.
+// Inline editor: "once" uses datetime-local (ISO on save); "cron" is validated server-side.
 interface TaskEditorProps {
   task: ScheduledTask;
   agents: Record<string, AgentConfig>;
@@ -351,22 +267,12 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
     agentId, setAgentId, prompt, setPrompt, description, setDescription, kind, setKind,
     schedule, setSchedule, enabled, setEnabled, silent, setSilent, saving, error, save,
   } = useTaskEditor({ task, onSaved });
+  const field = "w-full rounded border border-border bg-surface-1 px-2 py-1 text-[12px] text-fg";
   return (
     <div className="space-y-2">
       <Row label="Agent">
-        <select
-          value={agentId}
-          onChange={(e) => setAgentId(e.target.value)}
-          className="w-full rounded border border-border bg-surface-1 px-2 py-1 text-[12px] text-fg"
-        >
-          {Object.values(agents).length === 0 && (
-            <option value={agentId}>{agentId}</option>
-          )}
-          {Object.values(agents)
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .map((a) => (
-              <option key={a.id} value={a.id}>{a.name}</option>
-            ))}
+        <select value={agentId} onChange={(e) => setAgentId(e.target.value)} className={field}>
+          <AgentOptions agents={agents} currentId={agentId} />
         </select>
       </Row>
       <Row label="Prompt">
@@ -375,7 +281,7 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
           onChange={setPrompt}
           rows={3}
           monospace
-          className="w-full rounded border border-border bg-surface-1 px-2 py-1 text-[12px] text-fg resize-y"
+          className={`${field} resize-y`}
         />
       </Row>
       <Row label="Description">
@@ -383,7 +289,7 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="optional"
-          className="w-full rounded border border-border bg-surface-1 px-2 py-1 text-[12px] text-fg"
+          className={field}
         />
       </Row>
       <Row label="Kind">
@@ -411,7 +317,7 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
             value={schedule}
             onChange={(e) => setSchedule(e.target.value)}
             placeholder="0 9 * * *"
-            className="w-full rounded border border-border bg-surface-1 px-2 py-1 text-[12px] text-fg font-mono"
+            className={`${field} font-mono`}
           />
         ) : (
           <input
@@ -467,9 +373,7 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
   );
 }
 
-// Convert an ISO timestamp ("2026-05-21T14:00:00.000Z") to the value
-// expected by <input type="datetime-local"> ("2026-05-21T22:00", in
-// local time). Browsers don't accept the trailing Z.
+// ISO timestamp -> local "YYYY-MM-DDTHH:mm" for <input type="datetime-local">.
 function isoToLocalInput(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";

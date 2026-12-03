@@ -18,11 +18,6 @@ const PAYLOAD_PREVIEW_MAX_DEPTH = 8;
 const PAYLOAD_PREVIEW_MAX_ENTRIES = 120;
 const PAYLOAD_PREVIEW_STRING_CHARS = 1_000;
 
-export interface PayloadPreviewResult {
-  text: string;
-  truncated: boolean;
-}
-
 export function formatPayloadPreview(
   payload: unknown,
   opts: {
@@ -31,7 +26,7 @@ export function formatPayloadPreview(
     maxEntries?: number;
     maxStringChars?: number;
   } = {},
-): PayloadPreviewResult {
+): { text: string; truncated: boolean } {
   const maxChars = opts.maxChars ?? PAYLOAD_PREVIEW_CHARS;
   const maxDepth = opts.maxDepth ?? PAYLOAD_PREVIEW_MAX_DEPTH;
   const maxEntries = opts.maxEntries ?? PAYLOAD_PREVIEW_MAX_ENTRIES;
@@ -64,6 +59,19 @@ export function formatPayloadPreview(
     return append(JSON.stringify(value));
   };
 
+  // Array items carry a null key; an overflow marker is appended as a final item.
+  const writeItems = (open: string, close: string, items: Array<[string | null, unknown]>, depth: number): boolean => {
+    if (!append(open)) return false;
+    for (let i = 0; i < items.length; i++) {
+      const [key, val] = items[i];
+      if (!append(i === 0 ? "\n" : ",\n") || !writeIndent(depth + 1)) return false;
+      if (key !== null && (!writeString(key) || !append(": "))) return false;
+      if (!writeValue(val, depth + 1)) return false;
+    }
+    if (items.length > 0 && (!append("\n") || !writeIndent(depth))) return false;
+    return append(close);
+  };
+
   const writeValue = (value: unknown, depth: number): boolean => {
     if (value === null || typeof value === "number" || typeof value === "boolean") {
       return append(JSON.stringify(value));
@@ -83,47 +91,22 @@ export function formatPayloadPreview(
 
     seen.add(value);
     if (Array.isArray(value)) {
-      if (!append("[")) return false;
       const count = Math.min(value.length, maxEntries);
-      for (let i = 0; i < count; i++) {
-        if (!append(i === 0 ? "\n" : ",\n")) return false;
-        if (!writeIndent(depth + 1)) return false;
-        if (!writeValue(value[i], depth + 1)) return false;
-      }
+      const items = Array.from({ length: count }, (_, i): [string | null, unknown] => [null, value[i]]);
       if (value.length > count) {
         truncated = true;
-        if (!append(count === 0 ? "\n" : ",\n")) return false;
-        if (!writeIndent(depth + 1)) return false;
-        if (!writeString(`… ${value.length - count} more items`)) return false;
+        items.push([null, `… ${value.length - count} more items`]);
       }
-      if (count > 0 || value.length > count) {
-        if (!append("\n")) return false;
-        if (!writeIndent(depth)) return false;
-      }
-      return append("]");
+      return writeItems("[", "]", items, depth);
     }
 
     const entries = Object.entries(value as Record<string, unknown>);
-    if (!append("{")) return false;
-    const count = Math.min(entries.length, maxEntries);
-    for (let i = 0; i < count; i++) {
-      const [key, val] = entries[i];
-      if (!append(i === 0 ? "\n" : ",\n")) return false;
-      if (!writeIndent(depth + 1)) return false;
-      if (!writeString(key) || !append(": ")) return false;
-      if (!writeValue(val, depth + 1)) return false;
-    }
-    if (entries.length > count) {
+    const items: Array<[string | null, unknown]> = entries.slice(0, maxEntries);
+    if (entries.length > items.length) {
       truncated = true;
-      if (!append(count === 0 ? "\n" : ",\n")) return false;
-      if (!writeIndent(depth + 1)) return false;
-      if (!writeString("…") || !append(": ") || !writeString(`${entries.length - count} more keys`)) return false;
+      items.push(["…", `${entries.length - items.length} more keys`]);
     }
-    if (count > 0 || entries.length > count) {
-      if (!append("\n")) return false;
-      if (!writeIndent(depth)) return false;
-    }
-    return append("}");
+    return writeItems("{", "}", items, depth);
   };
 
   writeValue(payload, 0);
@@ -132,61 +115,55 @@ export function formatPayloadPreview(
   return { text: out, truncated };
 }
 
-// Compute the deep-link URL + label for a successfully-approved action so
-// the resulting toast lets the user jump to the row that just changed.
-// Returns null for kinds without a sensible settings target.
+function settingsLink(tab: string, item: string | undefined, hrefLabel: string, title: string) {
+  return { href: `?tab=${tab}${item === undefined ? "" : `&item=${encodeURIComponent(item)}`}`, hrefLabel, title };
+}
+
+// Deep-link target for the success toast; null for kinds without a settings target.
 function approvalToastTarget(action: PendingAction): { href: string; hrefLabel: string; title: string } | null {
   const p = action.payload as Record<string, unknown>;
   const str = (k: string) => (typeof p[k] === "string" ? (p[k] as string) : undefined);
+  const linkIf = (item: string | undefined, tab: string, hrefLabel: string, title: string) =>
+    item ? settingsLink(tab, item, hrefLabel, title) : null;
   switch (action.kind) {
     case "enable_integration": {
       const id = str("id");
-      return id ? { href: `?tab=credentials&item=${encodeURIComponent(id)}`, hrefLabel: "Open in Credentials →", title: `${id} enabled` } : null;
+      return linkIf(id, "credentials", "Open in Credentials →", `${id} enabled`);
     }
     case "start_oauth": {
       const id = str("integration_id");
-      return id ? { href: `?tab=credentials&item=${encodeURIComponent(id)}`, hrefLabel: "Open in Credentials →", title: `${id} authorized` } : null;
+      return linkIf(id, "credentials", "Open in Credentials →", `${id} authorized`);
     }
     case "set_provider_key": {
       const name = str("name") ?? str("provider");
-      return name ? { href: `?tab=models&item=${encodeURIComponent(name)}`, hrefLabel: "Open in Models →", title: `${name} key saved` } : null;
+      return linkIf(name, "models", "Open in Models →", `${name} key saved`);
     }
     case "install_mcp":
-    case "toggle_mcp": {
-      const name = str("name") ?? str("registry_id");
-      return name ? { href: `?tab=mcp&item=${encodeURIComponent(name)}`, hrefLabel: "Open in MCP →", title: `MCP server ${action.kind === "install_mcp" ? "installed" : "updated"}` } : null;
-    }
+    case "toggle_mcp":
+      return linkIf(str("name") ?? str("registry_id"), "mcp", "Open in MCP →", `MCP server ${action.kind === "install_mcp" ? "installed" : "updated"}`);
     case "update_agent":
-    case "update_agent_tools": {
-      const id = str("agent_id");
-      return id ? { href: `?tab=agents&item=${encodeURIComponent(id)}`, hrefLabel: "Open agent →", title: "Agent updated" } : null;
-    }
+    case "update_agent_tools":
+      return linkIf(str("agent_id"), "agents", "Open agent →", "Agent updated");
     case "enable_tool_category":
-    case "enable_dropin_tool": {
-      const name = str("category") ?? str("name");
-      return name ? { href: `?tab=tools&item=${encodeURIComponent(name)}`, hrefLabel: "Open Tools →", title: "Tool permission enabled" } : null;
-    }
-    // The agent asked once for browser access to a host; the answer is stored
-    // in the allowed-sites list, which is also where it is revoked.
+    case "enable_dropin_tool":
+      return linkIf(str("category") ?? str("name"), "tools", "Open Tools →", "Tool permission enabled");
+    // Browser access grants live in the allowed-sites list, which is also where they are revoked.
     case "allow_site": {
       const host = str("hostname");
-      return host
-        ? { href: "?tab=credentials&item=network", hrefLabel: "Manage in Allowed sites →", title: `Agent may act on ${host}` }
-        : null;
+      return host ? { href: "?tab=credentials&item=network", hrefLabel: "Manage in Allowed sites →", title: `Agent may act on ${host}` } : null;
     }
     case "upsert_harness": {
-      // Prefer the harness id from the apply result (creates assign a fresh
-      // custom:<uuid>); fall back to the payload id for edits.
+      // Prefer the apply result id (creates assign a fresh custom:<uuid>); fall back to the payload id.
       const result = (action.result ?? null) as Record<string, unknown> | null;
       const resultId = result && typeof result["id"] === "string" ? (result["id"] as string) : undefined;
       const id = resultId ?? str("id");
-      return id ? { href: `?tab=harness&item=${encodeURIComponent(id)}`, hrefLabel: "Open in Harness →", title: "Harness saved" } : { href: "?tab=harness", hrefLabel: "Open Harness →", title: "Harness saved" };
+      return id ? settingsLink("harness", id, "Open in Harness →", "Harness saved") : settingsLink("harness", undefined, "Open Harness →", "Harness saved");
     }
     case "write_skill":
-      return { href: "?tab=skills", hrefLabel: "Open Skills →", title: "Skill saved" };
+      return settingsLink("skills", undefined, "Open Skills →", "Skill saved");
     case "update_scheduled_task_prompt":
     case "update_watcher_prompt":
-      return { href: "?tab=tasks", hrefLabel: "Open Tasks →", title: "Prompt updated" };
+      return settingsLink("tasks", undefined, "Open Tasks →", "Prompt updated");
     default:
       return null;
   }
@@ -217,18 +194,8 @@ function pushApprovalToast(action: PendingAction) {
   });
 }
 
-// A small banner that appears above the input bar whenever the agent has
-// queued one or more proposals for the user's approval. Each row shows
-// what the change is + the agent's reason + approve/deny buttons.
-//
-// Polled every 4s and on tab visibility change. We could subscribe via
-// /api/v1/events instead, but the load is trivial and polling avoids one
-// more SSE stream from leaking memory if the component unmounts.
-//
-// ADR-0010 kinds (`set_provider_key`, `enable_integration`, `start_oauth`)
-// require user-side material the agent never sees — Approve opens a small
-// secret-collection modal whose values ride to the server in `extras` and
-// (for OAuth) trigger a window.open to the vendor consent screen.
+// Banner above the input bar listing queued proposals; polled every 4s and on visibility change.
+// ADR-0010 kinds collect secrets the agent never sees in a modal; values ride in `extras`.
 
 type SecretFormState = {
   action: PendingAction;
@@ -272,6 +239,10 @@ function useApprovalQueue({ agentId, onChange, onResolved }: ApprovalsBannerProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
 
+  function setError(id: string, message: string) {
+    setErrors((previous) => ({ ...previous, [id]: message }));
+  }
+
   function markBusy(id: string, busy: boolean) {
     setBusyIds((p) => {
       const n = new Set(p);
@@ -285,11 +256,9 @@ function useApprovalQueue({ agentId, onChange, onResolved }: ApprovalsBannerProp
     markBusy(action.id, true);
     try {
       await onResolved(action);
-      setErrors((previous) => ({ ...previous, [action.id]: "" }));
+      setError(action.id, "");
     } catch (error) {
-      setErrors((previous) => ({
-        ...previous, [action.id]: `Outcome saved, but chat could not continue: ${errorMessage(error)}`,
-      }));
+      setError(action.id, `Outcome saved, but chat could not continue: ${errorMessage(error)}`);
     } finally { markBusy(action.id, false); }
   }
 
@@ -298,9 +267,7 @@ function useApprovalQueue({ agentId, onChange, onResolved }: ApprovalsBannerProp
     setOutcomes((previous) => ({ ...previous, [action.id]: action }));
     setPending((previous) => previous.filter((item) => item.id !== action.id));
     if (action.status === "failed") {
-      setErrors((previous) => ({
-        ...previous, [action.id]: typeof action.result === "string" ? action.result : "Proposal failed to apply; check its status.",
-      }));
+      setError(action.id, typeof action.result === "string" ? action.result : "Proposal failed to apply; check its status.");
     } else {
       await continueConversation(action);
     }
@@ -317,7 +284,7 @@ function useApprovalQueue({ agentId, onChange, onResolved }: ApprovalsBannerProp
       if (result.status === "approved") pushApprovalToast(result);
       await recordOutcome(result);
     } catch (e) {
-      setErrors((previous) => ({ ...previous, [action.id]: errorMessage(e) }));
+      setError(action.id, errorMessage(e));
     }
     finally { markBusy(action.id, false); }
   }
@@ -328,22 +295,18 @@ function useApprovalQueue({ agentId, onChange, onResolved }: ApprovalsBannerProp
       const result = await api.pending.deny(action.id);
       await recordOutcome(result);
     } catch (error) {
-      setErrors((previous) => ({ ...previous, [action.id]: errorMessage(error) }));
+      setError(action.id, errorMessage(error));
     }
     finally { markBusy(action.id, false); }
   }
 
-  return { pending, busyIds, errors, setErrors, outcomes, setOutcomes, markBusy, continueConversation, recordOutcome, plainApprove, deny };
+  return { pending, busyIds, errors, setError, outcomes, setOutcomes, markBusy, continueConversation, recordOutcome, plainApprove, deny };
 }
 
 function useApprovalSecrets(queue: ReturnType<typeof useApprovalQueue>) {
-  const { markBusy, recordOutcome, deny, plainApprove, setErrors } = queue;
+  const { markBusy, recordOutcome, deny, plainApprove, setError } = queue;
   const [secretForm, setSecretForm] = useState<SecretFormState | null>(null);
-  // Approve a `start_oauth` proposal: the apply step returns a kickoff_path
-  // and we have to actually open the vendor authorize URL. gmail, outlook and
-  // atlassian expose dedicated start endpoints — we dispatch on integration_id
-  // via OAUTH_STARTERS rather than blindly POSTing to kickoff_path so the typed
-  // API client stays the contract. Unknown ids surface an error, not a no-op.
+  // Dispatch on integration_id via OAUTH_STARTERS (typed client, not kickoff_path); unknown ids surface an error.
   async function approveStartOauth(action: PendingAction) {
     const integrationId = (action.payload as { integration_id?: string }).integration_id;
     markBusy(action.id, true);
@@ -364,31 +327,24 @@ function useApprovalSecrets(queue: ReturnType<typeof useApprovalQueue>) {
       pushApprovalToast(result);
       await recordOutcome(result);
     } catch (error) {
-      setErrors((previous) => ({ ...previous, [action.id]: errorMessage(error) }));
+      setError(action.id, errorMessage(error));
     }
     finally { markBusy(action.id, false); }
   }
 
-  // For `set_provider_key`, schema is fixed: api_key (secret, required) plus
-  // optional base_url for self-hosted endpoints. We don't ship the agent's
-  // declared `is_default`/`provider`/`model_id` here — those rode in via the
-  // payload and the server reads them from the action row.
-  function openProviderKeyModal(action: PendingAction) {
-    setSecretForm({
-      action,
-      fields: [
-        { key: "api_key", label: "API key", secret: true, required: true, placeholder: "sk-…" },
-        { key: "base_url", label: "Base URL (optional)", secret: false, required: false, placeholder: "https://…" },
-      ],
-      values: {},
-      submitting: false,
-      error: null,
-    });
+  function openForm(action: PendingAction, fields: SecretFormState["fields"]) {
+    setSecretForm({ action, fields, values: {}, submitting: false, error: null });
   }
 
-  // For `enable_integration`, fields come from the credentials schema the
-  // server already advertises. Fetch on open rather than caching — the list
-  // is small and the modal stays mounted only while the user fills it.
+  // Provider/model metadata rides in the payload; the form only collects the key and optional base URL.
+  function openProviderKeyModal(action: PendingAction) {
+    openForm(action, [
+      { key: "api_key", label: "API key", secret: true, required: true, placeholder: "sk-…" },
+      { key: "base_url", label: "Base URL (optional)", secret: false, required: false, placeholder: "https://…" },
+    ]);
+  }
+
+  // Fields come from the advertised credentials schema, fetched on open.
   async function openIntegrationModal(action: PendingAction) {
     const integrationId = (action.payload as { id?: string }).id;
     if (!integrationId) return;
@@ -400,19 +356,7 @@ function useApprovalSecrets(queue: ReturnType<typeof useApprovalQueue>) {
         await deny(action);
         return;
       }
-      setSecretForm({
-        action,
-        fields: def.fields.map((f) => ({
-          key: f.key,
-          label: f.label,
-          secret: f.secret,
-          required: f.required,
-          placeholder: f.placeholder,
-        })),
-        values: {},
-        submitting: false,
-        error: null,
-      });
+      openForm(action, def.fields.map(({ key, label, secret, required, placeholder }) => ({ key, label, secret, required, placeholder })));
     } catch (e) { console.error(e); }
     finally { markBusy(action.id, false); }
   }
@@ -437,11 +381,7 @@ function useApprovalSecrets(queue: ReturnType<typeof useApprovalQueue>) {
       setSecretForm(null);
       await recordOutcome(result);
     } catch (e) {
-      setSecretForm({
-        ...secretForm,
-        submitting: false,
-        error: errorMessage(e),
-      });
+      setSecretForm({ ...secretForm, submitting: false, error: errorMessage(e) });
     }
   }
 
@@ -475,9 +415,7 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
     <>
       {visibleOutcomes.map((action) => (
         <div key={action.id} className="mx-4 mb-2 rounded-lg border border-border bg-surface-2 p-3 text-xs text-fg">
-          <p role="status">{action.kind === "ask_choice"
-            ? action.status === "approved" ? "Response recorded" : action.status === "failed" ? "Response failed" : "Question dismissed"
-            : action.status === "approved" ? "Change applied" : action.status === "denied" ? "Change denied" : "Change failed"}</p>
+          <p role="status">{outcomeLabel(action)}</p>
           {errors[action.id] && <p role="alert" className="my-1 text-red-500">{errors[action.id]}</p>}
           {errors[action.id] && action.status !== "failed" && onResolved && (
             <button disabled={busyIds.has(action.id)} onClick={() => void continueConversation(action)} className="mr-3 underline">
@@ -535,19 +473,10 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
                       />
                     ) : (
                       <>
-                        {a.kind === "authoring_operation" && typeof a.payload.operation_id === "string"
-                          && (a.payload.operation_type === "extension" || a.payload.operation_type === "contribution")
-                          ? <AuthoringOperationPreview id={a.payload.operation_id} type={a.payload.operation_type}
-                            onReviewed={(value) => setReviewedExecutions((previous) => ({ ...previous, [a.id]: value }))} />
-                          : a.kind === "execute_workflow" && typeof a.payload.authorization_id === "string"
-                            ? <SkillExecutionPreview requestId={a.payload.authorization_id} workflow
-                              onReviewed={(value) => setReviewedExecutions((previous) => ({ ...previous, [a.id]: value }))} />
-                            : a.kind === "execute_skill" && typeof a.payload.request_id === "string"
-                              ? <SkillExecutionPreview requestId={a.payload.request_id}
-                                onReviewed={(value) => setReviewedExecutions((previous) => ({ ...previous, [a.id]: value }))} />
-                              : a.kind === "write_skill" || a.kind === "update_scheduled_task_prompt" || a.kind === "update_watcher_prompt"
-                                ? <ArtifactPreview payload={a.payload} />
-                                : <PayloadPreview payload={a.payload} />}
+                        <ProposalPreview
+                          action={a}
+                          onReviewed={(value) => setReviewedExecutions((previous) => ({ ...previous, [a.id]: value }))}
+                        />
                         {choice && !choice.success && <p role="alert">Invalid choice proposal. Dismiss it and request a new question.</p>}
                         {errors[a.id] && <p role="alert" className="text-red-500">{errors[a.id]}</p>}
                         <div className="flex gap-1.5 justify-end">
@@ -590,23 +519,39 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
   );
 }
 
-function SecretFormModal({
-  state,
-  onChangeValue,
-  onCancel,
-  onSubmit,
-}: {
+function outcomeLabel(action: PendingAction) {
+  if (action.kind === "ask_choice") {
+    return action.status === "approved" ? "Response recorded" : action.status === "failed" ? "Response failed" : "Question dismissed";
+  }
+  return action.status === "approved" ? "Change applied" : action.status === "denied" ? "Change denied" : "Change failed";
+}
+
+function ProposalPreview({ action: a, onReviewed }: { action: PendingAction; onReviewed: (value: boolean) => void }) {
+  const p = a.payload;
+  if (a.kind === "authoring_operation" && typeof p.operation_id === "string"
+    && (p.operation_type === "extension" || p.operation_type === "contribution")) {
+    return <AuthoringOperationPreview id={p.operation_id} type={p.operation_type} onReviewed={onReviewed} />;
+  }
+  if (a.kind === "execute_workflow" && typeof p.authorization_id === "string") {
+    return <SkillExecutionPreview requestId={p.authorization_id} workflow onReviewed={onReviewed} />;
+  }
+  if (a.kind === "execute_skill" && typeof p.request_id === "string") {
+    return <SkillExecutionPreview requestId={p.request_id} onReviewed={onReviewed} />;
+  }
+  if (a.kind === "write_skill" || a.kind === "update_scheduled_task_prompt" || a.kind === "update_watcher_prompt") {
+    return <ArtifactPreview payload={p} />;
+  }
+  return <PayloadPreview payload={p} />;
+}
+
+function SecretFormModal({ state, onChangeValue, onCancel, onSubmit }: {
   state: SecretFormState;
   onChangeValue: (key: string, val: string) => void;
   onCancel: () => void;
   onSubmit: () => void;
 }) {
-  const title =
-    state.action.kind === "set_provider_key"
-      ? "Provide API key"
-      : state.action.kind === "enable_integration"
-        ? "Enable integration"
-        : "Provide credentials";
+  const kind = state.action.kind;
+  const title = kind === "set_provider_key" ? "Provide API key" : kind === "enable_integration" ? "Enable integration" : "Provide credentials";
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
       <div className="w-full max-w-md rounded-xl border border-border bg-surface-2 shadow-xl">
@@ -692,21 +637,11 @@ function PayloadPreview({ payload, subtle = false }: { payload: unknown; subtle?
       <pre className={preClass}>{preview.text}</pre>
       {preview.truncated && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-faint">
-          <span>
-            Large proposal payload truncated for chat performance.
-          </span>
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="underline underline-offset-2 hover:text-fg"
-          >
+          <span>Large proposal payload truncated for chat performance.</span>
+          <button type="button" onClick={() => setExpanded((v) => !v)} className="underline underline-offset-2 hover:text-fg">
             {expanded ? "Show shorter preview" : "Show larger preview"}
           </button>
-          <button
-            type="button"
-            onClick={() => { void copyFullPayload(); }}
-            className="underline underline-offset-2 hover:text-fg"
-          >
+          <button type="button" onClick={() => { void copyFullPayload(); }} className="underline underline-offset-2 hover:text-fg">
             {copied ? "Copied" : "Copy full JSON"}
           </button>
         </div>

@@ -1,28 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
-import type {
-  DreamKind,
-  DreamingOverview,
-  DreamingPatch,
-  DreamingSettingsPatch,
-  ModelConfig,
-} from "@/api/types";
+import type { DreamKind, DreamingOverview, DreamingPatch, DreamingSettingsPatch, ModelConfig } from "@/api/types";
 import { errorMessage } from "@/lib/utils/error";
 
-export interface UseDreamingResult {
-  overview: DreamingOverview | null;
-  models: ModelConfig[];
-  loading: boolean;
-  busy: boolean;
-  error: string | null;
-  refresh: () => Promise<void>;
-  saveSettings: (patch: DreamingSettingsPatch) => Promise<void>;
-  setAgentEnabled: (agentId: string, enabled: boolean) => Promise<void>;
-  dreamNow: (agentId: string, kind: DreamKind) => Promise<void>;
-}
-
-export function useDreaming(): UseDreamingResult {
+export function useDreaming() {
   const [overview, setOverview] = useState<DreamingOverview | null>(null);
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,9 +24,7 @@ export function useDreaming(): UseDreamingResult {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,16 +34,12 @@ export function useDreaming(): UseDreamingResult {
     return () => { cancelled = true; };
   }, []);
 
-  // A dream runs server-side; poll only while one is actually running. The
-  // effect keys on the run's start time so a 2s poll does not restart itself
-  // on every response.
+  // Poll only while a dream runs; keyed on its start time so responses don't restart the poll.
   const runningSince = overview?.running?.started_at ?? null;
   useEffect(() => {
     if (!runningSince) return;
     const timer = setInterval(() => {
-      void api.dreaming.getOverview()
-        .then((next) => setOverview(next))
-        .catch(() => undefined);
+      void api.dreaming.getOverview().then(setOverview).catch(() => undefined);
     }, 2_000);
     return () => clearInterval(timer);
   }, [runningSince]);
@@ -82,15 +58,10 @@ export function useDreaming(): UseDreamingResult {
     }
   }, []);
 
-  const saveSettings = useCallback(
-    (patch: DreamingSettingsPatch) => update({ settings: patch }),
-    [update],
-  );
+  const saveSettings = useCallback((patch: DreamingSettingsPatch) => update({ settings: patch }), [update]);
 
   const setAgentEnabled = useCallback(
-    (agentId: string, enabled: boolean) => update({ agent: { agent_id: agentId, enabled } }),
-    [update],
-  );
+    (agentId: string, enabled: boolean) => update({ agent: { agent_id: agentId, enabled } }), [update]);
 
   const dreamNow = useCallback(async (agentId: string, kind: DreamKind) => {
     setBusy(true);

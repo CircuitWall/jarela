@@ -1,45 +1,13 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
-import type {
-  DocumentIndexLifecycleResponse,
-  DocumentSearchResponse,
-  DocumentSource,
-  DocumentSourceKind,
-} from "@/api/types";
-import { summarizeRemote } from "./helpers";
+import type { DocumentSearchResponse, DocumentSource } from "@/api/types";
 import { errorMessage } from "@/lib/utils/error";
 import type { DocumentRecallPolicy } from "@/lib/documents/recall-policy";
 import { useDocumentIndexLifecycle } from "./useDocumentIndexLifecycle";
 import { useDocumentSourceMutations } from "./useDocumentSourceMutations";
 
-export interface UseDocumentsPanelResult {
-  sources: DocumentSource[];
-  loading: boolean;
-  error: string | null;
-  busy: Record<string, boolean>;
-  load: () => Promise<void>;
-  addSource: (payload: Parameters<typeof api.documents.createSource>[0]) => Promise<boolean>;
-  reindex: (id: string) => Promise<void>;
-  removeSource: (id: string, summary: string, kind: DocumentSourceKind) => Promise<void>;
-  toggleSource: (s: DocumentSource) => Promise<void>;
-  search: (q: string, includeExcluded?: boolean) => Promise<DocumentSearchResponse>;
-  recallPolicy: DocumentRecallPolicy | null;
-  localEmbeddings: boolean | null;
-  configuredIntegrations: string[];
-  saveRecallPolicy: (policy: DocumentRecallPolicy) => Promise<void>;
-  lifecycle: DocumentIndexLifecycleResponse | null;
-  lifecycleBusy: boolean;
-  saveRetention: (days: number) => Promise<void>;
-  purgeSourceIndex: (id: string) => Promise<void>;
-  purgeDisabledIndexes: () => Promise<void>;
-  reclaimSpace: () => Promise<void>;
-  rewriteEmbeddings: () => Promise<void>;
-  compactDatabase: () => Promise<void>;
-  refreshLifecycle: () => Promise<void>;
-}
-
-export function useDocumentsPanel(): UseDocumentsPanelResult {
+export function useDocumentsPanel() {
   const [sources, setSources] = useState<DocumentSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -47,12 +15,8 @@ export function useDocumentsPanel(): UseDocumentsPanelResult {
   const [recallPolicy, setRecallPolicy] = useState<DocumentRecallPolicy | null>(null);
   const [localEmbeddings, setLocalEmbeddings] = useState<boolean | null>(null);
   const [configuredIntegrations, setConfiguredIntegrations] = useState<string[]>([]);
-  const indexLifecycle = useDocumentIndexLifecycle({
-    sources, onError: setError, onChanged: load,
-  });
-  const sourceMutations = useDocumentSourceMutations({
-    load, onError: setError, setLocalEmbeddings, setBusy,
-  });
+  const indexLifecycle = useDocumentIndexLifecycle({ sources, onError: setError, onChanged: load });
+  const sourceMutations = useDocumentSourceMutations({ load, onError: setError, setLocalEmbeddings, setBusy });
 
   async function load() {
     setLoading(true);
@@ -109,14 +73,11 @@ export function useDocumentsPanel(): UseDocumentsPanelResult {
   }
 
   return {
-    sources, loading, error, busy,
-    load,
+    sources, loading, error, busy, load, search, recallPolicy, localEmbeddings, configuredIntegrations, saveRecallPolicy,
     addSource: sourceMutations.addSource,
     reindex: sourceMutations.reindex,
     removeSource: sourceMutations.removeSource,
     toggleSource: sourceMutations.toggleSource,
-    search,
-    recallPolicy, localEmbeddings, configuredIntegrations, saveRecallPolicy,
     lifecycle: indexLifecycle.lifecycle,
     lifecycleBusy: indexLifecycle.busy,
     saveRetention: indexLifecycle.saveRetention,
@@ -128,6 +89,3 @@ export function useDocumentsPanel(): UseDocumentsPanelResult {
     refreshLifecycle: indexLifecycle.refresh,
   };
 }
-
-// Re-export so subcomponents can import in one place.
-export { summarizeRemote };

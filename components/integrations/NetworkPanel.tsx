@@ -9,12 +9,7 @@ import { AllowedSitesSection } from "./AllowedSitesSection";
 import { EnvAliasEditor } from "./EnvAliasEditor";
 import { NetworkEnvEditor } from "./NetworkEnvEditor";
 
-// "Network & environment" hosts everything that's NOT a credential: HTTP
-// proxy, allowed sites, env-var aliases, and the env-sync button that
-// pulls credential env vars (GITHUB_TOKEN, ATLASSIAN_API_TOKEN, …) from
-// the user's shell rc / Windows User env into the unified credentials
-// store. Per-integration auth (keys + OAuth) lives in the sibling
-// Credentials sub-tab.
+// Non-credential network settings: proxy, allowed sites, env aliases, and env-sync into the credentials store.
 
 export function NetworkPanel() {
   const envSync = useEnvSync();
@@ -41,7 +36,7 @@ export function NetworkPanel() {
         {aliasEditorOpen && (
           <EnvAliasEditor
             onClose={() => setAliasEditorOpen(false)}
-            onSaved={() => { /* re-sync happens on next click of Sync button; nothing to refresh here */ }}
+            onSaved={() => { /* the next Sync click picks up new aliases */ }}
           />
         )}
         <NetworkSection />

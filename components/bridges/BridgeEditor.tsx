@@ -1,8 +1,8 @@
 "use client";
 import { ArrowLeft, Camera, Check, Plus, QrCode, RefreshCw, Search, Trash2, Users, VolumeX } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "@/api/client";
-import type { AgentConfig, Bridge, BridgeChat, BridgeLiveStatus, BridgeModuleInfo, BridgeRoute, ModelConfig } from "@/api/types";
+import type { AgentConfig, Bridge, BridgeChat, BridgeLiveStatus, BridgeModuleInfo, BridgePatch, BridgeRoute, BridgeRoutePatch, ModelConfig } from "@/api/types";
 import { useBridgeIgnores, useBridgeRoutes } from "@/hooks/useBridges";
 import { modelSupportsImages, isProviderClassified } from "@/lib/providers/capabilities";
 import { resolveAgentModel } from "@/lib/agents/effective-model";
@@ -13,20 +13,30 @@ import { errorMessage } from "@/lib/utils/error";
 
 import { confirmAction } from "@/lib/ui/confirm";
 
-// Event-type channels can subscribe one route to several event types at once;
-// chat channels keep one conversation per route.
+// Event-type channels subscribe one route to several event types; chat channels keep one conversation per route.
 const MULTI_SELECT_KINDS: ReadonlySet<BridgeModuleInfo["kind"]> = new Set(["webhook", "system-events"]);
 
+const FIELD = "w-full px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none";
+const COMPACT_SELECT = "px-1.5 py-0.5 text-[11px] bg-surface-3 rounded border border-border focus:border-accent outline-none";
+const FIELD_LABEL = "text-[10px] uppercase tracking-wide text-fg-faint font-semibold";
+const ERROR_TEXT = "text-[11px] text-rose-700 dark:text-rose-300";
+const WARNING_BOX = "text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1";
+const DELETE_BUTTON = "p-1 rounded text-fg-faint hover:text-rose-700 dark:hover:text-rose-400 hover:bg-surface-3";
+const LINK_BUTTON = "ml-auto text-[10px] text-fg-faint hover:text-accent underline-offset-2 hover:underline";
+const SMALL_BUTTON = "text-[11px] px-2 py-1 rounded border border-border bg-surface-3 hover:bg-surface-2 disabled:opacity-40";
+const FORM_BOX = "rounded border border-accent/30 bg-surface-3/30 p-2 space-y-2";
+const CHAT_LIST = "overflow-y-auto rounded border border-border bg-surface-3/40 divide-y divide-border";
+
+type RouteDraft = { remote_jid: string; agent_id: string; label: string };
+type VisionState = { supported: boolean; classified: boolean; modelLabel: string | null };
+type RouteDraftController = ReturnType<typeof useBridgeRouteDraft>;
+
+const EMPTY_DRAFT: RouteDraft = { remote_jid: "", agent_id: "", label: "" };
+
 /**
- * Single-bridge editor: shows connection status and module-declared controls,
- * then routes remote chat identifiers to agents.
- *
- * An agent may be the target of several routes across bridges. Bridge turns
- * share the agent's one thread, and history is scoped per bridge conversation
- * (`bridge_id:remote_jid`), so each routed chat keeps its own context. A route
- * can be a specific remote chat ID or `*` (catch-all for otherwise-unrouted
- * chats); in both cases inbound text is enqueued into that agent's existing
- * thread.
+ * Single-bridge editor: connection status, module-declared controls, and
+ * routes from remote chat identifiers to agents. History is scoped per bridge
+ * conversation (`bridge_id:remote_jid`); `*` is the catch-all route.
  */
 export function BridgeEditor({
   bridge, module, onBack, onRename, onToggleEnabled, onPatch,
@@ -36,31 +46,11 @@ export function BridgeEditor({
   onBack: () => void;
   onRename: (name: string) => Promise<unknown>;
   onToggleEnabled: () => Promise<unknown> | unknown;
-  onPatch: (patch: import("@/api/types").BridgePatch) => Promise<unknown>;
+  onPatch: (patch: BridgePatch) => Promise<unknown>;
 }) {
   const [name, setName] = useState(bridge.name);
   const [savingName, setSavingName] = useState(false);
-  const [live, setLive] = useState<BridgeLiveStatus | null>(null);
-
-  // Poll live status while pairing so the QR shows up quickly, then slow
-  // down once we're stable.
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function tick() {
-      if (!alive) return;
-      try {
-        const s = await api.bridges.status(bridge.id);
-        if (!alive) return;
-        setLive(s);
-        timer = setTimeout(tick, s.status === "pairing" ? 1500 : 5000);
-      } catch {
-        timer = setTimeout(tick, 5000);
-      }
-    }
-    void tick();
-    return () => { alive = false; clearTimeout(timer); };
-  }, [bridge.id]);
+  const live = useBridgeLiveStatus(bridge.id);
 
   async function saveName() {
     if (name.trim() === bridge.name || !name.trim()) return;
@@ -120,86 +110,124 @@ export function BridgeEditor({
   );
 }
 
+// Poll quickly while pairing so the QR shows up, then slow down once stable.
+function useBridgeLiveStatus(bridgeId: string) {
+  const [live, setLive] = useState<BridgeLiveStatus | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function tick() {
+      if (!alive) return;
+      try {
+        const s = await api.bridges.status(bridgeId);
+        if (!alive) return;
+        setLive(s);
+        timer = setTimeout(tick, s.status === "pairing" ? 1500 : 5000);
+      } catch {
+        timer = setTimeout(tick, 5000);
+      }
+    }
+    void tick();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [bridgeId]);
+  return live;
+}
+
+function Card({ title, icon, count, aside, className = "space-y-2", children }: {
+  title: string;
+  icon?: ReactNode;
+  count?: number;
+  aside?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`rounded-lg border border-border bg-surface-2 p-3 ${className}`}>
+      <header className="flex items-center gap-2">
+        {icon}
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">{title}</h3>
+        {count !== undefined && <span className="text-[11px] text-fg-faint">{count}</span>}
+        {aside}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function CheckOption({ title, summary, hint, checked, disabled, onChange, className = "" }: {
+  title: string;
+  summary?: string;
+  hint: ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  className?: string;
+}) {
+  return (
+    <label className={`${className} flex items-start gap-2 cursor-pointer select-none px-0.5`}>
+      <input
+        type="checkbox"
+        className="mt-0.5 rounded border-border"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="text-[11px] text-fg-subtle leading-snug">
+        <span className="text-fg-muted font-medium">{title}</span>{summary}
+        <span className="block text-[10px] text-fg-faint">{hint}</span>
+      </span>
+    </label>
+  );
+}
+
+function chatOptionClass(selected: boolean) {
+  return `w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs transition-colors ${
+    selected ? "bg-accent/20 text-fg" : "hover:bg-surface-3 text-fg"
+  }`;
+}
+
+function ChatAvatar({ chat }: { chat: BridgeChat }) {
+  return (
+    <span className={`w-5 h-5 rounded shrink-0 flex items-center justify-center ${
+      chat.is_group ? "bg-violet-500/20 text-violet-700 dark:text-violet-300" : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+    }`}>
+      {chat.is_group ? <Users size={10} /> : <span className="text-[10px] font-bold">{(chat.name ?? "?").charAt(0).toUpperCase()}</span>}
+    </span>
+  );
+}
+
+function ChatName({ chat }: { chat: BridgeChat }) {
+  return (
+    <div className="flex-1 min-w-0">
+      <div className="truncate">{chat.name ?? <span className="text-fg-faint italic">Unnamed</span>}</div>
+      <div className="text-[10px] text-fg-faint truncate font-mono">{chat.remote_jid}</div>
+    </div>
+  );
+}
+
 function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeModuleInfo }) {
-  const {
-    routes,
-    setAdding,
-    setError,
-    adding,
-    creatingCatchAll,
-    setDraft,
-    setManualMode,
-    hasCatchAll,
-    manualMode,
-    chatsLoading,
-    chatsRunning,
-    searchQuery,
-    setSearchQuery,
-    setSearchMsg,
-    onSearch,
-    searching,
-    searchMsg,
-    availableChats,
-    selectChat,
-    multiSelect,
-    draft,
-    availableAgents,
-    agentVisionState,
-    error,
-    onAdd,
-    agents,
-    chats,
-    update,
-    remove,
-  } = useBridgeRouteDraft({ bridge_id, module });
+  const c = useBridgeRouteDraft({ bridge_id, module });
 
   return (
-    <section className="rounded-lg border border-border bg-surface-2 p-3 space-y-2">
-      <header className="flex items-center gap-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">Routes</h3>
-        <span className="text-[11px] text-fg-faint">{routes.length}</span>
+    <Card
+      title="Routes"
+      count={c.routes.length}
+      aside={(
         <button
-          onClick={() => { setAdding(true); setError(null); }}
+          onClick={() => { c.setAdding(true); c.setError(null); }}
           className="ml-auto px-2 py-0.5 text-[11px] rounded bg-accent/15 hover:bg-accent/25 text-accent flex items-center gap-1"
         >
           <Plus size={10} /> Add
         </button>
-      </header>
-
-      {adding && (
-        <RouteAddForm
-          creatingCatchAll={creatingCatchAll}
-          setDraft={setDraft}
-          setManualMode={setManualMode}
-          setError={setError}
-          hasCatchAll={hasCatchAll}
-          module={module}
-          manualMode={manualMode}
-          chatsLoading={chatsLoading}
-          chatsRunning={chatsRunning}
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          setSearchMsg={setSearchMsg}
-          onSearch={onSearch}
-          searching={searching}
-          searchMsg={searchMsg}
-          availableChats={availableChats}
-          selectChat={selectChat}
-          multiSelect={multiSelect}
-          draft={draft}
-          availableAgents={availableAgents}
-          agentVisionState={agentVisionState}
-          error={error}
-          onAdd={onAdd}
-          setAdding={setAdding}
-        />
       )}
+    >
+      {c.adding && <RouteAddForm c={c} module={module} />}
 
-      {routes.length === 0 && !adding && (
+      {c.routes.length === 0 && !c.adding && (
         <p className="text-[11px] text-fg-faint py-2">No routes. Inbound messages will be ignored unless you add a catch-all route.</p>
       )}
 
-      {routes.length > 0 && (
+      {c.routes.length > 0 && (
         <p className="text-[10px] text-fg-faint pb-1">
           Route settings: pick which agent receives this chat, choose whether replies are
           sent back to chat (Silent mode off) or kept user-side only (Silent mode on), and
@@ -207,88 +235,50 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
         </p>
       )}
 
-      {routes.map((r) => {
-        const a = agents.find((x) => x.id === r.agent_id) ?? null;
-        return (
-          <RouteRow
-            key={r.id}
-            route={r}
-            chatName={chats.find((c) => c.remote_jid === r.remote_jid)?.name ?? null}
-            agent={a}
-            agentVision={a ? agentVisionState(a) : null}
-            onChangeAgent={async (agent_id) => {
-              try { await update(r.id, { agent_id }); }
-              catch (e) {
-                pushErrorToast({
-                  title: "Couldn't change route's agent",
-                  error: e,
-                  context: { panel: "bridges", action: "route.changeAgent", route_id: r.id, agent_id },
-                });
-              }
-            }}
-            onToggleSilent={async (silent_mode) => {
-              try { await update(r.id, { silent_mode }); }
-              catch (e) {
-                pushErrorToast({
-                  title: "Couldn't toggle silent mode",
-                  error: e,
-                  context: { panel: "bridges", action: "route.toggleSilent", route_id: r.id, silent_mode },
-                });
-              }
-            }}
-            onChangeRespondTo={async (respond_to) => {
-              try { await update(r.id, { respond_to }); }
-              catch (e) {
-                pushErrorToast({
-                  title: "Couldn't change reply trigger",
-                  error: e,
-                  context: { panel: "bridges", action: "route.changeRespondTo", route_id: r.id, respond_to },
-                });
-              }
-            }}
-            agents={agents}
-            visionForAgent={(x) => agentVisionState(x)}
-            onDelete={async () => {
-              if (!(await confirmAction({ message: "Delete this route? Incoming messages from this chat will be ignored.", destructive: true }))) return;
-              await remove(r.id);
-            }}
-          />
-        );
-      })}
-    </section>
+      {c.routes.map((r) => <RouteRow key={r.id} route={r} c={c} />)}
+    </Card>
   );
 }
 
-// Reply-trigger copy for the closed `respond_to` set declared on BridgeRoute
-// (api/types.ts). "device" is the paired user speaking through their own
-// device or companion chat — addressed to the agent directly — which is
-// distinct from "counterpart" (answer in the user's voice) and "user" (the
-// paired user's own messages, not addressed to the agent).
+// Copy for the closed `respond_to` set; "device" is the paired user addressing the agent directly.
 const REPLY_TRIGGER_HINTS: Record<BridgeRoute["respond_to"], string> = {
   counterpart: "Another participant sends a message. The agent stays quiet on your own messages.",
   user: "You send a message yourself (e.g. expand-my-draft assistant). The agent stays quiet on others'.",
   device: "The paired user speaks through their own device or companion chat. The agent answers them directly, not in the user's voice.",
 };
 
-function RouteRow({
-  route, chatName, agent, agentVision, agents, visionForAgent, onChangeAgent, onToggleSilent, onChangeRespondTo, onDelete,
-}: {
-  route: BridgeRoute;
-  chatName: string | null;
-  agent: AgentConfig | null;
-  agentVision: { supported: boolean; classified: boolean; modelLabel: string | null } | null;
-  agents: AgentConfig[];
-  visionForAgent: (a: AgentConfig) => { supported: boolean; classified: boolean; modelLabel: string | null };
-  onChangeAgent: (id: string) => Promise<void>;
-  onToggleSilent: (silent: boolean) => Promise<void>;
-  onChangeRespondTo: (respond_to: BridgeRoute["respond_to"]) => Promise<void>;
-  onDelete: () => Promise<void> | void;
-}) {
-  // Prefer the route's user-set label, then the live chat name, then the
-  // module's opaque remote identifier.
+function visionTitle(v: VisionState) {
+  if (v.supported) return `Vision-capable model (${v.modelLabel}) — reads images & stickers.`;
+  if (v.classified) return `Model ${v.modelLabel ?? ""} doesn't accept images. Captions still reach the agent; the image itself is ignored.`;
+  return `Unknown capabilities for ${v.modelLabel ?? "this model"} — image handling depends on the upstream provider.`;
+}
+
+function visionTone(v: VisionState) {
+  if (v.supported) return "text-emerald-600 dark:text-emerald-400";
+  return v.classified ? "text-amber-600 dark:text-amber-400" : "text-fg-faint";
+}
+
+function RouteRow({ route, c }: { route: BridgeRoute; c: RouteDraftController }) {
+  const { agents, agentVisionState: visionForAgent } = c;
+  const chatName = c.chats.find((chat) => chat.remote_jid === route.remote_jid)?.name ?? null;
+  // Prefer the user-set label, then the live chat name, then the opaque remote identifier.
   const headline = route.label?.trim() || chatName || route.remote_jid;
   const isCatchAll = route.remote_jid === "*";
-  const showRemoteIdSubline = headline !== route.remote_jid;
+  const agent = agents.find((x) => x.id === route.agent_id) ?? null;
+  const agentVision = agent ? visionForAgent(agent) : null;
+
+  async function patch(update: BridgeRoutePatch, title: string, action: string) {
+    try { await c.update(route.id, update); }
+    catch (e) {
+      pushErrorToast({ title, error: e, context: { panel: "bridges", action, route_id: route.id, ...update } });
+    }
+  }
+
+  async function onDelete() {
+    if (!(await confirmAction({ message: "Delete this route? Incoming messages from this chat will be ignored.", destructive: true }))) return;
+    await c.remove(route.id);
+  }
+
   return (
     <div className="py-1.5 border-t border-border first:border-t-0">
       <div className="flex items-center gap-2">
@@ -296,7 +286,7 @@ function RouteRow({
           <p className="text-xs text-fg truncate">
             {isCatchAll ? "Catch-all (everything else)" : headline}
           </p>
-          {showRemoteIdSubline && (
+          {headline !== route.remote_jid && (
             <p className="text-[10px] font-mono text-fg-faint truncate">{route.remote_jid}</p>
           )}
           {isCatchAll && (
@@ -305,58 +295,34 @@ function RouteRow({
         </div>
         <select
           value={agent?.id ?? ""}
-          onChange={(e) => void onChangeAgent(e.target.value)}
-          className="px-1.5 py-0.5 text-[11px] bg-surface-3 rounded border border-border focus:border-accent outline-none max-w-[40%]"
+          onChange={(e) => void patch({ agent_id: e.target.value }, "Couldn't change route's agent", "route.changeAgent")}
+          className={`${COMPACT_SELECT} max-w-[40%]`}
         >
           {!agent && <option value="">(missing agent)</option>}
-          {agents.map((a) => {
-            const v = visionForAgent(a);
-            const prefix = v.supported ? "📷 " : "";
-            return <option key={a.id} value={a.id}>{prefix}{a.name}</option>;
-          })}
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>{visionForAgent(a).supported ? "📷 " : ""}{a.name}</option>
+          ))}
         </select>
         {agentVision && (
           <span
-            title={
-              agentVision.supported
-                ? `Vision-capable model (${agentVision.modelLabel}) — reads images & stickers.`
-                : agentVision.classified
-                ? `Model ${agentVision.modelLabel ?? ""} doesn't accept images. Captions still reach the agent; the image itself is ignored.`
-                : `Unknown capabilities for ${agentVision.modelLabel ?? "this model"} — image handling depends on the upstream provider.`
-            }
-            className={`shrink-0 inline-flex items-center justify-center w-5 h-5 rounded ${
-              agentVision.supported
-                ? "text-emerald-600 dark:text-emerald-400"
-                : agentVision.classified
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-fg-faint"
-            }`}
+            title={visionTitle(agentVision)}
+            className={`shrink-0 inline-flex items-center justify-center w-5 h-5 rounded ${visionTone(agentVision)}`}
           >
             <Camera size={11} />
           </span>
         )}
-        <button
-          onClick={() => void onDelete()}
-          className="p-1 rounded text-fg-faint hover:text-rose-700 dark:hover:text-rose-400 hover:bg-surface-3"
-          title="Delete route"
-        >
+        <button onClick={() => void onDelete()} className={DELETE_BUTTON} title="Delete route">
           <Trash2 size={11} />
         </button>
       </div>
-      <label className="mt-1 flex items-start gap-2 cursor-pointer select-none px-0.5">
-        <input
-          type="checkbox"
-          className="mt-0.5 rounded border-border"
-          checked={route.silent_mode}
-          onChange={(e) => void onToggleSilent(e.target.checked)}
-        />
-        <span className="text-[11px] text-fg-subtle leading-snug">
-          <span className="text-fg-muted font-medium">Silent mode</span> — listen only, never auto-reply.
-          <span className="block text-[10px] text-fg-faint">
-            The agent still receives every message and can run tools / update memory, but nothing is sent back to the channel. Overrides the reply-trigger below.
-          </span>
-        </span>
-      </label>
+      <CheckOption
+        className="mt-1"
+        title="Silent mode"
+        summary=" — listen only, never auto-reply."
+        hint="The agent still receives every message and can run tools / update memory, but nothing is sent back to the channel. Overrides the reply-trigger below."
+        checked={route.silent_mode}
+        onChange={(silent_mode) => void patch({ silent_mode }, "Couldn't toggle silent mode", "route.toggleSilent")}
+      />
       <div className={`mt-1 flex items-start gap-2 px-0.5 ${route.silent_mode ? "opacity-50" : ""}`}>
         <span className="text-[11px] text-fg-subtle leading-snug flex-1">
           <span className="text-fg-muted font-medium">Reply trigger</span> — auto-reply when…
@@ -367,8 +333,8 @@ function RouteRow({
         <select
           value={route.respond_to}
           disabled={route.silent_mode}
-          onChange={(e) => void onChangeRespondTo(e.target.value as BridgeRoute["respond_to"])}
-          className="px-1.5 py-0.5 text-[11px] bg-surface-3 rounded border border-border focus:border-accent outline-none disabled:cursor-not-allowed"
+          onChange={(e) => void patch({ respond_to: e.target.value as BridgeRoute["respond_to"] }, "Couldn't change reply trigger", "route.changeRespondTo")}
+          className={`${COMPACT_SELECT} disabled:cursor-not-allowed`}
         >
           <option value="counterpart">Other participants</option>
           <option value="user">Me</option>
@@ -386,27 +352,19 @@ function formatRelative(ms: number): string {
   return formatRelativeOrDate(ms).replace(/\sago$/, "");
 }
 
-/**
- * Per-bridge chat blocklist. When a catch-all route routes "everything
- * else" to a listener agent, this list carves out the chats that should
- * NEVER reach that agent — the router short-circuits to null for any
- * entry here, before any route lookup. Independent of routes: an ignore
- * entry can coexist with an explicit route (the ignore always wins), so
- * temporarily muting a routed chat doesn't require deleting the route.
- */
+/** Per-bridge chat blocklist: ignored chats short-circuit before any route lookup (ignore always wins). */
 function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeModuleInfo }) {
   const { ignores, add, remove } = useBridgeIgnores(bridge_id);
   const [adding, setAdding] = useState(false);
-  const { chats, chatsRunning, chatsLoading } = useBridgeChatDirectory(bridge_id, adding && Boolean(module.chatDirectory));
+  const directory = useBridgeChatDirectory(bridge_id, adding && Boolean(module.chatDirectory));
   const [manualJid, setManualJid] = useState("");
   const [pickerJid, setPickerJid] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const ignoredJids = useMemo(() => new Set(ignores.map((i) => i.remote_jid)), [ignores]);
-  const availableChats = useMemo(
-    () => chats.filter((c) => !ignoredJids.has(c.remote_jid)),
-    [chats, ignoredJids],
-  );
+  const availableChats = useMemo(() => {
+    const ignoredJids = new Set(ignores.map((i) => i.remote_jid));
+    return directory.chats.filter((c) => !ignoredJids.has(c.remote_jid));
+  }, [directory.chats, ignores]);
 
   async function onAdd(remote_jid: string, label: string | null) {
     setError(null);
@@ -433,19 +391,19 @@ function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeMo
   }
 
   return (
-    <section className="rounded-lg border border-border bg-surface-2 p-3 space-y-2">
-      <header className="flex items-center gap-2">
-        <VolumeX size={12} className="text-fg-subtle" />
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">Ignored chats</h3>
-        <span className="text-[11px] text-fg-faint">{ignores.length}</span>
+    <Card
+      title="Ignored chats"
+      icon={<VolumeX size={12} className="text-fg-subtle" />}
+      count={ignores.length}
+      aside={(
         <button
           onClick={() => { setAdding((v) => !v); setError(null); }}
           className="ml-auto px-2 py-0.5 text-[11px] rounded bg-surface-3 hover:bg-surface-2 text-fg-muted flex items-center gap-1"
         >
           <Plus size={10} /> {adding ? "Close" : "Add"}
         </button>
-      </header>
-
+      )}
+    >
       <p className="text-[11px] text-fg-faint leading-snug">
         Chats on this list are dropped <em>before</em> any route runs — the agent never sees them, no
         memory is written, no tools fire. Useful when a catch-all route forwards everything and you
@@ -454,18 +412,55 @@ function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeMo
       </p>
 
       {adding && (
-        <IgnoreChatForm
-          module={module}
-          chatsLoading={chatsLoading}
-          chatsRunning={chatsRunning}
-          availableChats={availableChats}
-          setPickerJid={setPickerJid}
-          onAdd={onAdd}
-          pickerJid={pickerJid}
-          manualJid={manualJid}
-          setManualJid={setManualJid}
-          error={error}
-        />
+        <div className={FORM_BOX}>
+          <div className="flex items-center gap-2">
+            <label className={FIELD_LABEL}>{module.chatDirectory ? "Pick a chat" : module.remoteIdLabel}</label>
+            {directory.chatsLoading && <RefreshCw size={10} className="animate-spin text-fg-faint" />}
+          </div>
+          {module.chatDirectory && !directory.chatsRunning && (
+            <p className={WARNING_BOX}>
+              Bridge isn&apos;t running — enable it to load chats, or enter an ID manually below.
+            </p>
+          )}
+          {module.chatDirectory && directory.chatsRunning && availableChats.length > 0 && (
+            <div className={`max-h-48 ${CHAT_LIST}`}>
+              {availableChats.map((c) => (
+                <button
+                  key={c.remote_jid}
+                  type="button"
+                  onClick={() => { setPickerJid(c.remote_jid); void onAdd(c.remote_jid, c.name ?? null); }}
+                  className={chatOptionClass(pickerJid === c.remote_jid)}
+                >
+                  <ChatAvatar chat={c} />
+                  <ChatName chat={c} />
+                </button>
+              ))}
+            </div>
+          )}
+          {module.chatDirectory && directory.chatsRunning && availableChats.length === 0 && !directory.chatsLoading && (
+            <p className="text-[11px] text-fg-faint px-1 py-1 leading-relaxed">
+              No unignored chats synced yet. Enter an ID manually below.
+            </p>
+          )}
+          <div className="flex items-center gap-1.5">
+            <input
+              value={manualJid}
+              onChange={(e) => setManualJid(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void onAdd(manualJid, null); } }}
+              placeholder={module.remoteIdPlaceholder}
+              className="flex-1 px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none font-mono"
+            />
+            <button
+              type="button"
+              onClick={() => void onAdd(manualJid, null)}
+              disabled={!manualJid.trim()}
+              className={SMALL_BUTTON}
+            >
+              Ignore
+            </button>
+          </div>
+          {error && <p className={ERROR_TEXT}>{error}</p>}
+        </div>
       )}
 
       {ignores.length === 0 && !adding && (
@@ -483,14 +478,14 @@ function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeMo
           </div>
           <button
             onClick={() => void onRemove(i.remote_jid)}
-            className="p-1 rounded text-fg-faint hover:text-rose-700 dark:hover:text-rose-400 hover:bg-surface-3"
+            className={DELETE_BUTTON}
             title="Remove from ignore list (resume forwarding)"
           >
             <Trash2 size={11} />
           </button>
         </div>
       ))}
-    </section>
+    </Card>
   );
 }
 
@@ -501,10 +496,11 @@ function BridgeConnection({ live, bridge, module, onToggleEnabled }: {
   onToggleEnabled: () => Promise<unknown> | unknown;
 }) {
   const [repairing, setRepairing] = useState(false);
+  const pairing = module.pairing;
 
   async function rePair() {
-    if (!module.pairing) return;
-    if (!(await confirmAction({ message: module.pairing.confirmMessage, destructive: true, confirmLabel: module.pairing.actionLabel }))) return;
+    if (!pairing) return;
+    if (!(await confirmAction({ message: pairing.confirmMessage, destructive: true, confirmLabel: pairing.actionLabel }))) return;
     setRepairing(true);
     try {
       await api.bridges.pair(bridge.id);
@@ -521,22 +517,19 @@ function BridgeConnection({ live, bridge, module, onToggleEnabled }: {
     }
   }
   return (
-    <section className="rounded-lg border border-border bg-surface-2 p-3 space-y-3">
-      <header className="flex items-center gap-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">Connection</h3>
-        <span className="text-[11px] text-fg-faint ml-auto">
-          {live?.paired_id ?? bridge.paired_id ?? "Not paired"}
-        </span>
-      </header>
-
-      {module.pairing && (live?.status === "pairing" || (!live && bridge.status === "pairing")) && live?.qr_data_url && (
+    <Card
+      title="Connection"
+      className="space-y-3"
+      aside={<span className="text-[11px] text-fg-faint ml-auto">{live?.paired_id ?? bridge.paired_id ?? "Not paired"}</span>}
+    >
+      {pairing && (live?.status === "pairing" || (!live && bridge.status === "pairing")) && live?.qr_data_url && (
         <div className="flex flex-col items-center gap-2 py-2">
           <div className="bg-white p-3 rounded-lg">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={live.qr_data_url} alt={module.pairing.qrAlt} className="w-48 h-48 block" />
+            <img src={live.qr_data_url} alt={pairing.qrAlt} className="w-48 h-48 block" />
           </div>
           <p className="text-[11px] text-fg-faint text-center max-w-xs">
-            {module.pairing.qrInstructions}
+            {pairing.qrInstructions}
           </p>
         </div>
       )}
@@ -557,81 +550,63 @@ function BridgeConnection({ live, bridge, module, onToggleEnabled }: {
           />
           Enabled
         </label>
-        {module.pairing && <button
+        {pairing && <button
           onClick={rePair}
           disabled={repairing}
           className="ml-auto px-2 py-1 text-xs rounded bg-surface-3 hover:bg-surface-3/70 text-fg-muted flex items-center gap-1 disabled:opacity-50"
         >
           {repairing ? <RefreshCw size={11} className="animate-spin" /> : <QrCode size={11} />}
-          {module.pairing.actionLabel}
+          {pairing.actionLabel}
         </button>}
       </div>
-    </section>
+    </Card>
   );
 }
 
+const EVENT_SUBSCRIPTIONS = [
+  {
+    key: "group_profile_updates",
+    title: "Group profile/settings updates",
+    hint: "Subject, description, announce/restrict mode, and disappearing-message timer changes.",
+  },
+  {
+    key: "group_participants_updates",
+    title: "Group participant updates",
+    hint: "Member add/remove and admin promote/demote changes.",
+  },
+] as const;
+
+type EventSubscriptionKey = (typeof EVENT_SUBSCRIPTIONS)[number]["key"];
+
 function BridgeEventSubscriptions({ bridge, onPatch }: {
   bridge: Bridge;
-  onPatch: (patch: import("@/api/types").BridgePatch) => Promise<unknown>;
+  onPatch: (patch: BridgePatch) => Promise<unknown>;
 }) {
-  const [savingSubscriptions, setSavingSubscriptions] = useState<null | "group_profile_updates" | "group_participants_updates">(null);
+  const [saving, setSaving] = useState<EventSubscriptionKey | null>(null);
 
-  async function toggleEventSubscription(
-    key: "group_profile_updates" | "group_participants_updates",
-    next: boolean,
-  ) {
-    setSavingSubscriptions(key);
-    try {
-      await onPatch({
-        event_subscriptions: {
-          [key]: next,
-        },
-      });
-    } finally {
-      setSavingSubscriptions(null);
-    }
+  async function toggle(key: EventSubscriptionKey, next: boolean) {
+    setSaving(key);
+    try { await onPatch({ event_subscriptions: { [key]: next } }); }
+    finally { setSaving(null); }
   }
   return (
-    <section className="rounded-lg border border-border bg-surface-2 p-3 space-y-2">
-    <header className="flex items-center gap-2">
-    <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">Event forwarding</h3>
-    </header>
-    <p className="text-[11px] text-fg-faint leading-relaxed">
-    Choose which group update types are forwarded to agents. Event payloads use the same
-    unified bridge message envelope as chat messages, with explicit event metadata so agents can
-    distinguish system updates from participant text.
-    </p>
-    <label className="flex items-start gap-2 cursor-pointer select-none px-0.5">
-    <input
-    type="checkbox"
-    className="mt-0.5 rounded border-border"
-    checked={bridge.event_subscriptions.group_profile_updates}
-    disabled={savingSubscriptions !== null}
-    onChange={(e) => void toggleEventSubscription("group_profile_updates", e.target.checked)}
-    />
-    <span className="text-[11px] text-fg-subtle leading-snug">
-    <span className="text-fg-muted font-medium">Group profile/settings updates</span>
-    <span className="block text-[10px] text-fg-faint">
-    Subject, description, announce/restrict mode, and disappearing-message timer changes.
-    </span>
-    </span>
-    </label>
-    <label className="flex items-start gap-2 cursor-pointer select-none px-0.5">
-    <input
-    type="checkbox"
-    className="mt-0.5 rounded border-border"
-    checked={bridge.event_subscriptions.group_participants_updates}
-    disabled={savingSubscriptions !== null}
-    onChange={(e) => void toggleEventSubscription("group_participants_updates", e.target.checked)}
-    />
-    <span className="text-[11px] text-fg-subtle leading-snug">
-    <span className="text-fg-muted font-medium">Group participant updates</span>
-    <span className="block text-[10px] text-fg-faint">
-    Member add/remove and admin promote/demote changes.
-    </span>
-    </span>
-    </label>
-    </section>
+    <Card title="Event forwarding">
+      <p className="text-[11px] text-fg-faint leading-relaxed">
+        Choose which group update types are forwarded to agents. Event payloads use the same
+        unified bridge message envelope as chat messages, with explicit event metadata so agents can
+        distinguish system updates from participant text.
+      </p>
+      {EVENT_SUBSCRIPTIONS.map(({ key, title, hint }) => (
+        <CheckOption
+          key={key}
+          title={title}
+          hint={hint}
+          checked={bridge.event_subscriptions[key]}
+          disabled={saving !== null}
+          onChange={(checked) => void toggle(key, checked)}
+        />
+      ))}
+    </Card>
   );
 }
 
@@ -661,248 +636,187 @@ function useBridgeChatDirectory(bridgeId: string, active: boolean) {
   return { chats, chatsRunning, chatsLoading };
 }
 
-function RouteAgentFields({ draft, setDraft, availableAgents, agentVisionState, creatingCatchAll }: {
-  draft: { remote_jid: string; agent_id: string; label: string; };
-  setDraft: React.Dispatch<React.SetStateAction<{ remote_jid: string; agent_id: string; label: string; }>>;
-  availableAgents: AgentConfig[];
-  agentVisionState: (a: AgentConfig) => { supported: boolean; classified: boolean; modelLabel: string | null; };
-  creatingCatchAll: boolean;
-}) {
+function AgentVisionHint({ vision: v }: { vision: VisionState }) {
+  if (v.supported) {
+    return (
+      <p className="text-[10px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+        <Camera size={10} /> Vision-capable — images forwarded by this bridge can be read by this agent.
+      </p>
+    );
+  }
+  if (!v.classified) {
+    return (
+      <p className="text-[10px] text-fg-faint">
+        Unknown model capabilities ({v.modelLabel ?? "no model"}) — images will be forwarded; whether the model can interpret them depends on the upstream provider.
+      </p>
+    );
+  }
+  return (
+    <p className="text-[10px] text-amber-700 dark:text-amber-300">
+      This agent&apos;s model ({v.modelLabel ?? "none"}) doesn&apos;t accept images. Text and image <em>captions</em> still reach it, but the image itself will be ignored. Switch the agent&apos;s model to a vision-capable one (e.g. gpt-4o, claude-3.5/4, gemini-1.5+) to enable image understanding.
+    </p>
+  );
+}
+
+function RouteAgentFields({ c }: { c: RouteDraftController }) {
+  const selected = c.agents.find((x) => x.id === c.draft.agent_id);
   return (
     <div className="space-y-2">
-      <label className="block text-[10px] uppercase tracking-wide text-fg-faint font-semibold">Agent</label>
+      <label className={`block ${FIELD_LABEL}`}>Agent</label>
       <select
-        value={draft.agent_id}
-        onChange={(e) => setDraft((d) => ({ ...d, agent_id: e.target.value }))}
-        className="w-full px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none"
+        value={c.draft.agent_id}
+        onChange={(e) => c.setDraft((d) => ({ ...d, agent_id: e.target.value }))}
+        className={FIELD}
       >
         <option value="">Select agent…</option>
-        {availableAgents.map((a) => {
-          const v = agentVisionState(a);
-          // Prefix the option label with a camera glyph for vision-
-          // capable agents so the picker conveys the capability
-          // without needing a separate column. Plain <option> can't
-          // hold an SVG; the unicode camera is the closest stable
-          // glyph that renders across OSes.
-          const prefix = v.supported ? "📷 " : v.classified ? "   " : "   ";
-          return (
-            <option key={a.id} value={a.id}>{prefix}{a.name}</option>
-          );
-        })}
+        {/* Plain <option> can't hold an SVG; the unicode camera marks vision-capable agents. */}
+        {c.agents.map((a) => (
+          <option key={a.id} value={a.id}>{c.agentVisionState(a).supported ? "📷 " : "   "}{a.name}</option>
+        ))}
       </select>
-      {(() => {
-        const a = availableAgents.find((x) => x.id === draft.agent_id);
-        if (!a) return null;
-        const v = agentVisionState(a);
-        if (v.supported) {
-          return (
-            <p className="text-[10px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
-              <Camera size={10} /> Vision-capable — images forwarded by this bridge can be read by this agent.
-            </p>
-          );
-        }
-        if (!v.classified) {
-          return (
-            <p className="text-[10px] text-fg-faint">
-              Unknown model capabilities ({v.modelLabel ?? "no model"}) — images will be forwarded; whether the model can interpret them depends on the upstream provider.
-            </p>
-          );
-        }
-        return (
-          <p className="text-[10px] text-amber-700 dark:text-amber-300">
-            This agent&apos;s model ({v.modelLabel ?? "none"}) doesn&apos;t accept images. Text and image <em>captions</em> still reach it, but the image itself will be ignored. Switch the agent&apos;s model to a vision-capable one (e.g. gpt-4o, claude-3.5/4, gemini-1.5+) to enable image understanding.
-          </p>
-        );
-      })()}
+      {selected && <AgentVisionHint vision={c.agentVisionState(selected)} />}
 
-      <label className="block text-[10px] uppercase tracking-wide text-fg-faint font-semibold">Label (optional)</label>
+      <label className={`block ${FIELD_LABEL}`}>Label (optional)</label>
       <input
-        value={draft.label}
-        onChange={(e) => setDraft((d) => ({ ...d, label: e.target.value }))}
-        placeholder={creatingCatchAll ? "e.g. Catch-all triage" : "e.g. Mom, Support Group"}
-        className="w-full px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none"
+        value={c.draft.label}
+        onChange={(e) => c.setDraft((d) => ({ ...d, label: e.target.value }))}
+        placeholder={c.creatingCatchAll ? "e.g. Catch-all triage" : "e.g. Mom, Support Group"}
+        className={FIELD}
       />
     </div>
   );
 }
 
-function RouteChatPicker({
-  chatsLoading,
-  setManualMode,
-  module,
-  multiSelect,
-  chatsRunning,
-  searchQuery,
-  setSearchQuery,
-  setSearchMsg,
-  onSearch,
-  searching,
-  searchMsg,
-  availableChats,
-  selectChat,
-  draft,
-}: {
-  chatsLoading: boolean;
-  setManualMode: React.Dispatch<React.SetStateAction<boolean>>;
-  module: BridgeModuleInfo;
-  multiSelect: boolean;
-  chatsRunning: boolean;
-  searchQuery: string;
-  setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-  setSearchMsg: React.Dispatch<React.SetStateAction<string | null>>;
-  onSearch: () => Promise<void>;
-  searching: boolean;
-  searchMsg: string | null;
-  availableChats: BridgeChat[];
-  selectChat: (jid: string) => void;
-  draft: { remote_jid: string; agent_id: string; label: string; };
-}) {
-  const selectedJids = multiSelect
-    ? draft.remote_jid.split(",").map((part) => part.trim()).filter(Boolean)
-    : [];
+function RouteChatLookup({ c, lookup }: { c: RouteDraftController; lookup: NonNullable<BridgeModuleInfo["chatLookup"]> }) {
   return (
     <>
-    <div className="flex items-center gap-2">
-      <label className="text-[10px] uppercase tracking-wide text-fg-faint font-semibold">
-        {multiSelect ? module.remoteIdLabel : "Chat"}
-      </label>
-      {chatsLoading && <RefreshCw size={10} className="animate-spin text-fg-faint" />}
-      <button
-        type="button"
-        onClick={() => setManualMode(true)}
-        className="ml-auto text-[10px] text-fg-faint hover:text-accent underline-offset-2 hover:underline"
-      >
-        Enter {module.remoteIdLabel} manually
-      </button>
-    </div>
-    {multiSelect && (
-      <p className="text-[10px] text-fg-faint leading-snug">
-        Select one or more event types; the route subscribes to all of them.
-      </p>
-    )}
-    {!chatsRunning && (
-      <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
-        Bridge isn&apos;t running — enable it to load {multiSelect ? "event types" : "chats"}.
-      </p>
-    )}
-    {chatsRunning && (
-      <>
-        {module.chatLookup && <div className="flex items-center gap-1.5">
-          <div className="flex-1 flex items-center gap-1.5 rounded border border-border bg-surface-3/60 px-2 py-1 focus-within:border-accent/60">
-            <Search size={11} className="text-fg-faint shrink-0" />
-            <input
-              type={module.chatLookup.inputType}
-              inputMode={module.chatLookup.inputType === "tel" ? "tel" : undefined}
-              placeholder={module.chatLookup.placeholder}
-              value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); setSearchMsg(null); }}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void onSearch(); } }}
-              className="flex-1 bg-transparent text-xs outline-none placeholder:text-fg-faint"
-              disabled={searching}
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => void onSearch()}
-            disabled={searching || !searchQuery.trim()}
-            className="text-[11px] px-2 py-1 rounded border border-border bg-surface-3 hover:bg-surface-2 disabled:opacity-40"
-          >
-            {searching ? "…" : "Find"}
-          </button>
-        </div>}
-        {module.chatLookup && <p className="text-[10px] text-fg-faint leading-snug">{module.chatLookup.description}</p>}
-        {searchMsg && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300">{searchMsg}</p>
-        )}
-      </>
-    )}
-    {chatsRunning && availableChats.length === 0 && !chatsLoading && (
-      <p className="text-[11px] text-fg-faint px-1 py-2 leading-relaxed">
-        {multiSelect
-          ? "No event types observed yet. Types appear here after the first delivery. If you can"
-          : "No chats synced yet. Recent chats appear after the bridge connects. If you can"}
-        &apos;t wait, you can{" "}
+      <div className="flex items-center gap-1.5">
+        <div className="flex-1 flex items-center gap-1.5 rounded border border-border bg-surface-3/60 px-2 py-1 focus-within:border-accent/60">
+          <Search size={11} className="text-fg-faint shrink-0" />
+          <input
+            type={lookup.inputType}
+            inputMode={lookup.inputType === "tel" ? "tel" : undefined}
+            placeholder={lookup.placeholder}
+            value={c.searchQuery}
+            onChange={(e) => { c.setSearchQuery(e.target.value); c.setSearchMsg(null); }}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void c.onSearch(); } }}
+            className="flex-1 bg-transparent text-xs outline-none placeholder:text-fg-faint"
+            disabled={c.searching}
+          />
+        </div>
         <button
           type="button"
-          onClick={() => setManualMode(true)}
-          className="text-accent hover:underline"
+          onClick={() => void c.onSearch()}
+          disabled={c.searching || !c.searchQuery.trim()}
+          className={SMALL_BUTTON}
         >
-          enter the {module.remoteIdLabel} manually
-        </button>.
-      </p>
-    )}
-    {availableChats.length > 0 && (
-      <div className="max-h-56 overflow-y-auto rounded border border-border bg-surface-3/40 divide-y divide-border">
-        {availableChats.map((c) => {
-          const selected = multiSelect
-            ? selectedJids.includes(c.remote_jid)
-            : draft.remote_jid === c.remote_jid;
-          return (
-            <button
-              key={c.remote_jid}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => selectChat(c.remote_jid)}
-              className={`w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs transition-colors ${
-                selected ? "bg-accent/20 text-fg" : "hover:bg-surface-3 text-fg"
-              }`}
-            >
-              {multiSelect ? (
-                <span
-                  aria-hidden="true"
-                  className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center ${
-                    selected ? "bg-accent border-accent text-white" : "border-border bg-surface-2"
-                  }`}
-                >
-                  {selected && <Check size={10} />}
-                </span>
-              ) : (
-                <span className={`w-5 h-5 rounded shrink-0 flex items-center justify-center ${
-                  c.is_group ? "bg-violet-500/20 text-violet-700 dark:text-violet-300" : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-                }`}>
-                  {c.is_group ? <Users size={10} /> : <span className="text-[10px] font-bold">{(c.name ?? "?").charAt(0).toUpperCase()}</span>}
-                </span>
-              )}
-              <div className="flex-1 min-w-0">
-                <div className="truncate">{c.name ?? <span className="text-fg-faint italic">Unnamed</span>}</div>
-                <div className="text-[10px] text-fg-faint truncate font-mono">{c.remote_jid}</div>
-              </div>
-              {c.last_message_at && (
-                <span className="text-[9px] text-fg-faint shrink-0">{formatRelative(c.last_message_at)}</span>
-              )}
-            </button>
-          );
-        })}
+          {c.searching ? "…" : "Find"}
+        </button>
       </div>
-    )}
+      <p className="text-[10px] text-fg-faint leading-snug">{lookup.description}</p>
     </>
   );
 }
 
-type RouteDraft = { remote_jid: string; agent_id: string; label: string };
+function RouteChatPicker({ c, module }: { c: RouteDraftController; module: BridgeModuleInfo }) {
+  const { multiSelect, availableChats, draft } = c;
+  const selectedJids = multiSelect ? splitJids(draft.remote_jid) : [];
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <label className={FIELD_LABEL}>
+          {multiSelect ? module.remoteIdLabel : "Chat"}
+        </label>
+        {c.chatsLoading && <RefreshCw size={10} className="animate-spin text-fg-faint" />}
+        <button type="button" onClick={() => c.setManualMode(true)} className={LINK_BUTTON}>
+          Enter {module.remoteIdLabel} manually
+        </button>
+      </div>
+      {multiSelect && (
+        <p className="text-[10px] text-fg-faint leading-snug">
+          Select one or more event types; the route subscribes to all of them.
+        </p>
+      )}
+      {!c.chatsRunning && (
+        <p className={WARNING_BOX}>
+          Bridge isn&apos;t running — enable it to load {multiSelect ? "event types" : "chats"}.
+        </p>
+      )}
+      {c.chatsRunning && module.chatLookup && <RouteChatLookup c={c} lookup={module.chatLookup} />}
+      {c.chatsRunning && c.searchMsg && (
+        <p className="text-[11px] text-amber-700 dark:text-amber-300">{c.searchMsg}</p>
+      )}
+      {c.chatsRunning && availableChats.length === 0 && !c.chatsLoading && (
+        <p className="text-[11px] text-fg-faint px-1 py-2 leading-relaxed">
+          {multiSelect
+            ? "No event types observed yet. Types appear here after the first delivery. If you can"
+            : "No chats synced yet. Recent chats appear after the bridge connects. If you can"}
+          &apos;t wait, you can{" "}
+          <button type="button" onClick={() => c.setManualMode(true)} className="text-accent hover:underline">
+            enter the {module.remoteIdLabel} manually
+          </button>.
+        </p>
+      )}
+      {availableChats.length > 0 && (
+        <div className={`max-h-56 ${CHAT_LIST}`}>
+          {availableChats.map((chat) => {
+            const selected = multiSelect ? selectedJids.includes(chat.remote_jid) : draft.remote_jid === chat.remote_jid;
+            return (
+              <button
+                key={chat.remote_jid}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => c.selectChat(chat.remote_jid)}
+                className={chatOptionClass(selected)}
+              >
+                {multiSelect ? (
+                  <span
+                    aria-hidden="true"
+                    className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center ${
+                      selected ? "bg-accent border-accent text-white" : "border-border bg-surface-2"
+                    }`}
+                  >
+                    {selected && <Check size={10} />}
+                  </span>
+                ) : <ChatAvatar chat={chat} />}
+                <ChatName chat={chat} />
+                {chat.last_message_at && (
+                  <span className="text-[9px] text-fg-faint shrink-0">{formatRelative(chat.last_message_at)}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
 
+function splitJids(value: string) {
+  return value.split(",").map((part) => part.trim()).filter(Boolean);
+}
+
+function keepOrFillLabel(label: string, fallback: string | null | undefined) {
+  return label.trim() ? label : (fallback ?? label);
+}
+
+// Chat channels replace the one remote id; event-type channels toggle a comma-separated list.
 function nextRouteDraftForChat(
   draft: RouteDraft,
   jid: string,
   chatName: string | null | undefined,
   multiSelect: boolean,
 ): RouteDraft {
-  // Chat channels replace the one remote id; event-type channels toggle a
-  // comma-separated subscription list on the same route.
   if (!multiSelect) {
-    return {
-      remote_jid: jid,
-      agent_id: draft.agent_id,
-      label: draft.label.trim() ? draft.label : (chatName ?? draft.label),
-    };
+    return { remote_jid: jid, agent_id: draft.agent_id, label: keepOrFillLabel(draft.label, chatName) };
   }
-  const parts = draft.remote_jid.split(",").map((part) => part.trim()).filter(Boolean);
+  const parts = splitJids(draft.remote_jid);
   const selected = parts.includes(jid);
   const next = selected ? parts.filter((part) => part !== jid) : [...parts, jid];
   return {
     ...draft,
     remote_jid: next.join(","),
-    label: draft.label.trim() ? draft.label : (selected ? draft.label : (chatName ?? draft.label)),
+    label: selected ? draft.label : keepOrFillLabel(draft.label, chatName),
   };
 }
 
@@ -912,47 +826,32 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
   const [manualMode, setManualMode] = useState(false);
   const [adding, setAdding] = useState(false);
   const { chats, chatsRunning, chatsLoading } = useBridgeChatDirectory(bridge_id, adding && Boolean(module.chatDirectory));
-  const [draft, setDraft] = useState<RouteDraft>({
-    remote_jid: "", agent_id: "", label: "",
-  });
+  const [draft, setDraft] = useState<RouteDraft>(EMPTY_DRAFT);
   const [error, setError] = useState<string | null>(null);
-
-  // Inline lookup state for modules that expose a remote-identity lookup.
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchMsg, setSearchMsg] = useState<string | null>(null);
-  // Locally-resolved chats (from phone lookups) merged into the picker
-  // alongside the synced list. Keeps a hit visible even if the bridge's
-  // chat cache drops it later.
+  // Lookup hits stay visible even if the bridge's chat cache drops them later.
   const [extraChats, setExtraChats] = useState<BridgeChat[]>([]);
-  // Any agent can serve any number of routes; the picker always lists every
-  // agent, including agents that already serve another route.
-  const availableAgents = agents;
   const hasCatchAll = routes.some((r) => r.remote_jid === "*");
   const creatingCatchAll = draft.remote_jid === "*";
   const multiSelect = MULTI_SELECT_KINDS.has(module.kind);
 
-  // Hide chats that already have a route — picking them would just throw
-  // a UNIQUE violation. For event-type channels, a comma-list route already
-  // covers its exact parts; globs stay selectable so an exact route can
-  // override a wildcard.
+  // Hide already-routed chats (UNIQUE violation); event-type globs stay selectable so exact routes can override them.
   const routedJids = useMemo(() => {
     const covered = new Set<string>();
     for (const route of routes) {
       if (!multiSelect) { covered.add(route.remote_jid); continue; }
-      for (const part of route.remote_jid.split(",")) {
-        const token = part.trim();
-        if (token && !token.includes("*")) covered.add(token);
+      for (const token of splitJids(route.remote_jid)) {
+        if (!token.includes("*")) covered.add(token);
       }
     }
     return covered;
   }, [routes, multiSelect]);
   const availableChats = useMemo(() => {
-    // Merge synced chats with locally-resolved phone-lookup hits; the
-    // synced entry wins on collision (it has the better metadata).
+    // Synced entries win on collision (better metadata).
     const byJid = new Map<string, BridgeChat>();
-    for (const c of extraChats) byJid.set(c.remote_jid, c);
-    for (const c of chats) byJid.set(c.remote_jid, c);
+    for (const c of [...extraChats, ...chats]) byJid.set(c.remote_jid, c);
     return Array.from(byJid.values()).filter((c) => !routedJids.has(c.remote_jid));
   }, [chats, extraChats, routedJids]);
 
@@ -969,33 +868,29 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
     if (!q) return;
     setSearching(true);
     try {
-      const r = await api.bridges.lookup(bridge_id, q);
-      if (!r.chat) {
+      const { chat } = await api.bridges.lookup(bridge_id, q);
+      if (!chat) {
         setSearchMsg(lookup.notFoundMessage);
         return;
       }
-      if (routedJids.has(r.chat.remote_jid)) {
+      if (routedJids.has(chat.remote_jid)) {
         setSearchMsg("That chat already has a route.");
         return;
       }
-      // Merge into the picker and auto-select. setExtraChats is async, so
-      // we don't rely on availableChats for the selection — set draft
-      // directly from the hit.
-      setExtraChats((prev) => {
-        const exists = prev.some((c) => c.remote_jid === r.chat!.remote_jid);
-        return exists ? prev : [...prev, r.chat!];
-      });
-      setDraft((d) => ({
-        remote_jid: r.chat!.remote_jid,
-        agent_id: d.agent_id,
-        label: d.label.trim() ? d.label : (r.chat!.name ?? d.label),
-      }));
+      setExtraChats((prev) => prev.some((c) => c.remote_jid === chat.remote_jid) ? prev : [...prev, chat]);
+      setDraft((d) => ({ remote_jid: chat.remote_jid, agent_id: d.agent_id, label: keepOrFillLabel(d.label, chat.name) }));
       setSearchQuery("");
     } catch (e) {
       setSearchMsg(errorMessage(e));
     } finally {
       setSearching(false);
     }
+  }
+
+  function reset() {
+    setAdding(false);
+    setManualMode(false);
+    setDraft(EMPTY_DRAFT);
   }
 
   async function onAdd() {
@@ -1008,44 +903,22 @@ function useBridgeRouteDraft({ bridge_id, module }: { bridge_id: string; module:
     }
     try {
       await create({ remote_jid, agent_id, label: draft.label.trim() || null });
-      setAdding(false);
-      setManualMode(false);
-      setDraft({ remote_jid: "", agent_id: "", label: "" });
+      reset();
     } catch (e) {
       setError(errorMessage(e));
     }
   }
 
+  function cancel() {
+    reset();
+    setError(null);
+  }
+
   return {
-    routes,
-    setAdding,
-    setError,
-    adding,
-    creatingCatchAll,
-    setDraft,
-    setManualMode,
-    hasCatchAll,
-    manualMode,
-    chatsLoading,
-    chatsRunning,
-    searchQuery,
-    setSearchQuery,
-    setSearchMsg,
-    onSearch,
-    searching,
-    searchMsg,
-    availableChats,
-    selectChat,
-    multiSelect,
-    draft,
-    availableAgents,
-    agentVisionState,
-    error,
-    onAdd,
-    agents,
-    chats,
-    update,
-    remove,
+    routes, update, remove, agents, agentVisionState, chats, chatsRunning, chatsLoading, availableChats,
+    adding, setAdding, manualMode, setManualMode, draft, setDraft, error, setError,
+    searchQuery, setSearchQuery, searching, searchMsg, setSearchMsg,
+    hasCatchAll, creatingCatchAll, multiSelect, selectChat, onSearch, onAdd, cancel,
   };
 }
 
@@ -1056,7 +929,7 @@ function useBridgeAgentModels() {
   useEffect(() => { api.agents.list().then(setAgents).catch(() => {}); }, []);
   useEffect(() => { api.models.list().then(setModels).catch(() => {}); }, []);
 
-  function agentVisionState(agent: AgentConfig) {
+  function agentVisionState(agent: AgentConfig): VisionState {
     const config = resolveAgentModel(agent, models);
     if (!config) return { supported: false, classified: false, modelLabel: null };
     return {
@@ -1069,136 +942,52 @@ function useBridgeAgentModels() {
   return { agents, agentVisionState };
 }
 
-function RouteAddForm({
-  creatingCatchAll,
-  setDraft,
-  setManualMode,
-  setError,
-  hasCatchAll,
-  module,
-  multiSelect,
-  manualMode,
-  chatsLoading,
-  chatsRunning,
-  searchQuery,
-  setSearchQuery,
-  setSearchMsg,
-  onSearch,
-  searching,
-  searchMsg,
-  availableChats,
-  selectChat,
-  draft,
-  availableAgents,
-  agentVisionState,
-  error,
-  onAdd,
-  setAdding,
-}: {
-  creatingCatchAll: boolean;
-  setDraft: React.Dispatch<React.SetStateAction<{ remote_jid: string; agent_id: string; label: string; }>>;
-  setManualMode: React.Dispatch<React.SetStateAction<boolean>>;
-  setError: React.Dispatch<React.SetStateAction<string | null>>;
-  hasCatchAll: boolean;
-  module: BridgeModuleInfo;
-  multiSelect: boolean;
-  manualMode: boolean;
-  chatsLoading: boolean;
-  chatsRunning: boolean;
-  searchQuery: string;
-  setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-  setSearchMsg: React.Dispatch<React.SetStateAction<string | null>>;
-  onSearch: () => Promise<void>;
-  searching: boolean;
-  searchMsg: string | null;
-  availableChats: BridgeChat[];
-  selectChat: (jid: string) => void;
-  draft: { remote_jid: string; agent_id: string; label: string; };
-  availableAgents: AgentConfig[];
-  agentVisionState: (a: AgentConfig) => { supported: boolean; classified: boolean; modelLabel: string | null; };
-  error: string | null;
-  onAdd: () => Promise<void>;
-  setAdding: React.Dispatch<React.SetStateAction<boolean>>;
-}) {
+function RouteAddForm({ c, module }: { c: RouteDraftController; module: BridgeModuleInfo }) {
   return (
-    <div className="rounded border border-accent/30 bg-surface-3/30 p-2 space-y-2">
-      <CatchAllRouteToggle
-        creatingCatchAll={creatingCatchAll}
-        setDraft={setDraft}
-        setManualMode={setManualMode}
-        setError={setError}
-        hasCatchAll={hasCatchAll}
-      />
+    <div className={FORM_BOX}>
+      <CatchAllRouteToggle c={c} />
 
-      {creatingCatchAll && (
+      {c.creatingCatchAll && (
         <p className="text-[11px] text-fg-faint leading-snug">
           This route matches any inbound chat without an explicit route. The agent will receive
           chat metadata (name + remote ID) in each message so it can distinguish sources.
         </p>
       )}
 
-      {!creatingCatchAll && (
-        module.chatDirectory && !manualMode ? (
-          <RouteChatPicker
-            chatsLoading={chatsLoading}
-            setManualMode={setManualMode}
-            module={module}
-            multiSelect={multiSelect}
-            chatsRunning={chatsRunning}
-            searchQuery={searchQuery}
-            setSearchQuery={setSearchQuery}
-            setSearchMsg={setSearchMsg}
-            onSearch={onSearch}
-            searching={searching}
-            searchMsg={searchMsg}
-            availableChats={availableChats}
-            selectChat={selectChat}
-            draft={draft}
-          />
-        ) : (
+      {!c.creatingCatchAll && (
+        module.chatDirectory && !c.manualMode ? <RouteChatPicker c={c} module={module} /> : (
           <>
-          <div className="flex items-center gap-2">
-            <label className="text-[10px] uppercase tracking-wide text-fg-faint font-semibold">{module.remoteIdLabel}</label>
-            {module.chatDirectory && <button
-              type="button"
-              onClick={() => setManualMode(false)}
-              className="ml-auto text-[10px] text-fg-faint hover:text-accent underline-offset-2 hover:underline"
-            >
-              Pick from chat list
-            </button>}
-          </div>
-          <input
-            autoFocus
-            value={draft.remote_jid}
-            onChange={(e) => setDraft((d) => ({ ...d, remote_jid: e.target.value }))}
-            placeholder={module.remoteIdPlaceholder}
-            className="w-full px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none font-mono"
-          />
+            <div className="flex items-center gap-2">
+              <label className={FIELD_LABEL}>{module.remoteIdLabel}</label>
+              {module.chatDirectory && (
+                <button type="button" onClick={() => c.setManualMode(false)} className={LINK_BUTTON}>
+                  Pick from chat list
+                </button>
+              )}
+            </div>
+            <input
+              autoFocus
+              value={c.draft.remote_jid}
+              onChange={(e) => c.setDraft((d) => ({ ...d, remote_jid: e.target.value }))}
+              placeholder={module.remoteIdPlaceholder}
+              className={`${FIELD} font-mono`}
+            />
           </>
         )
       )}
 
-      <RouteAgentFields
-        draft={draft}
-        setDraft={setDraft}
-        availableAgents={availableAgents}
-        agentVisionState={agentVisionState}
-        creatingCatchAll={creatingCatchAll}
-      />
+      <RouteAgentFields c={c} />
 
-      {error && <p className="text-[11px] text-rose-700 dark:text-rose-300">{error}</p>}
+      {c.error && <p className={ERROR_TEXT}>{c.error}</p>}
       <div className="flex gap-2">
         <button
-          onClick={onAdd}
-          disabled={!draft.remote_jid || !draft.agent_id}
+          onClick={c.onAdd}
+          disabled={!c.draft.remote_jid || !c.draft.agent_id}
           className="px-3 py-1 text-xs rounded bg-accent text-white hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           Add route
         </button>
-        <button
-          onClick={() => { setAdding(false); setManualMode(false); setError(null); setDraft({ remote_jid: "", agent_id: "", label: "" }); }}
-          className="px-3 py-1 text-xs rounded text-fg-subtle hover:bg-surface-3"
-        >
+        <button onClick={c.cancel} className="px-3 py-1 text-xs rounded text-fg-subtle hover:bg-surface-3">
           Cancel
         </button>
       </div>
@@ -1206,125 +995,31 @@ function RouteAddForm({
   );
 }
 
-function IgnoreChatForm({
-  module,
-  chatsLoading,
-  chatsRunning,
-  availableChats,
-  setPickerJid,
-  onAdd,
-  pickerJid,
-  manualJid,
-  setManualJid,
-  error,
-}: {
-  module: BridgeModuleInfo;
-  chatsLoading: boolean;
-  chatsRunning: boolean;
-  availableChats: BridgeChat[];
-  setPickerJid: React.Dispatch<React.SetStateAction<string>>;
-  onAdd: (remote_jid: string, label: string | null) => Promise<void>;
-  pickerJid: string;
-  manualJid: string;
-  setManualJid: React.Dispatch<React.SetStateAction<string>>;
-  error: string | null;
-}) {
-  return (
-    <div className="rounded border border-accent/30 bg-surface-3/30 p-2 space-y-2">
-      <div className="flex items-center gap-2">
-        <label className="text-[10px] uppercase tracking-wide text-fg-faint font-semibold">{module.chatDirectory ? "Pick a chat" : module.remoteIdLabel}</label>
-        {chatsLoading && <RefreshCw size={10} className="animate-spin text-fg-faint" />}
-      </div>
-      {module.chatDirectory && !chatsRunning && (
-        <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
-          Bridge isn&apos;t running — enable it to load chats, or enter an ID manually below.
-        </p>
-      )}
-      {module.chatDirectory && chatsRunning && availableChats.length > 0 && (
-        <div className="max-h-48 overflow-y-auto rounded border border-border bg-surface-3/40 divide-y divide-border">
-          {availableChats.map((c) => (
-            <button
-              key={c.remote_jid}
-              type="button"
-              onClick={() => { setPickerJid(c.remote_jid); void onAdd(c.remote_jid, c.name ?? null); }}
-              className={`w-full flex items-center gap-2 px-2 py-1.5 text-left text-xs transition-colors ${
-                pickerJid === c.remote_jid ? "bg-accent/20 text-fg" : "hover:bg-surface-3 text-fg"
-              }`}
-            >
-              <span className={`w-5 h-5 rounded shrink-0 flex items-center justify-center ${
-                c.is_group
-                  ? "bg-violet-500/20 text-violet-700 dark:text-violet-300"
-                  : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
-              }`}>
-                {c.is_group ? <Users size={10} /> : <span className="text-[10px] font-bold">{(c.name ?? "?").charAt(0).toUpperCase()}</span>}
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="truncate">{c.name ?? <span className="text-fg-faint italic">Unnamed</span>}</div>
-                <div className="text-[10px] text-fg-faint truncate font-mono">{c.remote_jid}</div>
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
-      {module.chatDirectory && chatsRunning && availableChats.length === 0 && !chatsLoading && (
-        <p className="text-[11px] text-fg-faint px-1 py-1 leading-relaxed">
-          No unignored chats synced yet. Enter an ID manually below.
-        </p>
-      )}
-      <div className="flex items-center gap-1.5">
-        <input
-          value={manualJid}
-          onChange={(e) => setManualJid(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void onAdd(manualJid, null); } }}
-          placeholder={module.remoteIdPlaceholder}
-          className="flex-1 px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none font-mono"
-        />
-        <button
-          type="button"
-          onClick={() => void onAdd(manualJid, null)}
-          disabled={!manualJid.trim()}
-          className="text-[11px] px-2 py-1 rounded border border-border bg-surface-3 hover:bg-surface-2 disabled:opacity-40"
-        >
-          Ignore
-        </button>
-      </div>
-      {error && <p className="text-[11px] text-rose-700 dark:text-rose-300">{error}</p>}
-    </div>
-  );
-}
-
-function CatchAllRouteToggle({ creatingCatchAll, setDraft, setManualMode, setError, hasCatchAll }: {
-  creatingCatchAll: boolean;
-  setDraft: React.Dispatch<React.SetStateAction<{ remote_jid: string; agent_id: string; label: string; }>>;
-  setManualMode: React.Dispatch<React.SetStateAction<boolean>>;
-  setError: React.Dispatch<React.SetStateAction<string | null>>;
-  hasCatchAll: boolean;
-}) {
+function CatchAllRouteToggle({ c }: { c: RouteDraftController }) {
+  const blocked = c.hasCatchAll && !c.creatingCatchAll;
   return (
     <div className="flex items-center justify-between">
       <label className="text-[11px] text-fg-subtle flex items-center gap-2 cursor-pointer select-none">
         <input
           type="checkbox"
-          checked={creatingCatchAll}
+          checked={c.creatingCatchAll}
           onChange={(e) => {
             const on = e.target.checked;
-            setDraft((d) => ({
+            c.setDraft((d) => ({
               ...d,
               remote_jid: on ? "*" : "",
-              label: on ? (d.label.trim() ? d.label : "Catch-all") : d.label,
+              label: on ? keepOrFillLabel(d.label, "Catch-all") : d.label,
             }));
             if (on) {
-              setManualMode(false);
-              setError(null);
+              c.setManualMode(false);
+              c.setError(null);
             }
           }}
-          disabled={hasCatchAll && !creatingCatchAll}
+          disabled={blocked}
         />
         Catch everything else (fallback route)
       </label>
-      {hasCatchAll && !creatingCatchAll && (
-        <span className="text-[10px] text-fg-faint">Catch-all already exists</span>
-      )}
+      {blocked && <span className="text-[10px] text-fg-faint">Catch-all already exists</span>}
     </div>
   );
 }

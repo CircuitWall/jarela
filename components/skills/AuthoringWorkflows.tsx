@@ -1,17 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { z } from "zod";
 import { api } from "@/api/client";
-import type { AgentConfig } from "@/api/types";
 import { AuthoringOperationPreview } from "@/components/proposals/AuthoringOperationPreview";
 import { errorMessage } from "@/lib/utils/error";
+import { fieldClass, useAgentChoice } from "./runner-shared";
 
-const fieldClass = "w-full rounded border border-border bg-surface-2 p-2 text-xs text-fg";
 const receiptSchema = z.object({ operation_id: z.uuid(), proposal_id: z.uuid() });
 export function AuthoringWorkflows() {
-  const [agents, setAgents] = useState<AgentConfig[]>([]);
-  const [agentId, setAgentId] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [type, setType] = useState<"extension" | "contribution">("extension");
   const [body, setBody] = useState("{}");
@@ -20,12 +17,7 @@ export function AuthoringWorkflows() {
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    api.agents.list().then((items) => { if (active) { setAgents(items); setAgentId(items[0]?.id ?? ""); } })
-      .catch((failure: unknown) => { if (active) setError(errorMessage(failure)); });
-    return () => { active = false; };
-  }, []);
+  const { agents, agentId, setAgentId } = useAgentChoice(setError);
   async function perform(operation: () => Promise<unknown>) {
     setBusy(true); setError("");
     try { setResult(await operation()); }

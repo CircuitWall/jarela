@@ -5,10 +5,7 @@ import { ShieldCheck } from "lucide-react";
 import { SettingsCard } from "@/components/ui/SettingsCard";
 import { CollapseChevron } from "@/components/ui/CollapseChevron";
 
-// RedactionPanel — settings UI for ADR-0064 outbound redaction.
-// Surfaces the global on/off toggle, the path of the user's pattern
-// file, and a read-only view of the patterns the app is currently
-// using (defaults until the user materializes their own file).
+// ADR-0064 outbound redaction: toggle, pattern file path, and a read-only view of active patterns.
 
 interface PatternConfig {
   name: string;
@@ -37,13 +34,7 @@ interface RedactionState {
 }
 
 export function RedactionPanel() {
-  const {
-    state,
-    busy,
-    toggle,
-    materialize,
-    msg,
-  } = useRedactionSettings();
+  const { state, busy, toggle, materialize, msg } = useRedactionSettings();
   const [showPatterns, setShowPatterns] = useState(false);
   const [showAllowlist, setShowAllowlist] = useState(false);
 
@@ -181,47 +172,37 @@ function useRedactionSettings() {
     void refresh();
   }, [refresh]);
 
-  const toggle = useCallback(async (enabled: boolean) => {
+  const run = useCallback(async (request: () => Promise<Response>, onOk: (res: Response) => Promise<void>, failure: string) => {
     setBusy(true);
     setMsg(null);
     try {
-      const res = await fetch("/api/v1/redaction", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ enabled }),
-      });
-      if (res.ok) {
-        await refresh();
-      } else {
-        setMsg("Could not save toggle.");
-      }
+      const res = await request();
+      if (res.ok) await onOk(res);
+      else setMsg(failure);
     } finally {
       setBusy(false);
     }
-  }, [refresh]);
+  }, []);
 
-  const materialize = useCallback(async () => {
-    setBusy(true);
-    setMsg(null);
-    try {
-      const res = await fetch("/api/v1/redaction/init", { method: "POST" });
-      if (res.ok) {
-        const { created, path } = (await res.json()) as { created: boolean; path: string };
-        setMsg(created ? `Created ${path}` : `Already exists at ${path}`);
-        await refresh();
-      } else {
-        setMsg("Could not create pattern file.");
-      }
-    } finally {
-      setBusy(false);
-    }
-  }, [refresh]);
+  const toggle = useCallback((enabled: boolean) => run(
+    () => fetch("/api/v1/redaction", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    }),
+    refresh,
+    "Could not save toggle.",
+  ), [refresh, run]);
 
-  return {
-    state,
-    busy,
-    toggle,
-    materialize,
-    msg,
-  };
+  const materialize = useCallback(() => run(
+    () => fetch("/api/v1/redaction/init", { method: "POST" }),
+    async (res) => {
+      const { created, path } = (await res.json()) as { created: boolean; path: string };
+      setMsg(created ? `Created ${path}` : `Already exists at ${path}`);
+      await refresh();
+    },
+    "Could not create pattern file.",
+  ), [refresh, run]);
+
+  return { state, busy, toggle, materialize, msg };
 }
