@@ -10370,6 +10370,60 @@
       ],
       "prompts": [],
       "tools": []
+    },
+    {
+      "version": "3.14.0",
+      "previous_version": "3.13.1",
+      "date": "2026-12-03",
+      "hints": [],
+      "commits": [
+        "fix(installer): prevent silent install loss and record outcomes",
+        "fix(db): run database compaction out-of-process on node:sqlite",
+        "test(stores): avoid a real-looking token in the secret scanner",
+        "feat(integrations): expose credential health in status",
+        "feat(delegation): expose live delegate progress and a bounded step tail",
+        "feat(health): add build identity to health and a stale-build banner",
+        "fix(security): prevent screen lock deadlock on pin-less installs"
+      ],
+      "prompts": [],
+      "tools": [
+        {
+          "name": "claude_delegate_status",
+          "change": "changed",
+          "description_changed": true,
+          "description": "Poll or cancel a background claude_delegate job. Agent-owned jobs return bounded status/step counts, a bounded recent-step `tail` (last few steps, truncated per entry; `tail_truncated` says more exist), and result_key; use tool_result_get for encrypted terminal output. Legacy unowned jobs return steps/new_steps and the synchronous result shape. Use action: 'cancel' to terminate a running job; external effects may already have occurred.",
+          "previous_description": "Poll or cancel a background claude_delegate job. Agent-owned jobs return bounded status/step counts and result_key; use tool_result_get for encrypted terminal output. Legacy unowned jobs return steps/new_steps and the synchronous result shape. Use action: 'cancel' to terminate a running job; external effects may already have occurred.",
+          "params_added": [],
+          "params_removed": [],
+          "params_changed": [],
+          "required_added": [],
+          "required_removed": []
+        },
+        {
+          "name": "get_integration_setup",
+          "change": "changed",
+          "description_changed": true,
+          "description": "Return the full setup manifest for one integration — prerequisites, ordered steps, and troubleshooting hints. Read-only. Use this before walking the user through a setup, or when a tool fails and you need the integration-specific recovery hint. `status: \"invalid\"` means the saved credential was rejected by the vendor and the user must re-authenticate; `credential_status` and `credential_error` carry the observed detail.",
+          "previous_description": "Return the full setup manifest for one integration — prerequisites, ordered steps, and troubleshooting hints. Read-only. Use this before walking the user through a setup, or when a tool fails and you need the integration-specific recovery hint.",
+          "params_added": [],
+          "params_removed": [],
+          "params_changed": [],
+          "required_added": [],
+          "required_removed": []
+        },
+        {
+          "name": "list_integrations",
+          "change": "changed",
+          "description_changed": true,
+          "description": "List every integration Jarela knows how to set up, with a one-line summary and current configuration status. Read-only. Use this when the user asks 'what can I connect?' or before proposing enable_integration, so you know what's available and whether it's already configured. Configured integrations also include `credential_status` (verified, invalid, or unverified) and `credential_checked_at`. `status: \"invalid\"` means the saved credential was rejected by the vendor — tell the user to re-authenticate before retrying that integration's tools; do not describe it as configured and working.",
+          "previous_description": "List every integration Jarela knows how to set up, with a one-line summary and current configuration status. Read-only. Use this when the user asks 'what can I connect?' or before proposing enable_integration, so you know what's available and whether it's already configured.",
+          "params_added": [],
+          "params_removed": [],
+          "params_changed": [],
+          "required_added": [],
+          "required_removed": []
+        }
+      ]
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "3.13.1",
+  "version": "3.14.0",
   "prompts": {
     "static.agent-advertisement": {
       "source": "lib/agents/advertisement-prompt.ts",
@@ -2009,7 +2009,7 @@
       }
     },
     "claude_delegate_status": {
-      "description": "Poll or cancel a background claude_delegate job. Agent-owned jobs return bounded status/step counts and result_key; use tool_result_get for encrypted terminal output. Legacy unowned jobs return steps/new_steps and the synchronous result shape. Use action: 'cancel' to terminate a running job; external effects may already have occurred.",
+      "description": "Poll or cancel a background claude_delegate job. Agent-owned jobs return bounded status/step counts, a bounded recent-step `tail` (last few steps, truncated per entry; `tail_truncated` says more exist), and result_key; use tool_result_get for encrypted terminal output. Legacy unowned jobs return steps/new_steps and the synchronous result shape. Use action: 'cancel' to terminate a running job; external effects may already have occurred.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4678,7 +4678,7 @@
       }
     },
     "get_integration_setup": {
-      "description": "Return the full setup manifest for one integration — prerequisites, ordered steps, and troubleshooting hints. Read-only. Use this before walking the user through a setup, or when a tool fails and you need the integration-specific recovery hint.",
+      "description": "Return the full setup manifest for one integration — prerequisites, ordered steps, and troubleshooting hints. Read-only. Use this before walking the user through a setup, or when a tool fails and you need the integration-specific recovery hint. `status: \"invalid\"` means the saved credential was rejected by the vendor and the user must re-authenticate; `credential_status` and `credential_error` carry the observed detail.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -9636,7 +9636,7 @@
       }
     },
     "list_integrations": {
-      "description": "List every integration Jarela knows how to set up, with a one-line summary and current configuration status. Read-only. Use this when the user asks 'what can I connect?' or before proposing enable_integration, so you know what's available and whether it's already configured.",
+      "description": "List every integration Jarela knows how to set up, with a one-line summary and current configuration status. Read-only. Use this when the user asks 'what can I connect?' or before proposing enable_integration, so you know what's available and whether it's already configured. Configured integrations also include `credential_status` (verified, invalid, or unverified) and `credential_checked_at`. `status: \"invalid\"` means the saved credential was rejected by the vendor — tell the user to re-authenticate before retrying that integration's tools; do not describe it as configured and working.",
       "parameters": {
         "type": "object",
         "properties": {

@@ -17,6 +17,30 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.14.0
+
+From 3.13.1 · 2026-12-03
+
+### Tools
+
+- `claude_delegate_status` — changed; description changed
+- `get_integration_setup` — changed; description changed
+- `list_integrations` — changed; description changed
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- fix(installer): prevent silent install loss and record outcomes
+- fix(db): run database compaction out-of-process on node:sqlite
+- test(stores): avoid a real-looking token in the secret scanner
+- feat(integrations): expose credential health in status
+- feat(delegation): expose live delegate progress and a bounded step tail
+- feat(health): add build identity to health and a stale-build banner
+- fix(security): prevent screen lock deadlock on pin-less installs
+
 ## 3.13.1
 
 From 3.13.0 · 2026-12-02
