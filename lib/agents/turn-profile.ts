@@ -1,25 +1,7 @@
-// Per-category context profile for an agent turn.
-//
-// Different turn sources need different slices of the agent's context.
-// A user chatting wants the full hot+warm history of their thread; most
-// extension actions are one-shot so prior chat doesn't bleed in, while
-// focused-field fills can opt into foreground context; a bridge message
-// wants hot+warm because chat messages are connected; a scheduled task
-// wants neither hot nor warm because each firing is a standalone event.
-//
-// This module is the single source of truth. To change the policy for
-// a category, edit `TURN_PROFILES` below — every external runner
-// (extension, bridge, scheduler, watcher, trigger, delegate, HTTP user
-// run) resolves its profile through `resolveTurnProfile` and threads
-// it into `prepareThreadRun`, which applies the toggles at LLM-call
-// assembly time.
-//
-// Facts and recall are global to the agent (memory store + embeddings)
-// and tools come from the agent config — they're NOT per-thread state
-// — so disabling them here just means "don't paste the recall/facts
-// blocks into THIS turn's system prompt". The agent can still call
-// `memory_read` / `memory_list` / `web_search` etc. if its tool
-// allow-list includes them.
+// Per-category context profile for an agent turn, the single source of truth:
+// every runner resolves it through `resolveTurnProfile` for `prepareThreadRun`.
+// Chat and bridges keep history; one-shot automation does not. Disabling
+// facts or recall only omits those prompt blocks; memory tools still work.
 
 import type { AgentTurnQueueSource } from "@/lib/agents/agent-turn";
 
@@ -67,18 +49,13 @@ export const ONE_SHOT_PROFILE: TurnContextProfile = {
   history_scope: "none",
 };
 
-// Category → profile. Add new categories alongside `AgentTurnQueueSource`.
-// To change a category's behaviour, edit ONLY this table.
+// Category → profile; change a category's behaviour only here.
 export const TURN_PROFILES: Record<AgentTurnQueueSource, TurnContextProfile> = {
-  // Normal chat needs the full thread context.
   user:      FOREGROUND_PROFILE,
-  // Bridge messages are conversational — keep the connection between turns.
   bridge:    BRIDGE_PROFILE,
-  // Delegate hand-offs need the parent's recent context so the child can
-  // pick up the conversation thread.
+  // Delegates need the parent's recent context.
   delegate:  FULL_PROFILE,
-  // One-shot automation events: each firing is standalone. Memory + tools
-  // still available, but no prior chat history bleeds into the answer.
+  // Each automation firing is standalone.
   extension: ONE_SHOT_PROFILE,
   scheduler: ONE_SHOT_PROFILE,
   watcher:   ONE_SHOT_PROFILE,

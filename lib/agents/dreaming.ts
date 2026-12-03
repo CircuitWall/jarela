@@ -164,13 +164,19 @@ interface DeepEvaluation {
   agent: AgentConfigRow | null;
 }
 
-// DreamRuntime is the process-global single-flight lock. A separate lock from
-// compaction state is deliberate: it spans all agents, while compaction state
-// is per thread.
-
+// DreamRuntime is the process-global single-flight lock, deliberately separate
+// from per-thread compaction state because it spans all agents.
 
 function skip(reason: DreamSkipReason): DreamReadiness {
   return { eligible: false, reason };
+}
+
+function skipLight(reason: DreamSkipReason): LightEvaluation {
+  return { readiness: skip(reason), candidate: null };
+}
+
+function skipDeep(reason: DreamSkipReason): DeepEvaluation {
+  return { readiness: skip(reason), agent: null };
 }
 
 const ELIGIBLE: DreamReadiness = { eligible: true, reason: null };
@@ -180,9 +186,8 @@ function nowIso(now: Date): string {
 }
 
 /**
- * A `running` row without the process-global runtime is dead: a dream cannot
- * survive a restart, and this process is the only writer. Recover it before
- * showing status so the panel never polls a ghost run.
+ * A `running` row without the in-process runtime is dead (dreams cannot
+ * survive a restart), so recover it before the panel polls a ghost run.
  */
 function recoverInterruptedDreams(now: Date): void {
   if (runtime.current) return;
@@ -223,9 +228,7 @@ function agentState(agentId: string): AgentDreamStateRow {
 }
 
 function estimateLightDreamTokens(agent: AgentConfigRow, threadId: string, boundarySeq: number): number {
-  // Bound the readiness read itself: a 50-message warm limit is typical, but a
-  // configured 1,000-message limit must not turn every scheduler check into a
-  // full transcript read.
+  // Bound the readiness read so a huge warm limit is not a full transcript read.
   const limit = Math.min(200, Math.max(20, warmSummaryMessageLimit(agent.warm_summary_limit)));
   const rows = getRecentMessagesWindow(threadId, limit, undefined, "foreground")
     .filter((row) => row.seq < boundarySeq && (row.role === "user" || row.role === "assistant"));
@@ -252,14 +255,9 @@ function boundaryWork(
   minUserTurns: number,
 ): { ok: true; boundarySeq: number } | { ok: false; reason: DreamSkipReason } {
   const boundarySeq = thread.hot_since_seq ?? null;
-  if (boundarySeq !== null) {
-    if (boundarySeq >= latestUser.seq) return { ok: false, reason: "too_few_turns" };
-    const turns = countForegroundUserMessagesAfterSeq(thread.thread_id, boundarySeq);
-    if (turns < minUserTurns) return { ok: false, reason: "too_few_turns" };
-  } else {
-    const turns = countForegroundUserMessagesAfterSeq(thread.thread_id, 0);
-    if (turns < minUserTurns) return { ok: false, reason: "too_few_turns" };
-  }
+  if (boundarySeq !== null && boundarySeq >= latestUser.seq) return { ok: false, reason: "too_few_turns" };
+  const turns = countForegroundUserMessagesAfterSeq(thread.thread_id, boundarySeq ?? 0);
+  if (turns < minUserTurns) return { ok: false, reason: "too_few_turns" };
   return { ok: true, boundarySeq: latestUser.seq };
 }
 
@@ -269,73 +267,56 @@ export function evaluateLightDream(
   now: Date = new Date(),
   options: { force?: boolean } = {},
 ): LightEvaluation {
-  if (!settings.enabled) return { readiness: skip("disabled"), candidate: null };
+  if (!settings.enabled) return skipLight("disabled");
   const state = agentState(agent.id);
-  if (state.enabled !== 1) return { readiness: skip("agent_disabled"), candidate: null };
+  if (state.enabled !== 1) return skipLight("agent_disabled");
   const thread = latestThreadForAgent(agent.id);
-  if (!thread) return { readiness: skip("no_thread"), candidate: null };
+  if (!thread) return skipLight("no_thread");
   const latest = getLatestForegroundMessage(thread.thread_id);
-  if (!latest) return { readiness: skip("no_messages"), candidate: null };
-  if (isMasterKeyLocked()) return { readiness: skip("locked"), candidate: null };
+  if (!latest) return skipLight("no_messages");
+  if (isMasterKeyLocked()) return skipLight("locked");
 
   const busy = threadBusy(thread.thread_id);
-  if (busy) return { readiness: skip(busy), candidate: null };
+  if (busy) return skipLight(busy);
 
   if (!options.force) {
     const [latestAny] = getRecentMessagesWindow(thread.thread_id, 1, undefined, "all");
-    // Activity on a bridge/watcher/scheduled channel keeps the thread awake.
-    // Falling back to foreground-only idleness could fold a live bridge
-    // conversation into a summary while the user is still talking there.
+    // Newer channel activity keeps the thread awake, so a live bridge
+    // conversation is never folded into a summary.
     const newerChannelActivity = latestAny
       && latestAny.category != null
       && latestAny.created_at > latest.created_at;
     if (newerChannelActivity || !isIdleFor(latest.created_at, now, settings.light_idle_minutes)) {
-      return { readiness: skip("not_idle"), candidate: null };
+      return skipLight("not_idle");
     }
   }
-  if (!hasRunnableModel(agent)) return { readiness: skip("no_model"), candidate: null };
-  if (warmSummaryMessageLimit(agent.warm_summary_limit) === 0) {
-    return { readiness: skip("summary_disabled"), candidate: null };
-  }
+  if (!hasRunnableModel(agent)) return skipLight("no_model");
+  if (warmSummaryMessageLimit(agent.warm_summary_limit) === 0) return skipLight("summary_disabled");
 
   const latestUser = getLatestForegroundUserMessage(thread.thread_id);
-  if (!latestUser) return { readiness: skip("no_messages"), candidate: null };
+  if (!latestUser) return skipLight("no_messages");
   const work = boundaryWork(thread, latestUser, settings.light_min_user_turns);
-  if (!work.ok) return { readiness: skip(work.reason), candidate: null };
+  if (!work.ok) return skipLight(work.reason);
 
-  if (!options.force && isRetryCoolingDown(
-    state.last_light_attempt_at, state.last_light_dream_at, now, LIGHT_RETRY_COOLDOWN_MS,
-  )) {
-    return { readiness: skip("retry_cooldown"), candidate: null };
-  }
-  if (!options.force
-    && countFailedDreamRunsSince(agent.id, "light", latest.created_at) >= MAX_LIGHT_FAILURES_PER_IDLE_WINDOW) {
-    return { readiness: skip("retry_cooldown"), candidate: null };
-  }
-  if (!options.force && state.last_light_dream_at && state.last_light_dream_at >= latest.created_at) {
-    return { readiness: skip("already_dreamed"), candidate: null };
-  }
   const dayStart = startOfLocalDay(now);
-  if (!options.force && countDreamRunsSince(agent.id, "light", dayStart) >= settings.light_max_per_day) {
-    return { readiness: skip("daily_limit"), candidate: null };
+  if (!options.force) {
+    const coolingDown = isRetryCoolingDown(
+      state.last_light_attempt_at, state.last_light_dream_at, now, LIGHT_RETRY_COOLDOWN_MS,
+    ) || countFailedDreamRunsSince(agent.id, "light", latest.created_at) >= MAX_LIGHT_FAILURES_PER_IDLE_WINDOW;
+    if (coolingDown) return skipLight("retry_cooldown");
+    if (state.last_light_dream_at && state.last_light_dream_at >= latest.created_at) return skipLight("already_dreamed");
+    if (countDreamRunsSince(agent.id, "light", dayStart) >= settings.light_max_per_day) return skipLight("daily_limit");
   }
 
   const estimatedInputTokens = estimateLightDreamTokens(agent, thread.thread_id, work.boundarySeq);
   if (settings.light_daily_token_budget > 0) {
     const used = sumDreamTokensSince(agent.id, "light", dayStart);
-    if (used + estimatedInputTokens > settings.light_daily_token_budget) {
-      return { readiness: skip("budget_exhausted"), candidate: null };
-    }
+    if (used + estimatedInputTokens > settings.light_daily_token_budget) return skipLight("budget_exhausted");
   }
 
   return {
     readiness: ELIGIBLE,
-    candidate: {
-      agent,
-      thread,
-      boundarySeq: work.boundarySeq,
-      estimatedInputTokens,
-    },
+    candidate: { agent, thread, boundarySeq: work.boundarySeq, estimatedInputTokens },
   };
 }
 
@@ -359,9 +340,7 @@ export function isDeepDreamDue(
   now: Date = new Date(),
 ): boolean {
   const last = parseIso(state.last_deep_dream_at);
-  // One maintenance pass per week even if a manual run landed before the slot;
-  // otherwise a Sunday 02:00 manual run would make the 03:00 slot due an hour
-  // later and pay for maintenance twice.
+  // One pass per week, even when a manual run landed just before the slot.
   if (last !== null && now.getTime() - last < 7 * 24 * 60 * 60_000) return false;
   const reference = last ?? parseIso(state.created_at);
   if (reference === null) return false;
@@ -378,29 +357,18 @@ export function evaluateDeepDream(
   now: Date = new Date(),
   options: { force?: boolean } = {},
 ): DeepEvaluation {
-  if (!settings.enabled || !settings.deep_enabled) {
-    return { readiness: skip("disabled"), agent: null };
-  }
-  if (agent.is_default !== 1) return { readiness: skip("not_default_agent"), agent: null };
-  if (isMasterKeyLocked()) return { readiness: skip("locked"), agent: null };
-  if (getActiveRunCount() > 0) return { readiness: skip("active_run"), agent: null };
-  if (getDocumentIndexMaintenanceStatus().running) {
-    return { readiness: skip("documents_busy"), agent: null };
-  }
+  if (!settings.enabled || !settings.deep_enabled) return skipDeep("disabled");
+  if (agent.is_default !== 1) return skipDeep("not_default_agent");
+  if (isMasterKeyLocked()) return skipDeep("locked");
+  if (getActiveRunCount() > 0) return skipDeep("active_run");
+  if (getDocumentIndexMaintenanceStatus().running) return skipDeep("documents_busy");
 
   const state = agentState(agent.id);
-  if (state.enabled !== 1) return { readiness: skip("agent_disabled"), agent: null };
-  if (!options.force && !isDeepDreamDue(state, settings, now)) {
-    return { readiness: skip("deep_not_due"), agent: null };
-  }
-  if (!options.force && !appIdleFor(now, settings.deep_idle_minutes)) {
-    return { readiness: skip("not_idle"), agent: null };
-  }
-  if (!options.force && isRetryCoolingDown(
-    state.last_deep_attempt_at, state.last_deep_dream_at, now, DEEP_RETRY_COOLDOWN_MS,
-  )) {
-    return { readiness: skip("retry_cooldown"), agent: null };
-  }
+  if (state.enabled !== 1) return skipDeep("agent_disabled");
+  if (!options.force && !isDeepDreamDue(state, settings, now)) return skipDeep("deep_not_due");
+  if (!options.force && !appIdleFor(now, settings.deep_idle_minutes)) return skipDeep("not_idle");
+  const coolingDown = isRetryCoolingDown(state.last_deep_attempt_at, state.last_deep_dream_at, now, DEEP_RETRY_COOLDOWN_MS);
+  if (!options.force && coolingDown) return skipDeep("retry_cooldown");
   return { readiness: ELIGIBLE, agent };
 }
 
@@ -440,9 +408,7 @@ async function executeLightDream(candidate: LightDreamCandidate): Promise<LightO
     (attempt) => compactThreadWarmContext(thread.thread_id, boundarySeq, {
       expectedHotSinceSeq: basePin,
       alignTopicBoundary: true,
-      // A light-dream candidate always has foreground chat, so an empty recap
-      // is a failed summarization, not a channel-only thread. Never move the
-      // boundary without a recap that actually covers the folded messages.
+      // A candidate always has foreground chat, so an empty recap is a failure.
       allowEmptySummary: false,
       attempt,
     }),
@@ -507,14 +473,8 @@ function runMemoryPhase(now: Date): MemoryPhaseStats {
       { action: "archive_duplicates", limit: 500 },
     ],
   });
-  const archivedRecords = result.outcomes.reduce(
-    (total, outcome) => total + (outcome.affected ?? 0),
-    0,
-  );
-  const matched = result.outcomes.reduce(
-    (total, outcome) => total + (outcome.matched ?? 0),
-    0,
-  );
+  const archivedRecords = result.outcomes.reduce((total, outcome) => total + (outcome.affected ?? 0), 0);
+  const matched = result.outcomes.reduce((total, outcome) => total + (outcome.matched ?? 0), 0);
   return {
     audit: {
       active_records: audit.scan.active_records,
@@ -522,8 +482,7 @@ function runMemoryPhase(now: Date): MemoryPhaseStats {
       findings: audit.findings,
     },
     applied: {
-      // `result.applied` counts operations, not records. The summary and the
-      // journal report records, so count `affected` from the bulk outcomes.
+      // `result.applied` counts operations; the journal reports records.
       operations: result.applied,
       archived_records: archivedRecords,
       matched,
@@ -591,8 +550,7 @@ async function runDocumentPhases(
   try {
     stats.reclaim = await reclaimIndexSpace({ budgetMs: remainingForReclaim });
   } catch (err) {
-    // A database that has not enabled incremental auto-vacuum is an expected
-    // skip, not a failed dream.
+    // Missing incremental auto-vacuum is an expected skip, not a failure.
     const message = errorMessage(err);
     if (message.includes("incremental auto-vacuum")) {
       stats.skipped.push("reclaim: incremental_auto_vacuum_unavailable");
@@ -695,28 +653,36 @@ function buildMergePrompt(kind: string, subject: string, records: readonly Merge
   return { system, user };
 }
 
+/** One system+user call, capped at `maxTokens` and bounded by the deadline. */
+async function chatText(
+  cfg: DreamModelConfig,
+  system: string,
+  user: string,
+  maxTokens: number,
+  timeoutMs: number,
+  deadline: number,
+): Promise<string> {
+  const params = getModelParams(cfg);
+  const provider = getProvider(cfg.provider);
+  const signal = AbortSignal.timeout(Math.max(1_000, Math.min(timeoutMs, deadline - Date.now())));
+  const { stream } = await provider.chat(
+    cfg.model_id,
+    [{ role: "system", content: system }, { role: "user", content: user }],
+    { ...params, max_tokens: Math.min(params.max_tokens ?? maxTokens, maxTokens) },
+    signal,
+  );
+  let text = "";
+  for await (const chunk of stream) text += chunk;
+  return text;
+}
+
 async function callMergeModel(
   cfg: DreamModelConfig,
   system: string,
   user: string,
   deadline: number,
 ): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
-  const params = getModelParams(cfg);
-  const provider = getProvider(cfg.provider);
-  const signal = AbortSignal.timeout(
-    Math.max(1_000, Math.min(MERGE_CALL_TIMEOUT_MS, deadline - Date.now())),
-  );
-  const { stream } = await provider.chat(
-    cfg.model_id,
-    [{ role: "system", content: system }, { role: "user", content: user }],
-    {
-      ...params,
-      max_tokens: Math.min(params.max_tokens ?? MERGE_MAX_OUTPUT_TOKENS, MERGE_MAX_OUTPUT_TOKENS),
-    },
-    signal,
-  );
-  let text = "";
-  for await (const chunk of stream) text += chunk;
+  const text = await chatText(cfg, system, user, MERGE_MAX_OUTPUT_TOKENS, MERGE_CALL_TIMEOUT_MS, deadline);
   const inputTokens = estimateTokens(system) + estimateTokens(user) + 50;
   return { text: text.trim(), inputTokens, outputTokens: estimateTokens(text) };
 }
@@ -728,55 +694,42 @@ async function attemptMergeGroup(
   deadline: number,
   budget: DeepTokenBudget,
 ): Promise<MergeGroupOutcome> {
-  if (group.truncated) {
-    return { group_id: group.group_id, status: "skipped", reason: "group_truncated" };
-  }
+  const skipped = (reason: string, error?: string): MergeGroupOutcome => ({
+    group_id: group.group_id,
+    status: "skipped",
+    reason,
+    ...(error !== undefined ? { error } : {}),
+  });
+  if (group.truncated) return skipped("group_truncated");
   const records = group.records
     .map((ref) => loadMergeRecord(ref, now.getTime()))
     .filter((entry): entry is MergeRecord => entry !== null);
-  if (records.length < 2 || records.length !== group.records.length) {
-    return { group_id: group.group_id, status: "skipped", reason: "record_changed" };
-  }
+  if (records.length < 2 || records.length !== group.records.length) return skipped("record_changed");
   const first = records[0];
-  if (!records.every((entry) => (
-    entry.record.kind === first.record.kind && entry.record.subject === first.record.subject
-  ))) {
-    return { group_id: group.group_id, status: "skipped", reason: "kind_or_subject_mismatch" };
-  }
-  if (new Set(records.map((entry) => entry.record.expires_at)).size > 1) {
-    return { group_id: group.group_id, status: "skipped", reason: "expiry_conflict" };
-  }
+  const sameKindAndSubject = records.every((entry) =>
+    entry.record.kind === first.record.kind && entry.record.subject === first.record.subject);
+  if (!sameKindAndSubject) return skipped("kind_or_subject_mismatch");
+  if (new Set(records.map((entry) => entry.record.expires_at)).size > 1) return skipped("expiry_conflict");
 
   const prompt = buildMergePrompt(first.record.kind, first.record.subject, records);
   const estimatedInput = estimateTokens(prompt.system) + estimateTokens(prompt.user) + 50;
-  if (!budgetAllows(budget, estimatedInput + MERGE_MAX_OUTPUT_TOKENS)) {
-    return { group_id: group.group_id, status: "skipped", reason: "budget_exhausted" };
-  }
+  if (!budgetAllows(budget, estimatedInput + MERGE_MAX_OUTPUT_TOKENS)) return skipped("budget_exhausted");
 
   let response: Awaited<ReturnType<typeof callMergeModel>>;
   try {
     response = await callMergeModel(cfg, prompt.system, prompt.user, deadline);
   } catch (err) {
-    return {
-      group_id: group.group_id,
-      status: "skipped",
-      reason: "provider_error",
-      error: errorMessage(err),
-    };
+    return skipped("provider_error", errorMessage(err));
   }
   budgetSpend(budget, response.inputTokens, response.outputTokens);
-  if (!response.text) return { group_id: group.group_id, status: "skipped", reason: "empty_response" };
+  if (!response.text) return skipped("empty_response");
 
   const parsed = MergeDecisionSchema.safeParse(parseJsonObject(response.text));
-  if (!parsed.success) return { group_id: group.group_id, status: "skipped", reason: "invalid_response" };
+  if (!parsed.success) return skipped("invalid_response");
   const decision = parsed.data;
-  if (!decision.merge) {
-    return { group_id: group.group_id, status: "skipped", reason: "model_declined" };
-  }
+  if (!decision.merge) return skipped("model_declined");
   const survivor = records.find((entry) => entry.key === decision.survivor_key);
-  if (!survivor || !decision.content) {
-    return { group_id: group.group_id, status: "skipped", reason: "invalid_survivor" };
-  }
+  if (!survivor || !decision.content) return skipped("invalid_survivor");
 
   const merged = StructuredMemoryInputSchema.safeParse({
     kind: survivor.record.kind,
@@ -794,9 +747,7 @@ async function attemptMergeGroup(
     aliases: unionStrings(records.flatMap((entry) => entry.record.aliases), 8),
     status: "active",
   });
-  if (!merged.success) {
-    return { group_id: group.group_id, status: "skipped", reason: "invalid_merged_record" };
-  }
+  if (!merged.success) return skipped("invalid_merged_record");
 
   const operations: MemoryMaintenanceOperation[] = [
     {
@@ -816,9 +767,7 @@ async function attemptMergeGroup(
       })),
   ];
   const dryRun = applyMemoryMaintenance({ now: now.toISOString(), dryRun: true, operations });
-  if (dryRun.failed > 0 || dryRun.stale > 0 || dryRun.skipped > 0 || dryRun.planned !== operations.length) {
-    return { group_id: group.group_id, status: "skipped", reason: "stale_or_changed" };
-  }
+  if (dryRun.failed > 0 || dryRun.stale > 0 || dryRun.skipped > 0 || dryRun.planned !== operations.length) return skipped("stale_or_changed");
   const applied = applyMemoryMaintenance({ now: now.toISOString(), dryRun: false, operations });
   const archivedKeys = operations
     .filter((operation) => operation.action === "archive")
@@ -938,36 +887,22 @@ async function generateWeeklyReview(
   if (!budgetAllows(budget, inputTokens + WEEKLY_REVIEW_MAX_TOKENS)) return null;
 
   try {
-    const params = getModelParams(cfg);
-    const provider = getProvider(cfg.provider);
-    const signal = AbortSignal.timeout(Math.max(1_000, Math.min(60_000, deadline - Date.now())));
-    const { stream } = await provider.chat(
-      cfg.model_id,
-      [
-        {
-          role: "system",
-          content:
-            "You write a short private consolidation journal for an AI assistant. "
-            + "Summarize ONLY the supplied maintenance counts. Do not invent facts, give advice, "
-            + "or mention anything not present in the data. This note is model-generated and is "
-            + "never treated as a verified fact. Return plain text, at most 120 words.",
-        },
-        { role: "user", content: `Weekly consolidation results:\n${digest}` },
-      ],
-      { ...params, max_tokens: Math.min(params.max_tokens ?? WEEKLY_REVIEW_MAX_TOKENS, WEEKLY_REVIEW_MAX_TOKENS) },
-      signal,
+    const text = await chatText(
+      cfg,
+      "You write a short private consolidation journal for an AI assistant. "
+        + "Summarize ONLY the supplied maintenance counts. Do not invent facts, give advice, "
+        + "or mention anything not present in the data. This note is model-generated and is "
+        + "never treated as a verified fact. Return plain text, at most 120 words.",
+      `Weekly consolidation results:\n${digest}`,
+      WEEKLY_REVIEW_MAX_TOKENS,
+      60_000,
+      deadline,
     );
-    let text = "";
-    for await (const chunk of stream) text += chunk;
     const trimmed = text.trim().slice(0, 4_000);
     if (!trimmed) return null;
     const outputTokens = estimateTokens(trimmed);
     budgetSpend(budget, inputTokens, outputTokens);
-    return {
-      text: trimmed,
-      input_tokens: inputTokens,
-      output_tokens: outputTokens,
-    };
+    return { text: trimmed, input_tokens: inputTokens, output_tokens: outputTokens };
   } catch (err) {
     stats.errors.push(`weekly review: ${errorMessage(err)}`);
     return null;
@@ -986,6 +921,8 @@ function formatBytes(bytes: number): string {
   return `${value >= 10 || index === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`;
 }
 
+const plural = (count: number, word: string): string => `${word}${count === 1 ? "" : "s"}`;
+
 function summarizeDeep(stats: DeepStats, partial: boolean): string {
   const memory = stats.memory;
   const applied = memory?.applied.archived_records ?? 0;
@@ -993,8 +930,8 @@ function summarizeDeep(stats: DeepStats, partial: boolean): string {
   const chunks = rewrite?.rewritten ?? 0;
   const reclaimed = stats.reclaim?.reclaimed_bytes ?? 0;
   const parts = [
-    `Memory: ${applied.toLocaleString()} record${applied === 1 ? "" : "s"} archived.`,
-    `Embeddings: ${chunks.toLocaleString()} legacy vector${chunks === 1 ? "" : "s"} rewritten.`,
+    `Memory: ${applied.toLocaleString()} ${plural(applied, "record")} archived.`,
+    `Embeddings: ${chunks.toLocaleString()} legacy ${plural(chunks, "vector")} rewritten.`,
     `Space: ${formatBytes(reclaimed)} reclaimed.`,
   ];
   const remaining = (memory?.applied.matched ?? 0) - applied;
@@ -1003,14 +940,14 @@ function summarizeDeep(stats: DeepStats, partial: boolean): string {
   if (memoryFailures > 0) parts.push(`${memoryFailures} memory operation(s) failed.`);
   if (stats.merges?.merged) {
     parts.push(
-      `Merges: ${stats.merges.merged} near-duplicate group${stats.merges.merged === 1 ? "" : "s"} consolidated, `
-      + `${stats.merges.archived_records} duplicate record${stats.merges.archived_records === 1 ? "" : "s"} archived.`,
+      `Merges: ${stats.merges.merged} near-duplicate ${plural(stats.merges.merged, "group")} consolidated, `
+      + `${stats.merges.archived_records} duplicate ${plural(stats.merges.archived_records, "record")} archived.`,
     );
   }
   if (stats.merges?.errors.length) {
-    parts.push(`${stats.merges.errors.length} merge error${stats.merges.errors.length === 1 ? "" : "s"}.`);
+    parts.push(`${stats.merges.errors.length} merge ${plural(stats.merges.errors.length, "error")}.`);
   }
-  if (stats.errors.length > 0) parts.push(`${stats.errors.length} phase error${stats.errors.length === 1 ? "" : "s"}.`);
+  if (stats.errors.length > 0) parts.push(`${stats.errors.length} phase ${plural(stats.errors.length, "error")}.`);
   if (partial) parts.unshift("Partial run:");
   return parts.join(" ");
 }
@@ -1022,9 +959,8 @@ async function executeDeepDream(
 ): Promise<FinishDreamRunInput> {
   const deadline = startedAt.getTime() + settings.deep_budget_ms;
   const stats: DeepStats = { skipped: [], errors: [] };
-  // One rolling-seven-day budget covers every deep model step, including the
-  // merge calls and the weekly note. Prior runs are pre-charged so a manual
-  // extra dream cannot reset the week's allowance.
+  // One rolling 7-day budget covers every deep model step; prior runs are
+  // pre-charged so an extra manual dream cannot reset it.
   const budget: DeepTokenBudget = {
     limit: settings.deep_weekly_token_budget,
     prior: settings.deep_weekly_token_budget > 0
@@ -1108,9 +1044,8 @@ function launchDream(agent: AgentConfigRow, kind: DreamKind, force: boolean): Dr
   if (kind === "light") markLightDreamAttempt(agent.id);
   else markDeepDreamAttempt(agent.id);
 
-  // Defer the first step: a deep dream's memory audit is synchronous SQLite
-  // work. The API route and scheduler tick must get their response/tick back
-  // before that scan starts.
+  // Defer: the deep memory audit is synchronous SQLite work that must not
+  // block the route response or scheduler tick.
   runtime.current = new Promise<void>((resolve) => {
     setImmediate(() => {
       void (async () => {
@@ -1131,9 +1066,7 @@ function launchDream(agent: AgentConfigRow, kind: DreamKind, force: boolean): Dr
             status: "failed",
             summary: "Dream failed.",
             error: message,
-            // A failed light dream may already have paid for summarization.
-            // Charge the preflight estimate so retries cannot bypass the daily
-            // budget just by failing.
+            // Charge the estimate so failing retries cannot bypass the daily budget.
             estimated_input_tokens: kind === "light" ? lightCandidate?.estimatedInputTokens ?? 0 : 0,
           });
         } finally {

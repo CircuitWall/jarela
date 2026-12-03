@@ -1,15 +1,6 @@
-// The prompt's user turn, assembled in exactly one place.
-//
-// It used to be spread across three: the hot history window (DB rows filtered by
-// scope, transcript status and budget), the `include_hot: false` override that
-// rebuilt the list from the request message, and the retry nudge appended after
-// both. Each could drop the current turn, and nothing checked the result before
-// the provider call — so a run could ask the model with a system prompt and no
-// user content at all. Observed symptom: four consecutive turns on one thread
-// answered "no request came through with this turn" while the user's messages
-// sat in the database, with `message_usage.hot_tokens = 0` (see ADR-0126).
-//
-// Two invariants replace the convention:
+// The prompt's user turn, assembled in exactly one place (ADR-0126): three
+// assembly paths once let a run reach the model with no user content.
+// Invariants:
 //   1. The message list ends with a user turn carrying the current request.
 //   2. A list without non-empty user text is a hard error, never a provider call.
 

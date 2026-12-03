@@ -144,13 +144,8 @@ const PRESENTATION_BODY = [
   "  ```",
 ].join("\n");
 
-// Source-attribution prompt language used to live here as a CITATION_BODY
-// constant ("(via tool_name)", "(path:42)" parentheticals) plus a trailing
-// <refs> block inside PRESENTATION_BODY. Both were free-form prompt-only
-// enforcement that long-form output reliably regressed away from. Replaced
-// by the structural `[N]` manifest in lib/agents/prepare/system-prompt.ts.
-// The harness `citation` section key is kept in the schema for back-compat
-// with custom harnesses but the default body is empty and disabled.
+// Citation guidance moved to system-prompt.ts; the `citation` section stays
+// for custom-harness back-compat, empty and disabled by default.
 
 export const BUILTIN_HARNESSES: Harness[] = [
   {

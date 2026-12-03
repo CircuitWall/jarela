@@ -10,16 +10,10 @@ const SUMMARY_PATTERNS: RegExp[] = [
 ];
 
 /**
- * Cross-check the assistant's text output against the tool calls actually
- * issued in this turn. Returns ok=true when nothing fishy is detected,
- * or ok=false with a kind + reason when a fabrication shape is matched.
- *
- * Priority (first match wins): citation_unregistered_tool >
- * citation_uncalled_tool > claim_without_tool > summary_without_action.
- *
- * Lenient principle: when ANY tool was called this turn, action-claim text
- * is allowed (the model legitimately did work, even if its phrasing isn't
- * tagged with `(via ...)`). Citations are checked regardless of tool count.
+ * Cross-check the reply against this turn's tool calls; ok=false names the
+ * first fabrication shape: citation_unregistered_tool > citation_uncalled_tool
+ * > claim_without_tool > summary_without_action. Any tool call permits
+ * action-claim text; citations are always checked.
  */
 export function validateAssistantOutput(
   text: string,
@@ -57,10 +51,8 @@ export function validateAssistantOutput(
   if (!checkActions) return { ok: true };
 
   const claims = findActionClaims(text);
-  // Read-only tools prove that information was inspected, not that state was
-  // changed. Keep this check separate from stall detection: stall detection
-  // owns future/promise-shaped endings, while this owns completed-action
-  // claims that contradict the tool evidence.
+  // Reads prove inspection, not change. Stall detection owns promise-shaped
+  // endings; this owns completed-action claims the evidence contradicts.
   const hasWriteEvidence = writeTools === undefined
     ? toolCalls.some((name) => name.toLowerCase().split(/[._\-/]+/).filter(Boolean).some(isWriteToolNameSegment))
     : writeTools.length > 0;

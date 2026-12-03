@@ -37,6 +37,15 @@ const DEFAULT_TIER_PROPORTIONS: Required<ContextTierProportions> = {
   facts: 0.15,
 };
 
+/** A positive configured window capped by the model's known window, else whichever exists. */
+export function effectiveContextWindowTokens(
+  configured: unknown,
+  known: number | null | undefined,
+): number | null | undefined {
+  const explicit = typeof configured === "number" && configured > 0 ? configured : null;
+  return explicit && known ? Math.min(explicit, known) : explicit ?? known;
+}
+
 export function estimateTokens(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
@@ -97,12 +106,8 @@ export function computeContextBudget(config: ContextBudgetConfig): ContextBudget
 }
 
 /**
- * Roll unused tier headroom into the spill pool that the next tier in
- * priority order will draw from. Each tier receives `softCap + incomingSpill`
- * to spend; whatever it doesn't use becomes the next tier's `incomingSpill`.
- *
- * Pure: no allocation order is assumed — callers walk `tierPriority` and
- * decide the data-flow ordering separately.
+ * A tier may spend `softCap + incomingSpill`; what it leaves becomes the next
+ * tier's spill. Pure: callers walk `tierPriority` themselves.
  */
 export function applyTierSpill(
   softCap: number,
@@ -129,10 +134,8 @@ export function takeRecentMessagesWithinBudget(messages: readonly MessageRow[], 
 }
 
 /**
- * Keep complete conversational turns while respecting the token budget.
- * A turn starts at a user message; assistant/tool rows that follow it stay
- * attached to that turn. A trailing user row is therefore still a valid
- * in-flight turn when the assistant response has not been persisted yet.
+ * Keep complete turns within the token budget. A turn starts at a user row and
+ * keeps the rows after it, so a trailing user row is a valid in-flight turn.
  */
 export function takeRecentTurnsWithinBudget(
   messages: readonly MessageRow[],

@@ -7,6 +7,7 @@ import { getKnownContextLength } from "@/lib/providers/known-context-windows";
 import {
   computeContextBudget,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
+  effectiveContextWindowTokens,
   type ContextTierProportions,
 } from "@/lib/agents/context-budget";
 
@@ -68,10 +69,7 @@ const FAST_MODEL_RE = /\b(mini|nano|haiku|flash)\b/i;
 const SLOW_MODEL_RE = /\b(opus|sonnet|max|pro|o1|o3|reasoner|gpt-5)\b/i;
 const FILEY_TYPES = new Set(["file", "file_ref", "image_ref", "image"]);
 const RESEARCH_TOOLS = new Set(["web_search", "fetch_webpage", "documents", "file_read", "memory_read"]);
-// These model types don't accept chat/completion requests at all (e.g. an
-// embeddings endpoint rejects a normal turn), so they must never enter the
-// routing pool — not even as a last-resort fallback when no other candidate
-// matches the turn's requirements.
+// Model types that reject chat requests never enter the pool, even as a fallback.
 const NON_GENERATIVE_FUNCTIONALITY = new Set(["embeddings", "reranking", "moderation"]);
 
 export function routeTurnModel(options: RouteTurnModelOptions): RouteTurnModelResult {
@@ -124,16 +122,9 @@ const CLASS_RANK: Record<ModelRouteClass, number> = {
 const FOLLOW_UP_MAX_CHARS = 200;
 
 /**
- * Escalate immediately, de-escalate reluctantly.
- *
- * Switching models mid-conversation throws away the provider prompt cache for
- * the whole stable system-prompt prefix, so a downgrade has to earn itself. A
- * short follow-up is continuation of the work in flight, not a new simple
- * question, and keeps the class the conversation is already running at. A
- * long standalone message is allowed to downgrade — that is a real topic change.
- *
- * `multimodal` is never inherited: it is driven by the attachments and image
- * context of the turn itself, which `classifyTurn` already re-detects.
+ * Escalate immediately, de-escalate reluctantly: a switch discards the prompt
+ * cache, so a short follow-up keeps the running class and only a long
+ * standalone message may downgrade. `multimodal` is re-detected, never inherited.
  */
 export function applyClassRatchet(
   observed: ModelRouteClass,
@@ -195,13 +186,8 @@ function filterByHotContextBudget(
 }
 
 function modelContextWindowTokens(model: ModelConfig): number {
-  const explicit = typeof model.params.context_window_tokens === "number" && model.params.context_window_tokens > 0
-    ? model.params.context_window_tokens
-    : null;
   const known = getKnownContextLength(model.provider, model.model_id);
-  return explicit && known
-    ? Math.min(explicit, known)
-    : explicit ?? known ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  return effectiveContextWindowTokens(model.params.context_window_tokens, known) ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
 function modelHotBudgetTokens(
@@ -315,14 +301,8 @@ function latestCacheAffinity(modelConfigName: string, usage?: LatestUsageHint | 
   if (!usage || usage.model_config_name !== modelConfigName) return 0;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheCreate = usage.cache_creation_input_tokens ?? 0;
-  // A warm cache hit represents a large token saving on the next turn. Score it
-  // high enough to outweigh typical cost differences between model tiers so the
-  // router stays sticky when caching is active. Switching models always forces a
-  // cold cache write, which costs 1.25× AND throws away the savings.
-  // cacheRead   > 0 → cache already warm, switching would definitely lose it (+30)
-  // cacheCreate > 0 → cache was just written, sticking keeps it warm (+15)
-  // no cache    → small continuity bonus to avoid gratuitous model switches on
-  //               cold starts or after TTL expiry when cost differences are minor (+8)
+  // Switching forces a 1.25× cold cache write and loses the savings, so stay
+  // sticky: warm cache +30, freshly written +15, otherwise a small +8.
   if (cacheRead > 0) return 30;
   if (cacheCreate > 0) return 15;
   return 8;

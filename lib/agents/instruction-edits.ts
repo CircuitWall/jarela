@@ -1,12 +1,6 @@
 export type InstructionEditOp =
   | {
-      op: "append";
-      text?: unknown;
-      if_missing?: unknown;
-      ignore_case?: unknown;
-    }
-  | {
-      op: "prepend";
+      op: "append" | "prepend";
       text?: unknown;
       if_missing?: unknown;
       ignore_case?: unknown;
@@ -57,26 +51,14 @@ export function applyInstructionEdits(
       return { ok: false, error: `instructions_edits[${i}].op is required` };
     }
     switch (op.op) {
-      case "append": {
-        if (typeof op.text !== "string") {
-          return { ok: false, error: `instructions_edits[${i}].text must be a string` };
-        }
-        const ifMissing = !!op.if_missing;
-        const ignoreCase = !!op.ignore_case;
-        const shouldAppend = !ifMissing || !containsText(text, op.text, ignoreCase);
-        if (shouldAppend) text += op.text;
-        summary.push({ index: i, op: "append", applied: shouldAppend });
-        break;
-      }
+      case "append":
       case "prepend": {
         if (typeof op.text !== "string") {
           return { ok: false, error: `instructions_edits[${i}].text must be a string` };
         }
-        const ifMissing = !!op.if_missing;
-        const ignoreCase = !!op.ignore_case;
-        const shouldPrepend = !ifMissing || !containsText(text, op.text, ignoreCase);
-        if (shouldPrepend) text = op.text + text;
-        summary.push({ index: i, op: "prepend", applied: shouldPrepend });
+        const applied = !op.if_missing || !containsText(text, op.text, !!op.ignore_case);
+        if (applied) text = op.op === "append" ? text + op.text : op.text + text;
+        summary.push({ index: i, op: op.op, applied });
         break;
       }
       case "replace": {
@@ -101,15 +83,12 @@ export function applyInstructionEdits(
         break;
       }
       case "dedupe_lines": {
-        const out = dedupeLines(
-          text,
-          {
-            trim: op.trim !== false,
-            ignoreCase: op.ignore_case !== false,
-            skipBlank: op.skip_blank !== false,
-            keep: op.keep === "last" ? "last" : "first",
-          },
-        );
+        const out = dedupeLines(text, {
+          trim: op.trim !== false,
+          ignoreCase: op.ignore_case !== false,
+          skipBlank: op.skip_blank !== false,
+          keep: op.keep === "last" ? "last" : "first",
+        });
         text = out.text;
         summary.push({ index: i, op: "dedupe_lines", removed: out.removed });
         break;

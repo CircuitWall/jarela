@@ -1,13 +1,8 @@
 /**
- * Builds the exact system prompt a scenario's agent would receive, plus the
- * tool permission map that produced it.
- *
- * This is the same construction path production uses
- * (`applyAgentPermissionsToCatalog` -> `markProxyOnlyTools` -> `buildSystemPrompt`),
- * so a scenario assertion fails for the reason a real turn would fail.
- *
- * Callers must set `JARELA_DB_DIR` to a scratch directory before importing this
- * module, matching `lib/agents/prompt-variants.ts`.
+ * The exact system prompt and permission map a scenario's agent would get,
+ * via production's path (`applyAgentPermissionsToCatalog` ->
+ * `markProxyOnlyTools` -> `buildSystemPrompt`). Set `JARELA_DB_DIR` to a
+ * scratch directory before importing, as for `prompt-variants.ts`.
  */
 import type { ToolCatalogEntry } from "@/lib/tools";
 import { getAllToolCatalogAsync, applyAgentPermissionsToCatalog, markProxyOnlyTools } from "@/lib/tools";

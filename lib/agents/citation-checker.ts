@@ -13,9 +13,7 @@ export interface CitationClaim {
   link: string | null;
   verified: boolean;
   reason: string;
-  /** Load-bearing-ness as judged by the checker. The UI surfaces top-N
-   *  claims at `informational` strictness and uses this to colour the
-   *  reference panel. */
+  /** Checker-judged load-bearing-ness; colours the UI reference panel. */
   impact: "high" | "med" | "low";
 }
 
@@ -31,16 +29,9 @@ export interface CitationVerdict {
   unverified_links: string[];
 }
 
-// Tools whose calls/results contribute URLs or file paths to the visited
-// set. Anything not on this list is ignored — e.g. memory_read returns
-// stored notes, not external sources, so citing a memory hit as a "source"
-// shouldn't count as provenance.
-//
-// Split by phase: for listing/search tools (file_list, file_grep,
-// file_glob, file_stat) only the CALL args count — the agent visited
-// the directory, not every child path the listing returned. Without
-// this split, a single `file_list ~/Downloads` floods the manifest with
-// 50+ "sources" the agent never opened.
+// Tools whose calls/results contribute visited URLs or paths (memory hits are
+// notes, not provenance). Listing/search tools count only their CALL args, or
+// one `file_list` would flood the manifest with paths never opened.
 const SOURCE_PRODUCING_TOOLS_CALL = new Set([
   "file_read", "file_edit", "file_multi_edit", "file_write",
   "file_list", "file_grep", "file_glob", "file_stat",
@@ -53,13 +44,10 @@ const SOURCE_PRODUCING_TOOLS_RESULT = new Set([
 
 const TRACKING_PARAM_RE = /^(?:utm(?:_.*)?|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|ref_src)$/i;
 
-// Drop tracking params and in-page anchors for URLs and normalize
-// backslashes for paths so a citation that adds `?utm_source=...` or uses
-// forward slashes on Windows still matches the visited entry. Identifying
-// query params (Outlook `?ItemID=`, `watch?v=`) and hash routes (Gmail
-// `#all/<id>`) are kept verbatim: they are case-sensitive and are the only
-// thing that distinguishes two message permalinks. Also fold `~/...` to the
-// resolved home dir so `~/Downloads/x` and `C:\Users\andre\Downloads\x` de-dupe.
+// Drop URL tracking params and plain anchors, normalize path slashes, and
+// expand `~/` so equivalent citations match. Identifying query params and
+// hash routes (`?ItemID=`, Gmail `#all/<id>`) stay verbatim: they are
+// case-sensitive and distinguish message permalinks.
 export function normalizeSource(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -87,12 +75,7 @@ export function normalizeSource(raw: string): string {
   return normalized.replace(/\/+$/, "").toLowerCase();
 }
 
-/**
- * Extract every URL or path referenced by the given tool events. Walks
- * both call payloads (arguments the agent passed, e.g. file_read.path)
- * and result payloads (URLs the search engine returned). Returns a Set
- * of normalized source strings.
- */
+/** Normalized URLs and paths from tool call arguments and result payloads. */
 export function extractSourcesFromEvents(events: readonly PersistedToolEvent[]): Set<string> {
   const out = new Set<string>();
   for (const ev of events) {
@@ -106,10 +89,8 @@ export function extractSourcesFromEvents(events: readonly PersistedToolEvent[]):
 }
 
 /**
- * Pull every numeric marker (`[1]`, `[12]`) out of the assistant text.
- * Skips reference-link tails like `[label][1]` via the lookbehind so the
- * checker doesn't misread accidental markdown reference-link syntax as a
- * citation marker. Returns unique numbers in first-seen order.
+ * Unique numeric markers (`[1]`, `[12]`) in first-seen order; the lookbehind
+ * skips markdown reference-link tails like `[label][1]`.
  */
 export function extractCitedMarkers(text: string): number[] {
   if (!text) return [];
@@ -124,12 +105,9 @@ export function extractCitedMarkers(text: string): number[] {
 }
 
 /**
- * Pull every inline Markdown link destination (`[label](href)`) out of the
- * assistant text, normalized the same way manifest hrefs are. The drafting
- * prompt's PRIMARY citation format is an inline link, not a `[n]` bracket
- * marker — a claim backed by one never contains literal bracket text, so
- * checking "is this source's href one the reply actually links to" is the
- * citation-format-agnostic counterpart to `extractCitedMarkers`.
+ * Normalized inline link destinations (`[label](href)`): the inline-link
+ * counterpart to `extractCitedMarkers`, since inline links are the primary
+ * citation format.
  */
 export function extractInlineLinkHrefs(text: string): Set<string> {
   const out = new Set<string>();
@@ -144,13 +122,8 @@ export function extractInlineLinkHrefs(text: string): Set<string> {
 }
 
 /**
- * Build the numbered source manifest the agent will see in its system
- * prompt. Takes the visited-sources set (insertion-ordered ≈ chronological
- * because both Set and the events that filled it preserve order) and
- * returns the most-recent `max` entries numbered 1..N.
- *
- * Most-recent rather than first-N because old sources are less likely to
- * still be relevant on long threads; a tight cap keeps the prompt cheap.
+ * The most recent `max` visited sources (insertion order is chronological),
+ * numbered 1..N; older sources matter less on long threads.
  */
 export function buildSourceManifest(
   visited: ReadonlySet<string>,
@@ -178,15 +151,9 @@ function labelForSource(href: string): string {
 }
 
 /**
- * Pull memory items into citable manifest entries. Memory is durable user
- * context (preferences, learned facts, scheduled-task state), so making
- * them citable lets the agent ground answers like "as you mentioned last
- * week, …" with a verifiable reference.
- *
- * Scope: most-recently-updated `max` items across all non-sensitive
- * namespaces. Sensitive namespaces are skipped — `listMemory(undefined)`
- * already decrypts them but exposing them in the system prompt and the
- * UI references panel would defeat the at-rest encryption (ADR-0005).
+ * The `max` most recent memory items as citable entries. Sensitive
+ * namespaces are skipped: exposing them would defeat at-rest encryption
+ * (ADR-0005).
  */
 export function extractMemorySources(max: number): SourceManifestEntry[] {
   if (max <= 0) return [];
@@ -201,21 +168,9 @@ export function extractMemorySources(max: number): SourceManifestEntry[] {
 }
 
 /**
- * Combine THIS TURN's tool-visited sources + delegate replies + (optional)
- * memory items into one numbered manifest. Caller controls which buckets
- * to include via the per-bucket caps. Numbering is stable within the
- * turn (tools, delegates, memory in that order).
- *
- * Scope is intentionally THIS-TURN-ONLY for tool sources. A reply about
- * iCloud cleanup shouldn't surface the agent's 8-hour-old web_search
- * results for "today's news" — those are visible in their own reply's
- * panel and dragging them across turns drowns the panel in noise the
- * user has to mentally filter every time.
- *
- * Cross-turn signal (prior dialog, memory items) is OPT-IN via the
- * caller's cap setting. Default 0 = don't surface; the agent can still
- * cite earlier turns by writing a markdown link with the `#msg-…` anchor
- * if it genuinely needs to.
+ * One manifest numbered tools, delegates, then memory, each bucket capped by
+ * the caller. Tool and delegate sources are this turn's only: older ones
+ * belong to their own reply's panel. Memory is opt-in (cap 0 by default).
  */
 export function buildCombinedManifest(
   freshEvents: readonly PersistedToolEvent[],
@@ -224,9 +179,7 @@ export function buildCombinedManifest(
 ): SourceManifestEntry[] {
   const toolsSet = extractSourcesFromEvents(freshEvents);
   const tools = buildSourceManifest(toolsSet, caps.tools);
-  // Delegate replies from THIS turn only: walk freshEvents for delegate
-  // tool-results and emit one entry per successful delegation. Older
-  // delegations belong to their own turn's manifest.
+  // One entry per successful delegation this turn.
   const delegates: SourceManifestEntry[] = [];
   if ((caps.delegates ?? 0) > 0) {
     for (const ev of freshEvents) {
@@ -254,21 +207,10 @@ export function buildCombinedManifest(
 }
 
 /**
- * Agent-declared references: an optional trailing fenced block
- * ```jarela-references` containing a JSON array of `{label, href}`
- * objects. The block is stripped from the persisted body, and each entry
- * is folded into the source manifest (deduped against tool-derived
- * entries by normalized href).
- *
- * Why: most modern LLMs handle structured side-channels (tool calls,
- * fenced JSON) more reliably than they handle "remember to write [3]
- * after each claim". Letting the agent declare its sources as a small
- * machine-readable list at the end of its reply gives us a high-signal
- * fallback when the agent didn't manage to put every link inline.
- *
- * Forgiving on malformed JSON / missing fields — the agent is allowed
- * to skip the block entirely, and a bad block is silently dropped (the
- * body still renders, just without the declared refs).
+ * Optional trailing ```jarela-references` block: a JSON array of
+ * `{label, href}` stripped from the body and merged into the manifest.
+ * Models handle a structured side-channel more reliably than per-claim
+ * markers. A malformed block is ignored.
  */
 const DECLARED_REFS_FENCE_RE = /\n*```jarela-references\s*\n([\s\S]*?)\n```[\s\n]*$/;
 
@@ -286,8 +228,7 @@ export function extractDeclaredReferences(
   try {
     parsed = JSON.parse(m[1]);
   } catch {
-    // Malformed JSON: leave the body untouched so the user at least sees
-    // what the agent wrote, rather than silently dropping content.
+    // Keep the body untouched so no content is silently dropped.
     return { body: text, refs: [] };
   }
   if (!Array.isArray(parsed)) return { body: text, refs: [] };
@@ -303,13 +244,7 @@ export function extractDeclaredReferences(
   return { body, refs };
 }
 
-/**
- * Merge agent-declared refs into an existing manifest. Dedup is by
- * normalized href (same comparison the tool extractor uses), so an agent
- * that declares a URL the manifest already has gets de-duped silently
- * instead of double-listed. New refs are appended after existing ones
- * and renumbered.
- */
+/** Append declared refs not already present (by normalized href), renumbered. */
 export function mergeDeclaredReferences(
   manifest: readonly SourceManifestEntry[],
   declared: readonly DeclaredReference[],
@@ -326,11 +261,7 @@ export function mergeDeclaredReferences(
   return merged.map((e, i) => ({ ...e, n: i + 1 }));
 }
 
-/**
- * Tolerant strict-JSON parser for the checker output. Returns null on any
- * shape mismatch so the caller can degrade to "no metadata". Parses both
- * `marker` (new manifest-based flow) and `link` (legacy free-form flow).
- */
+/** Tolerant checker-output parser (`marker` and legacy `link`); null on mismatch. */
 export function parseCitationVerdict(text: string): CitationClaim[] | null {
   if (!text) return null;
   const stripped = text.replace(/```(?:json)?\s*/gi, "").replace(/```/g, "").trim();
@@ -416,32 +347,18 @@ function collectStringsFromPayload(payload: unknown, out: Set<string>): void {
 
 function looksLikeSource(s: string): boolean {
   if (!s) return false;
-  // URLs are bounded, single-line, no whitespace, no JSON syntax. Anything
-  // longer than 2048 chars (browser-typical URL cap) is almost certainly a
-  // tool-result payload dump and never a real source. Same for strings
-  // that contain whitespace, control chars, or look like a JSON literal.
+  // Over-long, whitespace-bearing, or JSON-like strings are payload dumps.
   if (s.length > 2048) return false;
   if (/[\s"'`<>{}]/.test(s)) return false;
   if (s.startsWith("{") || s.startsWith("[")) return false;
-  // Asset / binary URLs: images, fonts, stylesheets, scripts, video,
-  // audio, archives, favicons. fetch_webpage normalisation surfaces every
-  // <img src> on the page; without this filter the references panel
-  // drowns under CDN logos and profile thumbnails. Real content sources
-  // are HTML or text, not assets.
+  // Asset URLs (fetch_webpage surfaces every <img src>) are not content sources.
   const assetExt = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|woff2?|ttf|otf|eot|css|js|mjs|map|mp4|webm|mov|m4v|avi|mkv|mp3|wav|ogg|m4a|flac|zip|tar|gz|rar|7z|pdf|epub)(?:\?|#|$)/i;
   if (assetExt.test(s)) return false;
-  // Image-CDN URLs without file extensions: services like dims.apnews.com,
-  // images.unsplash.com, cloudinary, imgix, etc. encode transforms into
-  // the URL path (`/resize/`, `/crop/`, `/strip/`, `/quality/`, `/fit/`,
-  // `/format/`) and serve the rendered bytes off the trailing parameter.
-  // No file extension to match — pattern-detect the path segments instead.
+  // Extensionless image-CDN URLs encode transforms in their path segments.
   if (/\/(?:resize|crop|strip|quality|fit|format|trim|rotate|scale|smart|w_\d+|h_\d+|c_fill|q_\d+)\//i.test(s)) return false;
   if (s.startsWith("http://") || s.startsWith("https://")) return true;
-  // Workspace-relative paths or URI-style refs picked up from file_*
-  // tool args/results. Require a real path separator AND that the basename
-  // has a recognisable extension. Drop bare directories — `~/Downloads`
-  // isn't a citable source, only the files inside it are. This also
-  // rejects sentence fragments like "Earlier in thread (7h ago)".
+  // Paths need a separator and a file extension: directories and sentence
+  // fragments are not citable.
   if (s.startsWith("memory://")) return true;
   const hasFileExt = /\.[a-z0-9]{1,8}$/i.test(s);
   if (s.startsWith("file://")) return hasFileExt;

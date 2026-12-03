@@ -116,22 +116,12 @@ export function buildConversationSummaryMessages(transcript: string): ProviderMe
   ];
 }
 
-// Silent-mode trigger/watcher/bridge/page-capture prompts embed an
-// instruction telling the agent to reply with the literal sentinel token
-// "NO_REPLY" when there's nothing to report (see agent-turn.ts). That
-// instruction text is real transcript content by the time it ages into the
-// warm tier, so a summarizer model asked to "compress this transcript" can
-// mistake the quoted instruction for its own directive and echo the bare
-// sentinel back as the entire "summary" — which then renders verbatim in
-// the warm-summary card. Guard against that here so a degenerate
-// sentinel-only completion is treated as no summary rather than persisted.
+// Silent-mode prompts in the transcript can make the summarizer echo the bare
+// NO_REPLY sentinel as its "summary"; treat that as no summary.
 export const BARE_SENTINEL_RE = /^NO_?REPLY$/i;
 
-// Trailing structured block the summarizer prompt asks for (see
-// summaryMessages above) — mirrors the `jarela-references` fence pattern
-// in lib/agents/citation-checker.ts. Forgiving on malformed JSON / missing
-// fields: a bad or absent block just means no topic segmentation this pass,
-// never a reason to drop the prose summary itself.
+// Trailing topics fence, like `jarela-references`; a bad or missing block
+// only skips segmentation, never the prose summary.
 const TOPIC_SEGMENTS_FENCE_RE = /\n*```jarela-topics\s*\n([\s\S]*?)\n```[\s\n]*$/;
 
 export interface SummaryTopicFact {

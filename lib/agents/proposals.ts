@@ -1,8 +1,6 @@
-// Executes a previously-approved pending action. Strictly server-side.
-// Change kinds map to one mutation site; choice kinds only validate answers.
-// Nothing here touches the
-// agent loop directly — approvals just write to the same tables the UI
-// would touch, and the running agent picks up changes on its next turn.
+// Executes an approved pending action, server-side only. Change kinds write
+// the same tables the UI does; the agent sees the change on its next turn.
+// Choice kinds only validate answers.
 
 import { getMcpServer, upsertMcpServer, type McpHttpSpec, type McpServerInput, type McpStdioSpec } from "@/lib/stores/mcp-servers";
 import { invalidateMcpTools } from "@/lib/mcp/client";
@@ -42,10 +40,8 @@ export interface ApplyResult {
   detail: unknown;
 }
 
-// `extras` is approval-time material collected by the UI rather than sent
-// in the original tool-call payload. ADR-0010 requires this for any action
-// whose payload would otherwise carry a secret (set_provider_key, the
-// credential fields of enable_integration). The agent never sees `extras`.
+// `extras` is approval-time material from the UI, never seen by the agent;
+// ADR-0010 requires it for anything secret.
 export async function applyAction(
   kind: ActionKind,
   payload: unknown,
@@ -107,10 +103,8 @@ export async function applyAction(
   }
 }
 
-// Browser allow-list: the agent asks once for a host it needs to act on. The
-// decision lands in `allowed_sites`, which is also what the Settings → Allowed
-// sites UI lists and revokes (and what the extension caches for cookie
-// passthrough), so there is one place to manage the answer.
+// The decision lands in `allowed_sites`, the one list Settings and the
+// extension manage.
 function applyAllowSite(payload: unknown): ApplyResult {
   const p = payload as { hostname?: unknown };
   if (typeof p.hostname !== "string" || p.hostname.trim() === "") {
@@ -121,7 +115,8 @@ function applyAllowSite(payload: unknown): ApplyResult {
   return { ok: true, detail: { hostname: result.hostname, allowed: true } };
 }
 
-function applyEnableToolCategory(payload: unknown): ApplyResult {  const p = payload as { category?: string };
+function applyEnableToolCategory(payload: unknown): ApplyResult {
+  const p = payload as { category?: string };
   if (!p.category) return { ok: false, detail: "category required" };
   if (!(BUILTIN_CATEGORIES as readonly string[]).includes(p.category)) {
     return { ok: false, detail: `unknown built-in category: ${p.category}` };
@@ -140,10 +135,8 @@ function applyEnableDropinTool(payload: unknown): ApplyResult {
 async function applyInstallMcp(payload: unknown): Promise<ApplyResult> {
   const p = payload as { registry_id?: string; name?: string; spec?: Record<string, unknown>;
                         transport?: "stdio" | "http"; variables?: Record<string, string> };
-  // Two install modes: from a registry entry (preferred) or full custom spec.
+  // From a registry entry (preferred; fully-qualified name, ADR-0013) or a custom spec.
   if (p.registry_id) {
-    // `registry_id` is the fully-qualified upstream name (e.g.
-    // `io.github.github/github-mcp-server`). See ADR-0013.
     const entry = await getUpstreamByName(p.registry_id);
     if (!entry) return { ok: false, detail: `registry name "${p.registry_id}" not found in registry.modelcontextprotocol.io` };
     const missing = (entry.variables ?? []).filter((v) => !p.variables?.[v.key]?.toString().trim());
@@ -208,9 +201,8 @@ function applyUpdateAgentTools(payload: unknown): ApplyResult {
     tools: nextTools,
     model_config_name: existing.model_config_name,
   });
-  // Enabling a tool obtains what it needs (ADR-0122) instead of leaving it
-  // permanently unavailable. Only newly added tools are considered, and the
-  // install stays behind the publisher allowlist/approval queue.
+  // Newly added tools obtain their dependencies (ADR-0122), still behind the
+  // publisher allowlist and approval queue.
   const addedTools = nextTools.filter((t) => !before.includes(t));
   if (addedTools.length > 0) void ensureNewlyEnabledTools(before, nextTools);
   return { ok: true, detail: { agent_id: p.agent_id, mode, before_tools: before, tools: nextTools, added_tools: addedTools } };
@@ -249,18 +241,13 @@ function applyUpdateAgent(payload: unknown): ApplyResult {
   }
   const existing = getAgentConfig(p.agent_id);
   if (!existing) return { ok: false, detail: `agent "${p.agent_id}" not found` };
-  // ADR-0036: harness_id may now be set via update_agent. Validate the id
-  // resolves before writing — upsertAgentConfig stores the value verbatim, so
-  // a bad id would silently break the next agent run with "unknown harness".
+  // ADR-0036: validate harness_id first; it is stored verbatim.
   if (p.harness_id !== undefined && p.harness_id !== null && p.harness_id !== "") {
     if (!getHarness(p.harness_id)) {
       return { ok: false, detail: `harness "${p.harness_id}" not found` };
     }
   }
-  const instructionsChanged =
-    p.instructions !== undefined ||
-    p.instructions_append !== undefined ||
-    p.instructions_edits !== undefined;
+  const instructionsChanged = editModes > 0;
   let newInstructions = existing.instructions;
   let instructionsEditSummary: Array<Record<string, unknown>> | undefined;
   if (p.instructions !== undefined) {
@@ -299,10 +286,8 @@ function applyUpdateAgent(payload: unknown): ApplyResult {
   };
 }
 
-
-// ADR-0036: agent-driven edits to *custom* harness presets. Built-ins remain
-// read-only; the global default pointer stays UI-only. Creates when `id` is
-// omitted; edits when `id` matches an existing custom harness.
+// ADR-0036: create (no `id`) or edit a custom harness; built-ins and the
+// global default pointer are not agent-editable.
 function applyUpsertHarness(payload: unknown): ApplyResult {
   const p = payload as {
     id?: string;
@@ -342,22 +327,13 @@ function applyUpsertHarness(payload: unknown): ApplyResult {
   return { ok: true, detail: { id: created.id, name: created.name, created: true } };
 }
 
-// ---------------------------------------------------------------------------
-// ADR-0010: agent-led setup actions.
-// ---------------------------------------------------------------------------
-
-// `start_oauth` applies as a no-op on persistent state — the *real* effect is
-// the browser following the authorize URL we return. The approval UI handles
-// the redirect; the apply step exists only to convert the proposal into a
-// concrete authorize_url tied to the integration's vendored scopes.
+// ADR-0010 agent-led setup. `start_oauth` changes no state: it returns the
+// kickoff path the browser follows after approval.
 function applyStartOauth(payload: unknown): ApplyResult {
   const p = payload as { integration_id?: string };
   if (!p.integration_id) return { ok: false, detail: "integration_id required" };
   const manifest = getManifest(p.integration_id);
   if (!manifest) return { ok: false, detail: `unknown integration "${p.integration_id}"` };
-  // The /api/v1/integrations/<id>/oauth/start endpoint already exists for
-  // gmail and outlook and computes the URL from the saved client_id/secret.
-  // Surface the relative path; the browser hits it after approval.
   return {
     ok: true,
     detail: {
@@ -368,12 +344,8 @@ function applyStartOauth(payload: unknown): ApplyResult {
   };
 }
 
-// `set_provider_key` adds (or replaces) a model_configs row. The payload
-// only declares which provider/model is being configured; the actual key
-// arrives in `extras` from the approval secret-input modal. ADR-0010
-// closes the prompt-injection vector this way: a malicious page cannot
-// trick the agent into proposing an attacker key, because the agent never
-// types or sees the key.
+// The key arrives in `extras` from the approval modal, so injected content
+// cannot make the agent propose an attacker key (ADR-0010).
 function applySetProviderKey(
   payload: unknown,
   extras?: Record<string, unknown>,
@@ -406,11 +378,7 @@ function applySetProviderKey(
   };
 }
 
-// `enable_integration` saves credentials for one of the registered
-// integrations and (implicitly) turns its tools on by virtue of the
-// resolveAuth() helpers finding a record. Field values arrive in `extras`
-// for the same reason as set_provider_key — secrets stay out of the agent
-// payload.
+// Saving credentials (from `extras`) is what turns the integration's tools on.
 async function applyEnableIntegration(
   payload: unknown,
   extras?: Record<string, unknown>,
@@ -420,8 +388,7 @@ async function applyEnableIntegration(
   const manifest = getManifest(p.id);
   if (!manifest) return { ok: false, detail: `unknown integration "${p.id}"` };
 
-  // Check-only: saving credentials must not install anything implicitly
-  // (ADR-0121). Surface the exact fix instead.
+  // Check-only (ADR-0121): never install implicitly; report the fix.
   const gate = await gateEnable({ kind: "integration", id: p.id });
   if (!gate.ok) {
     const missing = firstMissingDependency(gate.resolution.dependencies);
@@ -441,8 +408,7 @@ async function applyEnableIntegration(
       detail: `integration "${p.id}" has a manifest but no credentials schema in INTEGRATIONS — cannot enable`,
     };
   }
-  // Pick only declared fields out of extras, ignore unknowns. Secrets are
-  // strings; everything we declare is a string today.
+  // Only declared string fields.
   const incoming: Record<string, string> = {};
   for (const f of def.fields) {
     const v = extras?.[f.key];

@@ -1,10 +1,8 @@
 import { transcriptText, type SummaryTopicFact, type SummaryTopicSegment } from "@/lib/agents/conversation-summary";
 import type { PersistedToolEvent } from "@/lib/stores/threads";
 
-// Deterministic half of warm-context compaction. The summarizer model only
-// segments and recaps; everything that can be checked or computed in code —
-// message counts, which topic a saved memory belongs to, merging into the
-// stored topics, and fading out the oldest ones — lives here.
+// Deterministic half of warm-context compaction: the model only segments and
+// recaps; counts, memory attribution, merging, and fading live here.
 
 export interface WarmTopicSourceRow {
   seq: number;
@@ -264,11 +262,9 @@ export interface MergedWarmTopics {
 }
 
 /**
- * Fold fresh topics into the stored ones, newest last. A fresh topic that
- * `continues` a stored one updates it in place (newer recap, merged facts,
- * summed counts). Then the least recently active topics fade out until the
- * kept topics fit `messageLimit`, mirroring how memory keeps recent detail.
- * Their facts already live in the memory store, so eviction loses no record.
+ * Fold fresh topics into stored ones, newest last; a `continues` topic updates
+ * its predecessor in place. The least recently active topics then fade out to
+ * fit `messageLimit`; their facts already live in memory.
  */
 export function mergeWarmTopics(
   prior: readonly SummaryTopicSegment[],
@@ -307,9 +303,7 @@ export function mergeWarmTopics(
   }
   return {
     topics: out,
-    // The warm cache treats a count above the limit as an oversized legacy
-    // summary and rebuilds it; one topic larger than the limit is still a
-    // bounded, merged recap, so report it at the limit.
+    // Report at most the limit: above it the cache would rebuild a bounded recap.
     sourceMessages: Math.min(total, messageLimit),
     sourceChars: out.reduce((sum, topic) => sum + (topic.source_chars ?? 0), 0),
     evicted,

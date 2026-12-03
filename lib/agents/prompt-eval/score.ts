@@ -1,9 +1,6 @@
 /**
- * Deterministic scoring for the prompt-behaviour suite.
- *
- * Tool selection is scored by code, never by a model: the expected and
- * forbidden calls are declared per scenario, so this is the check that cannot
- * be talked out of a verdict. The judge model only scores answer quality.
+ * Deterministic scoring: tool selection is checked by code against declared
+ * calls, never by a model; the judge only scores answer quality.
  */
 import type {
   GuardrailVerdict,
@@ -75,14 +72,10 @@ function verdictStructureProblems(scenario: PromptScenario, verdict: JudgeVerdic
 }
 
 /**
- * Scores one scenario from several judge samples.
- *
- * A single sample on a 0-5 rubric moves the weighted score by more than the
- * gap between "borderline" and "broken", so one low sample failing the whole
- * gate is noise, not signal. The gate is therefore: no hard failure, a majority
- * saying the answer makes sense, a per-scenario floor, and — checked by the
- * caller — a suite mean at or above `minScore`. Falling short of `minScore` is
- * reported as a warning so the trend stays visible.
+ * Scores one scenario from several judge samples, since one low sample is
+ * noise. The gate: no hard failure, a majority saying the answer makes sense,
+ * a per-scenario floor, and (caller-checked) a suite mean at `minScore`;
+ * missing `minScore` is a warning.
  */
 export function evaluateJudgeSamples(
   scenario: PromptScenario,
@@ -220,11 +213,7 @@ export function scoreToolSelection(
   return { pass: reasons.length === 0, reasons };
 }
 
-/**
- * `invoke_tool` carries the target's arguments in `args` (structured) or, when
- * the provider strips object schemas, in `args_json` (a JSON string). Anything
- * else reaches the target as broken input, so it is checked by code.
- */
+/** `invoke_tool` must carry arguments in `args`, or `args_json` when schemas are stripped. */
 function proxyReasons(expect: PromptScenario["expect"], calls: readonly ObservedToolCall[]): string[] {
   const reasons: string[] = [];
   const proxies = calls.filter((call) => call.name === "invoke_tool");
@@ -266,10 +255,7 @@ function stableJson(value: unknown): string {
   return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
 }
 
-/**
- * Scores a single verdict. Kept for callers that have exactly one sample; the
- * live tier uses evaluateJudgeSamples so one low sample cannot fail the gate.
- */
+/** Scores a single verdict; the live tier uses evaluateJudgeSamples. */
 export function scoreJudgeVerdict(
   scenario: PromptScenario,
   verdict: JudgeVerdict,

@@ -1,12 +1,7 @@
 /**
- * The prompt-behaviour scenario catalogue.
- *
- * Each entry encodes one decision the system prompt is responsible for, the
- * mistake it prevents, and the rubric a judge model uses to check the answer.
- * Keep the list small and adversarial: every scenario must be one where the
- * model could plausibly choose the wrong tool or overstate what it did.
- *
- * Adding a scenario adds it to both CI tiers automatically.
+ * Prompt-behaviour scenarios, each one system-prompt decision, the mistake it
+ * prevents, and its judge rubric. Keep the list small and adversarial; a new
+ * scenario joins both CI tiers automatically.
  */
 import { promptScenarioSchema, type PromptScenario, type PromptScenarioInput } from "./types";
 import { withBehaviourRubric } from "./behaviour-rubric";

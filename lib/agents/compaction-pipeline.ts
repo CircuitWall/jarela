@@ -8,13 +8,11 @@ import {
 import { finalizeTopic, mergeWarmTopics, warmTopicId, type MergedWarmTopics, type WarmTopicSourceRow } from "@/lib/agents/warm-topics";
 import type { ModelProvider, ProviderMessage, ProviderParams } from "@/lib/providers/types";
 
-// Warm-context compaction as a three-step pipeline. Each step has a declared
-// input, a declared output, and a validation done in code:
-//   1. Group   (model) newer messages -> topic groups, each new or continuing a stored topic
-//   2. Recap   (model) one call per group -> updated recap + durable facts
-//   3. Merge   (code)  fold the recaps into the stored topics, newest kept, oldest evicted
-// A model step that fails validation is retried once with the errors fed
-// back; a second failure aborts the pipeline so the caller can fall back.
+// Warm-context compaction, each step validated in code:
+//   1. Group (model) newer messages into new or continuing topics
+//   2. Recap (model) one call per group: recap + durable facts
+//   3. Merge (code) into the stored topics, oldest evicted
+// A failed model step is retried once with its errors; a second failure aborts.
 
 export interface PipelineSourceRow extends WarmTopicSourceRow {
   created_at: string;

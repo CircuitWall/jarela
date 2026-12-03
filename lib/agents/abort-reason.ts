@@ -1,14 +1,7 @@
-// Why did this run stop?
-//
-// `abortRun` / `abortAllRuns` signal the run's AbortController with a reason
-// string, but the agent stream only observes "the signal was aborted". Every
-// consumer that labels a cancelled run — the transcript footer, the
-// automation activity row, the task notification — used to assume the user
-// pressed Stop. That mislabelled automatic cancellations (server restart or
-// shutdown, soft reset, provider aborts) as "Interrupted by user", which is
-// exactly the wrong signal for an unattended watcher/scheduled run.
-//
-// Anything that is not an explicit user action is a system cancellation.
+// Why did this run stop? The stream only sees "aborted", so consumers that
+// label a cancelled run (transcript footer, activity row, notification) read
+// the reason here. Anything that is not an explicit user action is a system
+// cancellation, never "Interrupted by user".
 
 export type AbortActor = "user" | "system";
 
@@ -33,16 +26,9 @@ const SYSTEM_DETAILS: Record<string, string> = {
 
 const UNKNOWN_DETAIL = "the run was stopped automatically before it finished";
 
-// Watchdogs know *why* they fired (how long the stream was silent, which
-// phase the agent was in, whether any output had been produced). That context
-// must survive the AbortSignal hop into the provider stream, because that is
-// where the terminal error message is finally composed — and from there it
-// becomes `scheduled_tasks.last_error`, the automation activity row, and the
-// transcript failure reason. A bare "the provider stream stopped making
-// progress" cannot be acted on; "no first token from deepseek/deepseek-v4-pro
-// after 120s" can. The reason string carries an optional JSON suffix so the
-// existing string contract (and every consumer that compares against the bare
-// code) keeps working.
+// Watchdog diagnostics (silence, phase, output) ride the abort reason as an
+// optional `code|{json}` suffix into the provider stream, where the actionable
+// terminal message is composed. Consumers comparing the bare code still work.
 const WATCHDOG_DETAIL_SEPARATOR = "|";
 
 const WATCHDOG_REASON_CODES = new Set(["run_idle_timeout", "run_watchdog_timeout"]);
@@ -89,8 +75,7 @@ function parseWatchdogReason(reason: unknown): { code: string; detail: WatchdogD
       return { code, detail: parsed as WatchdogDetail };
     }
   } catch {
-    // Malformed detail (truncated signal reason, older build) — the bare code
-    // is still authoritative.
+    // Malformed detail: the bare code is still authoritative.
   }
   return { code, detail: {} };
 }
@@ -109,13 +94,9 @@ function describeWatchdogDetail(detail: WatchdogDetail): string {
 }
 
 /**
- * Map a registry-watchdog abort reason to its typed terminal error. The
- * watchdogs publish this same code to subscribers, so any layer that has to
- * re-materialize the terminal chunk (retry wrappers, collectors) must use the
- * same code instead of degrading it to a generic "aborted".
- *
- * `extra` adds detail the aborting layer could not know (the model config is
- * resolved after the run registers, so only the provider stream has it).
+ * Map a watchdog abort reason to its typed terminal error, so layers that
+ * re-materialize the terminal chunk keep the code instead of "aborted".
+ * `extra` adds detail only the provider stream knows, such as the model.
  */
 export function watchdogTermination(
   reason: unknown,
@@ -128,8 +109,7 @@ export function watchdogTermination(
   ) };
   const suffix = describeWatchdogDetail(detail);
   if (parsed.code === "run_idle_timeout") {
-    // Name the knob that fired: the most common cause of a first-token stall
-    // is a slow model on a large prompt, and the ceiling is env-tunable.
+    // Name the env-tunable knob: slow models on large prompts are the usual cause.
     const guidance = typeof detail.idleLimitMs === "number" && detail.idleLimitMs > 0
       ? `Retry, split the request into smaller steps, or raise JARELA_RUN_IDLE_MS ` +
         `(currently ${Math.round(detail.idleLimitMs / 1000)}s) if this model is simply slow.`
@@ -151,11 +131,7 @@ export function watchdogTermination(
   };
 }
 
-/**
- * Resolve the actor/reason for an aborted run: the terminal error chunk is
- * authoritative (it carried the reason at abort time); the controller's
- * reason is the fallback when the stream was torn down without one.
- */
+/** The terminal error chunk's reason wins; the controller's is the fallback. */
 export function resolveAbortClassification(
   run: { abortActor?: AbortActor; abortReason?: string },
   signal?: AbortSignal,
@@ -168,24 +144,17 @@ export function resolveAbortClassification(
 }
 
 /**
- * Classify a run-abort reason.
- *
- * - `user_interrupted` is what the Stop button's DELETE route passes, and the
- *   Settings soft reset passes a free-form string that starts with "user".
- * - Registry watchdogs pass `run_idle_timeout` / `run_watchdog_timeout`,
- *   optionally suffixed with a JSON diagnostic detail (`code|{...}`).
- * - Graceful restart/shutdown passes `server_shutdown`.
- * - A missing reason is treated as a system cancellation: an unexplained
- *   abort is not evidence that a person stopped the run.
+ * Classify a run-abort reason: Stop passes `user_interrupted` and soft reset a
+ * string starting with "user"; watchdogs pass `run_idle_timeout` /
+ * `run_watchdog_timeout`; shutdown passes `server_shutdown`. A missing reason
+ * is a system cancellation, not evidence a person stopped the run.
  */
 export function classifyAbortReason(reason: unknown): AbortClassification {
   const raw = typeof reason === "string" ? reason.trim() : "";
   if (!raw) {
     return { actor: "system", code: "unknown", detail: UNKNOWN_DETAIL };
   }
-  // Watchdogs append a JSON diagnostic suffix to their reason code; classify
-  // (and look up the human phrase) on the bare code so the detail cannot push
-  // a known cause into the generic fallback.
+  // Classify on the bare code so a diagnostic suffix cannot hide a known cause.
   const bare = raw.split(WATCHDOG_DETAIL_SEPARATOR)[0];
   if (USER_REASONS.has(bare) || /^user\b/i.test(bare)) {
     return { actor: "user", code: "user_interrupted", detail: "stopped by the user" };

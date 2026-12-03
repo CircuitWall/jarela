@@ -1,13 +1,7 @@
 /**
- * Every prompt Jarela sends to a model, in one place.
- *
- * Prompts are assembled from many builders and scattered constants, so
- * "is the wording still correct?" is impossible to answer by reading any
- * single file. This registry is the inventory the verifier walks
- * (`lib/agents/prompt-registry.test.ts`) and the dump script renders.
- *
- * Adding a prompt without registering it fails the coverage test, so the
- * inventory cannot silently go stale.
+ * Every prompt Jarela sends to a model: the inventory the verifier
+ * (`prompt-registry.test.ts`) walks and the dump script renders. An
+ * unregistered prompt fails the coverage test.
  */
 import { SYSTEM_PROMPT as HALLUCINATION_CLASSIFIER_PROMPT } from "@/lib/agents/hallucination-classifier";
 import { SYSTEM_PROMPT as PRICING_EXTRACT_PROMPT } from "@/lib/pricing/llm-extract";
@@ -41,22 +35,14 @@ export interface StaticPrompt {
 }
 
 /**
- * File name for a rendered static prompt.
- *
- * Prompt ids are identifiers, not file names: harness ids contain `:` (for
- * example `harness.builtin:default.capabilities`), which CI's artifact uploader
- * rejects and Windows reads as an alternate-data-stream separator. Collapse
- * anything outside a safe set, so the dump works on every platform.
+ * File name for a rendered static prompt. Ids can contain `:`, which CI
+ * artifacts and Windows reject, so unsafe characters collapse to `-`.
  */
 export function staticPromptArtifactName(id: string): string {
   return `static.${id.replace(/[^A-Za-z0-9._-]+/g, "-")}.txt`;
 }
 
-/**
- * Prompts whose text is fixed at build time. The per-turn agent system
- * prompt is not here because it is assembled from context — the verifier
- * builds it from fixtures instead.
- */
+/** Build-time-fixed prompts; the per-turn system prompt is built from fixtures. */
 function listConversationPrompts(): StaticPrompt[] {
   const conversationSummary = renderMessages(buildConversationSummaryMessages(
     "[seq=42] [2026-10-09T10:00:00.000Z] User: Example transcript row.",
@@ -288,11 +274,7 @@ export function listStaticPrompts(): StaticPrompt[] {
   return prompts;
 }
 
-/**
- * Files whose text ends up inside the assembled agent system prompt. Editing
- * any of them changes every system-prompt variant, so a review cannot stop at
- * the one block that was edited.
- */
+/** Files whose text enters every assembled system-prompt variant. */
 export const SYSTEM_PROMPT_SOURCE_PREFIXES = [
   "lib/agents/prepare/",
   "lib/agents/harness/",
@@ -309,11 +291,7 @@ export const SYSTEM_PROMPT_SOURCE_PREFIXES = [
   "lib/skills/builtins/",
 ] as const;
 
-/**
- * Which assembled prompts a set of changed files can affect. Drives
- * `npm run prompts:dump -- --changed`, so a prompt review narrows to the
- * artifacts the change actually reaches.
- */
+/** Assembled prompts the changed files can affect (`prompts:dump -- --changed`). */
 export function promptsAffectedBy(changedPaths: readonly string[]): {
   systemPrompt: boolean;
   staticPromptIds: string[];

@@ -79,13 +79,9 @@ function clipText(text: string, max: number): { value: string; truncated: boolea
   return { value: text.slice(0, max), truncated: true };
 }
 
-// ADR-0090: an `image_ref`/`file_ref` only gets its bytes read back off disk
-// for the newest message in the window — every earlier occurrence of the
-// same ref (still fully intact on disk and in `messages.content`) collapses
-// to this placeholder instead of being re-sent to the provider on every
-// subsequent turn. `view_attachment` lets the model pull a `file_ref`'s text
-// back on demand; images can only be re-surfaced as a URL (no provider tool
-// result in this codebase carries a vision block — see docs/adr/0090).
+// ADR-0090: only the newest message re-reads `image_ref`/`file_ref` bytes from
+// disk; older occurrences collapse to a placeholder. `view_attachment` returns
+// a file's text or an image's URL (never its pixels) on demand.
 function olderImagePlaceholder(name: string, media_type: string): string {
   return `[image attachment: ${name} (${media_type}) — attached earlier in this conversation and no longer shown here. `
     + `Call view_attachment({name: "${name}", media_type: "${media_type}"}) to get its URL again; you will not regain visual access to its pixels.]`;
@@ -107,17 +103,13 @@ export async function toBaseMessages(
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     const isLatest = i === lastIndex;
-    // Plain text path — fast & most common.
     if (typeof m.content === "string") {
       out.push(m.role === "user" ? new HumanMessage(m.content) : new AIMessage(m.content));
       continue;
     }
-    // Multi-modal path — translate our ContentPart[] into LangChain's
-    // standard content-block array. Images become OpenAI-style
-    // `image_url` blocks (the LangChain idiom that all major providers
-    // accept on input). File attachments fall back to text so they
-    // still reach text-only models. Assistant messages currently never
-    // contain attachments in our flow, so we just flatten to text.
+    // Images become OpenAI-style `image_url` blocks, which every major
+    // provider accepts; files fall back to text for text-only models.
+    // Assistant messages never carry attachments, so flatten them to text.
     if (m.role === "assistant") {
       const text = m.content
         .filter((p): p is ContentPart & { type: "text" } => p.type === "text")
@@ -125,84 +117,81 @@ export async function toBaseMessages(
       out.push(new AIMessage(text));
       continue;
     }
-    const blocks: Array<Record<string, unknown>> = [];
+    const blocks: ContentBlock[] = [];
     for (const part of m.content) {
-      if (part.type === "text") {
-        if (part.text) blocks.push({ type: "text", text: part.text });
-      } else if (part.type === "image") {
-        if (options?.includeImages === false) {
-          blocks.push({ type: "text", text: `[image attachment omitted: ${part.media_type}]` });
-        } else {
-          blocks.push({
-            type: "image_url",
-            image_url: { url: `data:${part.media_type};base64,${part.data}` },
-          });
-        }
-      } else if (part.type === "image_ref") {
-        if (options?.includeImages === false) {
-          blocks.push({ type: "text", text: `[image attachment omitted: ${part.media_type}]` });
-          continue;
-        }
-        if (!isLatest) {
-          blocks.push({ type: "text", text: olderImagePlaceholder(part.name, part.media_type) });
-          continue;
-        }
-        // Read the disk-resident blob and re-encode as base64 only for
-        // the outbound provider request. The base64 lives on the wire
-        // and inside the model's HTTP body — never in DB or checkpoints.
-        try {
-          const buf = await readImageRef({ media_type: part.media_type, name: part.name });
-          blocks.push({
-            type: "image_url",
-            image_url: { url: `data:${part.media_type};base64,${buf.toString("base64")}` },
-          });
-        } catch (err) {
-          // The file has been pruned / deleted / moved. Substitute a
-          // text placeholder so the LLM sees SOMETHING coherent instead
-          // of a missing part, and log so operators can trace it.
-          console.warn(`[llm] image_ref ${part.name} unreadable, substituting text:`, errorMessage(err));
-          blocks.push({ type: "text", text: `[image attachment unavailable: ${part.media_type}]` });
-        }
-      } else if (part.type === "file") {
-        if (part.media_type.startsWith("text/") || part.media_type === "application/json") {
-          blocks.push({ type: "text", text: `[Attached file: ${part.name}]\n${part.data}` });
-        } else {
-          blocks.push({ type: "text", text: `[Attached file: ${part.name} (${part.media_type})]` });
-        }
-      } else if (part.type === "file_ref") {
-        if (!isLatest) {
-          blocks.push({ type: "text", text: olderFilePlaceholder(part.name, part.filename, part.media_type) });
-          continue;
-        }
-        const isTexty = part.media_type.startsWith("text/") || part.media_type === "application/json";
-        if (!isTexty) {
-          blocks.push({
-            type: "text",
-            text: `[Attached file: ${part.filename} (${part.media_type}); retained ref ${part.name}. `
-              + `Call view_attachment({name: "${part.name}", media_type: "${part.media_type}"}) to retrieve it.]`,
-          });
-          continue;
-        }
-        try {
-          const buf = await readFileRef({ name: part.name });
-          const clipped = clipText(buf.toString("utf8"), getConfig().filesMaxReadBytes);
-          blocks.push({
-            type: "text",
-            text: `[Attached file: ${part.filename}]\n${clipped.value}${clipped.truncated ? "\n[... truncated]" : ""}`,
-          });
-        } catch (err) {
-          console.warn(`[llm] file_ref ${part.name} unreadable, substituting text:`, errorMessage(err));
-          blocks.push({ type: "text", text: `[Attached file: ${part.filename} (${part.media_type}), unavailable]` });
-        }
-      }
+      const block = await contentPartBlock(part, isLatest, options?.includeImages !== false);
+      if (block) blocks.push(block);
     }
-    // Cast through unknown — LangChain's strict block-union type rejects our
-    // dynamic shape, but at runtime BaseMessage stores content as-is and
-    // ChatModels consume whatever the provider's API expects (image_url for
-    // OpenAI, image for Anthropic, etc.).
+    // LangChain's block-union type rejects this dynamic shape, but BaseMessage
+    // stores content as-is and each ChatModel maps it to its provider's API.
     out.push(new HumanMessage({ content: blocks as unknown as string }));
   }
   return out;
+}
+
+type ContentBlock = Record<string, unknown>;
+
+const textBlock = (text: string): ContentBlock => ({ type: "text", text });
+const imageBlock = (mediaType: string, base64: string): ContentBlock => ({
+  type: "image_url",
+  image_url: { url: `data:${mediaType};base64,${base64}` },
+});
+const isTextyMediaType = (mediaType: string): boolean =>
+  mediaType.startsWith("text/") || mediaType === "application/json";
+
+async function contentPartBlock(
+  part: ContentPart,
+  isLatest: boolean,
+  includeImages: boolean,
+): Promise<ContentBlock | null> {
+  switch (part.type) {
+    case "text":
+      return part.text ? textBlock(part.text) : null;
+    case "image":
+      return includeImages
+        ? imageBlock(part.media_type, part.data)
+        : textBlock(`[image attachment omitted: ${part.media_type}]`);
+    case "image_ref":
+      if (!includeImages) return textBlock(`[image attachment omitted: ${part.media_type}]`);
+      if (!isLatest) return textBlock(olderImagePlaceholder(part.name, part.media_type));
+      return imageRefBlock(part);
+    case "file":
+      return textBlock(isTextyMediaType(part.media_type)
+        ? `[Attached file: ${part.name}]\n${part.data}`
+        : `[Attached file: ${part.name} (${part.media_type})]`);
+    case "file_ref":
+      if (!isLatest) return textBlock(olderFilePlaceholder(part.name, part.filename, part.media_type));
+      if (!isTextyMediaType(part.media_type)) {
+        return textBlock(`[Attached file: ${part.filename} (${part.media_type}); retained ref ${part.name}. `
+          + `Call view_attachment({name: "${part.name}", media_type: "${part.media_type}"}) to retrieve it.]`);
+      }
+      return fileRefBlock(part);
+    default:
+      return null;
+  }
+}
+
+// The base64 lives only in the outbound request, never in the DB or checkpoints.
+async function imageRefBlock(part: Extract<ContentPart, { type: "image_ref" }>): Promise<ContentBlock> {
+  try {
+    const buf = await readImageRef({ media_type: part.media_type, name: part.name });
+    return imageBlock(part.media_type, buf.toString("base64"));
+  } catch (err) {
+    // Pruned or moved file: give the model a coherent placeholder and log it.
+    console.warn(`[llm] image_ref ${part.name} unreadable, substituting text:`, errorMessage(err));
+    return textBlock(`[image attachment unavailable: ${part.media_type}]`);
+  }
+}
+
+async function fileRefBlock(part: Extract<ContentPart, { type: "file_ref" }>): Promise<ContentBlock> {
+  try {
+    const buf = await readFileRef({ name: part.name });
+    const clipped = clipText(buf.toString("utf8"), getConfig().filesMaxReadBytes);
+    return textBlock(`[Attached file: ${part.filename}]\n${clipped.value}${clipped.truncated ? "\n[... truncated]" : ""}`);
+  } catch (err) {
+    console.warn(`[llm] file_ref ${part.name} unreadable, substituting text:`, errorMessage(err));
+    return textBlock(`[Attached file: ${part.filename} (${part.media_type}), unavailable]`);
+  }
 }
 
 function parseToolArgs(raw: unknown): Record<string, unknown> {
@@ -218,10 +207,8 @@ function parseToolArgs(raw: unknown): Record<string, unknown> {
   }
 }
 
-// Aggregator providers whose streamed `tool_call_chunks` carry no `index`
-// never merge into a parsable `tool_calls` entry, so the turn would reach the
-// transcript with results but no call — losing every argument. Fall back to
-// the invalid and raw-fragment forms before giving up on a call id.
+// Aggregators whose `tool_call_chunks` lack an `index` never merge into
+// `tool_calls`; fall back to invalid and raw-fragment forms to keep arguments.
 function collectToolCalls(
   chunk: AIMessageChunk,
 ): Array<{ id: string; name: string; args: Record<string, unknown> }> {
@@ -256,11 +243,8 @@ export function streamWithConfig(
   options?: StreamOptions,
   signal?: AbortSignal,
 ): AsyncIterable<StreamChunk> {
-  // Wrap the entire run in a MaskRunContext (AsyncLocalStorage). The
-  // async generator created here, plus all downstream awaits / nested
-  // async calls (chat-model invocation, tool execution), inherit the
-  // store from the async-resource context active at construction time.
-  // No-op when redaction is disabled (per ADR-0064).
+  // The generator and every nested call (model, tools) inherit this
+  // MaskRunContext via AsyncLocalStorage. No-op when redaction is off (ADR-0064).
   return withMaskRun(() => streamWithConfigImpl(threadId, messages, options, signal));
 }
 
@@ -288,12 +272,8 @@ async function prepareInference(
   const runCfg = options?.agent_run_config;
 
   const baseParams: ProviderParams = getModelParams(cfg);
-  // If the model config doesn't set max_tokens explicitly, use the budget-
-  // derived output reserve forwarded from run-thread. This avoids both
-  // under-provisioning (4096 default on long complex turns) and
-  // over-provisioning (4096 default on simple turns where the output budget
-  // is smaller than 4096). The provider still falls back to 4096 when neither
-  // is present.
+  // Without an explicit max_tokens, use run-thread's budget-derived output
+  // reserve instead of the provider's flat 4096 default.
   const strategyOutputCap = runCfg?.max_output_tokens;
   const outputLimit = strategyOutputCap !== undefined
     ? Math.min(baseParams.max_tokens ?? strategyOutputCap, strategyOutputCap)
@@ -312,11 +292,8 @@ async function prepareInference(
   const toolPolicy = runCfg?.allowed_tools?.length
     ? { allow: runCfg.allowed_tools }
     : options?.tool_policy;
-  // Two wrapping layers — order matters. Credential-routing must run on
-  // the OUTSIDE so it sees the original `invoke` and can establish the
-  // AsyncLocalStorage frame before the rehydrate proxy delegates. Both
-  // layers are no-ops when their respective context (mask run / override
-  // map) is empty.
+  // Credential routing wraps OUTSIDE rehydration so it establishes its
+  // AsyncLocalStorage frame before the rehydrate proxy delegates.
   const baseTools = await getAllToolsAsync(toolPolicy);
   const rehydrated = wrapToolsForRehydrate(baseTools);
   const tools = wrapToolsForCredentialRouting(rehydrated, runCfg?.tool_credentials ?? {});
@@ -331,24 +308,14 @@ async function prepareInference(
   const store = new SqliteMemoryStore();
   const checkpointer = getCheckpointer();
 
-  // Wipe prior checkpoint state for this thread BEFORE invoking the agent.
-  // Every turn we rebuild the message history from jarela.db.messages (the
-  // source of truth), so the checkpointer's only job is to buffer in-flight
-  // tool-call state within the current turn. Without this delete, LangGraph's
-  // default messages-state reducer keeps appending — every prior turn's tool
-  // results stay in state forever and get replayed to the LLM, eventually
-  // blowing past the model's context window.
-  //
-  // ADR-0065 image refs and ADR-0079 tool-result refs shrink persisted
-  // payloads, but the delete still bounds LangGraph's in-flight reducer.
+  // History is rebuilt from the messages table every turn, so the checkpoint
+  // only buffers in-flight tool state. Without this reset LangGraph's
+  // messages reducer replays every prior turn's tool results until the
+  // context window overflows.
   try {
     await checkpointer.deleteThread(threadId);
   } catch (err) {
-    // SqliteSaver creates the `checkpoints` table lazily on first write.
-    // If we get here before any checkpoint has ever been persisted (fresh
-    // DB, first turn of the process), deleteThread raises
-    // `SQLITE_ERROR: no such table: checkpoints` — which is a no-op for us,
-    // not an error. Swallow it; surface anything else.
+    // The table is created lazily on first write; a missing table is a no-op.
     const msg = errorMessage(err);
     if (!/no such table:\s*checkpoints/i.test(msg)) {
       console.error("[llm] checkpoint reset failed for thread", threadId, err);
@@ -394,9 +361,7 @@ function createInferenceBudget(
     }
   };
 
-  // Runs before every model call inside the react loop. Reserve against the
-  // shared root budget before contacting the provider, then settle the prior
-  // inference from its usage before a later request can start.
+  // Before each model call: settle the prior inference, then reserve this one.
   const preModelHook = () => {
     if (delegationBudget) {
       if (signal?.aborted) {
@@ -455,10 +420,7 @@ class InferenceStreamProjection {
   private readonly announcedToolIds = new Set<string>();
   private pendingAIChunk: AIMessageChunk | null = null;
   private totalOutputTokens = 0;
-  private usageInputTokens = 0;
-  private usageOutputTokens = 0;
-  private usageCacheCreationTokens = 0;
-  private usageCacheReadTokens = 0;
+  private readonly usage: InferenceUsage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
   private usageThinkingTokens = 0;
   private sawUsage = false;
   private needsParagraphBreak = false;
@@ -477,19 +439,16 @@ class InferenceStreamProjection {
   private recordUsage(chunk: AIMessageChunk): void {
     const usage = chunk.usage_metadata;
     if (!usage || !(usage.input_tokens > 0 || usage.output_tokens > 0)) return;
-    this.usageInputTokens += usage.input_tokens ?? 0;
-    this.usageOutputTokens += usage.output_tokens ?? 0;
-    const details = usage.input_token_details;
-    this.usageCacheCreationTokens += details?.cache_creation ?? 0;
-    this.usageCacheReadTokens += details?.cache_read ?? 0;
-    this.usageThinkingTokens += usage.output_token_details?.reasoning ?? 0;
-    if (this.delegationBudget && this.activeInference.current) {
-      const active = this.activeInference.current.usage;
-      active.inputTokens += usage.input_tokens ?? 0;
-      active.outputTokens += usage.output_tokens ?? 0;
-      active.cacheCreationTokens += details?.cache_creation ?? 0;
-      active.cacheReadTokens += details?.cache_read ?? 0;
+    const targets = this.delegationBudget && this.activeInference.current
+      ? [this.usage, this.activeInference.current.usage]
+      : [this.usage];
+    for (const target of targets) {
+      target.inputTokens += usage.input_tokens ?? 0;
+      target.outputTokens += usage.output_tokens ?? 0;
+      target.cacheCreationTokens += usage.input_token_details?.cache_creation ?? 0;
+      target.cacheReadTokens += usage.input_token_details?.cache_read ?? 0;
     }
+    this.usageThinkingTokens += usage.output_token_details?.reasoning ?? 0;
     this.sawUsage = true;
   }
 
@@ -564,10 +523,10 @@ class InferenceStreamProjection {
         message_id: `llm-${threadId}-${Date.now()}`,
         usage: this.sawUsage
           ? {
-              input_tokens: this.usageInputTokens,
-              output_tokens: this.usageOutputTokens,
-              cache_creation_input_tokens: this.usageCacheCreationTokens,
-              cache_read_input_tokens: this.usageCacheReadTokens,
+              input_tokens: this.usage.inputTokens,
+              output_tokens: this.usage.outputTokens,
+              cache_creation_input_tokens: this.usage.cacheCreationTokens,
+              cache_read_input_tokens: this.usage.cacheReadTokens,
               thinking_tokens: this.usageThinkingTokens || undefined,
               source: "provider",
             }
@@ -615,16 +574,10 @@ async function* streamWithConfigImpl(
           delegation_budget: runCfg?.delegation_budget,
           tool_permission_map: runCfg?.tool_permission_map,
         },
-        // LangGraph counts EACH node visit (model call + each tool call) as a
-        // step. File-organization, multi-search-and-fetch, and any task that
-        // pairs every action with a verify call (file_move + file_stat, etc.)
-        // burns through 50 fast — 25 file moves and you're done. 200 leaves
-        // generous headroom for legitimate multi-step work while still
-        // bounding obvious runaway loops. Configurable via env per deployment.
+        // Every model call and tool call is one step; act-then-verify tasks
+        // need generous headroom while runaway loops stay bounded.
         recursionLimit: getConfig().recursionLimit,
-        // Cancellation: when the user hits Stop (or the last client
-        // disconnects), the route aborts this signal and the LangGraph
-        // pregel loop unwinds, throwing a friendly aborted error below.
+        // Stop / last-client disconnect aborts this and unwinds the loop.
         signal,
       },
     );
@@ -634,16 +587,11 @@ async function* streamWithConfigImpl(
     }
 
     settleInferenceReservation();
-    // Final flush in case stream ended without an "updates" tick.
+    // The stream may end without a final "updates" tick.
     yield* projection.flushPendingToolCalls();
-    // Flush any text the rehydrator was still holding (an unclosed
-    // placeholder — emitted as-is rather than silently dropped).
-    if (projection.textRehydrator) {
-      const trailing = projection.textRehydrator.flush();
-      if (trailing) {
-        yield { type: "text_delta", data: { delta: trailing } };
-      }
-    }
+    // An unclosed placeholder held by the rehydrator is emitted as-is.
+    const trailing = projection.textRehydrator?.flush();
+    if (trailing) yield { type: "text_delta", data: { delta: trailing } };
   } catch (err) {
     let caughtError = err;
     try {
@@ -687,12 +635,9 @@ function* inferenceFailure(
     ? `${baseMsg} (cause: ${causeChain.join(" → ")})`
     : baseMsg;
 
-  // The registry watchdog aborts the provider after publishing its own typed
-  // timeout event. Preserve that reason here so persistence does not mislabel
-  // an automatic timeout as a user pressing Stop. The watchdog knows how long
-  // the stream was silent; only this layer knows which model was being called,
-  // so merge that in before composing the terminal message — it is what ends
-  // up in `scheduled_tasks.last_error`.
+  // Keep the watchdog's typed timeout so it is not mislabelled as a user Stop.
+  // Only this layer knows the model, so merge it into the terminal message
+  // (which ends up in `scheduled_tasks.last_error`).
   const abortReason = signal?.reason;
   const watchdog = watchdogTermination(abortReason, {
     model: `${cfg.provider}/${cfg.model_id}`,
@@ -707,9 +652,7 @@ function* inferenceFailure(
     return;
   }
 
-  // Aborted runs still emit done so queued UI messages can drain normally.
-  // The abort reason tells us who stopped the run: a restart, soft reset, or
-  // unexplained provider abort must not be reported as a user interruption.
+  // Aborted runs still emit done so queued messages drain; the reason says who stopped it.
   if (signal?.aborted || name === "AbortError" || /aborted/i.test(rawMsg)) {
     const cancel = classifyAbortReason(abortReason);
     const message = cancel.actor === "user"
@@ -776,14 +719,12 @@ function* inferenceFailure(
       `in Settings → Models.`;
     code = "rate_limited";
     if (retryAfterSec !== null) errPayloadRetryAfterMs = retryAfterSec * 1000;
-    if (retryAfterSec !== null) errPayloadRetryAfterMs = retryAfterSec * 1000;
   } else if (/max_tokens/i.test(rawMsg) && /no content|before hitting/i.test(rawMsg)) {
     code = "max_tokens_exhausted";
   }
   const firstAppFrame = stack.split("\n").find((l) => /\(rsc\)\.\/lib\//.test(l));
   const trimmed = firstAppFrame ? `\n${firstAppFrame.trim()}` : "";
   const errPayload: Record<string, unknown> = { message: `${friendly}${trimmed}`, code };
-  if (errPayloadRetryAfterMs !== undefined) errPayload.retry_after_ms = errPayloadRetryAfterMs;
   if (errPayloadRetryAfterMs !== undefined) errPayload.retry_after_ms = errPayloadRetryAfterMs;
   if (code === "auth_failed" && cfg.credential_id) {
     errPayload.credential_id = cfg.credential_id;
@@ -792,23 +733,33 @@ function* inferenceFailure(
   yield { type: "error", data: errPayload };
 }
 
+/** Persist a smaller context window; never grows the configured value. */
+function shrinkContextWindow(
+  cfg: RunnableModelConfig,
+  baseParams: ProviderParams,
+  current: number,
+  corrected: number,
+  log: { kind: string; detail: string },
+): void {
+  if (corrected >= current) return;
+  const nextParams = { ...baseParams, context_window_tokens: corrected };
+  upsertModelConfig(cfg.name, cfg.provider, cfg.model_id, nextParams, cfg.is_default === 1);
+  console.warn(`[llm] context-window ${log.kind} for ${cfg.name} (${cfg.provider}/${cfg.model_id}): ${log.detail}`);
+}
+
 function correctContextWindow(rawMsg: string, cfg: RunnableModelConfig, baseParams: ProviderParams): string {
   const observed = parseContextLimitFromError(rawMsg);
   if (observed && observed.limit > 0) {
-    // Shrink, never grow, with a margin for tokenizer and tool-result overhead.
+    // Keep a margin for tokenizer and tool-result overhead.
     try {
       const current = typeof baseParams.context_window_tokens === "number"
         ? baseParams.context_window_tokens
         : Number.POSITIVE_INFINITY;
       const corrected = Math.max(2048, Math.floor(observed.limit * 0.9));
-      if (corrected < current) {
-        const nextParams = { ...baseParams, context_window_tokens: corrected };
-        upsertModelConfig(cfg.name, cfg.provider, cfg.model_id, nextParams, cfg.is_default === 1);
-        console.warn(
-          `[llm] context-window self-correct for ${cfg.name} (${cfg.provider}/${cfg.model_id}): ` +
-          `provider reported ${observed.limit} tokens; persisted context_window_tokens=${corrected}`,
-        );
-      }
+      shrinkContextWindow(cfg, baseParams, current, corrected, {
+        kind: "self-correct",
+        detail: `provider reported ${observed.limit} tokens; persisted context_window_tokens=${corrected}`,
+      });
     } catch (persistErr) {
       console.error("[llm] failed to self-correct context_window_tokens", persistErr);
     }
@@ -822,14 +773,10 @@ function correctContextWindow(rawMsg: string, cfg: RunnableModelConfig, basePara
       ? baseParams.context_window_tokens
       : 128_000;
     const corrected = Math.max(2048, Math.floor(current / 2));
-    if (corrected < current) {
-      const nextParams = { ...baseParams, context_window_tokens: corrected };
-      upsertModelConfig(cfg.name, cfg.provider, cfg.model_id, nextParams, cfg.is_default === 1);
-      console.warn(
-        `[llm] context-window halve-fallback for ${cfg.name} (${cfg.provider}/${cfg.model_id}): ` +
-        `no limit parsed from error; halved ${current} -> ${corrected}`,
-      );
-    }
+    shrinkContextWindow(cfg, baseParams, current, corrected, {
+      kind: "halve-fallback",
+      detail: `no limit parsed from error; halved ${current} -> ${corrected}`,
+    });
   } catch (persistErr) {
     console.error("[llm] failed halve-fallback for context_window_tokens", persistErr);
   }
@@ -864,9 +811,7 @@ function* completeInference(
   yield projection.done(threadId, cfg, runCfg);
 }
 
-// Detect provider error messages that indicate the request exceeded the
-// model's input/context window. Patterns sourced from OpenAI, Anthropic,
-// Gemini, DeepSeek, and the Copilot proxy.
+// Context-window overflow phrasings from OpenAI, Anthropic, Gemini, DeepSeek, and Copilot.
 export function isContextOverflowError(msg: string): boolean {
   if (!msg) return false;
   return (
@@ -882,68 +827,41 @@ export function isContextOverflowError(msg: string): boolean {
   );
 }
 
-// Extract the model's actual context-window size (and, when present, the
-// request size) from a provider error message. Provider phrasings observed:
+// Provider phrasings for the context-window size (and request size, when
+// present), tried in order:
 //   OpenAI:     "maximum context length is 128000 tokens. However, your
-//                messages resulted in 213998 tokens"
-//   OpenAI:     "This model's maximum context length is 8192 tokens, however
-//                you requested 9000 tokens"
+//                messages resulted in 213998 tokens" / "... you requested 9000 tokens"
 //   Anthropic:  "prompt is too long: 235812 tokens > 200000 maximum"
 //   Gemini:     "The input token count (1234567) exceeds the maximum number
 //                of tokens allowed (1048576)"
 //   DeepSeek:   "Range of input length should be [1, 65536]"
+const CONTEXT_LIMIT_PATTERNS: ReadonlyArray<{ re: RegExp; limit: number; requested?: number }> = [
+  { re: /maximum context length is\s+([\d,_\s]+)\s*tokens?[\s\S]*?(?:resulted in|requested)\s+([\d,_\s]+)/i, limit: 1, requested: 2 },
+  { re: /maximum context length is\s+([\d,_\s]+)/i, limit: 1 },
+  { re: /prompt is too long:\s*([\d,_\s]+)\s*tokens?\s*>\s*([\d,_\s]+)/i, limit: 2, requested: 1 },
+  { re: /input token count\s*\(([\d,_\s]+)\)[\s\S]*?\(([\d,_\s]+)\)/i, limit: 2, requested: 1 },
+  { re: /range of input length should be\s*\[\s*\d+\s*,\s*([\d,_\s]+)\s*\]/i, limit: 1 },
+];
+
 // Returns null when no number pair can be confidently extracted.
 export function parseContextLimitFromError(
   msg: string,
 ): { limit: number; requested?: number } | null {
   if (!msg) return null;
   const num = (s: string) => parseInt(s.replace(/[,_\s]/g, ""), 10);
-
-  // OpenAI "maximum context length is X tokens" (+ optional "resulted in Y" / "requested Y")
-  const openai = msg.match(
-    /maximum context length is\s+([\d,_\s]+)\s*tokens?[\s\S]*?(?:resulted in|requested)\s+([\d,_\s]+)/i,
-  );
-  if (openai) {
-    const limit = num(openai[1]);
-    const requested = num(openai[2]);
-    if (limit > 0) return { limit, requested: requested > 0 ? requested : undefined };
+  for (const pattern of CONTEXT_LIMIT_PATTERNS) {
+    const match = msg.match(pattern.re);
+    if (!match) continue;
+    const limit = num(match[pattern.limit]);
+    if (!(limit > 0)) continue;
+    if (pattern.requested === undefined) return { limit };
+    const requested = num(match[pattern.requested]);
+    return { limit, requested: requested > 0 ? requested : undefined };
   }
-  const openaiNoReq = msg.match(/maximum context length is\s+([\d,_\s]+)/i);
-  if (openaiNoReq) {
-    const limit = num(openaiNoReq[1]);
-    if (limit > 0) return { limit };
-  }
-
-  // Anthropic "prompt is too long: N tokens > M maximum"
-  const anthropic = msg.match(/prompt is too long:\s*([\d,_\s]+)\s*tokens?\s*>\s*([\d,_\s]+)/i);
-  if (anthropic) {
-    const requested = num(anthropic[1]);
-    const limit = num(anthropic[2]);
-    if (limit > 0) return { limit, requested: requested > 0 ? requested : undefined };
-  }
-
-  // Gemini "input token count (N) exceeds the maximum number of tokens allowed (M)"
-  const gemini = msg.match(/input token count\s*\(([\d,_\s]+)\)[\s\S]*?\(([\d,_\s]+)\)/i);
-  if (gemini) {
-    const requested = num(gemini[1]);
-    const limit = num(gemini[2]);
-    if (limit > 0) return { limit, requested: requested > 0 ? requested : undefined };
-  }
-
-  // DeepSeek "Range of input length should be [1, N]"
-  const deepseek = msg.match(/range of input length should be\s*\[\s*\d+\s*,\s*([\d,_\s]+)\s*\]/i);
-  if (deepseek) {
-    const limit = num(deepseek[1]);
-    if (limit > 0) return { limit };
-  }
-
   return null;
 }
 
-// Detect provider throttling. Anthropic / OpenAI SDKs throw an APIError
-// with `status === 429` and a message like "429 status code (no body)".
-// Context-overflow is checked first upstream, so this only fires for real
-// quota / per-minute throttling, not for oversized prompts.
+// Provider throttling (status 429); overflow is checked first, so this is real quota.
 export function isRateLimitError(err: unknown, msg: string): boolean {
   if (err && typeof err === "object") {
     const status = (err as { status?: unknown }).status;
@@ -958,10 +876,7 @@ export function isRateLimitError(err: unknown, msg: string): boolean {
   );
 }
 
-// Extract the `retry-after` hint the provider sent, in seconds. Both the
-// Anthropic and OpenAI SDKs expose response headers on the thrown
-// APIError as `err.headers` (a plain object with lowercase keys). Some
-// providers also embed the value in the error message.
+// The provider's `retry-after` hint in seconds, from SDK `err.headers` or the message.
 export function parseRetryAfterSeconds(err: unknown, msg: string): number | null {
   if (err && typeof err === "object") {
     const headers = (err as { headers?: unknown }).headers;
