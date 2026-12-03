@@ -96,13 +96,14 @@ const SYNTHETIC_BOOT_SUPPRESS_MS = 20_000;
 /** Per-attachment cap so a crafted huge file cannot blow the request budget (~11 MB base64). */
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
 const RECONNECT_DELAY_MS = 5_000;
-// createRequire keeps bundlers from statically resolving the optional legacy package.
-const REQUIRE = createRequire(import.meta.url);
-
 /** JIDs that are valid sendMessage targets: 1:1 phone number, 1:1 LID, or group. */
 const CHAT_JID = /@(?:s\.whatsapp\.net|g\.us|lid)$/;
 
 export class WhatsAppBridgeAdapter extends BaseBridgeAdapter {
+  // A class member (not a module-level const) so webpack cannot statically
+  // resolve the optional legacy package through createRequire.
+  private static readonly REQUIRE = createRequire(import.meta.url);
+
   private sock: WASocket | null = null;
   private stopping = false;
   /** Chats observed since connecting (history sync, chat/contact events, messages). */
@@ -125,7 +126,7 @@ export class WhatsAppBridgeAdapter extends BaseBridgeAdapter {
       try {
         baileys = (await import("@whiskeysockets/baileys")) as unknown as UnsafeBaileys;
       } catch {
-        baileys = REQUIRE("baileys") as UnsafeBaileys;
+        baileys = WhatsAppBridgeAdapter.REQUIRE("baileys") as UnsafeBaileys;
       }
       qrcode = await import("qrcode");
     } catch (err) {
