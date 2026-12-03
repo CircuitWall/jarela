@@ -1,15 +1,6 @@
-// Continuous voice-conversation coordinator.
-//
-// TTS state lives in a message bubble; capture state lives in the composer.
-// This module is the small shared state machine between them:
-//
-//   auto-spoken voice reply starts -> speaking
-//   speech ends or Stop is pressed -> request listening
-//   composer consumes the request -> starts capture
-//   5 s of silence in capture -> caller ends the conversation
-//
-// Only speech started by the auto-speak path registers here; a manual Play
-// button must not silently turn on the microphone.
+// Shared state machine between bubble TTS and composer capture:
+// auto-spoken reply -> speaking; end or Stop -> listen; composer captures; 5 s silence -> end.
+// Only auto-speak registers here; a manual Play must not turn on the microphone.
 export type VoiceConversationEvent =
   | { type: "state"; active: boolean; speaking: boolean }
   | { type: "listen" }
@@ -23,14 +14,17 @@ let stopSpeech: (() => void) | null = null;
 let pendingListen = false;
 const listeners = new Set<Listener>();
 
-function emit(event: VoiceConversationEvent): void {
-  for (const listener of listeners) {
-    try {
-      listener(event);
-    } catch {
-      // A broken listener must not stop the rest of the loop.
-    }
+/** A broken listener or a vanished clip must not stop the loop. */
+function safeCall<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch {
+    return undefined;
   }
+}
+
+function emit(event: VoiceConversationEvent): void {
+  for (const listener of listeners) safeCall(() => listener(event));
 }
 
 function stateEvent(): VoiceConversationEvent {
@@ -78,11 +72,7 @@ export function stopVoiceSpeech(): boolean {
   stopSpeech = null;
   speakingMessageId = null;
   emit(stateEvent());
-  try {
-    stop();
-  } catch {
-    // The clip is gone either way; listening should still start.
-  }
+  safeCall(stop);
   requestVoiceListen();
   return true;
 }
@@ -91,13 +81,7 @@ export function requestVoiceListen(): void {
   if (!active) return;
   pendingListen = true;
   for (const listener of listeners) {
-    let handled = false;
-    try {
-      handled = listener({ type: "listen" }) === true;
-    } catch {
-      // Ignore and try the next listener.
-    }
-    if (handled) {
+    if (safeCall(() => listener({ type: "listen" })) === true) {
       pendingListen = false;
       return;
     }
@@ -120,15 +104,8 @@ export function endVoiceConversation(): void {
   pendingListen = false;
   if (wasActive) emit({ type: "end" });
   emit({ type: "state", active: false, speaking: false });
-  // Ending the loop while a clip is still reading (manual mic press, failed
-  // clip) must silence it: the mic would otherwise pick the audio back up.
-  if (stop) {
-    try {
-      stop();
-    } catch {
-      // The clip is gone either way.
-    }
-  }
+  // Silence a clip still reading, or the mic would pick the audio back up.
+  if (stop) safeCall(stop);
 }
 
 export function _resetVoiceConversation(): void {

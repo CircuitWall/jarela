@@ -1,6 +1,6 @@
 "use client";
 import { Mic, Paperclip, Send, Square, X, Check } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { uploadBinaryFile, uploadImageFile } from "@/api/client";
 import type { ContentPart } from "@/api/types";
 import { downscaleImageFile } from "@/lib/attachments/downscale-image";
@@ -21,21 +21,15 @@ import {
 interface Props {
   attachments: ContentPart[];
   onAttachmentsChange: (a: ContentPart[]) => void;
-  // Default Send / Enter. Caller decides idle-send vs steer based on streaming state.
+  // Send / Enter: the caller picks idle-send vs steer.
   onSubmit: (text: string) => void;
-  // Cmd/Ctrl+Enter — explicit "queue this turn" path. Caller queues regardless of streaming.
+  // Cmd/Ctrl+Enter: always queue this turn.
   onQueue: (text: string) => void;
-  // Pure interrupt — abort the in-flight run without follow-up.
   onStop: () => void;
   streaming: boolean;
   disabled?: boolean;
   placeholder?: string;
-  // Voice input — rendered when the active agent has voice_enabled. The
-  // capture engine is picked per agent (ADR-0123): `browser` uses the Web
-  // Speech API, everything else records via MediaRecorder and posts to
-  // /api/v1/voice/transcribe. Capture is hands-free: a short silence pauses
-  // it, a longer silence ends the turn, and the transcript is handed back to
-  // the parent, which submits it and arms auto-speak-on-reply.
+  // ADR-0123 — hands-free voice input; the capture engine is picked per agent.
   voiceEnabled?: boolean;
   voiceSttEngine?: string | null;
   agentId?: string | null;
@@ -44,25 +38,20 @@ interface Props {
 
 const ACCEPT = "image/*,text/*,.ts,.tsx,.js,.jsx,.json,.md,.py,.go,.rs,.yaml,.yml,.toml,.sh,.sql,.pdf";
 const IMAGE_EXT_RE = /\.(avif|bmp|gif|heic|heif|jpe?g|png|svg|tiff?|webp)$/i;
+const NO_SPEECH = "No speech was detected.";
+const CONVERSATION_SILENCE = "Voice conversation ended after 5 seconds of silence.";
 
-// Registry of slash-commands. Keep in sync with handlers in ChatView.tsx.
-// To add: append here, then handle the literal in ChatView.handleSubmit.
+// Keep in sync with the literal handlers in useChatSubmitHandlers.
 const SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "/new", description: "save session to memory and start fresh" },
   { name: "/btw", description: "redirect: steer the running agent with this" },
 ];
 
-// iOS standalone-PWA detection. Used to gate `focus({preventScroll:true})`,
-// which keeps iOS from scrolling the layout viewport when the keyboard opens.
-// Sizing is handled globally by the `--actual-vh` bootstrap in app/layout.tsx:
-// when the keyboard opens, visualViewport.height shrinks, --actual-vh
-// shrinks, the AppShell shrinks, and the input bar naturally lands above the
-// keyboard. No translateY on the compose bar - that's double compensation.
+// Gates `focus({preventScroll:true})` so iOS PWAs don't scroll the layout viewport;
+// keyboard sizing is handled by the `--actual-vh` bootstrap in app/layout.tsx.
 function isIosStandalonePwa(): boolean {
   if (typeof window === "undefined") return false;
-  const ua = window.navigator.userAgent || "";
-  const isiOS = /iPhone|iPad|iPod/i.test(ua);
-  if (!isiOS) return false;
+  if (!/iPhone|iPad|iPod/i.test(window.navigator.userAgent || "")) return false;
   return window.matchMedia("(display-mode: standalone)").matches
     || window.matchMedia("(display-mode: fullscreen)").matches
     || (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
@@ -92,10 +81,7 @@ function attachmentKey(a: ContentPart, i: number): string {
 }
 
 export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, onStop, streaming, disabled, placeholder, voiceEnabled, voiceSttEngine, agentId, onVoiceTranscript }: Props) {
-  // Text state is intentionally LOCAL. Lifting it to ChatView would re-render
-  // the entire message list (every MessageBubble + ReactMarkdown pass) on
-  // every keystroke, which is the root cause of typing feeling sluggish on
-  // long threads. Parent only needs the text at submit/queue time.
+  // Text state stays local: lifting it would re-render the whole message list per keystroke.
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { recording, paused, transcribing, partial, voiceError, iosPwaFix, autoEnd, voiceSpeaking, startRecording, cancelRecording, finishRecording } = useVoiceRecording({ voiceEnabled, agentId, voiceSttEngine, onVoiceTranscript });
 
@@ -104,13 +90,10 @@ export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, 
   const { handlePaste, handleFileChange, removeAttachment } = useComposerAttachments({ onAttachmentsChange, attachments });
 
   return (
-    <div
-      className="workspace-gutter chat-composer shrink-0 border-t border-border/30 bg-surface/60 backdrop-blur-md pt-2"
-    >
+    <div className="workspace-gutter chat-composer shrink-0 border-t border-border/30 bg-surface/60 backdrop-blur-md pt-2">
       <AttachmentPreviews attachments={attachments} removeAttachment={removeAttachment} />
       <div className="relative flex gap-2 items-end">
-        {/* Slash-command popover. Anchored to the textarea via the relative
-            parent so it floats above the input without affecting layout. */}
+        {/* Slash-command popover, floating above the input. */}
         {showSuggestions && (
           <div className="absolute left-[52px] right-[52px] bottom-full mb-1 z-10 max-h-48 overflow-y-auto rounded-xl border border-border/60 bg-surface-2/95 shadow-lg backdrop-blur">
             {suggestions.map((s, i) => (
@@ -132,7 +115,6 @@ export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, 
           </div>
         )}
 
-        {/* Hidden file input */}
         <input
           ref={fileInputRef}
           type="file"
@@ -143,11 +125,10 @@ export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, 
           disabled={disabled}
         />
 
-        {/* Attach button */}
         <button
           onClick={() => fileInputRef.current?.click()}
           disabled={disabled || streaming}
-          className="shrink-0 h-11 w-11 flex items-center justify-center rounded-xl text-fg-faint hover:text-fg hover:bg-surface-3 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          className={`${ICON_BTN} text-fg-faint hover:text-fg hover:bg-surface-3`}
           title="Attach file or image"
         >
           <Paperclip size={16} />
@@ -193,9 +174,7 @@ export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, 
           <button
             onClick={() => { if (voiceSpeaking) stopVoiceSpeech(); else onStop(); }}
             className="glass-btn-stop shrink-0 h-11 w-11 flex items-center justify-center rounded-xl text-white transition-colors"
-            title={voiceSpeaking
-              ? "Stop reading and listen"
-              : "Stop (interrupt the run — typing steers instead)"}
+            title={voiceSpeaking ? "Stop reading and listen" : "Stop (interrupt the run — typing steers instead)"}
             aria-label={voiceSpeaking ? "Stop reading and listen" : "Stop"}
           >
             <Square size={16} />
@@ -213,30 +192,20 @@ export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, 
           <Send size={16} />
         </button>
       </div>
-      {voiceError && (
-        <p className="mt-1 text-[11px] text-rose-500" role="alert">{voiceError}</p>
-      )}
-      {voiceSpeaking && !recording && !transcribing && (
-        <p className="mt-1 text-[11px] text-fg-faint" aria-live="polite">
-          Reading the reply — press Stop to interrupt and speak.
-        </p>
-      )}
-      {recording && !voiceError && (
-        <p className="mt-1 text-[11px] text-fg-faint" aria-live="polite">
-          {paused
-            ? "Paused — keep talking to continue, or tap cancel."
-            : partial || "Listening…"}
-        </p>
-      )}
-      {transcribing && !voiceError && (
-        <p className="mt-1 text-[11px] text-fg-faint" aria-live="polite">Transcribing…</p>
-      )}
+      {voiceError && <p className="mt-1 text-[11px] text-rose-500" role="alert">{voiceError}</p>}
+      {voiceSpeaking && !recording && !transcribing && <VoiceHint>Reading the reply — press Stop to interrupt and speak.</VoiceHint>}
+      {recording && !voiceError && <VoiceHint>{paused ? "Paused — keep talking to continue, or tap cancel." : partial || "Listening…"}</VoiceHint>}
+      {transcribing && !voiceError && <VoiceHint>Transcribing…</VoiceHint>}
     </div>
   );
 }
 
-// Mic / cancel / finish cluster. Split out of InputBar so its render stays
-// under the function-size budget and the capture states stay legible.
+function VoiceHint({ children }: { children: ReactNode }) {
+  return <p className="mt-1 text-[11px] text-fg-faint" aria-live="polite">{children}</p>;
+}
+
+const ICON_BTN = "shrink-0 h-11 w-11 flex items-center justify-center rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
+
 function VoiceCaptureControls({ recording, autoEnd, transcribing, disabled, streaming, voiceSpeaking, onFinish, onCancel, onStart }: {
   recording: boolean;
   autoEnd: boolean;
@@ -254,7 +223,7 @@ function VoiceCaptureControls({ recording, autoEnd, transcribing, disabled, stre
         <button
           onClick={onFinish}
           disabled={transcribing}
-          className="shrink-0 h-11 w-11 flex items-center justify-center rounded-xl text-fg-faint hover:text-fg hover:bg-surface-3 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          className={`${ICON_BTN} text-fg-faint hover:text-fg hover:bg-surface-3`}
           title="Finish recording now"
           aria-label="Finish recording"
         >
@@ -264,10 +233,7 @@ function VoiceCaptureControls({ recording, autoEnd, transcribing, disabled, stre
       <button
         onClick={recording ? onCancel : onStart}
         disabled={disabled || streaming || transcribing || voiceSpeaking}
-        className={`shrink-0 h-11 w-11 flex items-center justify-center rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${recording
-          ? "bg-rose-500 text-white animate-pulse"
-          : "text-fg-faint hover:text-fg hover:bg-surface-3"
-          }`}
+        className={`${ICON_BTN} ${recording ? "bg-rose-500 text-white animate-pulse" : "text-fg-faint hover:text-fg hover:bg-surface-3"}`}
         title={recording ? "Cancel voice input" : transcribing ? "Transcribing…" : "Record voice message"}
         aria-label={recording ? "Cancel voice input" : "Record voice message"}
       >
@@ -302,37 +268,30 @@ function useVoiceRecording({ voiceEnabled, agentId, voiceSttEngine, onVoiceTrans
   const iosPwaFix = isIosStandalonePwa();
   const engine = normalizeSttEngine(voiceSttEngine);
 
-  // Conversation mode uses a 5 s leading-silence window: if the user does not
-  // start talking after a spoken reply, the loop ends instead of holding the mic.
-  function accept(text: string) {
-    const trimmed = text.trim();
-    if (trimmed) {
-      conversationRef.current = false;
-      onVoiceTranscript?.(trimmed);
-      return;
-    }
+  // Leaves conversation mode, reporting whether it was active.
+  function leaveConversation(): boolean {
     const inConversation = conversationRef.current;
     conversationRef.current = false;
-    setVoiceError(inConversation
-      ? "Voice conversation ended after 5 seconds of silence."
-      : "No speech was detected.");
+    return inConversation;
+  }
+
+  // Conversation mode's 5 s leading-silence window ends the loop instead of holding the mic.
+  function handleCaptureError(message: string) {
+    const inConversation = leaveConversation();
+    setVoiceError(inConversation && message === NO_SPEECH ? CONVERSATION_SILENCE : message);
     if (inConversation) endVoiceConversation();
   }
 
-  function handleCaptureError(message: string) {
-    const inConversation = conversationRef.current;
+  function accept(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed) return handleCaptureError(NO_SPEECH);
     conversationRef.current = false;
-    setVoiceError(inConversation && message === "No speech was detected."
-      ? "Voice conversation ended after 5 seconds of silence."
-      : message);
-    if (inConversation) endVoiceConversation();
+    onVoiceTranscript?.(trimmed);
   }
 
   async function startRecording(options?: { conversation?: boolean }) {
     if (!agentId || !voiceReadyRef.current || recordingRef.current || transcribingRef.current) return;
-    // iPhone/iPad Safari drops every `speak()` that is not armed by a user
-    // gesture — including the streamed reply, which happens seconds later. The
-    // mic press is the one gesture this path reliably gets.
+    // iOS Safari drops `speak()` calls not armed by a gesture; the mic press is the one we get.
     unlockBrowserSpeech();
     const conversation = options?.conversation === true;
     // A manual capture replaces any lingering conversation loop.
@@ -359,8 +318,7 @@ function useVoiceRecording({ voiceEnabled, agentId, voiceSttEngine, onVoiceTrans
         controlsRef.current = await startServerCapture({ ...handlers, agentId, engine }, captureOptions);
       }
     } catch (err) {
-      const inConversation = conversationRef.current;
-      conversationRef.current = false;
+      const inConversation = leaveConversation();
       setVoiceError(errorMessage(err));
       setRecording(false);
       setPaused(false);
@@ -401,8 +359,7 @@ function useVoiceRecording({ voiceEnabled, agentId, voiceSttEngine, onVoiceTrans
   }, []);
 
   function cancelRecording() {
-    const inConversation = conversationRef.current;
-    conversationRef.current = false;
+    const inConversation = leaveConversation();
     controlsRef.current?.cancel();
     controlsRef.current = null;
     if (inConversation) endVoiceConversation();
@@ -413,19 +370,7 @@ function useVoiceRecording({ voiceEnabled, agentId, voiceSttEngine, onVoiceTrans
     controlsRef.current = null;
   }
 
-  return {
-    recording,
-    paused,
-    transcribing,
-    partial,
-    voiceError,
-    iosPwaFix,
-    autoEnd,
-    voiceSpeaking,
-    startRecording,
-    cancelRecording,
-    finishRecording,
-  };
+  return { recording, paused, transcribing, partial, voiceError, iosPwaFix, autoEnd, voiceSpeaking, startRecording, cancelRecording, finishRecording };
 }
 
 function useComposerText({ streaming, disabled, attachments, onSubmit, onQueue }: {
@@ -439,18 +384,12 @@ function useComposerText({ streaming, disabled, attachments, onSubmit, onQueue }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [hlIdx, setHlIdx] = useState(0);
 
-  // After parent clears the input (send/queue/programmatic reset), collapse
-  // the textarea back to its single-line min-height. Without this the inline
-  // style.height set during typing persists, leaving an empty multi-line box.
+  // Collapse the auto-grown textarea once the input is cleared.
   useEffect(() => {
-    if (value.length === 0 && textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
+    if (value.length === 0 && textareaRef.current) textareaRef.current.style.height = "auto";
   }, [value]);
 
-  // Slash-command autocomplete is active only when the entire trimmed input
-  // is a `/`-prefixed token (no spaces). That keeps the popover from
-  // flashing when the user is mid-sentence and happens to type a slash.
+  // Autocomplete only while the whole input is a single `/`-prefixed token.
   const suggestions = useMemo(() => {
     const trimmed = value.trimStart();
     if (!trimmed.startsWith("/") || /\s/.test(trimmed)) return [];
@@ -465,8 +404,6 @@ function useComposerText({ streaming, disabled, attachments, onSubmit, onQueue }
     setHlIdx(0);
   }
 
-  // Fire submit/queue with the current text and clear locally. The parent
-  // doesn't see the live value during typing — only at this moment.
   function fireTurn(submit: Props["onSubmit"]) {
     if (disabled) return;
     if (!value.trim() && !attachments.length) return;
@@ -480,8 +417,7 @@ function useComposerText({ streaming, disabled, attachments, onSubmit, onQueue }
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (showSuggestions) {
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        // Tab always completes; Enter completes only when the current input
-        // is not yet a full command (so `/new<Enter>` still submits).
+        // Enter completes only a partial command, so `/new<Enter>` still submits.
         const exact = suggestions.find((s) => s.name === value.trim());
         if (!(e.key === "Enter" && exact)) {
           e.preventDefault();
@@ -505,8 +441,6 @@ function useComposerText({ streaming, disabled, attachments, onSubmit, onQueue }
 
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      // Cmd/Ctrl+Enter is the explicit "queue" shortcut. Plain Enter goes
-      // through onSubmit, which is steer-when-streaming / send-when-idle.
       if (e.metaKey || e.ctrlKey) fireQueue();
       else fireSubmit();
     }
@@ -519,29 +453,17 @@ function AttachmentPreviews({ attachments, removeAttachment }: {
   attachments: ContentPart[];
   removeAttachment: (idx: number) => void;
 }) {
-  return (<>
-    {/* Attachment previews */}
-    {attachments.length > 0 && (
-      <div className="flex flex-wrap gap-2 mb-2">
-        {attachments.map((a, i) => (
-          // Content-derived key — using the index reused DOM nodes when
-          // earlier attachments were removed, flashing the wrong preview
-          // (and the wrong filename) into the slot of the survivor.
+  if (attachments.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-2 mb-2">
+      {attachments.map((a, i) => {
+        const imageSrc = a.type === "image" ? `data:${a.media_type};base64,${a.data}` : a.type === "image_ref" ? `/api/v1/files/${encodeURIComponent(a.name)}` : null;
+        // Content-derived key: index keys flashed the wrong preview into a survivor's slot.
+        return (
           <div key={attachmentKey(a, i)} className="relative group shrink-0">
-            {a.type === "image" ? (
+            {imageSrc ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={`data:${a.media_type};base64,${a.data}`}
-                alt="attachment"
-                className="h-14 w-14 object-cover rounded-lg border border-border"
-              />
-            ) : a.type === "image_ref" ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={`/api/v1/files/${encodeURIComponent(a.name)}`}
-                alt="attachment"
-                className="h-14 w-14 object-cover rounded-lg border border-border"
-              />
+              <img src={imageSrc} alt="attachment" className="h-14 w-14 object-cover rounded-lg border border-border" />
             ) : (
               <div className="h-10 px-2.5 flex items-center gap-1.5 rounded-lg border border-border bg-surface-3 text-[11px] text-fg-muted max-w-[140px]">
                 <Paperclip size={11} className="shrink-0 text-fg-faint" />
@@ -555,11 +477,10 @@ function AttachmentPreviews({ attachments, removeAttachment }: {
               <X size={9} />
             </button>
           </div>
-        ))}
-      </div>
-    )}
-
-</>);
+        );
+      })}
+    </div>
+  );
 }
 
 function useComposerAttachments({ onAttachmentsChange, attachments }: {
@@ -577,7 +498,7 @@ function useComposerAttachments({ onAttachmentsChange, attachments }: {
       .catch(console.error);
   }
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
     if (!files.length) return;
     const parts = await Promise.all(files.map(fileToContentPart)).catch((err) => { console.error(err); return []; });

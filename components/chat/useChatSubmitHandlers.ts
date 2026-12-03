@@ -1,6 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { ContentPart, PendingAction } from "@/api/types";
-import type { AgentConfig } from "@/api/types";
+import type { AgentConfig, ContentPart, PendingAction } from "@/api/types";
 import { type ChatQueueApi } from "./useChatQueue";
 import { requestLiveSpeech } from "./auto-speak";
 import { buildProposalResponseMessage } from "@/lib/proposals/response-message";
@@ -8,8 +7,7 @@ import type { ChatRunOptions } from "./chat-helpers";
 
 interface Params {
   agentId: string | null;
-  // Hands a message to the run that is already streaming; resolves false when
-  // there was nothing to steer, so the caller falls back to queue-and-abort.
+  // Resolves false when there was nothing to steer (caller falls back to queue-and-abort).
   steerRun: (text: string) => Promise<boolean>;
   attachments: ContentPart[];
   setAttachments: React.Dispatch<React.SetStateAction<ContentPart[]>>;
@@ -22,24 +20,9 @@ interface Params {
   agentConfig: AgentConfig | null;
 }
 
-export function useChatSubmitHandlers({
-  agentId,
-  steerRun,
-  attachments,
-  setAttachments,
-  queue,
-  launchRun,
-  stopStreaming,
-  streaming,
-  onCompact,
-  pendingAutoSpeakRef,
-  agentConfig,
-}: Params) {
-  // Default Send / Enter. Send-when-idle, STEER-when-streaming.
-  // Steering hands the message to the running agent, which picks it up before
-  // its next model call (ADR-0080) — the run is NOT aborted, so its in-flight
-  // tool work survives. Only the Stop button interrupts. Attachments can't ride
-  // the steering channel, so those still queue and abort.
+export function useChatSubmitHandlers({ agentId, steerRun, attachments, setAttachments, queue, launchRun, stopStreaming, streaming, onCompact, pendingAutoSpeakRef, agentConfig }: Params) {
+  // ADR-0080 — send when idle, steer when streaming (the run is not aborted). Attachments
+  // can't ride the steering channel, so they queue and abort.
   const handleSubmit = useCallback(async (rawInput: string) => {
     let msg = rawInput.trim();
     if (!msg || !agentId) return;
@@ -57,8 +40,7 @@ export function useChatSubmitHandlers({
     if (streaming) stopStreaming();
   }, [agentId, attachments, launchRun, onCompact, queue, setAttachments, steerRun, stopStreaming, streaming]);
 
-  // Ctrl/Cmd+Enter — explicit "queue this turn" path. Always appends; never
-  // aborts. When idle and the queue is empty we just send normally.
+  // Ctrl/Cmd+Enter always appends and never aborts; idle with an empty queue just sends.
   const handleQueue = useCallback(async (rawInput: string) => {
     const msg = rawInput.trim();
     if (!msg || !agentId) return;
@@ -80,8 +62,7 @@ export function useChatSubmitHandlers({
       // Read this reply as it streams instead of waiting for the last token.
       requestLiveSpeech();
     }
-    // Mark the turn as spoken so the system prompt shapes the reply for
-    // listening instead of reading tables/code aloud.
+    // A spoken turn lets the system prompt shape the reply for listening.
     const options: ChatRunOptions = { messageMetadata: { voice_input: true } };
     if (queue.isReady()) { void launchRun(msg, [], options); return; }
     queue.enqueue(msg, [], options);
@@ -101,8 +82,7 @@ export function useChatSubmitHandlers({
     queue.enqueue(message, [], options);
   }, [agentId, launchRun, queue]);
 
-  // Shallow projection so the queued-bubble subtree doesn't re-reconcile
-  // on every streaming delta.
+  // Memoized projection so queued bubbles don't re-reconcile on every delta.
   const queuedMessages = useMemo(
     () => queue.queue.map((q) => ({
       id: q.id,
@@ -112,12 +92,5 @@ export function useChatSubmitHandlers({
     [queue.queue],
   );
 
-  return {
-    handleSubmit,
-    handleQueue,
-    handleVoiceTranscript,
-    handleRetryMessage,
-    handleProposalResolved,
-    queuedMessages,
-  };
+  return { handleSubmit, handleQueue, handleVoiceTranscript, handleRetryMessage, handleProposalResolved, queuedMessages };
 }

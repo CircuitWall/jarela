@@ -3,11 +3,7 @@ import { useEffect, useRef } from "react";
 import { api } from "@/api/client";
 import { applyThreadMeta, type ThreadMetaApplier } from "./chat-helpers";
 
-export function useThreadMetadataPolling(
-  threadId: string | null,
-  enabled: boolean,
-  metaApplier: ThreadMetaApplier,
-) {
+export function useThreadMetadataPolling(threadId: string | null, enabled: boolean, metaApplier: ThreadMetaApplier) {
   const metaRef = useRef(metaApplier);
   metaRef.current = metaApplier;
 

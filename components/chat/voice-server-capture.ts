@@ -1,13 +1,10 @@
-// Server-engine hands-free capture (Whisper / Gemini).
-//
-// Records with MediaRecorder while a mic-level VAD drives the same pause/end
-// states as the browser engine. Silence pauses the encoder briefly and a
-// longer silence stops it, uploads the clip, and delivers the transcript.
+// Server-engine hands-free capture (Whisper / Gemini): MediaRecorder plus a mic-level VAD that
+// pauses on short silence and stops, uploads and transcribes on a longer one.
 import { transcribeOnServer } from "@/lib/voice/stt/server";
 import { monitorVoiceActivity, type VoiceActivityMonitor } from "@/lib/voice/stt/activity";
 import type { SttEngine } from "@/lib/voice/stt/types";
 import { errorMessage } from "@/lib/utils/error";
-import type { CaptureControls } from "./voice-capture-types";
+import type { CaptureControls, CaptureOptions } from "./voice-capture-types";
 
 export interface ServerCaptureHandlers {
   agentId: string;
@@ -20,17 +17,10 @@ export interface ServerCaptureHandlers {
   onError(message: string): void;
 }
 
-export interface ServerCaptureOptions {
-  /** Leading silence before the capture aborts. Conversation mode uses 5 s. */
-  noSpeechMs?: number;
-}
-
 const NOOP: CaptureControls = { finish() { /* nothing to stop */ }, cancel() { /* nothing to stop */ } };
+const MIME_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
 
-export async function startServerCapture(
-  handlers: ServerCaptureHandlers,
-  options: ServerCaptureOptions = {},
-): Promise<CaptureControls> {
+export async function startServerCapture(handlers: ServerCaptureHandlers, options: CaptureOptions = {}): Promise<CaptureControls> {
   let recorder: MediaRecorder | null = null;
   let monitor: VoiceActivityMonitor | null = null;
   let stream: MediaStream | null = null;
@@ -47,11 +37,16 @@ export async function startServerCapture(
     recorder = null;
   }
 
-  function finish() {
-    if (finished) return;
+  function settle(): boolean {
+    if (finished) return false;
     finished = true;
     handlers.onRecording(false);
     handlers.onPaused(false);
+    return true;
+  }
+
+  function finish() {
+    if (!settle()) return;
     monitor?.stop();
     monitor = null;
     const active = recorder;
@@ -65,11 +60,8 @@ export async function startServerCapture(
   }
 
   function cancel(message?: string) {
-    if (finished) return;
-    finished = true;
+    if (!settle()) return;
     discard = true;
-    handlers.onRecording(false);
-    handlers.onPaused(false);
     const active = recorder;
     try {
       if (active && active.state !== "inactive") active.stop();
@@ -81,11 +73,7 @@ export async function startServerCapture(
   try {
     const activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     stream = activeStream;
-    const mime =
-      MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm"
-          : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4"
-            : "";
+    const mime = MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) ?? "";
     const rec = mime ? new MediaRecorder(activeStream, { mimeType: mime }) : new MediaRecorder(activeStream);
     recorder = rec;
     chunks = [];

@@ -1,6 +1,6 @@
 "use client";
 import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import type { AnchorHTMLAttributes, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
@@ -14,17 +14,11 @@ import { isLikelyLocalFileHref, openLocalFile } from "@/lib/ui/local-file";
 import { pushToast } from "@/lib/ui/toasts";
 import { errorMessage } from "@/lib/utils/error";
 import { stripVoiceDirectives } from "@/lib/voice/tone";
-// Tracks which TTS clips have started auto-playing this session so a clip
-// only autoplays once. Re-renders of the same <audio> (message refetched,
-// scroll into view, list re-render) won't trigger a replay. Keyed by the
-// full href (including any `?autoplay=1`). Cleared on hard refresh — exactly
-// the "session" semantics we want.
+
+// TTS clips that already auto-played this session (keyed by full href), so re-renders never replay.
 const playedAutoplayHrefs = new Set<string>();
 
-
 function InlineAudio({ href }: { href: string }) {
-  // Decide autoPlay at mount time: opt in only if the URL asked for it AND
-  // we haven't already auto-played this exact clip in this session.
   const wantsAuto = /[?&]autoplay=1\b/.test(href);
   const [auto] = useState(() => wantsAuto && !playedAutoplayHrefs.has(href));
   return (
@@ -41,9 +35,8 @@ function InlineAudio({ href }: { href: string }) {
   );
 }
 
-
-// Sanitizer schema = GitHub default + extras the agent is told it can use.
-// Anything not listed here gets stripped (scripts, event handlers, javascript: URLs).
+// GitHub default schema + the extras the agent may use; everything else (scripts,
+// event handlers, javascript: URLs) is stripped.
 const sanitizeSchema = {
   ...defaultSchema,
   tagNames: [
@@ -63,22 +56,15 @@ const sanitizeSchema = {
   },
 };
 
-
-// Module-scope plugin arrays — passing fresh array literals to ReactMarkdown
-// on every render of MarkdownContent forced react-markdown's internal
-// useMemo() inputs to differ each time, defeating its plugin-pipeline
-// memoization. Hoisting these makes the references stable across renders.
+// Module-scope plugin arrays keep react-markdown's pipeline memoization stable.
 const MD_REMARK_PLUGINS = [remarkGfm];
 
-// rehype-highlight runs after rehype-raw (so any raw HTML <code> blocks are
-// also highlighted) and before rehype-sanitize (so the spans/classes it adds
-// pass through the sanitizer's allow-list rather than being stripped).
+// Highlight after rehype-raw (raw <code> too) and before sanitize (so its classes pass the allow-list).
 const MD_REHYPE_PLUGINS: import("unified").PluggableList = [
   rehypeRaw,
   [rehypeHighlight, { detect: true, ignoreMissing: true }],
   [rehypeSanitize, sanitizeSchema],
 ];
-
 
 interface LocalFilePreview {
   path: string;
@@ -90,6 +76,9 @@ interface LocalFilePreview {
   error?: string;
 }
 
+function chatToast(kind: "success" | "error", title: string, body: string, threadId: string | null | undefined, ttl: number) {
+  pushToast({ kind, source: "system", sourceLabel: "Chat", title, body, agent_id: null, thread_id: threadId ?? null, ttl });
+}
 
 function LocalFileLink({ href, threadId, children, className, title }: { href: string; threadId?: string | null; children: ReactNode; className?: string; title?: string }) {
   const [preview, setPreview] = useState<LocalFilePreview | null>(null);
@@ -99,16 +88,7 @@ function LocalFileLink({ href, threadId, children, className, title }: { href: s
   const openDefault = useCallback(async () => {
     setOpenError(null);
     await openLocalFile(href, threadId);
-    pushToast({
-      kind: "success",
-      source: "system",
-      sourceLabel: "Chat",
-      title: "Opening file",
-      body: "Sent the file to the operating system default app.",
-      agent_id: null,
-      thread_id: threadId ?? null,
-      ttl: 1800,
-    });
+    chatToast("success", "Opening file", "Sent the file to the operating system default app.", threadId, 1800);
   }, [href, threadId]);
 
   const activate = useCallback(async () => {
@@ -126,16 +106,7 @@ function LocalFileLink({ href, threadId, children, className, title }: { href: s
     } catch (err) {
       const msg = errorMessage(err);
       setOpenError(msg);
-      pushToast({
-        kind: "error",
-        source: "system",
-        sourceLabel: "Chat",
-        title: "Could not open file",
-        body: msg,
-        agent_id: null,
-        thread_id: threadId ?? null,
-        ttl: 5000,
-      });
+      chatToast("error", "Could not open file", msg, threadId, 5000);
     } finally {
       setLoading(false);
     }
@@ -177,7 +148,6 @@ function LocalFileLink({ href, threadId, children, className, title }: { href: s
   );
 }
 
-
 function reactChildrenToText(children: ReactNode): string {
   if (children == null || typeof children === "boolean") return "";
   if (typeof children === "string" || typeof children === "number") return String(children);
@@ -188,160 +158,119 @@ function reactChildrenToText(children: ReactNode): string {
   return "";
 }
 
-
-// Markdown image renderer with a one-time automatic retry. If both attempts
-// fail (common on transient local-network/SW races), show a compact fallback
-// with explicit actions instead of a broken image icon.
-function ResilientMarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
+/** Retries a failed load once automatically, then reports failure until retried manually. */
+function useRetryOnce() {
   const [retryNonce, setRetryNonce] = useState(0);
   const [failed, setFailed] = useState(false);
+  return {
+    retryNonce,
+    failed,
+    onError: () => {
+      if (retryNonce === 0) setRetryNonce(1);
+      else setFailed(true);
+    },
+    retry: () => {
+      setFailed(false);
+      setRetryNonce((n) => n + 1);
+    },
+  };
+}
+
+function InvalidBlock({ children }: { children: ReactNode }) {
+  return (
+    <div className="my-2 px-3 py-2 rounded border border-rose-800/60 bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300">
+      {children}
+    </div>
+  );
+}
+
+function LoadFailedNotice({ message, onRetry, href, linkLabel, linkCls }: { message: string; onRetry: () => void; href: string; linkLabel: string; linkCls: string }) {
+  return (
+    <div className="my-2 px-3 py-2 rounded border border-amber-700/50 bg-amber-900/20 text-xs text-amber-300">
+      <div>{message}</div>
+      <div className="mt-1 flex items-center gap-2">
+        <button type="button" className="px-2 py-1 rounded border border-amber-500/60 hover:bg-amber-900/30" onClick={onRetry}>
+          Retry
+        </button>
+        <a href={href} target="_blank" rel="noopener noreferrer" className={`underline decoration-dotted hover:decoration-solid${linkCls}`}>
+          {linkLabel}
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function ResilientMarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
+  const { retryNonce, failed, onError, retry } = useRetryOnce();
   const [open, setOpen] = useState(false);
   const objectUrl = useMemo(() => (src instanceof Blob ? URL.createObjectURL(src) : null), [src]);
 
-  useEffect(() => {
-    return () => {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
+  useEffect(() => () => {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }, [objectUrl]);
 
   const normalizedSrc = typeof src === "string" ? src : objectUrl ?? "";
-  const effectiveSrc = normalizedSrc
-    ? `${normalizedSrc}${normalizedSrc.includes("?") ? "&" : "?"}retry=${retryNonce}`
-    : "";
-
-  if (!normalizedSrc) {
-    return (
-      <div className="my-2 px-3 py-2 rounded border border-rose-800/60 bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300">
-        Invalid image URL in markdown.
-      </div>
-    );
-  }
-
+  if (!normalizedSrc) return <InvalidBlock>Invalid image URL in markdown.</InvalidBlock>;
   if (failed) {
-    return (
-      <div className="my-2 px-3 py-2 rounded border border-amber-700/50 bg-amber-900/20 text-xs text-amber-300">
-        <div>Image failed to load.</div>
-        <div className="mt-1 flex items-center gap-2">
-          <button
-            type="button"
-            className="px-2 py-1 rounded border border-amber-500/60 hover:bg-amber-900/30"
-            onClick={() => {
-              setFailed(false);
-              setRetryNonce((n) => n + 1);
-            }}
-          >
-            Retry
-          </button>
-          <a
-            href={normalizedSrc}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline decoration-dotted hover:decoration-solid break-all"
-          >
-            Open image
-          </a>
-        </div>
-      </div>
-    );
+    return <LoadFailedNotice message="Image failed to load." onRetry={retry} href={normalizedSrc} linkLabel="Open image" linkCls=" break-all" />;
   }
 
   return (
     <>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={effectiveSrc}
+        src={`${normalizedSrc}${normalizedSrc.includes("?") ? "&" : "?"}retry=${retryNonce}`}
         alt={alt ?? "image"}
         loading="lazy"
         className="rounded-lg border border-border/50 cursor-zoom-in hover:border-fg-faint transition-colors"
         onClick={(event) => {
-          // Enlarging stays in-app even when the image sits inside a markdown
-          // link, which would otherwise also open a new window.
+          // Enlarging stays in-app even when the image sits inside a markdown link.
           event.preventDefault();
           event.stopPropagation();
           setOpen(true);
         }}
-        onError={() => {
-          if (retryNonce === 0) {
-            setRetryNonce(1);
-            return;
-          }
-          setFailed(true);
-        }}
+        onError={onError}
       />
       <ImagePreviewDialog src={normalizedSrc} alt={alt ?? "image"} open={open} onClose={() => setOpen(false)} />
     </>
   );
 }
 
+const MAP_FIELDS = ["q", "center", "zoom", "origin", "destination", "search", "mode"] as const;
 
-// Renders a Google Maps Embed inside an iframe whose src points at our
-// server-side proxy (/api/v1/maps/embed). The proxy injects the API key so
-// it never appears in chat HTML. Triggered by ```map fenced blocks emitted
-// by the agent — see PRESENTATION_CTX in lib/agents/run-thread.ts.
-function MapEmbed({ payload }: { payload: string }) {
-  const [retryNonce, setRetryNonce] = useState(0);
-  const [failed, setFailed] = useState(false);
-  let params: URLSearchParams | null = null;
-  let parseError: string | null = null;
+function parseMapPayload(payload: string): { params: URLSearchParams | null; error: string | null } {
   try {
     const obj = JSON.parse(payload) as Record<string, unknown>;
     const sp = new URLSearchParams();
-    for (const k of ["q", "center", "zoom", "origin", "destination", "search", "mode"] as const) {
+    for (const k of MAP_FIELDS) {
       const v = obj[k];
       if (typeof v === "string" && v.length > 0) sp.set(k, v);
       else if (typeof v === "number") sp.set(k, String(v));
     }
-    if ([...sp.keys()].length === 0) parseError = "no recognized fields (q / center / origin+destination / search)";
-    else params = sp;
+    if ([...sp.keys()].length === 0) return { params: null, error: "no recognized fields (q / center / origin+destination / search)" };
+    return { params: sp, error: null };
   } catch (e) {
-    parseError = errorMessage(e);
+    return { params: null, error: errorMessage(e) };
   }
+}
 
-  if (!params) {
-    return (
-      <div className="my-2 px-3 py-2 rounded border border-rose-800/60 bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300">
-        Invalid map block: {parseError}
-      </div>
-    );
-  }
-  const src = `/api/v1/maps/embed?${params.toString()}${retryNonce > 0 ? `&retry=${retryNonce}` : ""}`;
+// ```map fences (PRESENTATION_CTX in lib/agents/run-thread.ts) embed through the
+// /api/v1/maps/embed proxy, which injects the API key server-side.
+function MapEmbed({ payload }: { payload: string }) {
+  const { retryNonce, failed, onError, retry } = useRetryOnce();
+  const { params, error } = parseMapPayload(payload);
+  if (!params) return <InvalidBlock>Invalid map block: {error}</InvalidBlock>;
 
   if (failed) {
     const q = params.get("q") ?? params.get("search") ?? params.get("center") ?? "";
-    const direct = q
-      ? `https://www.google.com/maps?q=${encodeURIComponent(q)}`
-      : "https://www.google.com/maps";
-    return (
-      <div className="my-2 px-3 py-2 rounded border border-amber-700/50 bg-amber-900/20 text-xs text-amber-300">
-        <div>Map failed to load.</div>
-        <div className="mt-1 flex items-center gap-2">
-          <button
-            type="button"
-            className="px-2 py-1 rounded border border-amber-500/60 hover:bg-amber-900/30"
-            onClick={() => {
-              setFailed(false);
-              setRetryNonce((n) => n + 1);
-            }}
-          >
-            Retry
-          </button>
-          <a
-            href={direct}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline decoration-dotted hover:decoration-solid"
-          >
-            Open in Google Maps
-          </a>
-        </div>
-      </div>
-    );
+    const direct = q ? `https://www.google.com/maps?q=${encodeURIComponent(q)}` : "https://www.google.com/maps";
+    return <LoadFailedNotice message="Map failed to load." onRetry={retry} href={direct} linkLabel="Open in Google Maps" linkCls="" />;
   }
 
   return (
     <div className="my-2 rounded overflow-hidden border border-border bg-surface-2">
       <iframe
-        src={src}
+        src={`/api/v1/maps/embed?${params.toString()}${retryNonce > 0 ? `&retry=${retryNonce}` : ""}`}
         title="Map"
         width="100%"
         height="320"
@@ -349,36 +278,85 @@ function MapEmbed({ payload }: { payload: string }) {
         referrerPolicy="no-referrer-when-downgrade"
         allowFullScreen
         style={{ border: 0, display: "block" }}
-        onError={() => {
-          if (retryNonce === 0) {
-            setRetryNonce(1);
-            return;
-          }
-          setFailed(true);
-        }}
+        onError={onError}
       />
     </div>
   );
 }
 
+type SourceManifest = ReadonlyMap<number, { href: string; label: string }>;
 
-// Memoized: this component appears under every assistant bubble and during
-// streaming gets re-rendered on every rAF flush. The inner ReactMarkdown
-// pipeline (remark + rehype passes, syntax highlighting via rehypeHighlight,
-// custom <a> / <code> renderers) is the expensive part — re-running it
-// against unchanged text on every parent render shows up as jank on long
-// threads. With memo, only the in-flight bubble re-renders during streaming;
-// persisted siblings sit idle.
-export const MarkdownContent = memo(function MarkdownContent({ text, streaming, onInAppLink, unverifiedLinks, sourceManifest, threadId }: { text: string; streaming?: boolean; onInAppLink?: (href: string) => void; unverifiedLinks?: ReadonlySet<string>; sourceManifest?: ReadonlyMap<number, { href: string; label: string }>; threadId?: string | null }) {
-  // Inline-citation pre-processor. The agent writes `[3]` markers in-prose;
-  // we resolve each to a markdown link `[3](href)` BEFORE react-markdown
-  // parses the string so the existing <a> renderer below picks it up with
-  // no special-casing. Markers whose number isn't in the manifest are
-  // left untouched (they'll show as plain `[3]` text) so an invented
-  // number is visibly un-linked rather than silently mis-routed.
+const INLINE_AUDIO_RE = /^\/api\/v1\/files\/[^?#]+\.(wav|mp3|ogg|webm|m4a)(\?|#|$)/i;
+const UNVERIFIED_TITLE = "Agent did not visit this source in this conversation — the citation may be invented.";
+
+function citationMarkerText(children: ReactNode): string | null {
+  const only = Array.isArray(children) && children.length === 1 ? children[0] : children;
+  return typeof only === "string" && /^\[\d+\]$/.test(only) ? only : null;
+}
+
+function MarkdownLink({ href, children, rest, onInAppLink, unverifiedLinks, sourceManifest, threadId }: {
+  href?: string;
+  children: ReactNode;
+  rest: AnchorHTMLAttributes<HTMLAnchorElement>;
+  onInAppLink?: (href: string) => void;
+  unverifiedLinks?: ReadonlySet<string>;
+  sourceManifest?: SourceManifest;
+  threadId?: string | null;
+}) {
+  // A local audio file link becomes the player itself; `?autoplay=1` asks to start immediately.
+  if (href && INLINE_AUDIO_RE.test(href)) return <InlineAudio href={href} />;
+  const isUnverified = !!(href && unverifiedLinks?.has(href));
+  const unverifiedTitle = isUnverified ? UNVERIFIED_TITLE : undefined;
+  const className = `${rest.className ?? ""} ${isUnverified ? "decoration-warn decoration-wavy underline-offset-2" : ""}`.trim();
+  const body = (
+    <>
+      {children}
+      {isUnverified && <sup className="text-warn ml-0.5" aria-label="unverified citation">⚠</sup>}
+    </>
+  );
+  if (href && isLikelyLocalFileHref(href)) {
+    return <LocalFileLink href={href} threadId={threadId} title={unverifiedTitle ?? rest.title} className={className}>{body}</LocalFileLink>;
+  }
+  const parsed = href ? parseHref(href) : undefined;
+  const inApp = !!parsed && !parsed.external && (!!parsed.tab || !!parsed.hash || (!!parsed.thread && !!parsed.agent));
+  const citationText = citationMarkerText(children);
+  // `[N]` markers render as superscript chips titled with the source label.
+  if (citationText && href) {
+    const entry = sourceManifest?.get(parseInt(citationText.slice(1, -1), 10));
+    const newWindow = !href.startsWith("#") && !inApp;
+    return (
+      <a
+        {...rest}
+        href={href}
+        target={newWindow ? "_blank" : undefined}
+        rel={newWindow ? "noopener noreferrer" : undefined}
+        title={entry?.label ?? unverifiedTitle ?? href}
+        onClick={inApp && onInAppLink ? (e) => { e.preventDefault(); onInAppLink(href); } : undefined}
+        className="jarela-citation"
+      >
+        {citationText}
+      </a>
+    );
+  }
+  if (inApp && href && onInAppLink) {
+    return (
+      <a {...rest} href={href} title={unverifiedTitle ?? rest.title} className={className} onClick={(e) => { e.preventDefault(); onInAppLink(href); }}>
+        {body}
+      </a>
+    );
+  }
+  return (
+    <a {...rest} href={href} target="_blank" rel="noopener noreferrer" title={unverifiedTitle ?? rest.title} className={className}>
+      {body}
+    </a>
+  );
+}
+
+// Memoized: the markdown pipeline is the expensive part; only the in-flight bubble re-renders while streaming.
+export const MarkdownContent = memo(function MarkdownContent({ text, streaming, onInAppLink, unverifiedLinks, sourceManifest, threadId }: { text: string; streaming?: boolean; onInAppLink?: (href: string) => void; unverifiedLinks?: ReadonlySet<string>; sourceManifest?: SourceManifest; threadId?: string | null }) {
+  // Resolve in-prose `[N]` markers to links before parsing; unknown numbers stay visibly un-linked.
   const renderedText = useMemo(() => {
-    // Delivery directives (`[[tone: …]]`, `<sigh>`) steer speech only; they
-    // must never be visible in the bubble or selectable as transcript text.
+    // Delivery directives (`[[tone: …]]`, `<sigh>`) steer speech only and are never shown.
     const clean = stripVoiceDirectives(text);
     if (!sourceManifest || sourceManifest.size === 0) return clean;
     return clean.replace(/(?<!\])\[(\d+)\]/g, (match, raw: string) => {
@@ -393,104 +371,18 @@ export const MarkdownContent = memo(function MarkdownContent({ text, streaming, 
         rehypePlugins={MD_REHYPE_PLUGINS}
         components={{
           a({ href, children, ...rest }) {
-            const parsed = href ? parseHref(href) : undefined;
-            const isUnverified = !!(href && unverifiedLinks?.has(href));
-            // Detect citation markers: link text is literally `[N]` where N
-            // is a positive integer. These are rendered as small superscript
-            // chips (Wikipedia-style) so they're scannable as citations and
-            // distinct from ordinary inline links.
-            const isCitationMarker =
-              Array.isArray(children) && children.length === 1
-                ? typeof children[0] === "string" && /^\[\d+\]$/.test(children[0])
-                : typeof children === "string" && /^\[\d+\]$/.test(children);
-            const citationText = isCitationMarker
-              ? (Array.isArray(children) ? (children[0] as string) : (children as string))
-              : null;
-            // Inline audio: any link to a local /api/v1/files/*.{wav,mp3,ogg,webm,m4a}
-            // becomes a native <audio controls> player. The original anchor
-            // text is dropped — the player IS the answer. An `?autoplay=1`
-            // query string lets the agent (via generate_voice) ask the
-            // browser to start playback immediately.
-            if (href && /^\/api\/v1\/files\/[^?#]+\.(wav|mp3|ogg|webm|m4a)(\?|#|$)/i.test(href)) {
-              return <InlineAudio href={href} />;
-            }
-            const unverifiedCls = isUnverified ? "decoration-warn decoration-wavy underline-offset-2" : "";
-            const unverifiedTitle = isUnverified ? "Agent did not visit this source in this conversation — the citation may be invented." : undefined;
-            if (href && isLikelyLocalFileHref(href)) {
-              return (
-                <LocalFileLink href={href} threadId={threadId} title={unverifiedTitle ?? rest.title} className={`${rest.className ?? ""} ${unverifiedCls}`.trim()}>
-                  {children}
-                  {isUnverified && <sup className="text-warn ml-0.5" aria-label="unverified citation">⚠</sup>}
-                </LocalFileLink>
-              );
-            }
-            const inApp = !!parsed && !parsed.external && (!!parsed.tab || !!parsed.hash || (!!parsed.thread && !!parsed.agent));
-            // Citation-marker rendering: superscript chip with a tooltip
-            // showing the source label so the user can preview what the
-            // marker points to without clicking. The href is still active
-            // (jumps to anchor for #msg-… or opens external for URLs).
-            if (isCitationMarker && href) {
-              const markerNum = parseInt(citationText!.replace(/[\[\]]/g, ""), 10);
-              const entry = Number.isFinite(markerNum) ? sourceManifest?.get(markerNum) : undefined;
-              const title = entry?.label ?? unverifiedTitle ?? href;
-              const isAnchor = href.startsWith("#");
-              return (
-                <a
-                  {...rest}
-                  href={href}
-                  target={isAnchor || inApp ? undefined : "_blank"}
-                  rel={isAnchor || inApp ? undefined : "noopener noreferrer"}
-                  title={title}
-                  onClick={inApp && onInAppLink ? (e) => { e.preventDefault(); onInAppLink(href); } : undefined}
-                  className="jarela-citation"
-                >
-                  {citationText}
-                </a>
-              );
-            }
-            if (inApp && href && onInAppLink) {
-              return (
-                <a
-                  {...rest}
-                  href={href}
-                  title={unverifiedTitle ?? rest.title}
-                  className={`${rest.className ?? ""} ${unverifiedCls}`.trim()}
-                  onClick={(e) => { e.preventDefault(); onInAppLink(href); }}
-                >
-                  {children}
-                  {isUnverified && <sup className="text-warn ml-0.5" aria-label="unverified citation">⚠</sup>}
-                </a>
-              );
-            }
-            return (
-              <a
-                {...rest}
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={unverifiedTitle ?? rest.title}
-                className={`${rest.className ?? ""} ${unverifiedCls}`.trim()}
-              >
-                {children}
-                {isUnverified && <sup className="text-warn ml-0.5" aria-label="unverified citation">⚠</sup>}
-              </a>
-            );
+            return <MarkdownLink href={href} rest={rest} onInAppLink={onInAppLink} unverifiedLinks={unverifiedLinks} sourceManifest={sourceManifest} threadId={threadId}>{children}</MarkdownLink>;
           },
           pre({ children }) {
-            // CodeFence renders its own <pre>, so collapse react-markdown's
-            // outer wrapper to avoid <pre><pre>...</pre></pre>.
+            // CodeFence renders its own <pre>.
             return <>{children}</>;
           },
           code({ className, children }) {
-            const match = /language-(\w+)/.exec(className ?? "");
-            if (match?.[1] === "map") {
-              return <MapEmbed payload={reactChildrenToText(children).replace(/\n$/, "")} />;
-            }
-            if (match?.[1] === "mermaid") {
-              return <MermaidFence source={reactChildrenToText(children).replace(/\n$/, "")} />;
-            }
-            return match ? (
-              <CodeFence language={match[1]} className={className ?? ""}>{children}</CodeFence>
+            const language = /language-(\w+)/.exec(className ?? "")?.[1];
+            if (language === "map") return <MapEmbed payload={reactChildrenToText(children).replace(/\n$/, "")} />;
+            if (language === "mermaid") return <MermaidFence source={reactChildrenToText(children).replace(/\n$/, "")} />;
+            return language ? (
+              <CodeFence language={language} className={className ?? ""}>{children}</CodeFence>
             ) : (
               <code className="bg-surface-2 px-1 rounded text-fg-muted break-all">{children}</code>
             );
@@ -507,7 +399,7 @@ export const MarkdownContent = memo(function MarkdownContent({ text, streaming, 
   );
 });
 
-
+// `className` already carries rehype-highlight's `hljs language-X` for the github-dark theme.
 function CodeFence({ language, className, children }: { language: string; className: string; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const codeText = useMemo(() => reactChildrenToText(children).replace(/\n$/, ""), [children]);
@@ -519,9 +411,6 @@ function CodeFence({ language, className, children }: { language: string; classN
     }).catch(console.error);
   }, [codeText]);
 
-  // rehype-highlight already populated `className` with `hljs language-X`
-  // plus per-token spans inside `children`. The `hljs` class drives styling
-  // from the imported github-dark theme.
   return (
     <div className="relative my-2 rounded-md overflow-hidden border border-border/60">
       <div className="flex items-center justify-between px-2 py-1 text-[10px] bg-surface-3 text-fg-faint uppercase tracking-wide">
@@ -542,7 +431,6 @@ function CodeFence({ language, className, children }: { language: string; classN
     </div>
   );
 }
-
 
 function MermaidFence({ source }: { source: string }) {
   const renderId = `mermaid-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -570,11 +458,12 @@ function MermaidFence({ source }: { source: string }) {
     return () => { cancelled = true; };
   }, [renderId, source]);
 
+  const sourceFence = <CodeFence language="mermaid" className="language-mermaid"><>{source}</></CodeFence>;
   if (error) {
     return (
       <div className="my-2 rounded-md border border-warn/40 bg-warn/5 p-2">
         <p className="mb-1 text-[10px] uppercase tracking-wide text-warn">Mermaid preview unavailable</p>
-        <CodeFence language="mermaid" className="language-mermaid"><>{source}</></CodeFence>
+        {sourceFence}
       </div>
     );
   }
@@ -595,69 +484,53 @@ function MermaidFence({ source }: { source: string }) {
           Download SVG
         </a>
       </div>
-      <div
-        className="max-w-full overflow-x-auto p-3"
-        dangerouslySetInnerHTML={{ __html: svg }}
-        role="img"
-        aria-label="Mermaid diagram"
-      />
+      <div className="max-w-full overflow-x-auto p-3" dangerouslySetInnerHTML={{ __html: svg }} role="img" aria-label="Mermaid diagram" />
       <details className="border-t border-border/60 px-2 py-1 text-xs text-fg-muted">
         <summary className="cursor-pointer">Diagram source</summary>
-        <CodeFence language="mermaid" className="language-mermaid"><>{source}</></CodeFence>
+        {sourceFence}
       </details>
     </div>
   );
 }
 
+function filesUrl(name: string): string {
+  return `/api/v1/files/${encodeURIComponent(name)}`;
+}
 
-export function ContentPartView({ part, isUser: _isUser, onInAppLink, unverifiedLinks, sourceManifest, threadId }: { part: ContentPart; isUser: boolean; onInAppLink?: (href: string) => void; unverifiedLinks?: ReadonlySet<string>; sourceManifest?: ReadonlyMap<number, { href: string; label: string }>; threadId?: string | null }) {
+function MediaWithName({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div className="mt-1 max-w-md">
+      {children}
+      <div className="mt-0.5 text-[10px] text-fg-faint truncate">{name}</div>
+    </div>
+  );
+}
+
+export function ContentPartView({ part, onInAppLink, unverifiedLinks, sourceManifest, threadId }: { part: ContentPart; isUser: boolean; onInAppLink?: (href: string) => void; unverifiedLinks?: ReadonlySet<string>; sourceManifest?: SourceManifest; threadId?: string | null }) {
   if (part.type === "text") {
     return <MarkdownContent text={part.text} onInAppLink={onInAppLink} unverifiedLinks={unverifiedLinks} sourceManifest={sourceManifest} threadId={threadId} />;
   }
-  if (part.type === "image") {
-    return <ClickableImage src={`data:${part.media_type};base64,${part.data}`} />;
+  if (part.type === "image") return <ClickableImage src={`data:${part.media_type};base64,${part.data}`} />;
+  // ADR-0065 — ref-based images and files are served from /api/v1/files/[name].
+  if (part.type === "image_ref") return <ClickableImage src={filesUrl(part.name)} />;
+  if (part.type === "file_ref") return <AttachmentLink href={filesUrl(part.name)} filename={part.filename} />;
+  // Audio/video attachments (e.g. bridge voice notes) play inline; others link out.
+  const dataUrl = `data:${part.media_type};base64,${part.data}`;
+  if (part.media_type.startsWith("audio/")) {
+    return <MediaWithName name={part.name}><audio controls className="w-full" src={dataUrl} /></MediaWithName>;
   }
-  if (part.type === "image_ref") {
-    // Ref-based image — server-hosted at /api/v1/files/[name]. See ADR-0065.
-    return <ClickableImage src={`/api/v1/files/${encodeURIComponent(part.name)}`} />;
+  if (part.media_type.startsWith("video/")) {
+    return (
+      <MediaWithName name={part.name}>
+        <video controls playsInline className="w-full rounded-xl border border-border/40" style={{ maxHeight: "400px" }} src={dataUrl} />
+      </MediaWithName>
+    );
   }
-  if (part.type === "file_ref") {
-    return <AttachmentLink href={`/api/v1/files/${encodeURIComponent(part.name)}`} filename={part.filename} />;
-  }
-  // File attachment — render an inline player for audio/video so voice
-  // notes and short clips from the WhatsApp bridge are usable in-bubble.
-  // Other file types still fall through to a download/open-in-new-tab link.
-  const file = part;
-  const dataUrl = `data:${file.media_type};base64,${file.data}`;
-  // For text files our data field is plain text, not base64. Detect and wrap.
-  const href = /^text\/|^application\/json$/.test(file.media_type)
-    ? `data:${file.media_type};charset=utf-8,${encodeURIComponent(file.data)}`
+  // Text files carry plain text, not base64.
+  const href = /^text\/|^application\/json$/.test(part.media_type)
+    ? `data:${part.media_type};charset=utf-8,${encodeURIComponent(part.data)}`
     : dataUrl;
-  if (file.media_type.startsWith("audio/")) {
-    return (
-      <div className="mt-1 max-w-md">
-        {/* Native controls keep play/pause/seek consistent with the OS;
-            the filename hint below disambiguates voice-note vs file. */}
-        <audio controls className="w-full" src={dataUrl} />
-        <div className="mt-0.5 text-[10px] text-fg-faint truncate">{file.name}</div>
-      </div>
-    );
-  }
-  if (file.media_type.startsWith("video/")) {
-    return (
-      <div className="mt-1 max-w-md">
-        <video
-          controls
-          playsInline
-          className="w-full rounded-xl border border-border/40"
-          style={{ maxHeight: "400px" }}
-          src={dataUrl}
-        />
-        <div className="mt-0.5 text-[10px] text-fg-faint truncate">{file.name}</div>
-      </div>
-    );
-  }
-  return <AttachmentLink href={href} filename={file.name} />;
+  return <AttachmentLink href={href} filename={part.name} />;
 }
 
 function AttachmentLink({ href, filename }: { href: string; filename: string }) {
@@ -675,10 +548,7 @@ function AttachmentLink({ href, filename }: { href: string; filename: string }) 
   );
 }
 
-
-// Image attachment — thumbnail in the bubble, click for a full-screen lightbox.
-// Accepts either a `data:` URL (inline base64) or a `/api/v1/files/[name]`
-// URL (disk-hosted ref, see ADR-0065). Both render identically.
+// Thumbnail in the bubble; click opens a full-screen lightbox.
 function ClickableImage({ src }: { src: string }) {
   const [open, setOpen] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
@@ -690,9 +560,7 @@ function ClickableImage({ src }: { src: string }) {
         alt="attached image"
         onLoad={(e) => {
           const img = e.currentTarget;
-          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
-          }
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
         }}
         onClick={() => setOpen(true)}
         className="block w-full max-w-full rounded-xl mt-1 border border-border/40 cursor-zoom-in hover:border-fg-faint transition-colors"
@@ -707,6 +575,7 @@ function ClickableImage({ src }: { src: string }) {
   );
 }
 
+const PREVIEW_ACTION_CLS = "px-2.5 py-1.5 rounded-md border border-border/70 bg-surface-3 text-xs text-fg-muted hover:text-fg hover:border-border";
 
 function ImagePreviewDialog({ src, alt, open, onClose }: { src: string; alt: string; open: boolean; onClose: () => void }) {
   return (
@@ -721,31 +590,14 @@ function ImagePreviewDialog({ src, alt, open, onClose }: { src: string; alt: str
       fitViewport
       footer={(
         <div className="flex items-center justify-end gap-2 px-4 pb-3">
-          <a
-            href={src}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-2.5 py-1.5 rounded-md border border-border/70 bg-surface-3 text-xs text-fg-muted hover:text-fg hover:border-border"
-          >
-            Open in new tab
-          </a>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-2.5 py-1.5 rounded-md border border-border/70 bg-surface-3 text-xs text-fg-muted hover:text-fg hover:border-border"
-          >
-            Close
-          </button>
+          <a href={src} target="_blank" rel="noopener noreferrer" className={PREVIEW_ACTION_CLS}>Open in new tab</a>
+          <button type="button" onClick={onClose} className={PREVIEW_ACTION_CLS}>Close</button>
         </div>
       )}
     >
       <div className="h-full w-full min-w-0 bg-black/95 flex items-center justify-center">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={src}
-          alt={alt}
-          className="block max-h-full max-w-full h-auto w-auto object-contain"
-        />
+        <img src={src} alt={alt} className="block max-h-full max-w-full h-auto w-auto object-contain" />
       </div>
     </Dialog>
   );

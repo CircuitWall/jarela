@@ -1,13 +1,9 @@
-// Browser-engine hands-free capture (Web Speech API).
-//
-// Web Speech owns the microphone, so "silence" is transcript inactivity: each
-// partial re-arms a short pause timer and a longer end timer. The composer
-// shows "Paused — keep talking" between the two, and the turn sends itself at
-// the longer silence.
+// Browser-engine hands-free capture (Web Speech API). Silence is transcript inactivity: each
+// partial re-arms a short pause timer and a longer end timer that sends the turn.
 import { startBrowserStt } from "@/lib/voice/stt/browser";
 import { VOICE_TIMING } from "@/lib/voice/stt/silence";
 import { errorMessage } from "@/lib/utils/error";
-import type { CaptureControls } from "./voice-capture-types";
+import type { CaptureControls, CaptureOptions } from "./voice-capture-types";
 
 export interface BrowserCaptureHandlers {
   onRecording(recording: boolean): void;
@@ -17,51 +13,42 @@ export interface BrowserCaptureHandlers {
   onError(message: string): void;
 }
 
-export interface BrowserCaptureOptions {
-  /** Leading silence before the capture aborts. Conversation mode uses 5 s. */
-  noSpeechMs?: number;
-}
-
-export function startBrowserCapture(
-  handlers: BrowserCaptureHandlers,
-  options: BrowserCaptureOptions = {},
-): CaptureControls {
+export function startBrowserCapture(handlers: BrowserCaptureHandlers, options: CaptureOptions = {}): CaptureControls {
   let session: ReturnType<typeof startBrowserStt> | null = null;
   let settled = false;
-  let timers: {
-    pause?: ReturnType<typeof setTimeout>;
-    end?: ReturnType<typeof setTimeout>;
-    noSpeech?: ReturnType<typeof setTimeout>;
-  } = {};
+  let timers: Array<ReturnType<typeof setTimeout>> = [];
 
   function clearTimers() {
-    if (timers.pause) clearTimeout(timers.pause);
-    if (timers.end) clearTimeout(timers.end);
-    if (timers.noSpeech) clearTimeout(timers.noSpeech);
-    timers = {};
+    for (const timer of timers) clearTimeout(timer);
+    timers = [];
   }
 
   function arm(withSpeech: boolean) {
     clearTimers();
-    if (!withSpeech) {
-      timers.noSpeech = setTimeout(
-        () => cancel("No speech was detected."),
-        options.noSpeechMs ?? VOICE_TIMING.noSpeechMs,
-      );
-      return;
-    }
-    timers.pause = setTimeout(() => handlers.onPaused(true), VOICE_TIMING.pauseAfterMs);
-    timers.end = setTimeout(finish, VOICE_TIMING.endAfterMs);
+    timers = withSpeech
+      ? [setTimeout(() => handlers.onPaused(true), VOICE_TIMING.pauseAfterMs), setTimeout(finish, VOICE_TIMING.endAfterMs)]
+      : [setTimeout(() => cancel("No speech was detected."), options.noSpeechMs ?? VOICE_TIMING.noSpeechMs)];
   }
 
-  function finish() {
-    if (settled) return;
+  /** Settles once: clears timers and detaches the session; false when already settled. */
+  function settle(): ReturnType<typeof startBrowserStt> | null | false {
+    if (settled) return false;
     settled = true;
     clearTimers();
     const active = session;
     session = null;
+    return active;
+  }
+
+  function stopUi() {
     handlers.onRecording(false);
     handlers.onPaused(false);
+  }
+
+  function finish() {
+    const active = settle();
+    if (active === false) return;
+    stopUi();
     if (!active) return;
     void active.stop().then(
       (text) => handlers.onTranscript(text),
@@ -70,14 +57,10 @@ export function startBrowserCapture(
   }
 
   function cancel(message?: string) {
-    if (settled) return;
-    settled = true;
-    clearTimers();
-    const active = session;
-    session = null;
+    const active = settle();
+    if (active === false) return;
     active?.cancel();
-    handlers.onRecording(false);
-    handlers.onPaused(false);
+    stopUi();
     handlers.onPartial("");
     if (message) handlers.onError(message);
   }
@@ -91,12 +74,8 @@ export function startBrowserCapture(
         arm(true);
       },
       onEnd: ({ text, error }) => {
-        if (settled) return;
-        settled = true;
-        clearTimers();
-        session = null;
-        handlers.onRecording(false);
-        handlers.onPaused(false);
+        if (settle() === false) return;
+        stopUi();
         handlers.onPartial("");
         if (error) handlers.onError(error);
         else handlers.onTranscript(text);

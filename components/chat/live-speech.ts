@@ -1,9 +1,5 @@
-// Speech for a reply that is still streaming in.
-//
-// The whole-reply reader waits for the final message; this queue starts on the
-// first complete sentence and keeps reading slices as they land. Slices are
-// spoken one at a time so a long reply never queues a minute of audio ahead,
-// and switching to the next slice only happens when the current one ends.
+// Speaks a streaming reply slice by slice from its first complete sentence; one slice at a
+// time, so a long reply never queues a minute of audio ahead.
 import { parseVoiceDirectives } from "@/lib/voice/tone";
 import { isBrowserTtsAvailable, speakWithBrowser } from "@/lib/voice/tts/browser";
 import type { ReplyTtsEngine } from "@/lib/voice/tts/engine";
@@ -15,13 +11,7 @@ const RETRY_DELAY_MS = 150;
 export interface LiveSpeechHandlers {
   /** The first slice actually produced audio. */
   onStart(): void;
-  /**
-   * A slice was handed to the engine, before its own `start` event. Chromium
-   * fires `start` ~100 ms after `speak()`, and a short reply can finalize
-   * inside that window — which let the whole-message reader start too, cancel
-   * the live clip (it speaks with `replace`) and restart the reply from the
-   * top. Dispatch is the moment this turn is audibly claimed.
-   */
+  /** A slice was handed to the engine; this, not `start` (~100 ms later), claims the turn. */
   onDispatch?(): void;
   /** Every queued slice finished and no more are coming. */
   onDrain(): void;
@@ -72,11 +62,7 @@ function releaseClips(clips: Clip[]): void {
   }
 }
 
-/**
- * Returns null when this configuration cannot synthesize at all (no browser
- * voices and no Gemini agent), so the caller can stay silent instead of
- * queueing clips that will never play.
- */
+/** Null when nothing can synthesize (no browser voices and no Gemini agent). */
 export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers }: LiveSpeechOptions): LiveSpeechQueue | null {
   const useBrowser = engine === "browser" && isBrowserTtsAvailable();
   if (!useBrowser && !agentId) return null;
@@ -89,8 +75,7 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
   let started = false;
   let cancelled = false;
   let stopActive: (() => void) | null = null;
-  // Only the first slice may replace a clip that is already speaking; later
-  // slices must be handed to an idle synth (see BrowserSpeechOptions.replace).
+  // Only the first slice may replace a speaking clip (BrowserSpeechOptions.replace).
   let firstClip = true;
 
   function markStarted(): void {
@@ -125,9 +110,7 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
       return;
     } catch {
       if (cancelled) return;
-      // Chromium sometimes drops the clip that follows a cancel(); a single
-      // retry on an idle synth recovers the slice instead of reporting an
-      // error for audio the user can already hear.
+      // Chromium sometimes drops the clip after a cancel(); one retry on an idle synth recovers it.
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
       if (cancelled) return;
       await attemptBrowser(clip, false);
@@ -202,8 +185,7 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
       // Text may arrive straight from a stream without the splitter's cleanup.
       const speakable = cleanSpeechChunk(directed);
       if (!speakable) return;
-      // Gemini clips are requested as soon as the text exists, so the next
-      // slice is usually buffered by the time the current one ends.
+      // Request Gemini audio immediately so the next slice is buffered in time.
       queue.push({
         text: speakable,
         style,
@@ -218,8 +200,7 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
     },
     cancel() {
       cancelled = true;
-      // Stop means silence now, not "finish what is buffered": drop every
-      // slice that has not started and release its synthesized audio.
+      // Stop means silence now: drop unstarted slices and release their audio.
       releaseClips(queue.splice(0));
       stopActive?.();
       stopActive = null;
