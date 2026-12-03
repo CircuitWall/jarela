@@ -4,7 +4,7 @@ import { errorResponse, notFoundResponse, validateBody } from "@/lib/api/respons
 import { setManifestEnabled } from "@/lib/tools/packages/package-manifests";
 import { gateEnable } from "@/lib/dependencies/gate";
 import { errorMessage } from "@/lib/utils/error";
-import { dependencyBlockedResponse, installSummary } from "@/app/api/v1/packages/enable-gate";
+import { dependencyBlockedResponse, installSummary } from "@/app/api/v1/packages/route-support";
 
 const ToggleSchema = z.object({
   enabled: z.boolean(),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { registeredCapability, registeredCategory } from "../runtime/registry";
 import { delegationBriefTool, delegationCadenceTool, delegationReviewTool } from "./chief-of-staff";
-import { _resetDelegateJobs, completeJob, createJob } from "./claude-delegate-jobs";
+import { _resetDelegateJobs, completeJob, createJob } from "./delegate-jobs";
 
 const baseBrief = {
   objective: "Add the cadence review",

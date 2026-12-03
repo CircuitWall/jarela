@@ -13,9 +13,9 @@ import { resolveSafetyMode } from "../security/safety";
 import { resolveSubprocessEnv } from "../security/subprocess-env";
 import { gitDiffSummary } from "../support/git-probe";
 import { getClaudeCodeConfig, type ClaudeCodeSyncMemory } from "./claude-code-config";
-import { getSession, rememberSession } from "@/lib/stores/claude-delegate-sessions";
+import { getClaudeSession, rememberClaudeSession } from "@/lib/stores/delegate-sessions";
 import * as bridge from "./claude-memory-bridge";
-import * as jobs from "./claude-delegate-jobs";
+import * as jobs from "./delegate-jobs";
 import { announceTask, jobStepReporter } from "./delegate-support";
 
 const DEFAULT_TIMEOUT_S = 600;
@@ -393,7 +393,7 @@ async function finalizeRun(raw: RawClaudeResult, opts: FinalizeOpts) {
     }
   }
 
-  rememberSession(opts.key, opts.sessionId);
+  rememberClaudeSession(opts.key, opts.sessionId);
   const changes = await gitDiffSummary(opts.cwd);
 
   const text = raw.result ?? "";
@@ -517,7 +517,7 @@ export const claudeDelegateTool = withStreamDefault(tool(
       escalate_questions: resolvedEscalateQuestions,
     };
 
-    const prior = fresh ? null : getSession(key);
+    const prior = fresh ? null : getClaudeSession(key);
     const resume = Boolean(prior);
     const sessionId = prior || crypto.randomUUID();
 

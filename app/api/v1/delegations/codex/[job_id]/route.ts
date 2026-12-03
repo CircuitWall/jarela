@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { cancelJob } from "@/lib/tools/delegation/claude-delegate-jobs";
-import { getCodexDelegateJobStatus } from "@/lib/tools/delegation/codex-delegate-status";
+import { cancelJob, getCodexDelegateJobStatus } from "@/lib/tools/delegation/delegate-jobs";
 import { errorResponse } from "@/lib/api/responses";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 

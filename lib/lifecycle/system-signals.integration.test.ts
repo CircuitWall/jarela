@@ -29,7 +29,7 @@ const { toolResultGetTool } = await import("@/lib/tools/support/async-results-to
 const { invokeToolTool } = await import("@/lib/tools/system/invoke-tool");
 const { dispatchSystemSignalWakeups, runtimeInstanceId } = await import("./system-signals");
 const { subscribe } = await import("@/lib/notifications/bus");
-const jobs = await import("@/lib/tools/delegation/claude-delegate-jobs");
+const jobs = await import("@/lib/tools/delegation/delegate-jobs");
 
 afterAll(() => { asyncResults.__resetStore(); jobs._resetDelegateJobs(); closeDb(); try { rmSync(root, { recursive: true, force: true }); } catch {} });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); resetConfigCache(); });

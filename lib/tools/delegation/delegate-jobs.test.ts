@@ -9,7 +9,7 @@ vi.mock("../support/async-results", () => ({
   appendAsyncProgress: vi.fn(),
 }));
 
-const jobs = await import("./claude-delegate-jobs");
+const jobs = await import("./delegate-jobs");
 const asyncResults = await import("../support/async-results");
 
 const start = (id: string, provider: "claude" | "codex" = "claude") =>
@@ -145,5 +145,39 @@ describe("delegate job registry on the agent path", () => {
     jobs.cancelJob("owned-cancelled", "claude");
     jobs.appendStep("owned-cancelled", "late step");
     expect(asyncResults.appendAsyncProgress).not.toHaveBeenCalled();
+  });
+});
+
+describe("getCodexDelegateJobStatus", () => {
+  it("returns live progress and the session assigned after a new run starts", () => {
+    jobs.createJob("job-1", {
+      provider: "codex",
+      projectKey: "/tmp/project",
+      sessionId: "",
+      parentMessage: "Fix the test",
+      resumed: false,
+    });
+    jobs.appendStep("job-1", "→ npm test");
+    jobs.setJobSession("job-1", "thread-123");
+
+    expect(jobs.getCodexDelegateJobStatus("job-1")).toMatchObject({
+      status: "running",
+      session_id: "thread-123",
+      steps: ["→ npm test"],
+      new_steps: ["→ npm test"],
+      transcript: { provider: "Codex", steps: ["→ npm test"] },
+    });
+  });
+
+  it("returns null for a job created by claude_delegate", () => {
+    jobs.createJob("job-1", {
+      provider: "claude",
+      projectKey: "/tmp/project",
+      sessionId: "",
+      parentMessage: "Fix the test",
+      resumed: false,
+    });
+
+    expect(jobs.getCodexDelegateJobStatus("job-1")).toBeNull();
   });
 });

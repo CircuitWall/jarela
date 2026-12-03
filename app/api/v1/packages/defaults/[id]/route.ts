@@ -9,7 +9,7 @@ import {
 import { setPackageDisabled } from "@/lib/stores/disabled-packages";
 import { gateEnable } from "@/lib/dependencies/gate";
 import { errorMessage } from "@/lib/utils/error";
-import { dependencyBlockedResponse, installSummary } from "@/app/api/v1/packages/enable-gate";
+import { dependencyBlockedResponse, installSummary } from "@/app/api/v1/packages/route-support";
 
 const ToggleSchema = z.object({
   enabled: z.boolean(),

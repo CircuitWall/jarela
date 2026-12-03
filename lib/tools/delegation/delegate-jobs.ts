@@ -250,3 +250,14 @@ export function providerJobStatus<P extends string>(jobId: string, provider: Job
 export function _resetDelegateJobs(): void {
   registry().clear();
 }
+
+export type CodexDelegateJobStatus = ProviderJobStatus<"Codex">;
+export type CopilotDelegateJobStatus = ProviderJobStatus<"Copilot">;
+
+export function getCodexDelegateJobStatus(jobId: string, lastStepIndex = 0): CodexDelegateJobStatus | null {
+  return providerJobStatus(jobId, "codex", "Codex", lastStepIndex);
+}
+
+export function getCopilotDelegateJobStatus(jobId: string, lastStepIndex = 0): CopilotDelegateJobStatus | null {
+  return providerJobStatus(jobId, "copilot", "Copilot", lastStepIndex);
+}

@@ -53,9 +53,9 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, spawn: spawnFn };
 });
 
-vi.mock("@/lib/stores/codex-delegate-sessions", () => ({
-  getSession: () => null,
-  rememberSession: () => {},
+vi.mock("@/lib/stores/delegate-sessions", () => ({
+  getCodexSession: () => null,
+  rememberCodexSession: () => {},
 }));
 vi.mock("../support/git-probe", () => ({ gitDiffSummary: async (cwd: string) => ({ cwd, files: [] }) }));
 

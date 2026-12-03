@@ -10,13 +10,13 @@ import { resolveSafetyMode } from "../security/safety";
 import { resolveSubprocessEnv } from "../security/subprocess-env";
 import { withStreamDefault } from "../support/tool-metadata";
 import { currentWorkspace, reportToolProgress, type ToolConfig } from "../filesystem/workspace-context";
-import { getCopilotSession, rememberCopilotSession } from "@/lib/stores/copilot-delegate-sessions";
+import { getCopilotSession, rememberCopilotSession } from "@/lib/stores/delegate-sessions";
 import {
   configureCopilotRuntime, copilotRuntime,
   type CopilotPermissionPrompt, type CopilotSessionHandle,
 } from "./copilot-sdk-adapter";
-import * as jobs from "./claude-delegate-jobs";
-import { getCopilotDelegateJobStatus } from "./copilot-delegate-status";
+import * as jobs from "./delegate-jobs";
+import { getCopilotDelegateJobStatus } from "./delegate-jobs";
 import { announceTask, clean, jobStepReporter, resolveDelegateWorkspace, timeoutFrom, workspaceKey } from "./delegate-support";
 
 const INTEGRATION_ID = "github-copilot-cli";
