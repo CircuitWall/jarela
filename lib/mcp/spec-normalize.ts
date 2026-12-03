@@ -1,15 +1,6 @@
-/**
- * Normalize MCP server specs accepted by the UI/API.
- *
- * Users paste several shapes:
- *  - Jarela wrapper: { name, transport, spec: { command|url, ... } }
- *  - Standard MCP client config: { mcpServers: { name: { command|url, ... } } }
- *  - The inner spec itself: { command, args } or { url, headers }
- *
- * Only the inner spec belongs in the stored row. Unwrap the first two shapes
- * at the API boundary so the MCP adapter never sees a wrapper as its transport
- * config.
- */
+// Normalize pasted MCP specs at the API boundary: unwrap the Jarela wrapper
+// `{ transport, spec }` and standard `{ mcpServers: { name: spec } }` config so
+// only the inner `{ command, args }` / `{ url, headers }` spec is stored.
 
 export type McpTransportInput = "stdio" | "http";
 
