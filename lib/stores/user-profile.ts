@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
@@ -27,11 +27,7 @@ export interface UserProfileRow {
 }
 
 export function getUserProfile(): UserProfileRow | null {
-  return (
-    (getDb()
-      .prepare("SELECT * FROM user_profile WHERE id='me'")
-      .get() as unknown as UserProfileRow) ?? null
-  );
+  return queryOne<UserProfileRow>("SELECT * FROM user_profile WHERE id='me'");
 }
 
 export function upsertUserProfile(
@@ -40,32 +36,29 @@ export function upsertUserProfile(
   about: string,
 ): UserProfileRow {
   const t = now();
-  const db = getDb();
-  const existing = getUserProfile();
-  const created_at = existing?.created_at ?? t;
+  const created_at = getUserProfile()?.created_at ?? t;
   // Preserve location columns on profile edit — we only update them via the
   // dedicated location endpoints.
-  db.prepare(
+  runSql(
     `INSERT INTO user_profile (id, name, icon, about, created_at, updated_at)
      VALUES ('me', ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name=excluded.name, icon=excluded.icon, about=excluded.about,
        updated_at=excluded.updated_at`,
-  ).run(name, icon ?? null, about, created_at, t);
+    name, icon ?? null, about, created_at, t,
+  );
   return getUserProfile()!;
 }
 
 export function setLocationConsent(consent: boolean): UserProfileRow {
   const t = now();
-  const db = getDb();
-  // Ensure a row exists.
-  const existing = getUserProfile();
-  if (!existing) upsertUserProfile("", null, "");
-  db.prepare(
+  ensureUserProfile();
+  runSql(
     `UPDATE user_profile SET location_consent=?, updated_at=?
      ${consent ? "" : ", location_lat=NULL, location_lng=NULL, location_accuracy_m=NULL, location_label=NULL, location_updated_at=NULL"}
      WHERE id='me'`,
-  ).run(consent ? 1 : 0, t);
+    consent ? 1 : 0, t,
+  );
   return getUserProfile()!;
 }
 
@@ -80,31 +73,24 @@ export function updateUserLocation(input: {
     throw new Error("location sharing is not enabled");
   }
   const t = now();
-  getDb()
-    .prepare(
-      `UPDATE user_profile SET
-         location_lat=?, location_lng=?, location_accuracy_m=?, location_label=?,
-         location_updated_at=?, updated_at=?
-       WHERE id='me'`,
-    )
-    .run(
-      input.lat,
-      input.lng,
-      input.accuracy_m ?? null,
-      input.label ?? null,
-      t,
-      t,
-    );
+  runSql(
+    `UPDATE user_profile SET
+       location_lat=?, location_lng=?, location_accuracy_m=?, location_label=?,
+       location_updated_at=?, updated_at=?
+     WHERE id='me'`,
+    input.lat, input.lng, input.accuracy_m ?? null, input.label ?? null, t, t,
+  );
   return getUserProfile()!;
 }
 
 export function setUserPreset(preset: UserPreset | null): UserProfileRow {
   const t = now();
-  const db = getDb();
-  // Ensure a row exists so the UPDATE has something to touch.
-  if (!getUserProfile()) upsertUserProfile("", null, "");
-  db.prepare(
-    `UPDATE user_profile SET preset=?, updated_at=? WHERE id='me'`,
-  ).run(preset, t);
+  ensureUserProfile();
+  runSql("UPDATE user_profile SET preset=?, updated_at=? WHERE id='me'", preset, t);
   return getUserProfile()!;
+}
+
+/** Ensure the singleton row exists so an UPDATE has something to touch. */
+function ensureUserProfile(): void {
+  if (!getUserProfile()) upsertUserProfile("", null, "");
 }

@@ -1,6 +1,8 @@
 import type { PersistedToolEvent } from "@/lib/stores/threads";
 import { getDb } from "@/lib/db";
+import { withDbTransaction } from "@/lib/db/transaction";
 import { parseJsonSafe } from "@/lib/utils/json";
+import { queryAll, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
@@ -80,6 +82,8 @@ const FAILURE_SAMPLE_MAX_CHARS = 300;
 const FAILURE_ARG_SHAPE_MAX_CHARS = 200;
 const FAILURE_SAMPLE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+const STATS_COLS = "tool_name, call_count, success_count, error_count, used_count, last_called_at, updated_at";
+
 const UPSERT_SQL = `
   INSERT INTO tool_stats
     (tool_name, call_count, success_count, error_count, used_count, last_called_at, updated_at)
@@ -125,65 +129,32 @@ export function recordToolUsage(
   const stamp = now();
   const stmt = db.prepare(UPSERT_SQL);
   const failureStmt = db.prepare(UPSERT_FAILURE_SAMPLE_SQL);
-  db.exec("BEGIN");
-  try {
+  withDbTransaction(() => {
     for (const row of deltas) {
-      stmt.run(
-        row.name,
-        row.calls,
-        row.successes,
-        row.errors,
-        row.used,
-        row.calls > 0 ? stamp : null,
-        stamp,
-      );
+      stmt.run(row.name, row.calls, row.successes, row.errors, row.used, row.calls > 0 ? stamp : null, stamp);
     }
     for (const sample of failureSamples) {
       failureStmt.run(
-        sample.name,
-        sample.reason,
-        sample.failureClass,
-        context.workflowName ?? null,
-        context.eventType ?? null,
-        context.extractionValid === undefined ? 0 : context.extractionValid ? 1 : 0,
-        sample.intendedTool,
-        sample.blockedOperation,
-        sample.sampleError,
-        sample.argShape,
-        stamp,
-        stamp,
+        sample.name, sample.reason, sample.failureClass,
+        context.workflowName ?? null, context.eventType ?? null, context.extractionValid ? 1 : 0,
+        sample.intendedTool, sample.blockedOperation, sample.sampleError, sample.argShape, stamp, stamp,
       );
     }
     pruneToolFailureSamples(stamp);
-    db.exec("COMMIT");
-    // Installed builds only keep stdout/stderr, so failures must reach them.
-    for (const s of failureSamples) {
-      console.warn(`[tool-failure] ${s.name} (${s.reason}): ${String(s.sampleError ?? "").slice(0, 300)}`);
-    }
-  } catch (err) {
-    try { db.exec("ROLLBACK"); } catch { /* ignore rollback failure */ }
-    throw err;
+  });
+  // Installed builds only keep stdout/stderr, so failures must reach them.
+  for (const s of failureSamples) {
+    console.warn(`[tool-failure] ${s.name} (${s.reason}): ${String(s.sampleError ?? "").slice(0, 300)}`);
   }
 }
 
 export function listToolStats(): ToolStatsRow[] {
-  return getDb()
-    .prepare(
-      `SELECT tool_name, call_count, success_count, error_count, used_count, last_called_at, updated_at
-         FROM tool_stats`,
-    )
-    .all() as unknown as ToolStatsRow[];
+  return queryAll<ToolStatsRow>(`SELECT ${STATS_COLS} FROM tool_stats`);
 }
 
 export function getToolStatsMap(names?: readonly string[]): Map<string, ToolUsefulnessStats> {
   const rows = names && names.length > 0
-    ? getDb()
-      .prepare(
-        `SELECT tool_name, call_count, success_count, error_count, used_count, last_called_at, updated_at
-           FROM tool_stats
-          WHERE tool_name IN (${names.map(() => "?").join(",")})`,
-      )
-      .all(...names) as unknown as ToolStatsRow[]
+    ? queryAll<ToolStatsRow>(`SELECT ${STATS_COLS} FROM tool_stats WHERE tool_name IN (${names.map(() => "?").join(",")})`, ...names)
     : listToolStats();
 
   const out = new Map<string, ToolUsefulnessStats>();
@@ -195,10 +166,7 @@ export function listToolFailureSamples(toolName?: string): ToolFailureSampleRow[
   const sql = `SELECT tool_name, normalized_reason, failure_class, workflow_name, event_type, extraction_valid, intended_tool, blocked_operation, count, sample_error, sample_arg_shape, first_seen_at, last_seen_at
      FROM tool_failure_samples${toolName ? " WHERE tool_name=?" : ""}
      ORDER BY count DESC, last_seen_at DESC`;
-  const rows = (toolName
-    ? getDb().prepare(sql).all(toolName)
-    : getDb().prepare(sql).all()) as unknown as ToolFailureSampleRow[];
-  return rows.map((row) => {
+  return queryAll<ToolFailureSampleRow>(sql, ...(toolName ? [toolName] : [])).map((row) => {
     if (isCallerArgumentError(row.sample_error, undefined)) {
       return { ...row, normalized_reason: "caller_arguments", failure_class: "caller_argument_error" };
     }
@@ -219,7 +187,7 @@ export function getToolFailurePatterns(
 ): Pick<ToolFailureSampleRow, "tool_name" | "normalized_reason" | "count">[] {
   if (names.length === 0) return [];
   const cutoff = new Date(Date.now() - FAILURE_SAMPLE_TTL_MS).toISOString();
-  return getDb().prepare(`
+  return queryAll<Pick<ToolFailureSampleRow, "tool_name" | "normalized_reason" | "count">>(`
     SELECT tool_name, normalized_reason, count
       FROM tool_failure_samples
      WHERE tool_name IN (${names.map(() => "?").join(",")})
@@ -227,16 +195,13 @@ export function getToolFailurePatterns(
        AND failure_class != 'expected_skip' AND last_seen_at >= ?
      ORDER BY count DESC, last_seen_at DESC, tool_name, normalized_reason
      LIMIT 3
-  `).all(...names, cutoff) as Pick<ToolFailureSampleRow, "tool_name" | "normalized_reason" | "count">[];
+  `, ...names, cutoff);
 }
 
 export function pruneToolFailureSamples(referenceIso = now()): number {
   const referenceMs = Date.parse(referenceIso);
   const cutoff = new Date((Number.isFinite(referenceMs) ? referenceMs : Date.now()) - FAILURE_SAMPLE_TTL_MS).toISOString();
-  const result = getDb()
-    .prepare("DELETE FROM tool_failure_samples WHERE last_seen_at < ?")
-    .run(cutoff) as { changes: number };
-  return result.changes;
+  return runSql("DELETE FROM tool_failure_samples WHERE last_seen_at < ?", cutoff);
 }
 
 export function defaultToolStats(): ToolUsefulnessStats {
@@ -302,13 +267,7 @@ export function summarizeToolUsage(
     if (ev.phase !== "call" || !ev.name) continue;
     const key = ev.id || `${ev.phase}:${ev.name}`;
     const outcome = byId.get(key);
-    const next = totals.get(ev.name) ?? {
-      name: ev.name,
-      calls: 0,
-      successes: 0,
-      errors: 0,
-      used: 0,
-    };
+    const next = totals.get(ev.name) ?? { name: ev.name, calls: 0, successes: 0, errors: 0, used: 0 };
     next.calls += 1;
     if (outcome?.successful) next.successes += 1;
     else next.errors += 1;
@@ -449,11 +408,7 @@ function isUnknownToolError(text: string, payload: unknown): boolean {
 // denials the model is told to stop retrying, not tool defects; classifying
 // them as suspected product gaps refiled "Blocked tool escalation" issues
 // (#951-#966, #982-#1018) for the same configuration state.
-const BLOCKED_TOOL_CODES: ReadonlySet<string> = new Set([
-  "tool_not_allowed",
-  "tool_unavailable",
-  "recursive_invoke_tool",
-]);
+const BLOCKED_TOOL_CODES: ReadonlySet<string> = new Set(["tool_not_allowed", "tool_unavailable", "recursive_invoke_tool"]);
 
 const BLOCKED_TOOL_REASONS =
   /\b(?:agent_not_allowed|category_disabled|dropin_tool_disabled|integration_unconfigured|credentials_missing|dependency_missing|dependency_manual)\b/;
@@ -499,29 +454,18 @@ function isNetworkFailure(lower: string): boolean {
   return /fetch failed|econn(reset|refused|aborted)|enotfound|eai_again|etimedout|getaddrinfo|socket hang up|network|dns/.test(lower);
 }
 
+const TRANSIENT_REASONS: ReadonlySet<string> = new Set(["timeout", "rate_limited", "network"]);
+const CONFIGURATION_REASONS: ReadonlySet<string> = new Set(["auth", "permission", "not_found", "blocked_tool"]);
+
 function classifyFailure(text: string, payload: unknown): ToolFailureClass {
   if (isCallerArgumentError(text, payload) || isUnknownToolError(text, payload)) return "caller_argument_error";
   const lower = `${text} ${stringifyPayload(classificationPayload(payload))}`.toLowerCase();
   if (/\b(skip|skipped|not applicable|duplicate|no event)\b/.test(lower)) return "expected_skip";
   const reason = normalizeFailureReason(text, payload);
-  if (
-    reason === "timeout"
-    || reason === "rate_limited"
-    || reason === "network"
-    || /\b(network|econn|temporar|503|502)\b/.test(lower)
-    || isNetworkFailure(lower)
-  ) {
+  if (TRANSIENT_REASONS.has(reason) || /\b(network|econn|temporar|503|502)\b/.test(lower) || isNetworkFailure(lower)) {
     return "transient_tool_failure";
   }
-  if (
-    reason === "auth"
-    || reason === "permission"
-    || reason === "not_found"
-    || reason === "blocked_tool"
-    || /not configured|disabled/.test(lower)
-  ) {
-    return "configuration_problem";
-  }
+  if (CONFIGURATION_REASONS.has(reason) || /not configured|disabled/.test(lower)) return "configuration_problem";
   return "suspected_product_gap";
 }
 

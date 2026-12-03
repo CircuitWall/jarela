@@ -110,3 +110,26 @@ export function resolveReaction(input: {
     scriptArgs: null,
   };
 }
+
+/**
+ * Kind-preserving patch of a stored script reaction (no `reaction_kind` in the
+ * patch): `undefined` keeps a field, `null` clears it. The script itself can
+ * only be cleared by switching the kind.
+ */
+export function patchScriptReaction(
+  existing: { reaction_script: string | null; reaction_script_args: string | null },
+  patch: { reaction_script?: string | null; reaction_script_args?: Record<string, unknown> | null },
+): ResolvedReaction {
+  const script = patch.reaction_script === undefined
+    ? existing.reaction_script
+    : (patch.reaction_script === null ? null : validateReactionScript(patch.reaction_script));
+  if (!script) {
+    throw new Error(
+      "reaction_script cannot be cleared while reaction_kind='script' — switch reaction_kind to 'agent_prompt' instead",
+    );
+  }
+  const scriptArgs = patch.reaction_script_args === undefined
+    ? existing.reaction_script_args
+    : normaliseReactionScriptArgs(patch.reaction_script_args);
+  return { kind: "script", prompt: null, script, scriptArgs };
+}

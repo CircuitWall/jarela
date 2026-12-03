@@ -5,7 +5,7 @@
 // The dashboard reads this table in preference to recomputing tokens /
 // cost from `messages.content` + current agent_configs joins.
 
-import { getDb } from "@/lib/db";
+import { queryAll, queryOne, runSql } from "./sql";
 
 export interface MessageUsageInput {
   message_id: string;
@@ -36,36 +36,26 @@ export interface MessageUsageInput {
   thinking_tokens?: number | null;
 }
 
-export interface TierUsage {
-  hot_tokens: number;
-  warm_tokens: number;
-  facts_tokens: number;
-  overhead_tokens: number;
-  hot_budget_tokens: number;
-  warm_budget_tokens: number;
-  facts_budget_tokens: number;
-  context_window_tokens: number;
-}
+// Column order of the tier breakdown in `message_usage`.
+const TIER_COLUMNS = [
+  "hot_tokens", "warm_tokens", "facts_tokens", "overhead_tokens",
+  "hot_budget_tokens", "warm_budget_tokens", "facts_budget_tokens", "context_window_tokens",
+] as const;
 
-export interface MessageUsageRow extends Omit<MessageUsageInput, "tier_usage" | "cache_creation_input_tokens" | "cache_read_input_tokens"> {
+export type TierUsage = Record<(typeof TIER_COLUMNS)[number], number>;
+
+export interface MessageUsageRow
+  extends Omit<MessageUsageInput, "tier_usage" | "cache_creation_input_tokens" | "cache_read_input_tokens">,
+    Record<keyof TierUsage, number | null> {
   created_at: string;
-  hot_tokens: number | null;
-  warm_tokens: number | null;
-  facts_tokens: number | null;
-  overhead_tokens: number | null;
-  hot_budget_tokens: number | null;
-  warm_budget_tokens: number | null;
-  facts_budget_tokens: number | null;
-  context_window_tokens: number | null;
   cache_creation_input_tokens: number | null;
   cache_read_input_tokens: number | null;
   thinking_tokens: number | null;
 }
 
 export function recordMessageUsage(input: MessageUsageInput): void {
-  const db = getDb();
   const t = input.tier_usage ?? null;
-  db.prepare(
+  runSql(
     `INSERT OR IGNORE INTO message_usage (
        message_id, thread_id, agent_id, agent_name, provider, model_id,
        model_config_name, input_tokens, output_tokens,
@@ -74,7 +64,6 @@ export function recordMessageUsage(input: MessageUsageInput): void {
        hot_budget_tokens, warm_budget_tokens, facts_budget_tokens, context_window_tokens,
        cache_creation_input_tokens, cache_read_input_tokens, thinking_tokens
      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).run(
     input.message_id,
     input.thread_id,
     input.agent_id,
@@ -88,14 +77,7 @@ export function recordMessageUsage(input: MessageUsageInput): void {
     input.output_rate_usd_per_mtok,
     input.cost_usd,
     new Date().toISOString(),
-    t?.hot_tokens ?? null,
-    t?.warm_tokens ?? null,
-    t?.facts_tokens ?? null,
-    t?.overhead_tokens ?? null,
-    t?.hot_budget_tokens ?? null,
-    t?.warm_budget_tokens ?? null,
-    t?.facts_budget_tokens ?? null,
-    t?.context_window_tokens ?? null,
+    ...TIER_COLUMNS.map((column) => t?.[column] ?? null),
     input.cache_creation_input_tokens ?? null,
     input.cache_read_input_tokens ?? null,
     input.thinking_tokens ?? null,
@@ -106,17 +88,11 @@ export function getMessageUsageByIds(messageIds: readonly string[]): Map<string,
   const out = new Map<string, MessageUsageRow>();
   if (messageIds.length === 0) return out;
   const placeholders = messageIds.map(() => "?").join(",");
-  const rows = getDb()
-    .prepare(`SELECT * FROM message_usage WHERE message_id IN (${placeholders})`)
-    .all(...messageIds) as unknown as MessageUsageRow[];
+  const rows = queryAll<MessageUsageRow>(`SELECT * FROM message_usage WHERE message_id IN (${placeholders})`, ...messageIds);
   for (const row of rows) out.set(row.message_id, row);
   return out;
 }
 
 export function getLatestMessageUsageForThread(threadId: string): MessageUsageRow | null {
-  return (
-    (getDb()
-      .prepare("SELECT * FROM message_usage WHERE thread_id=? ORDER BY created_at DESC LIMIT 1")
-      .get(threadId) as unknown as MessageUsageRow) ?? null
-  );
+  return queryOne<MessageUsageRow>("SELECT * FROM message_usage WHERE thread_id=? ORDER BY created_at DESC LIMIT 1", threadId);
 }

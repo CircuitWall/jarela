@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
 import type { DreamKind, DreamRunStatus } from "@/api/dreaming";
+import { queryAll, queryOne, runSql, parseJsonObjectColumn } from "./sql";
 
 // Per-agent dreaming state and the bounded dream journal (ADR-0135). State is
 // deliberately separate from agent_configs: it changes on background work and
@@ -41,14 +41,10 @@ const STATE_COLUMNS = `agent_id, enabled, last_light_dream_at, last_light_attemp
 const RUN_COLUMNS = `id, agent_id, kind, status, started_at, finished_at, summary,
   stats, estimated_input_tokens, estimated_output_tokens, error`;
 
-function now(): string {
-  return new Date().toISOString();
-}
+const now = () => new Date().toISOString();
 
 export function getAgentDreamState(agentId: string): AgentDreamStateRow | null {
-  return (getDb()
-    .prepare(`SELECT ${STATE_COLUMNS} FROM agent_dream_state WHERE agent_id=?`)
-    .get(agentId) as AgentDreamStateRow | undefined) ?? null;
+  return queryOne<AgentDreamStateRow>(`SELECT ${STATE_COLUMNS} FROM agent_dream_state WHERE agent_id=?`, agentId);
 }
 
 /**
@@ -61,70 +57,52 @@ export function getOrCreateAgentDreamState(agentId: string): AgentDreamStateRow 
   const existing = getAgentDreamState(agentId);
   if (existing) return existing;
   const t = now();
-  getDb()
-    .prepare(
-      "INSERT INTO agent_dream_state (agent_id, enabled, created_at, updated_at) VALUES (?, 1, ?, ?)",
-    )
-    .run(agentId, t, t);
+  runSql("INSERT INTO agent_dream_state (agent_id, enabled, created_at, updated_at) VALUES (?, 1, ?, ?)", agentId, t, t);
   return getAgentDreamState(agentId)!;
 }
 
 export function listAgentDreamStates(): AgentDreamStateRow[] {
-  return getDb()
-    .prepare(`SELECT ${STATE_COLUMNS} FROM agent_dream_state ORDER BY agent_id ASC`)
-    .all() as unknown as AgentDreamStateRow[];
+  return queryAll<AgentDreamStateRow>(`SELECT ${STATE_COLUMNS} FROM agent_dream_state ORDER BY agent_id ASC`);
 }
 
 export function setAgentDreamEnabled(agentId: string, enabled: boolean): AgentDreamStateRow {
   getOrCreateAgentDreamState(agentId);
-  getDb()
-    .prepare("UPDATE agent_dream_state SET enabled=?, updated_at=? WHERE agent_id=?")
-    .run(enabled ? 1 : 0, now(), agentId);
+  runSql("UPDATE agent_dream_state SET enabled=?, updated_at=? WHERE agent_id=?", enabled ? 1 : 0, now(), agentId);
   return getAgentDreamState(agentId)!;
 }
 
 export function markLightDreamAttempt(agentId: string, at: string = now()): void {
   getOrCreateAgentDreamState(agentId);
-  getDb()
-    .prepare("UPDATE agent_dream_state SET last_light_attempt_at=?, updated_at=? WHERE agent_id=?")
-    .run(at, at, agentId);
+  runSql("UPDATE agent_dream_state SET last_light_attempt_at=?, updated_at=? WHERE agent_id=?", at, at, agentId);
 }
 
 export function markLightDream(agentId: string, boundarySeq: number | null, at: string = now()): void {
   getOrCreateAgentDreamState(agentId);
-  getDb()
-    .prepare(
-      `UPDATE agent_dream_state
-       SET last_light_dream_at=?, last_light_attempt_at=?, last_light_boundary_seq=?,
-           last_error=NULL, updated_at=?
-       WHERE agent_id=?`,
-    )
-    .run(at, at, boundarySeq, at, agentId);
+  runSql(
+    `UPDATE agent_dream_state
+     SET last_light_dream_at=?, last_light_attempt_at=?, last_light_boundary_seq=?,
+         last_error=NULL, updated_at=?
+     WHERE agent_id=?`,
+    at, at, boundarySeq, at, agentId,
+  );
 }
 
 export function markDeepDreamAttempt(agentId: string, at: string = now()): void {
   getOrCreateAgentDreamState(agentId);
-  getDb()
-    .prepare("UPDATE agent_dream_state SET last_deep_attempt_at=?, updated_at=? WHERE agent_id=?")
-    .run(at, at, agentId);
+  runSql("UPDATE agent_dream_state SET last_deep_attempt_at=?, updated_at=? WHERE agent_id=?", at, at, agentId);
 }
 
 export function markDeepDream(agentId: string, at: string = now()): void {
   getOrCreateAgentDreamState(agentId);
-  getDb()
-    .prepare(
-      `UPDATE agent_dream_state
-       SET last_deep_dream_at=?, last_deep_attempt_at=?, last_error=NULL, updated_at=?
-       WHERE agent_id=?`,
-    )
-    .run(at, at, at, agentId);
+  runSql(
+    "UPDATE agent_dream_state SET last_deep_dream_at=?, last_deep_attempt_at=?, last_error=NULL, updated_at=? WHERE agent_id=?",
+    at, at, at, agentId,
+  );
 }
 
 export function markDreamError(agentId: string, error: string): void {
   getOrCreateAgentDreamState(agentId);
-  getDb()
-    .prepare("UPDATE agent_dream_state SET last_error=?, updated_at=? WHERE agent_id=?")
-    .run(error.slice(0, 2_000), now(), agentId);
+  runSql("UPDATE agent_dream_state SET last_error=?, updated_at=? WHERE agent_id=?", error.slice(0, 2_000), now(), agentId);
 }
 
 export interface CreateDreamRunInput {
@@ -136,20 +114,17 @@ export interface CreateDreamRunInput {
 export function createDreamRun(input: CreateDreamRunInput): AgentDreamRunRow {
   const id = randomUUID();
   const startedAt = input.started_at ?? now();
-  getDb()
-    .prepare(
-      `INSERT INTO agent_dream_runs
-       (id, agent_id, kind, status, started_at, estimated_input_tokens, estimated_output_tokens)
-       VALUES (?, ?, ?, 'running', ?, 0, 0)`,
-    )
-    .run(id, input.agent_id, input.kind, startedAt);
+  runSql(
+    `INSERT INTO agent_dream_runs
+     (id, agent_id, kind, status, started_at, estimated_input_tokens, estimated_output_tokens)
+     VALUES (?, ?, ?, 'running', ?, 0, 0)`,
+    id, input.agent_id, input.kind, startedAt,
+  );
   return getDreamRun(id)!;
 }
 
 export function getDreamRun(id: string): AgentDreamRunRow | null {
-  return (getDb()
-    .prepare(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE id=?`)
-    .get(id) as AgentDreamRunRow | undefined) ?? null;
+  return queryOne<AgentDreamRunRow>(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE id=?`, id);
 }
 
 export interface FinishDreamRunInput {
@@ -169,23 +144,20 @@ export function finishDreamRun(id: string, input: FinishDreamRunInput): AgentDre
   const stats = serialized && serialized.length > 64 * 1024
     ? JSON.stringify({ truncated: true, bytes: serialized.length })
     : serialized;
-  getDb()
-    .prepare(
-      `UPDATE agent_dream_runs
-       SET status=?, finished_at=?, summary=?, stats=?, estimated_input_tokens=?,
-           estimated_output_tokens=?, error=?
-       WHERE id=?`,
-    )
-    .run(
-      input.status,
-      now(),
-      input.summary?.slice(0, 4_000) ?? null,
-      stats,
-      Math.max(0, Math.floor(input.estimated_input_tokens ?? 0)),
-      Math.max(0, Math.floor(input.estimated_output_tokens ?? 0)),
-      input.error?.slice(0, 2_000) ?? null,
-      id,
-    );
+  runSql(
+    `UPDATE agent_dream_runs
+     SET status=?, finished_at=?, summary=?, stats=?, estimated_input_tokens=?,
+         estimated_output_tokens=?, error=?
+     WHERE id=?`,
+    input.status,
+    now(),
+    input.summary?.slice(0, 4_000) ?? null,
+    stats,
+    Math.max(0, Math.floor(input.estimated_input_tokens ?? 0)),
+    Math.max(0, Math.floor(input.estimated_output_tokens ?? 0)),
+    input.error?.slice(0, 2_000) ?? null,
+    id,
+  );
   return getDreamRun(id);
 }
 
@@ -197,19 +169,16 @@ export interface ListDreamRunsOptions {
 export function listDreamRuns(options: ListDreamRunsOptions = {}): AgentDreamRunRow[] {
   const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 20), 100));
   if (options.agentId) {
-    return getDb()
-      .prepare(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE agent_id=? ORDER BY started_at DESC, id DESC LIMIT ?`)
-      .all(options.agentId, limit) as unknown as AgentDreamRunRow[];
+    return queryAll<AgentDreamRunRow>(
+      `SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE agent_id=? ORDER BY started_at DESC, id DESC LIMIT ?`,
+      options.agentId, limit,
+    );
   }
-  return getDb()
-    .prepare(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs ORDER BY started_at DESC, id DESC LIMIT ?`)
-    .all(limit) as unknown as AgentDreamRunRow[];
+  return queryAll<AgentDreamRunRow>(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs ORDER BY started_at DESC, id DESC LIMIT ?`, limit);
 }
 
 export function listRunningDreamRuns(): AgentDreamRunRow[] {
-  return getDb()
-    .prepare(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE status='running' ORDER BY started_at ASC`)
-    .all() as unknown as AgentDreamRunRow[];
+  return queryAll<AgentDreamRunRow>(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE status='running' ORDER BY started_at ASC`);
 }
 
 /**
@@ -218,14 +187,12 @@ export function listRunningDreamRuns(): AgentDreamRunRow[] {
  * lock cannot disagree forever.
  */
 export function failInterruptedDreamRuns(olderThanISO: string): number {
-  const result = getDb()
-    .prepare(
-      `UPDATE agent_dream_runs
-       SET status='failed', finished_at=?, error=?, summary=NULL
-       WHERE status='running' AND started_at < ?`,
-    )
-    .run(now(), "Interrupted before completion", olderThanISO);
-  return Number(result.changes);
+  return runSql(
+    `UPDATE agent_dream_runs
+     SET status='failed', finished_at=?, error=?, summary=NULL
+     WHERE status='running' AND started_at < ?`,
+    now(), "Interrupted before completion", olderThanISO,
+  );
 }
 
 /**
@@ -233,35 +200,26 @@ export function failInterruptedDreamRuns(olderThanISO: string): number {
  * failed attempts too, otherwise a provider outage can retry all day.
  */
 export function countDreamRunsSince(agentId: string, kind: DreamKind, sinceISO: string): number {
-  const row = getDb()
-    .prepare(
-      `SELECT COUNT(*) AS count FROM agent_dream_runs
-       WHERE agent_id=? AND kind=? AND started_at >= ?`,
-    )
-    .get(agentId, kind, sinceISO) as { count: number } | undefined;
-  return row?.count ?? 0;
+  return queryOne<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM agent_dream_runs WHERE agent_id=? AND kind=? AND started_at >= ?",
+    agentId, kind, sinceISO,
+  )?.count ?? 0;
 }
 
 /** Failed attempts in the current idle window; used to stop retry storms. */
 export function countFailedDreamRunsSince(agentId: string, kind: DreamKind, sinceISO: string): number {
-  const row = getDb()
-    .prepare(
-      `SELECT COUNT(*) AS count FROM agent_dream_runs
-       WHERE agent_id=? AND kind=? AND started_at >= ? AND status='failed'`,
-    )
-    .get(agentId, kind, sinceISO) as { count: number } | undefined;
-  return row?.count ?? 0;
+  return queryOne<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM agent_dream_runs WHERE agent_id=? AND kind=? AND started_at >= ? AND status='failed'",
+    agentId, kind, sinceISO,
+  )?.count ?? 0;
 }
 
 export function sumDreamTokensSince(agentId: string, kind: DreamKind, sinceISO: string): number {
-  const row = getDb()
-    .prepare(
-      `SELECT COALESCE(SUM(estimated_input_tokens + estimated_output_tokens), 0) AS tokens
-       FROM agent_dream_runs
-       WHERE agent_id=? AND kind=? AND started_at >= ?`,
-    )
-    .get(agentId, kind, sinceISO) as { tokens: number } | undefined;
-  return row?.tokens ?? 0;
+  return queryOne<{ tokens: number }>(
+    `SELECT COALESCE(SUM(estimated_input_tokens + estimated_output_tokens), 0) AS tokens
+     FROM agent_dream_runs WHERE agent_id=? AND kind=? AND started_at >= ?`,
+    agentId, kind, sinceISO,
+  )?.tokens ?? 0;
 }
 
 export interface PruneDreamRunsOptions {
@@ -276,22 +234,19 @@ export function pruneDreamRuns(options: PruneDreamRunsOptions = {}): number {
   const retentionDays = Math.max(1, Math.min(Math.floor(options.retentionDays ?? 90), 3_650));
   const cutoff = new Date((options.now ?? new Date()).getTime() - retentionDays * 86_400_000).toISOString();
   return withDbTransaction(() => {
-    const aged = getDb()
-      .prepare("DELETE FROM agent_dream_runs WHERE started_at < ?")
-      .run(cutoff);
-    const overCap = getDb()
-      .prepare(
-        `DELETE FROM agent_dream_runs WHERE id IN (
-           SELECT id FROM (
-             SELECT id, ROW_NUMBER() OVER (
-               PARTITION BY agent_id ORDER BY started_at DESC, id DESC
-             ) AS row_number
-             FROM agent_dream_runs
-           ) WHERE row_number > ?
-         )`,
-      )
-      .run(keepPerAgent);
-    return Number(aged.changes) + Number(overCap.changes);
+    const aged = runSql("DELETE FROM agent_dream_runs WHERE started_at < ?", cutoff);
+    const overCap = runSql(
+      `DELETE FROM agent_dream_runs WHERE id IN (
+         SELECT id FROM (
+           SELECT id, ROW_NUMBER() OVER (
+             PARTITION BY agent_id ORDER BY started_at DESC, id DESC
+           ) AS row_number
+           FROM agent_dream_runs
+         ) WHERE row_number > ?
+       )`,
+      keepPerAgent,
+    );
+    return aged + overCap;
   });
 }
 
@@ -301,26 +256,14 @@ export function pruneDreamRuns(options: PruneDreamRunsOptions = {}): number {
  */
 export function pruneOrphanedDreamRows(): number {
   return withDbTransaction(() => {
-    const runs = getDb()
-      .prepare("DELETE FROM agent_dream_runs WHERE agent_id NOT IN (SELECT id FROM agent_configs)")
-      .run();
-    const states = getDb()
-      .prepare("DELETE FROM agent_dream_state WHERE agent_id NOT IN (SELECT id FROM agent_configs)")
-      .run();
-    return Number(runs.changes) + Number(states.changes);
+    const runs = runSql("DELETE FROM agent_dream_runs WHERE agent_id NOT IN (SELECT id FROM agent_configs)");
+    const states = runSql("DELETE FROM agent_dream_state WHERE agent_id NOT IN (SELECT id FROM agent_configs)");
+    return runs + states;
   });
 }
 
 export function parseDreamRunStats(row: Pick<AgentDreamRunRow, "stats">): Record<string, unknown> | null {
-  if (!row.stats) return null;
-  try {
-    const parsed = JSON.parse(row.stats) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null;
-  } catch {
-    return null;
-  }
+  return parseJsonObjectColumn(row.stats);
 }
 
 /** Local-day start, used for the per-agent light-dream run/token budgets. */
@@ -332,6 +275,6 @@ export function startOfLocalDay(now: Date = new Date()): string {
 
 /** Test seam. Never called from production code. */
 export function __resetAgentDreamsForTests(): void {
-  getDb().prepare("DELETE FROM agent_dream_runs").run();
-  getDb().prepare("DELETE FROM agent_dream_state").run();
+  runSql("DELETE FROM agent_dream_runs");
+  runSql("DELETE FROM agent_dream_state");
 }

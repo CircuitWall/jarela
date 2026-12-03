@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { queryAll, queryOne, runSql } from "./sql";
 import { embedOne, searchMemory, upsertMemoryEmbedCache, evictMemoryEmbedCache } from "@/lib/embeddings";
 import { encrypt, decryptIfNeeded } from "@/lib/crypto/envelope";
 import { isSensitiveMemoryNamespace } from "@/lib/crypto/sensitive";
@@ -87,23 +87,22 @@ export function scanMemoryRows(options: MemoryScanOptions = {}): MemoryScanRow[]
   const sql = `SELECT namespace,key,value,created_at,updated_at,(embedding IS NOT NULL) AS embedded
     FROM memory_store${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}
     ORDER BY namespace,key LIMIT ?`;
-  const rows = getDb().prepare(sql).all(...params, batchSize) as unknown as Array<MemoryRow & { embedded: number }>;
+  const rows = queryAll<MemoryRow & { embedded: number }>(sql, ...params, batchSize);
   return rows.map(({ embedded, ...row }) => ({ ...row, embedded: Boolean(embedded) }));
 }
 
 /** Row counts per namespace, for bounded store-wide summaries. */
 export function memoryNamespaceCounts(): Array<{ namespace: string; rows: number }> {
-  return getDb()
-    .prepare("SELECT namespace, COUNT(*) AS rows FROM memory_store GROUP BY namespace ORDER BY namespace")
-    .all() as unknown as Array<{ namespace: string; rows: number }>;
+  return queryAll<{ namespace: string; rows: number }>(
+    "SELECT namespace, COUNT(*) AS rows FROM memory_store GROUP BY namespace ORDER BY namespace",
+  );
 }
 
 /** Raw stored value plus revision marker, used for compare-and-set maintenance writes. */
 export function getStoredMemoryValue(namespace: string, key: string): { value: string; updated_at: string } | null {
-  const row = getDb()
-    .prepare("SELECT value, updated_at FROM memory_store WHERE namespace=? AND key=?")
-    .get(namespace, key) as { value: string; updated_at: string } | undefined;
-  return row ?? null;
+  return queryOne<{ value: string; updated_at: string }>(
+    "SELECT value, updated_at FROM memory_store WHERE namespace=? AND key=?", namespace, key,
+  );
 }
 
 export function listMemory(namespace?: string, search?: string, limit = 50): MemoryRow[] {
@@ -114,7 +113,7 @@ export function listMemory(namespace?: string, search?: string, limit = 50): Mem
   if (search) { sql += " AND (key LIKE ? OR value LIKE ?)"; params.push(`%${search}%`, `%${search}%`); }
   sql += " ORDER BY updated_at DESC LIMIT ?";
   params.push(limit);
-  const rows = getDb().prepare(sql).all(...params) as unknown as MemoryRow[];
+  const rows = queryAll<MemoryRow>(sql, ...params);
   // P2.7: when the caller pinned the namespace and it isn't in the
   // sensitive set, every row's value is plaintext anyway — skip the
   // per-row decryptRow allocation. The unfiltered case still has to
@@ -143,7 +142,7 @@ export async function searchMemoryRows(namespace: string | undefined, search: st
 
 export function getMemory(namespace: string, key: string): MemoryRow | null {
   if (isAdvertisementMemory(namespace, key)) throw new Error("Use agent advertisement settings to inspect derived metadata");
-  const row = (getDb().prepare(MEM_COLS_SQL + " WHERE namespace=? AND key=?").get(namespace, key) as unknown as MemoryRow) ?? null;
+  const row = queryOne<MemoryRow>(MEM_COLS_SQL + " WHERE namespace=? AND key=?", namespace, key);
   return row ? migrateRowIfNeeded(decryptRow(row)) : null;
 }
 
@@ -160,7 +159,7 @@ function migrateRowIfNeeded(row: MemoryRow): MemoryRow {
   if (!upgraded) return row;
   const json = JSON.stringify(upgraded);
   const stored = isSensitiveMemoryNamespace(row.namespace) ? encrypt(json) : json;
-  getDb().prepare("UPDATE memory_store SET value=? WHERE namespace=? AND key=?").run(stored, row.namespace, row.key);
+  runSql("UPDATE memory_store SET value=? WHERE namespace=? AND key=?", stored, row.namespace, row.key);
   return { ...row, value: json };
 }
 
@@ -195,9 +194,9 @@ export function putMemory(namespace: string, key: string, value: unknown): Memor
   if (isSkillExecutionPolicySetting(namespace, key)) throw new Error("Skill execution policy must be changed in Security settings");
   const t = now();
   // Read only insertion time and the prior value needed for revision history.
-  const existing = getDb()
-    .prepare("SELECT created_at, value FROM memory_store WHERE namespace=? AND key=?")
-    .get(namespace, key) as { created_at?: string; value?: string } | undefined;
+  const existing = queryOne<{ created_at?: string; value?: string }>(
+    "SELECT created_at, value FROM memory_store WHERE namespace=? AND key=?", namespace, key,
+  );
   const created_at = existing?.created_at ?? t;
 
   const previousValue = existing?.value && isSensitiveMemoryNamespace(namespace)
@@ -210,16 +209,13 @@ export function putMemory(namespace: string, key: string, value: unknown): Memor
   // still works for non-sensitive namespaces; sensitive namespaces are
   // not the kind of content we expect semantic recall against anyway.
   const stored = isSensitiveMemoryNamespace(namespace) ? encrypt(json) : json;
-  getDb()
-    .prepare("INSERT OR REPLACE INTO memory_store (namespace,key,value,created_at,updated_at,embedding) VALUES (?,?,?,?,?,NULL)")
-    .run(namespace, key, stored, created_at, t);
+  runSql("INSERT OR REPLACE INTO memory_store (namespace,key,value,created_at,updated_at,embedding) VALUES (?,?,?,?,?,NULL)",
+    namespace, key, stored, created_at, t);
   // Structured records embed their subject, tags, and content rather than
   // JSON syntax, improving semantic recall while legacy values stay intact.
   const text = memorySearchText(namespace, key, normalizedValue);
   asyncEmbed(`${namespace}/${key}: ${text}`, (vec) => {
-    getDb()
-      .prepare("UPDATE memory_store SET embedding=? WHERE namespace=? AND key=?")
-      .run(JSON.stringify(vec), namespace, key);
+    runSql("UPDATE memory_store SET embedding=? WHERE namespace=? AND key=?", JSON.stringify(vec), namespace, key);
     upsertMemoryEmbedCache(namespace, key, json, vec, t);
   });
   return { namespace, key, value: json, created_at, updated_at: t };
@@ -228,7 +224,7 @@ export function putMemory(namespace: string, key: string, value: unknown): Memor
 export function deleteMemory(namespace: string, key: string): boolean {
   if (isAdvertisementMemory(namespace, key)) throw new Error("Use agent advertisement settings to change generation policy or metadata");
   if (isSkillExecutionPolicySetting(namespace, key)) throw new Error("Skill execution policy must be changed in Security settings");
-  const removed = (getDb().prepare("DELETE FROM memory_store WHERE namespace=? AND key=?").run(namespace, key) as { changes: number }).changes > 0;
+  const removed = runSql("DELETE FROM memory_store WHERE namespace=? AND key=?", namespace, key) > 0;
   evictMemoryEmbedCache(namespace, key);
   return removed;
 }

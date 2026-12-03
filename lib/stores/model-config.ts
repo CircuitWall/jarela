@@ -1,10 +1,10 @@
-import { getDb } from "@/lib/db";
 import { encrypt, decryptIfNeeded } from "@/lib/crypto/envelope";
 import type { ProviderParams } from "@/lib/providers/types";
 import { getCredential, getCredentialParams } from "@/lib/stores/credentials";
 import { stripSupersededLimits } from "@/lib/providers/known-context-windows";
 import { withDbTransaction } from "@/lib/db/transaction";
 import { withKeyedMutation } from "@/lib/utils/keyed-mutation";
+import { parseJsonObjectColumn, queryAll, queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
@@ -44,10 +44,7 @@ function decryptRow<T extends { params: string }>(row: T): T {
 }
 
 export function listModelConfigs(): ModelConfigRow[] {
-  const rows = getDb()
-    .prepare("SELECT * FROM model_configs ORDER BY is_default DESC, name ASC")
-    .all() as unknown as ModelConfigRow[];
-  return rows.map(decryptRow);
+  return queryAll<ModelConfigRow>("SELECT * FROM model_configs ORDER BY is_default DESC, name ASC").map(decryptRow);
 }
 
 /** Model configs that may be offered for selection or routing. */
@@ -56,16 +53,14 @@ export function listEnabledModelConfigs(): ModelConfigRow[] {
 }
 
 export function getModelConfig(name: string): ModelConfigRow | null {
-  const row = (getDb().prepare("SELECT * FROM model_configs WHERE name=?").get(name) as unknown as ModelConfigRow) ?? null;
+  const row = queryOne<ModelConfigRow>("SELECT * FROM model_configs WHERE name=?", name);
   return row ? decryptRow(row) : null;
 }
 
 export function getDefaultModelConfig(): ModelConfigRow | null {
-  const db = getDb();
-  const row = (db.prepare("SELECT * FROM model_configs WHERE is_default=1 AND enabled=1 LIMIT 1").get() as unknown as ModelConfigRow) ?? null;
-  if (row) return decryptRow(row);
-  const fallback = (db.prepare("SELECT * FROM model_configs WHERE enabled=1 ORDER BY name ASC LIMIT 1").get() as unknown as ModelConfigRow) ?? null;
-  return fallback ? decryptRow(fallback) : null;
+  const row = queryOne<ModelConfigRow>("SELECT * FROM model_configs WHERE is_default=1 AND enabled=1 LIMIT 1")
+    ?? queryOne<ModelConfigRow>("SELECT * FROM model_configs WHERE enabled=1 ORDER BY name ASC LIMIT 1");
+  return row ? decryptRow(row) : null;
 }
 
 /**
@@ -82,15 +77,14 @@ export function resolveRunnableModelConfig(name: string | null | undefined): Mod
 /** Atomically make `name` the only default model config. */
 export function setDefaultModelConfig(name: string): ModelConfigRow {
   return withDbTransaction(() => {
-    const db = getDb();
     const target = getModelConfig(name);
     if (!target) throw new ModelConfigStateError(`Model config "${name}" not found`, 404);
     if (!isModelConfigEnabled(target)) {
       throw new ModelConfigStateError(`Model config "${name}" is disabled; enable it before making it the default`, 409);
     }
     const t = now();
-    db.prepare("UPDATE model_configs SET is_default=0, updated_at=? WHERE is_default=1 AND name<>?").run(t, name);
-    db.prepare("UPDATE model_configs SET is_default=1, updated_at=? WHERE name=?").run(t, name);
+    runSql("UPDATE model_configs SET is_default=0, updated_at=? WHERE is_default=1 AND name<>?", t, name);
+    runSql("UPDATE model_configs SET is_default=1, updated_at=? WHERE name=?", t, name);
     return getModelConfig(name)!;
   });
 }
@@ -102,25 +96,20 @@ export function setDefaultModelConfig(name: string): ModelConfigRow {
  */
 export function setModelConfigEnabled(name: string, enabled: boolean): ModelConfigRow {
   return withDbTransaction(() => {
-    const db = getDb();
     const target = getModelConfig(name);
     if (!target) throw new ModelConfigStateError(`Model config "${name}" not found`, 404);
     if (isModelConfigEnabled(target) === enabled) return target;
     const t = now();
     if (enabled) {
-      db.prepare("UPDATE model_configs SET enabled=1, updated_at=? WHERE name=?").run(t, name);
+      runSql("UPDATE model_configs SET enabled=1, updated_at=? WHERE name=?", t, name);
       return getModelConfig(name)!;
     }
-    const next = db.prepare(
-      "SELECT name FROM model_configs WHERE enabled=1 AND name<>? ORDER BY name ASC LIMIT 1",
-    ).get(name) as { name?: string } | undefined;
+    const next = queryOne<{ name?: string }>("SELECT name FROM model_configs WHERE enabled=1 AND name<>? ORDER BY name ASC LIMIT 1", name);
     if (!next?.name) {
       throw new ModelConfigStateError("At least one model config must stay enabled", 409);
     }
-    db.prepare("UPDATE model_configs SET enabled=0, is_default=0, updated_at=? WHERE name=?").run(t, name);
-    if (target.is_default === 1) {
-      db.prepare("UPDATE model_configs SET is_default=1, updated_at=? WHERE name=?").run(t, next.name);
-    }
+    runSql("UPDATE model_configs SET enabled=0, is_default=0, updated_at=? WHERE name=?", t, name);
+    if (target.is_default === 1) runSql("UPDATE model_configs SET is_default=1, updated_at=? WHERE name=?", t, next.name);
     return getModelConfig(name)!;
   });
 }
@@ -154,7 +143,6 @@ export function upsertModelConfig(
   credential_id: string | null = null,
 ): ModelConfigRow {
   return withDbTransaction(() => {
-    const db = getDb();
     const t = now();
     const existing = getModelConfig(name);
     const created_at = existing?.created_at ?? t;
@@ -169,35 +157,30 @@ export function upsertModelConfig(
       ...decodeInlineParams(existing),
       ...params,
     });
-    const hasOtherEnabledDefault = !!db.prepare(
-      "SELECT 1 FROM model_configs WHERE is_default=1 AND enabled=1 AND name<>? LIMIT 1",
-    ).get(name);
+    const hasOtherEnabledDefault = !!queryOne("SELECT 1 FROM model_configs WHERE is_default=1 AND enabled=1 AND name<>? LIMIT 1", name);
     const finalDefault = (is_default ?? existing?.is_default === 1) || !hasOtherEnabledDefault;
     const finalEnabled = finalDefault || !existing || isModelConfigEnabled(existing);
-    if (finalDefault) db.prepare("UPDATE model_configs SET is_default=0 WHERE name<>?").run(name);
-    db.prepare(
-      "INSERT OR REPLACE INTO model_configs (name,provider,model_id,params,is_default,enabled,credential_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)"
-    ).run(name, provider, model_id, encrypt(JSON.stringify(mergedParams)), finalDefault ? 1 : 0, finalEnabled ? 1 : 0, finalCredId, created_at, t);
+    if (finalDefault) runSql("UPDATE model_configs SET is_default=0 WHERE name<>?", name);
+    runSql(
+      "INSERT OR REPLACE INTO model_configs (name,provider,model_id,params,is_default,enabled,credential_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      name, provider, model_id, encrypt(JSON.stringify(mergedParams)), finalDefault ? 1 : 0, finalEnabled ? 1 : 0, finalCredId, created_at, t,
+    );
     return getModelConfig(name)!;
   });
 }
 
 export function deleteModelConfig(name: string): boolean {
   return withDbTransaction(() => {
-    const db = getDb();
-    const wasDefault = !!(db.prepare("SELECT is_default FROM model_configs WHERE name=?").get(name) as { is_default?: number } | undefined)?.is_default;
-    const deleted = (db.prepare("DELETE FROM model_configs WHERE name=?").run(name) as { changes: number }).changes > 0;
-    if (!deleted) return false;
+    const wasDefault = !!queryOne<{ is_default?: number }>("SELECT is_default FROM model_configs WHERE name=?", name)?.is_default;
+    if (runSql("DELETE FROM model_configs WHERE name=?", name) === 0) return false;
     // Automatically reset any agent pointing to this deleted model config to NULL (automatic / default model)
-    db.prepare("UPDATE agent_configs SET model_config_name = NULL WHERE model_config_name = ?").run(name);
+    runSql("UPDATE agent_configs SET model_config_name = NULL WHERE model_config_name = ?", name);
     // Repair legacy no-default states as well as promoting after default deletion.
-    const hasEnabledDefault = db.prepare(
-      "SELECT 1 FROM model_configs WHERE is_default=1 AND enabled=1 LIMIT 1",
-    ).get();
+    const hasEnabledDefault = queryOne("SELECT 1 FROM model_configs WHERE is_default=1 AND enabled=1 LIMIT 1");
     if (wasDefault || !hasEnabledDefault) {
-      db.prepare("UPDATE model_configs SET is_default=0 WHERE is_default=1").run();
-      const next = db.prepare("SELECT name FROM model_configs WHERE enabled=1 ORDER BY name ASC LIMIT 1").get() as { name?: string } | undefined;
-      if (next?.name) db.prepare("UPDATE model_configs SET is_default=1 WHERE name=?").run(next.name);
+      runSql("UPDATE model_configs SET is_default=0 WHERE is_default=1");
+      const next = queryOne<{ name?: string }>("SELECT name FROM model_configs WHERE enabled=1 ORDER BY name ASC LIMIT 1");
+      if (next?.name) runSql("UPDATE model_configs SET is_default=1 WHERE name=?", next.name);
     }
     return true;
   });
@@ -229,14 +212,5 @@ export function getModelParams(cfg: (Pick<ModelConfigRow, "params"> & Partial<Pi
 }
 
 function decodeInlineParams(cfg: Pick<ModelConfigRow, "params"> | null | undefined): ProviderParams {
-  if (!cfg?.params) return {};
-  try {
-    const parsed = JSON.parse(cfg.params);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as ProviderParams;
-    }
-    return {};
-  } catch {
-    return {};
-  }
+  return (parseJsonObjectColumn(cfg?.params) ?? {}) as ProviderParams;
 }

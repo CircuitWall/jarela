@@ -1,13 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CronExpressionParser } from "cron-parser";
-import { getDb } from "@/lib/db";
-import {
-  resolveReaction,
-  validateReactionScript,
-  normaliseReactionScriptArgs,
-  type ReactionKind,
-  type ResolvedReaction,
-} from "./reaction-shared";
+import { patchScriptReaction, resolveReaction, type ReactionKind, type ResolvedReaction } from "./reaction-shared";
+import { queryAll, queryOne, runSql } from "./sql";
 import { errorMessage } from "@/lib/utils/error";
 
 export type ScheduleKind = "once" | "cron";
@@ -90,59 +84,35 @@ export function createScheduledTask(input: CreateScheduledTaskInput): ScheduledT
   // (NOT NULL constraint stays). Empty string is the agreed sentinel; the
   // discriminator decides whether prompt is read.
   const prompt = reaction.kind === "script" ? (input.prompt ?? "") : input.prompt!;
-  getDb()
-    .prepare(
-      `INSERT INTO scheduled_tasks
-       (id, agent_id, prompt, description, kind, schedule, next_run_at, last_run_at, last_error, enabled, silent,
-        reaction_kind, reaction_script, reaction_script_args, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 1, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      id, input.agent_id, prompt, input.description ?? null, input.kind, input.schedule, next, silent,
-      reaction.kind, reaction.script, reaction.scriptArgs, t, t,
-    );
-  return {
-    id,
-    agent_id: input.agent_id,
-    prompt,
-    description: input.description ?? null,
-    kind: input.kind,
-    schedule: input.schedule,
-    next_run_at: next,
-    last_run_at: null,
-    last_error: null,
-    enabled: 1,
-    silent,
-    reaction_kind: reaction.kind,
-    reaction_script: reaction.script,
-    reaction_script_args: reaction.scriptArgs,
-    created_at: t,
-    updated_at: t,
-  };
+  runSql(
+    `INSERT INTO scheduled_tasks
+     (id, agent_id, prompt, description, kind, schedule, next_run_at, last_run_at, last_error, enabled, silent,
+      reaction_kind, reaction_script, reaction_script_args, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 1, ?, ?, ?, ?, ?, ?)`,
+    id, input.agent_id, prompt, input.description ?? null, input.kind, input.schedule, next, silent,
+    reaction.kind, reaction.script, reaction.scriptArgs, t, t,
+  );
+  return getScheduledTask(id)!;
 }
 
 export function listScheduledTasks(agentId?: string): ScheduledTaskRow[] {
-  const db = getDb();
-  const rows = agentId
-    ? db.prepare("SELECT * FROM scheduled_tasks WHERE agent_id=? ORDER BY next_run_at ASC").all(agentId)
-    : db.prepare("SELECT * FROM scheduled_tasks ORDER BY next_run_at ASC").all();
-  return rows as unknown as ScheduledTaskRow[];
+  return agentId
+    ? queryAll<ScheduledTaskRow>("SELECT * FROM scheduled_tasks WHERE agent_id=? ORDER BY next_run_at ASC", agentId)
+    : queryAll<ScheduledTaskRow>("SELECT * FROM scheduled_tasks ORDER BY next_run_at ASC");
 }
 
 export function getScheduledTask(id: string): ScheduledTaskRow | null {
-  const row = getDb().prepare("SELECT * FROM scheduled_tasks WHERE id=?").get(id);
-  return (row as ScheduledTaskRow | undefined) ?? null;
+  return queryOne<ScheduledTaskRow>("SELECT * FROM scheduled_tasks WHERE id=?", id);
 }
 
 export function getDueTasks(asOf: Date = new Date()): ScheduledTaskRow[] {
-  return getDb()
-    .prepare("SELECT * FROM scheduled_tasks WHERE enabled=1 AND next_run_at <= ? ORDER BY next_run_at ASC")
-    .all(asOf.toISOString()) as unknown as ScheduledTaskRow[];
+  return queryAll<ScheduledTaskRow>(
+    "SELECT * FROM scheduled_tasks WHERE enabled=1 AND next_run_at <= ? ORDER BY next_run_at ASC", asOf.toISOString(),
+  );
 }
 
 export function deleteScheduledTask(id: string): boolean {
-  const r = getDb().prepare("DELETE FROM scheduled_tasks WHERE id=?").run(id);
-  return r.changes > 0;
+  return runSql("DELETE FROM scheduled_tasks WHERE id=?", id) > 0;
 }
 
 export interface UpdateScheduledTaskInput {
@@ -191,18 +161,7 @@ export function updateScheduledTask(id: string, patch: UpdateScheduledTaskInput)
       reaction_script_args: patch.reaction_script_args,
     });
   } else if (existing.reaction_kind === "script") {
-    const script = patch.reaction_script === undefined
-      ? existing.reaction_script
-      : (patch.reaction_script === null ? null : validateReactionScript(patch.reaction_script));
-    if (!script) {
-      throw new Error(
-        "reaction_script cannot be cleared while reaction_kind='script' — switch reaction_kind to 'agent_prompt' instead",
-      );
-    }
-    const scriptArgs = patch.reaction_script_args === undefined
-      ? existing.reaction_script_args
-      : normaliseReactionScriptArgs(patch.reaction_script_args);
-    reaction = { kind: "script", prompt: null, script, scriptArgs };
+    reaction = patchScriptReaction(existing, patch);
   } else {
     reaction = { kind: "agent_prompt", prompt: null, script: null, scriptArgs: null };
   }
@@ -218,31 +177,28 @@ export function updateScheduledTask(id: string, patch: UpdateScheduledTaskInput)
     throw new Error("prompt is required when reaction_kind='agent_prompt'");
   }
 
-  getDb()
-    .prepare(
-      `UPDATE scheduled_tasks SET
-         agent_id=?, prompt=?, description=?, kind=?, schedule=?, next_run_at=?, enabled=?, silent=?, last_error=?,
-         reaction_kind=?, reaction_script=?, reaction_script_args=?, updated_at=?
-       WHERE id=?`,
-    )
-    .run(
-      patch.agent_id === undefined ? existing.agent_id : patch.agent_id,
-      nextPrompt,
-      patch.description === undefined ? existing.description : patch.description,
-      nextKind,
-      nextSchedule,
-      nextRunAt,
-      patch.enabled === undefined ? existing.enabled : (patch.enabled ? 1 : 0),
-      patch.silent === undefined ? existing.silent : (patch.silent ? 1 : 0),
-      // Clear the last error whenever the user touches the task — they've
-      // presumably fixed whatever caused it.
-      null,
-      reaction.kind,
-      reaction.script,
-      reaction.scriptArgs,
-      t,
-      id,
-    );
+  runSql(
+    `UPDATE scheduled_tasks SET
+       agent_id=?, prompt=?, description=?, kind=?, schedule=?, next_run_at=?, enabled=?, silent=?, last_error=?,
+       reaction_kind=?, reaction_script=?, reaction_script_args=?, updated_at=?
+     WHERE id=?`,
+    patch.agent_id === undefined ? existing.agent_id : patch.agent_id,
+    nextPrompt,
+    patch.description === undefined ? existing.description : patch.description,
+    nextKind,
+    nextSchedule,
+    nextRunAt,
+    patch.enabled === undefined ? existing.enabled : (patch.enabled ? 1 : 0),
+    patch.silent === undefined ? existing.silent : (patch.silent ? 1 : 0),
+    // Clear the last error whenever the user touches the task — they've
+    // presumably fixed whatever caused it.
+    null,
+    reaction.kind,
+    reaction.script,
+    reaction.scriptArgs,
+    t,
+    id,
+  );
   return getScheduledTask(id);
 }
 
@@ -256,7 +212,7 @@ export function markTaskRan(
   const t = now();
   if (kind === "once") {
     // One-shot tasks delete themselves after firing.
-    getDb().prepare("DELETE FROM scheduled_tasks WHERE id=?").run(id);
+    deleteScheduledTask(id);
     return;
   }
   let nextRun: string;
@@ -264,9 +220,8 @@ export function markTaskRan(
     nextRun = computeNextRun(kind, schedule, new Date(t)).toISOString();
   } catch (e) {
     // Invalid cron — disable the task to avoid a tight error loop.
-    getDb()
-      .prepare("UPDATE scheduled_tasks SET enabled=0, last_run_at=?, last_error=?, updated_at=? WHERE id=?")
-      .run(t, `Cron parse failed: ${errorMessage(e)}`, t, id);
+    runSql("UPDATE scheduled_tasks SET enabled=0, last_run_at=?, last_error=?, updated_at=? WHERE id=?",
+      t, `Cron parse failed: ${errorMessage(e)}`, t, id);
     return;
   }
   // A cancelled/skipped/expired firing says nothing about health. Preserve the
@@ -274,9 +229,8 @@ export function markTaskRan(
   const previousError = error === undefined && opts?.success !== true
     ? (getScheduledTask(id)?.last_error ?? null)
     : null;
-  getDb()
-    .prepare("UPDATE scheduled_tasks SET last_run_at=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?")
-    .run(t, error ?? previousError, nextRun, t, id);
+  runSql("UPDATE scheduled_tasks SET last_run_at=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?",
+    t, error ?? previousError, nextRun, t, id);
 }
 
 // Stamp `last_error` on due tasks the scheduler cannot run right now
@@ -288,11 +242,9 @@ export function markTasksDeferred(ids: string[], reason: string): number {
   if (ids.length === 0) return 0;
   const t = now();
   const placeholders = ids.map(() => "?").join(",");
-  const r = getDb()
-    .prepare(
-      `UPDATE scheduled_tasks SET last_error=?, updated_at=?
-       WHERE id IN (${placeholders}) AND (last_error IS NULL OR last_error != ?)`,
-    )
-    .run(reason, t, ...ids, reason);
-  return Number(r.changes ?? 0);
+  return runSql(
+    `UPDATE scheduled_tasks SET last_error=?, updated_at=?
+     WHERE id IN (${placeholders}) AND (last_error IS NULL OR last_error != ?)`,
+    reason, t, ...ids, reason,
+  );
 }

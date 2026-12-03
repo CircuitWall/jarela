@@ -13,6 +13,7 @@
 // flags + a sync timestamp.
 
 import { getMemory, putMemory } from "@/lib/stores/memory";
+import { parseJsonSafe } from "@/lib/utils/json";
 
 const NAMESPACE = "integration_meta";
 
@@ -25,20 +26,13 @@ export interface IntegrationMeta {
   rc_synced_at: string | null;
 }
 
-const EMPTY: IntegrationMeta = { source: {}, rc_synced_at: null };
-
 export function getIntegrationMeta(name: string): IntegrationMeta {
   const row = getMemory(NAMESPACE, name);
-  if (!row) return { ...EMPTY, source: {} };
-  try {
-    const parsed = JSON.parse(row.value) as Partial<IntegrationMeta> | null;
-    return {
-      source: (parsed?.source && typeof parsed.source === "object") ? parsed.source as Record<string, FieldSource> : {},
-      rc_synced_at: parsed?.rc_synced_at ?? null,
-    };
-  } catch {
-    return { ...EMPTY, source: {} };
-  }
+  const parsed = row ? parseJsonSafe<Partial<IntegrationMeta> | null>(row.value, null) : null;
+  return {
+    source: (parsed?.source && typeof parsed.source === "object") ? parsed.source as Record<string, FieldSource> : {},
+    rc_synced_at: parsed?.rc_synced_at ?? null,
+  };
 }
 
 /**

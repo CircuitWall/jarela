@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
+import { queryAll, runSql } from "./sql";
 import { CAPABILITY_KEYS, resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
 
 export const capabilityKeySchema = z.enum(CAPABILITY_KEYS);
@@ -24,6 +25,13 @@ export const providerFeatureSchema = z.object({
 export type ProviderFeature = z.infer<typeof providerFeatureSchema>;
 
 const NAMESPACE = "model-metadata";
+const FEATURES_NAMESPACE = "provider-api-features";
+const UPSERT_SQL = "INSERT INTO memory_store (namespace,key,value,created_at,updated_at) VALUES (?,?,?,?,?) " +
+  "ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at";
+
+function listNamespaceValues(namespace: string): unknown[] {
+  return queryAll<{ value: string }>("SELECT value FROM memory_store WHERE namespace=?", namespace).map((row) => JSON.parse(row.value));
+}
 
 export function canonicalMetadataProvider(provider: string): string {
   const canonical = provider.trim().toLowerCase();
@@ -35,12 +43,11 @@ export function canonicalMetadataProvider(provider: string): string {
  * metadata resets; writes still go through `saveModelMetadata`.
  */
 export function clearModelMetadata(): void {
-  getDb().prepare("DELETE FROM memory_store WHERE namespace=?").run(NAMESPACE);
+  runSql("DELETE FROM memory_store WHERE namespace=?", NAMESPACE);
 }
 
 export function listModelMetadata(provider?: string): ModelMetadata[] {
-  const rows = getDb().prepare("SELECT value FROM memory_store WHERE namespace=?").all(NAMESPACE) as Array<{ value: string }>;
-  return rows.map((row) => modelMetadataSchema.parse(JSON.parse(row.value)))
+  return listNamespaceValues(NAMESPACE).map((value) => modelMetadataSchema.parse(value))
     .filter((row) => !provider || row.provider === canonicalMetadataProvider(provider));
 }
 
@@ -48,10 +55,7 @@ export function saveModelMetadata(observations: ModelMetadata[]): void {
   withDbTransaction(() => {
     const previous = new Map(listModelMetadata().map((row) => [`${row.provider}:${row.model_id}`, row]));
     const now = new Date().toISOString();
-    const statement = getDb().prepare(
-      "INSERT INTO memory_store (namespace,key,value,created_at,updated_at) VALUES (?,?,?,?,?) " +
-      "ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-    );
+    const statement = getDb().prepare(UPSERT_SQL);
     for (const observation of observations) {
       const row = modelMetadataSchema.parse({
         ...observation, provider: canonicalMetadataProvider(observation.provider), model_id: observation.model_id.trim().toLowerCase(),
@@ -105,20 +109,16 @@ export function resolvedModelMetadata(provider: string, modelId: string, rows = 
 }
 
 export function listProviderFeatures(): ProviderFeature[] {
-  const rows = getDb().prepare("SELECT value FROM memory_store WHERE namespace=?").all("provider-api-features") as Array<{ value: string }>;
-  return rows.map((row) => providerFeatureSchema.parse(JSON.parse(row.value)));
+  return listNamespaceValues(FEATURES_NAMESPACE).map((value) => providerFeatureSchema.parse(value));
 }
 
 export function saveProviderFeatures(features: ProviderFeature[]): void {
   withDbTransaction(() => {
-    const statement = getDb().prepare(
-      "INSERT INTO memory_store (namespace,key,value,created_at,updated_at) VALUES (?,?,?,?,?) " +
-      "ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-    );
+    const statement = getDb().prepare(UPSERT_SQL);
     const now = new Date().toISOString();
     for (const feature of features) {
       const row = providerFeatureSchema.parse(feature);
-      statement.run("provider-api-features", `${row.provider}:${row.feature}`, JSON.stringify(row), now, now);
+      statement.run(FEATURES_NAMESPACE, `${row.provider}:${row.feature}`, JSON.stringify(row), now, now);
     }
   });
 }

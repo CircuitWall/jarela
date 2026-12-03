@@ -512,23 +512,14 @@ type StoredCredential = NonNullable<ReturnType<typeof getCredential>>;
 // when a row exists and holds a value the status type allows.
 function buildStatus(name: string, cred: StoredCredential | null | undefined): IntegrationStatus {
   const meta = getIntegrationMeta(name);
-  if (!cred) {
-    return {
-      name,
-      configured: false,
-      values: {},
-      updated_at: null,
-      source: meta.source,
-      rc_synced_at: meta.rc_synced_at,
-    };
-  }
+  if (!cred) return { name, configured: false, values: {}, updated_at: null, source: meta.source, rc_synced_at: meta.rc_synced_at };
   const authMethod = cred.auth_method === "api_key" || cred.auth_method === "oauth" ? cred.auth_method : undefined;
   const health = getCredentialHealth(name);
   return {
     name,
     configured: true,
     ...(authMethod ? { auth_method: authMethod } : {}),
-    values: maskSecrets(name, paramsToStrings(getCredentialParams(cred))),
+    values: maskSecrets(name, credentialStrings(cred)),
     updated_at: cred.updated_at,
     source: meta.source,
     rc_synced_at: meta.rc_synced_at,
@@ -569,8 +560,7 @@ export function getIntegrationStatus(name: string): IntegrationStatus | null {
 //      (`is_default = 1`), matching legacy single-instance behaviour.
 export function getIntegrationRaw(name: string): Record<string, string> | null {
   const cred = resolveIntegrationCredential(name);
-  if (!cred) return null;
-  return paramsToStrings(getCredentialParams(cred));
+  return cred ? credentialStrings(cred) : null;
 }
 
 // Resolve a specific credential by id (any provider). Returns null when the
@@ -579,8 +569,7 @@ export function getIntegrationRaw(name: string): Record<string, string> | null {
 // configured with `credential_id="integration-gmail-personal"`.
 export function getIntegrationRawById(credentialId: string): Record<string, string> | null {
   const cred = getCredential(credentialId);
-  if (!cred) return null;
-  return paramsToStrings(getCredentialParams(cred));
+  return cred ? credentialStrings(cred) : null;
 }
 
 function resolveIntegrationCredential(name: string) {
@@ -684,7 +673,7 @@ export function saveIntegration(
   if (formatError) return { error: formatError };
   const def = getAnyIntegrationDef(name)!;
   const existingCred = firstCredentialFor(name);
-  const existing = existingCred ? paramsToStrings(getCredentialParams(existingCred)) : {};
+  const existing = existingCred ? credentialStrings(existingCred) : {};
   let mode: IntegrationAuthMode | undefined;
   if (def.auth_modes?.length) {
     const resolved = resolveAuthMode(def.auth_modes, authMethod, existingCred?.auth_method, existing, incoming);
@@ -711,13 +700,7 @@ export function saveIntegration(
   if (existingCred) {
     updateCredential(existingCred.id, { auth_method, params: merged });
   } else {
-    createCredential({
-      id: `integration-${name}`,
-      type: "integration",
-      provider: name,
-      auth_method,
-      params: merged,
-    });
+    createCredential({ id: `integration-${name}`, type: "integration", provider: name, auth_method, params: merged });
   }
   // Drop the legacy plaintext row if it's still lingering from before
   // the credentials migration.
@@ -765,9 +748,10 @@ function deriveAuthMethod(name: string, params: Record<string, string>): "api_ke
   return "oauth";
 }
 
-function paramsToStrings(params: Record<string, unknown>): Record<string, string> {
+// String-valued params of a stored credential (secrets included).
+function credentialStrings(cred: StoredCredential): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(params)) {
+  for (const [k, v] of Object.entries(getCredentialParams(cred))) {
     if (typeof v === "string") out[k] = v;
   }
   return out;

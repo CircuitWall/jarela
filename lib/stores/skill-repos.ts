@@ -3,7 +3,7 @@
 // skill files, layered over the packaged built-ins.
 
 import { randomUUID } from "node:crypto";
-import { getDb } from "@/lib/db";
+import { queryAll, queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
@@ -20,32 +20,25 @@ export interface SkillRepoRow {
 // Scan/override order: created_at ASC — a later repo's skill wins over an
 // earlier repo's on id collision, so callers should apply rows in this order.
 export function listSkillRepos(): SkillRepoRow[] {
-  return getDb()
-    .prepare("SELECT * FROM skill_repos ORDER BY created_at ASC")
-    .all() as unknown as SkillRepoRow[];
+  return queryAll<SkillRepoRow>("SELECT * FROM skill_repos ORDER BY created_at ASC");
 }
 
 export function listEnabledSkillRepos(): SkillRepoRow[] {
-  return getDb()
-    .prepare("SELECT * FROM skill_repos WHERE enabled=1 ORDER BY created_at ASC")
-    .all() as unknown as SkillRepoRow[];
+  return queryAll<SkillRepoRow>("SELECT * FROM skill_repos WHERE enabled=1 ORDER BY created_at ASC");
 }
 
 export function getSkillRepo(id: string): SkillRepoRow | null {
-  const row = getDb().prepare("SELECT * FROM skill_repos WHERE id=?").get(id);
-  return (row as SkillRepoRow | undefined) ?? null;
+  return queryOne<SkillRepoRow>("SELECT * FROM skill_repos WHERE id=?", id);
 }
 
 export function getSkillRepoByPath(path: string): SkillRepoRow | null {
-  const row = getDb().prepare("SELECT * FROM skill_repos WHERE path=?").get(path);
-  return (row as SkillRepoRow | undefined) ?? null;
+  return queryOne<SkillRepoRow>("SELECT * FROM skill_repos WHERE path=?", path);
 }
 
 // At most one repo may be writable at a time — write_skill/delete_skill
 // target it. Undefined = "leave as-is" for updateSkillRepo; false clears it.
 export function getWritableSkillRepo(): SkillRepoRow | null {
-  const row = getDb().prepare("SELECT * FROM skill_repos WHERE writable=1").get();
-  return (row as SkillRepoRow | undefined) ?? null;
+  return queryOne<SkillRepoRow>("SELECT * FROM skill_repos WHERE writable=1");
 }
 
 // The first repo added becomes writable by default so a fresh setup has
@@ -58,14 +51,12 @@ export function createSkillRepo(input: {
   const id = randomUUID();
   const t = now();
   const makeWritable = input.writable ?? (getWritableSkillRepo() === null);
-  const db = getDb();
-  if (makeWritable) {
-    db.prepare("UPDATE skill_repos SET writable=0, updated_at=? WHERE writable=1").run(t);
-  }
-  db.prepare(
+  if (makeWritable) runSql("UPDATE skill_repos SET writable=0, updated_at=? WHERE writable=1", t);
+  runSql(
     `INSERT INTO skill_repos (id, path, label, writable, enabled, created_at, updated_at)
      VALUES (?, ?, ?, ?, 1, ?, ?)`,
-  ).run(id, input.path, input.label ?? null, makeWritable ? 1 : 0, t, t);
+    id, input.path, input.label ?? null, makeWritable ? 1 : 0, t, t,
+  );
   return getSkillRepo(id)!;
 }
 
@@ -76,11 +67,9 @@ export function updateSkillRepo(
   const existing = getSkillRepo(id);
   if (!existing) return null;
   const t = now();
-  const db = getDb();
-  if (patch.writable) {
-    db.prepare("UPDATE skill_repos SET writable=0, updated_at=? WHERE writable=1 AND id<>?").run(t, id);
-  }
-  db.prepare("UPDATE skill_repos SET label=?, enabled=?, writable=?, updated_at=? WHERE id=?").run(
+  if (patch.writable) runSql("UPDATE skill_repos SET writable=0, updated_at=? WHERE writable=1 AND id<>?", t, id);
+  runSql(
+    "UPDATE skill_repos SET label=?, enabled=?, writable=?, updated_at=? WHERE id=?",
     patch.label === undefined ? existing.label : patch.label,
     patch.enabled === undefined ? existing.enabled : patch.enabled ? 1 : 0,
     patch.writable === undefined ? existing.writable : patch.writable ? 1 : 0,
@@ -91,5 +80,5 @@ export function updateSkillRepo(
 }
 
 export function deleteSkillRepo(id: string): boolean {
-  return (getDb().prepare("DELETE FROM skill_repos WHERE id=?").run(id) as { changes: number }).changes > 0;
+  return runSql("DELETE FROM skill_repos WHERE id=?", id) > 0;
 }

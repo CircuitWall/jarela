@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getDb } from "@/lib/db";
+import { queryAll, queryOne, runSql } from "./sql";
 import { getOrCreateAgentThread } from "./threads";
 import { beginSystemOperation, getSystemOperation, finishSystemOperation, emitSystemSignal, withSystemSignalTransaction } from "./system-signals";
 import { runtimeInstanceId } from "@/lib/lifecycle/system-signals";
@@ -54,19 +54,16 @@ export interface CreatePendingActionInput {
 export function createPendingAction(input: CreatePendingActionInput): PendingActionRow {
   const id = randomUUID();
   const t = now();
-  getDb()
-    .prepare(
-      `INSERT INTO pending_actions (id, agent_id, kind, payload, reason, status, result, created_at, decided_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)`,
-    )
-    .run(id, input.agent_id, input.kind, JSON.stringify(input.payload), input.reason ?? null, t);
+  runSql(
+    `INSERT INTO pending_actions (id, agent_id, kind, payload, reason, status, result, created_at, decided_at)
+     VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)`,
+    id, input.agent_id, input.kind, JSON.stringify(input.payload), input.reason ?? null, t,
+  );
   return getPendingAction(id)!;
 }
 
 export function getPendingAction(id: string): PendingActionRow | null {
-  const row = (getDb()
-    .prepare("SELECT * FROM pending_actions WHERE id=?")
-    .get(id) as unknown as PendingActionRow) ?? null;
+  const row = queryOne<PendingActionRow>("SELECT * FROM pending_actions WHERE id=?", id);
   return row ? decodeAction(row) : null;
 }
 
@@ -81,12 +78,12 @@ export function listPendingActions(opts: { status?: ActionStatus; agent_id?: str
   if (opts.status) { sql += " AND status=?"; params.push(opts.status); }
   if (opts.agent_id) { sql += " AND agent_id=?"; params.push(opts.agent_id); }
   sql += " ORDER BY created_at DESC LIMIT 200";
-  return (getDb().prepare(sql).all(...params) as unknown as PendingActionRow[]).map(decodeAction);
+  return queryAll<PendingActionRow>(sql, ...params).map(decodeAction);
 }
 
 export function recoverAbandonedExecutionApprovals(): number {
-  const rows = getDb().prepare(`SELECT id FROM pending_actions
-    WHERE status='pending' AND kind IN ('execute_skill','execute_workflow','authoring_operation')`).all();
+  const rows = queryAll<{ id: unknown }>(`SELECT id FROM pending_actions
+    WHERE status='pending' AND kind IN ('execute_skill','execute_workflow','authoring_operation')`);
   for (const row of rows) {
     if (typeof row.id !== "string") throw new Error("Invalid stored execution approval identity");
     const accepted = getSystemOperation(`approval:${row.id}`)?.state === "accepted";
@@ -126,9 +123,7 @@ export function setActionStatus(
     }
     const serialized = result === undefined ? null : JSON.stringify(result);
     const stored = (prior?.kind === "execute_skill" || prior?.kind === "authoring_operation") && serialized !== null ? encrypt(serialized) : serialized;
-    getDb()
-      .prepare("UPDATE pending_actions SET status=?, result=?, decided_at=? WHERE id=?")
-      .run(status, stored, now(), id);
+    runSql("UPDATE pending_actions SET status=?, result=?, decided_at=? WHERE id=?", status, stored, now(), id);
     const action = getPendingAction(id);
     if (action && prior?.status !== status && status !== "pending") {
       const thread = getOrCreateAgentThread(action.agent_id);

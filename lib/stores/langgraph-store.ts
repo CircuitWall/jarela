@@ -2,6 +2,17 @@ import { BaseStore } from "@langchain/langgraph-checkpoint";
 import type { Operation, OperationResults, Item } from "@langchain/langgraph-checkpoint";
 import { getMemory, putMemory, deleteMemory, listMemory } from "@/lib/stores/memory";
 import { parseJsonSafe } from "@/lib/utils/json";
+import type { MemoryRow } from "@/lib/stores/memory";
+
+function toItem(namespace: string[], row: MemoryRow): Item {
+  return {
+    namespace,
+    key: row.key,
+    value: parseJsonSafe<Record<string, unknown>>(row.value, { _raw: row.value }),
+    createdAt: new Date(row.created_at),
+    updatedAt: new Date(row.updated_at),
+  };
+}
 
 export class SqliteMemoryStore extends BaseStore {
   async batch<Op extends Operation[]>(operations: Op): Promise<OperationResults<Op>> {
@@ -11,15 +22,7 @@ export class SqliteMemoryStore extends BaseStore {
         if ("key" in op && "namespace" in op && !("value" in op) && !("namespacePrefix" in op)) {
           const ns = op.namespace.join("/");
           const row = getMemory(ns, op.key);
-          if (!row) return null;
-          const value = parseJsonSafe<Record<string, unknown>>(row.value, { _raw: row.value });
-          return {
-            namespace: op.namespace,
-            key: op.key,
-            value,
-            createdAt: new Date(row.created_at),
-            updatedAt: new Date(row.updated_at),
-          };
+          return row ? { ...toItem(op.namespace, row), key: op.key } : null;
         }
 
         // PutOperation: { namespace, key, value }
@@ -37,14 +40,7 @@ export class SqliteMemoryStore extends BaseStore {
         if ("namespacePrefix" in op) {
           const prefix = (op.namespacePrefix as string[]).join("/");
           const limit = "limit" in op && typeof op.limit === "number" ? op.limit : 10;
-          const rows = listMemory(prefix || undefined, undefined, limit);
-          return rows.map((r) => ({
-            namespace: r.namespace.split("/"),
-            key: r.key,
-            value: parseJsonSafe<Record<string, unknown>>(r.value, { _raw: r.value }),
-            createdAt: new Date(r.created_at),
-            updatedAt: new Date(r.updated_at),
-          }));
+          return listMemory(prefix || undefined, undefined, limit).map((r) => toItem(r.namespace.split("/"), r));
         }
 
         return undefined;

@@ -114,8 +114,7 @@ export function knownRateFor(modelId: string): ProviderRates | null {
   const hit = KNOWN_MODEL_RATES[key];
   if (!hit) return null;
   return {
-    inputPer1M: hit.inputPer1M,
-    outputPer1M: hit.outputPer1M,
+    ...hit,
     source: "jarela:known-rates",
     inferred: false,
     confidence: "medium",

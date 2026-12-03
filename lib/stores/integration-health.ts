@@ -19,6 +19,7 @@
 
 import { deleteMemory, getMemory, putMemory } from "@/lib/stores/memory";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
+import { parseJsonObjectColumn } from "./sql";
 
 const NAMESPACE = "integration_health";
 const MAX_MESSAGE_CHARS = 200;
@@ -66,31 +67,24 @@ function sanitizeMessage(message: string): string | null {
 }
 
 function parseHealth(raw: string | undefined): CredentialHealth | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<CredentialHealth> | null;
-    if (!parsed || (parsed.state !== "verified" && parsed.state !== "invalid" && parsed.state !== "unverified")) {
-      return null;
-    }
-    return {
-      state: parsed.state,
-      checked_at: typeof parsed.checked_at === "string" ? parsed.checked_at : null,
-      source: parsed.source === "tool" || parsed.source === "probe" ? parsed.source : null,
-      status_code: typeof parsed.status_code === "number" ? parsed.status_code : null,
-      message: typeof parsed.message === "string" ? parsed.message : null,
-    };
-  } catch {
+  const parsed = parseJsonObjectColumn(raw) as Partial<CredentialHealth> | null;
+  if (!parsed || (parsed.state !== "verified" && parsed.state !== "invalid" && parsed.state !== "unverified")) {
     return null;
   }
+  return {
+    state: parsed.state,
+    checked_at: typeof parsed.checked_at === "string" ? parsed.checked_at : null,
+    source: parsed.source === "tool" || parsed.source === "probe" ? parsed.source : null,
+    status_code: typeof parsed.status_code === "number" ? parsed.status_code : null,
+    message: typeof parsed.message === "string" ? parsed.message : null,
+  };
 }
 
 /** Current health for one integration. Unreadable or absent records are unverified. */
 export function getCredentialHealth(integrationId: string): CredentialHealth {
   const cached = state.cache.get(integrationId);
   if (cached) return { ...cached };
-  const row = getMemory(NAMESPACE, integrationId);
-  const parsed = parseHealth(row?.value);
-  const record = parsed ?? { ...UNVERIFIED };
+  const record = parseHealth(getMemory(NAMESPACE, integrationId)?.value) ?? { ...UNVERIFIED };
   state.cache.set(integrationId, record);
   return { ...record };
 }

@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import type { DashboardCostBreakdown } from "@/api/types";
 import { listToolStats, toStats } from "@/lib/stores/tool-stats";
 import type { PersistedToolEvent } from "@/lib/stores/threads";
+import { parseJsonArrayColumn } from "./sql";
 import {
   getPricingTables,
   modelRatesFor,
@@ -10,6 +11,7 @@ import {
   dashboardModelRates,
   estimateProviderCostUsd,
   type PricingTables,
+  type ProviderRates,
 } from "./pricing";
 
 const CHARS_PER_TOKEN = 4;
@@ -43,12 +45,16 @@ export interface DashboardDataQuality {
   measured_pct: number;
 }
 
-export interface DashboardSeriesPoint {
-  day: string;
+/** Cost and token totals shared by every per-day and attribution row. */
+export interface DashboardUsageTotals {
   input_tokens_est: number;
   output_tokens_est: number;
   estimated_cost_usd: number;
   cost_breakdown: DashboardCostBreakdown;
+}
+
+export interface DashboardSeriesPoint extends DashboardUsageTotals {
+  day: string;
   tool_calls: number;
   tool_successes: number;
   tool_errors: number;
@@ -71,14 +77,13 @@ export interface DashboardToolTop {
   last_called_at: string | null;
 }
 
-export interface DashboardAgentTop {
+interface DashboardUsageBucket extends DashboardUsageTotals {
+  message_count: number;
+}
+
+export interface DashboardAgentTop extends DashboardUsageBucket {
   agent_id: string;
   agent_name: string;
-  message_count: number;
-  input_tokens_est: number;
-  output_tokens_est: number;
-  estimated_cost_usd: number;
-  cost_breakdown: DashboardCostBreakdown;
 }
 
 export interface DashboardProviderRate {
@@ -93,53 +98,25 @@ export interface DashboardProviderRate {
   error: string | null;
 }
 
-export interface DashboardModelRate {
-  provider: string;
+export interface DashboardModelRate extends DashboardProviderRate {
   model_id: string;
-  input_per_1m_usd: number | null;
-  output_per_1m_usd: number | null;
-  source: string;
-  inferred: boolean;
-  confidence: "high" | "medium" | "low";
-  ok: boolean;
-  status: number | null;
-  error: string | null;
 }
 
-export interface DashboardProviderBreakdown {
+export interface DashboardProviderBreakdown extends DashboardUsageBucket {
   provider: string;
-  message_count: number;
-  input_tokens_est: number;
-  output_tokens_est: number;
-  estimated_cost_usd: number;
-  cost_breakdown: DashboardCostBreakdown;
 }
 
-export interface DashboardModelBreakdown {
+export interface DashboardModelBreakdown extends DashboardUsageBucket {
   model_config_name: string;
   provider: string;
   model_id: string;
-  message_count: number;
-  input_tokens_est: number;
-  output_tokens_est: number;
-  estimated_cost_usd: number;
-  cost_breakdown: DashboardCostBreakdown;
 }
+
+type DashboardDaySummary = Omit<DashboardSeriesPoint, "day">;
 
 export interface DashboardDayBreakdown {
   day: string;
-  summary: {
-    input_tokens_est: number;
-    output_tokens_est: number;
-    estimated_cost_usd: number;
-    cost_breakdown: DashboardCostBreakdown;
-    tool_calls: number;
-    tool_successes: number;
-    tool_errors: number;
-    success_rate: number;
-    error_rate: number;
-    tier_tokens: DashboardTierTokens;
-  };
+  summary: DashboardDaySummary;
   top_agents: DashboardAgentTop[];
   by_provider: DashboardProviderBreakdown[];
   by_model: DashboardModelBreakdown[];
@@ -148,20 +125,10 @@ export interface DashboardDayBreakdown {
 export interface DashboardMetrics {
   generated_at: string;
   days: number;
-  summary: {
-    input_tokens_est: number;
-    output_tokens_est: number;
-    estimated_cost_usd: number;
-    cost_breakdown: DashboardCostBreakdown;
+  summary: DashboardDaySummary & {
     recorded_cost_usd: number;
     cache_read_tokens: number;
     cache_hit_rate: number;
-    tool_calls: number;
-    tool_successes: number;
-    tool_errors: number;
-    success_rate: number;
-    error_rate: number;
-    tier_tokens: DashboardTierTokens;
     data_quality: DashboardDataQuality;
   };
   series: DashboardSeriesPoint[];
@@ -225,36 +192,6 @@ type DayBucket = {
   toolSuccesses: number;
   toolErrors: number;
   tier: TierBucket;
-};
-
-type AgentBucket = {
-  agent_id: string;
-  agent_name: string;
-  message_count: number;
-  input_tokens_est: number;
-  output_tokens_est: number;
-  estimated_cost_usd: number;
-  cost_breakdown: DashboardCostBreakdown;
-};
-
-type ProviderBucket = {
-  provider: string;
-  message_count: number;
-  input_tokens_est: number;
-  output_tokens_est: number;
-  estimated_cost_usd: number;
-  cost_breakdown: DashboardCostBreakdown;
-};
-
-type ModelBucket = {
-  model_config_name: string;
-  provider: string;
-  model_id: string;
-  message_count: number;
-  input_tokens_est: number;
-  output_tokens_est: number;
-  estimated_cost_usd: number;
-  cost_breakdown: DashboardCostBreakdown;
 };
 
 type SnapshotCostInput = {
@@ -332,26 +269,15 @@ export async function getDashboardMetrics(
     generated_at: now.toISOString(),
     days: boundedDays,
     summary: {
-      input_tokens_est: totals.inputTokens,
-      output_tokens_est: totals.outputTokens,
-      estimated_cost_usd: totals.estimatedCost,
-      cost_breakdown: totals.cost_breakdown,
+      ...daySummary(totals),
       recorded_cost_usd: totals.recordedCost,
       cache_read_tokens: totals.cacheRead,
       cache_hit_rate: round4(totals.cacheRead > 0 ? totals.cacheRead / (totals.inputTokens + totals.cacheRead) : 0),
-      tool_calls: totals.toolCalls,
-      tool_successes: totals.toolSuccesses,
-      tool_errors: totals.toolErrors,
-      success_rate: round4(totals.toolCalls > 0 ? totals.toolSuccesses / totals.toolCalls : 1),
-      error_rate: round4(totals.toolCalls > 0 ? totals.toolErrors / totals.toolCalls : 0),
-      tier_tokens: tierBucketToTokens(totals.tier),
       data_quality: computeDataQuality(totals.measured, totals.estimated),
     },
     series,
     top_tools: topTools,
-    top_agents: rankDashboardBuckets(attribution.agents, (row) => row.agent_name).slice(0, 8),
-    by_provider: rankDashboardBuckets(attribution.providers, (row) => row.provider),
-    by_model: rankDashboardBuckets(attribution.models, (row) => row.model_config_name),
+    ...rankAttribution(attribution),
     breakdowns_by_day: buildDayBreakdowns(dayBreakdowns, series),
     pricing: dashboardPricing(tables),
   };
@@ -360,7 +286,7 @@ export async function getDashboardMetrics(
 }
 
 function readDashboardUsage(db: ReturnType<typeof getDb>, since: string): UsageRow[] {
-  const usageRows = db
+  return db
     .prepare(
       `SELECT m.created_at, m.role,
               CASE WHEN mu.input_tokens IS NULL THEN m.content ELSE '' END AS content,
@@ -399,8 +325,6 @@ function readDashboardUsage(db: ReturnType<typeof getDb>, since: string): UsageR
         ORDER BY m.created_at ASC`,
     )
     .all(since) as UsageRow[];
-
-  return usageRows;
 }
 
 type UsageAttribution = {
@@ -413,18 +337,20 @@ type UsageAttribution = {
 
 function resolveDashboardUsage(row: UsageRow, threadHasSnapshot: boolean, tables: PricingTables) {
   const hasSnapshot = row.mu_input_tokens != null;
+  // Snapshot attribution is authoritative only when a snapshot exists.
+  const pick = <T>(snapshot: T | null, joined: T) => (hasSnapshot ? snapshot ?? joined : joined);
   const attribution: UsageAttribution = {
-    agentId: row.mu_agent_id ?? row.agent_id,
-    agentName: row.mu_agent_name ?? row.agent_name,
-    provider: row.mu_provider ?? row.provider,
-    modelId: row.mu_model_id ?? row.model_id,
-    modelConfig: row.mu_model_config_name ?? row.model_config_name,
+    agentId: pick(row.mu_agent_id, row.agent_id),
+    agentName: pick(row.mu_agent_name, row.agent_name),
+    provider: pick(row.mu_provider, row.provider),
+    modelId: pick(row.mu_model_id, row.model_id),
+    modelConfig: pick(row.mu_model_config_name, row.model_config_name),
   };
   let inputTokens = 0;
   let outputTokens = 0;
   let estimatedCost = 0;
   let costs = emptyCostBreakdown();
-  const tier: TierBucket = { hot: 0, warm: 0, facts: 0, overhead: 0 };
+  const tier = emptyTierBucket();
   let estimated = 0;
   if (hasSnapshot) {
     inputTokens = row.mu_input_tokens ?? 0;
@@ -438,30 +364,19 @@ function resolveDashboardUsage(row: UsageRow, threadHasSnapshot: boolean, tables
       recordedCostUsd: row.mu_cost_usd ?? 0,
     }, tables);
     estimatedCost = totalCostBreakdown(costs);
-    tier.hot = row.mu_hot_tokens ?? 0;
-    tier.warm = row.mu_warm_tokens ?? 0;
-    tier.facts = row.mu_facts_tokens ?? 0;
-    tier.overhead = row.mu_overhead_tokens ?? 0;
-  } else {
-    // Snapshot attribution is authoritative only when a snapshot exists.
-    attribution.agentId = row.agent_id;
-    attribution.agentName = row.agent_name;
-    attribution.provider = row.provider;
-    attribution.modelId = row.model_id;
-    attribution.modelConfig = row.model_config_name;
-    if (!(row.role === "user" && threadHasSnapshot)) {
-      const tokens = estimateTokens(row.content);
-      inputTokens = row.role === "user" ? tokens : 0;
-      outputTokens = row.role === "user" ? 0 : tokens;
-      const rates = modelRatesFor(tables, row.provider, row.model_id);
-      estimatedCost = estimateCostUsd(inputTokens, outputTokens, rates);
-      costs = {
-        input_cost_usd: estimateCostUsd(inputTokens, 0, rates),
-        output_cost_usd: estimateCostUsd(0, outputTokens, rates),
-        unattributed_cost_usd: 0,
-      };
-      if (row.role === "assistant") estimated = 1;
-    }
+    for (const name of TIERS) tier[name] = row[`mu_${name}_tokens`] ?? 0;
+  } else if (!(row.role === "user" && threadHasSnapshot)) {
+    const tokens = estimateTokens(row.content);
+    inputTokens = row.role === "user" ? tokens : 0;
+    outputTokens = row.role === "user" ? 0 : tokens;
+    const rates = modelRatesFor(tables, row.provider, row.model_id);
+    estimatedCost = estimateCostUsd(inputTokens, outputTokens, rates);
+    costs = {
+      input_cost_usd: estimateCostUsd(inputTokens, 0, rates),
+      output_cost_usd: estimateCostUsd(0, outputTokens, rates),
+      unattributed_cost_usd: 0,
+    };
+    if (row.role === "assistant") estimated = 1;
   }
   return {
     attribution, inputTokens, outputTokens, estimatedCost, costs, tier, estimated,
@@ -473,20 +388,20 @@ function resolveDashboardUsage(row: UsageRow, threadHasSnapshot: boolean, tables
 
 type ResolvedDashboardUsage = ReturnType<typeof resolveDashboardUsage>;
 type AttributionMaps = {
-  agents: Map<string, AgentBucket>;
-  providers: Map<string, ProviderBucket>;
-  models: Map<string, ModelBucket>;
+  agents: Map<string, DashboardAgentTop>;
+  providers: Map<string, DashboardProviderBreakdown>;
+  models: Map<string, DashboardModelBreakdown>;
 };
 
 function createAttributionMaps(): AttributionMaps {
   return { agents: new Map(), providers: new Map(), models: new Map() };
 }
 
-function emptyUsageBucket() {
+function emptyUsageBucket(): DashboardUsageBucket {
   return { message_count: 0, input_tokens_est: 0, output_tokens_est: 0, estimated_cost_usd: 0, cost_breakdown: emptyCostBreakdown() };
 }
 
-function addUsageBucket<T extends ReturnType<typeof emptyUsageBucket>>(
+function addUsageBucket<T extends DashboardUsageBucket>(
   map: Map<string, T>, key: string, seed: T, usage: ResolvedDashboardUsage,
 ): void {
   const bucket = map.get(key) ?? seed;
@@ -519,10 +434,7 @@ function addDashboardDay(bucket: DayBucket, usage: ResolvedDashboardUsage, tools
   bucket.outputTokens += usage.outputTokens;
   bucket.estimatedCost += usage.estimatedCost;
   addCostBreakdown(bucket.cost_breakdown, usage.costs);
-  bucket.tier.hot += usage.tier.hot;
-  bucket.tier.warm += usage.tier.warm;
-  bucket.tier.facts += usage.tier.facts;
-  bucket.tier.overhead += usage.tier.overhead;
+  for (const tier of TIERS) bucket.tier[tier] += usage.tier[tier];
   bucket.toolCalls += tools.calls;
   bucket.toolSuccesses += tools.successes;
   bucket.toolErrors += tools.errors;
@@ -534,12 +446,7 @@ function aggregateDashboardUsage(rows: UsageRow[], tables: PricingTables, dayMap
     .map((row) => row.thread_id));
   const attribution = createAttributionMaps();
   const days = new Map<string, AttributionMaps>();
-  const totals = {
-    inputTokens: 0, outputTokens: 0, estimatedCost: 0, cost_breakdown: emptyCostBreakdown(),
-    toolCalls: 0, toolSuccesses: 0, toolErrors: 0,
-    tier: { hot: 0, warm: 0, facts: 0, overhead: 0 },
-    recordedCost: 0, cacheRead: 0, measured: 0, estimated: 0,
-  };
+  const totals = { ...emptyDayBucket(), recordedCost: 0, cacheRead: 0, measured: 0, estimated: 0 };
   for (const row of rows) {
     const day = row.created_at.slice(0, 10);
     const bucket = dayMap.get(day);
@@ -561,15 +468,27 @@ function aggregateDashboardUsage(rows: UsageRow[], tables: PricingTables, dayMap
   return { totals, attribution, days };
 }
 
-function buildDashboardSeries(dayMap: Map<string, DayBucket>): DashboardSeriesPoint[] {
-  return [...dayMap.entries()].map(([day, b]) => ({
-    day, input_tokens_est: b.inputTokens, output_tokens_est: b.outputTokens,
+function daySummary(b: DayBucket): DashboardDaySummary {
+  return {
+    input_tokens_est: b.inputTokens, output_tokens_est: b.outputTokens,
     estimated_cost_usd: b.estimatedCost, cost_breakdown: b.cost_breakdown,
     tool_calls: b.toolCalls, tool_successes: b.toolSuccesses, tool_errors: b.toolErrors,
     success_rate: round4(b.toolCalls > 0 ? b.toolSuccesses / b.toolCalls : 1),
     error_rate: round4(b.toolCalls > 0 ? b.toolErrors / b.toolCalls : 0),
     tier_tokens: tierBucketToTokens(b.tier),
-  }));
+  };
+}
+
+function buildDashboardSeries(dayMap: Map<string, DayBucket>): DashboardSeriesPoint[] {
+  return [...dayMap.entries()].map(([day, b]) => ({ day, ...daySummary(b) }));
+}
+
+function rankAttribution(maps: AttributionMaps): Pick<DashboardMetrics, "top_agents" | "by_provider" | "by_model"> {
+  return {
+    top_agents: rankDashboardBuckets(maps.agents, (row) => row.agent_name).slice(0, 8),
+    by_provider: rankDashboardBuckets(maps.providers, (row) => row.provider),
+    by_model: rankDashboardBuckets(maps.models, (row) => row.model_config_name),
+  };
 }
 
 function rankDashboardBuckets<T extends { estimated_cost_usd: number; message_count: number }>(
@@ -582,27 +501,13 @@ function rankDashboardBuckets<T extends { estimated_cost_usd: number; message_co
 function buildDayBreakdowns(days: Map<string, AttributionMaps>, series: DashboardSeriesPoint[]): Record<string, DashboardDayBreakdown> {
   const seriesByDay = new Map(series.map((point) => [point.day, point]));
   return Object.fromEntries([...days].map(([day, bucket]) => {
-    const point = seriesByDay.get(day);
-    return [day, {
-      day,
-      summary: {
-        input_tokens_est: point?.input_tokens_est ?? 0,
-        output_tokens_est: point?.output_tokens_est ?? 0,
-        estimated_cost_usd: point?.estimated_cost_usd ?? 0,
-        cost_breakdown: point?.cost_breakdown ?? emptyCostBreakdown(),
-        tool_calls: point?.tool_calls ?? 0, tool_successes: point?.tool_successes ?? 0,
-        tool_errors: point?.tool_errors ?? 0, success_rate: point?.success_rate ?? 1,
-        error_rate: point?.error_rate ?? 0, tier_tokens: point?.tier_tokens ?? emptyTierTokens(),
-      },
-      top_agents: rankDashboardBuckets(bucket.agents, (row) => row.agent_name).slice(0, 8),
-      by_provider: rankDashboardBuckets(bucket.providers, (row) => row.provider),
-      by_model: rankDashboardBuckets(bucket.models, (row) => row.model_config_name),
-    }];
+    const { day: _day, ...summary } = seriesByDay.get(day) ?? { day, ...daySummary(emptyDayBucket()) };
+    return [day, { day, summary, ...rankAttribution(bucket) }];
   }));
 }
 
 function dashboardTopTools(): DashboardToolTop[] {
-  const top_tools = listToolStats()
+  return listToolStats()
     .map((row) => {
       const stats = toStats(row);
       return {
@@ -621,63 +526,58 @@ function dashboardTopTools(): DashboardToolTop[] {
       return a.name.localeCompare(b.name);
     })
     .slice(0, 10);
+}
 
-  return top_tools;
+function toDashboardRate(provider: string, rates: ProviderRates): DashboardProviderRate {
+  return {
+    provider,
+    input_per_1m_usd: rates.inputPer1M,
+    output_per_1m_usd: rates.outputPer1M,
+    source: rates.source,
+    inferred: rates.inferred,
+    confidence: rates.confidence,
+    ok: rates.ok,
+    status: rates.status,
+    error: rates.error,
+  };
 }
 
 function dashboardPricing(tables: PricingTables): DashboardMetrics["pricing"] {
-  const { byProvider, generatedAt } = tables;
   return {
-      snapshot_generated_at: generatedAt,
-      rates: [...byProvider.entries()]
-        .map(([provider, rates]) => ({
-          provider,
-          input_per_1m_usd: rates.inputPer1M,
-          output_per_1m_usd: rates.outputPer1M,
-          source: rates.source,
-          inferred: rates.inferred,
-          confidence: rates.confidence,
-          ok: rates.ok,
-          status: rates.status,
-          error: rates.error,
-        }))
-        .sort((a, b) => a.provider.localeCompare(b.provider)),
-      model_rates: dashboardModelRates(tables).map((rates) => ({
-        provider: rates.provider,
-        model_id: rates.model_id,
-        input_per_1m_usd: rates.inputPer1M,
-        output_per_1m_usd: rates.outputPer1M,
-        source: rates.source,
-        inferred: rates.inferred,
-        confidence: rates.confidence,
-        ok: rates.ok,
-        status: rates.status,
-        error: rates.error,
-      } satisfies DashboardModelRate)),
-      aggregator_sources: tables.aggregatorSources,
-      aggregator_model_rates: tables.aggregatorModelRates,
-      notes: "Dashboard cost is recalculated from captured provider token usage and the latest matching rates. The original per-turn cost snapshots remain unchanged; legacy rows use content-length token estimates.",
-    };
+    snapshot_generated_at: tables.generatedAt,
+    rates: [...tables.byProvider.entries()]
+      .map(([provider, rates]) => toDashboardRate(provider, rates))
+      .sort((a, b) => a.provider.localeCompare(b.provider)),
+    model_rates: dashboardModelRates(tables).map((rates) => ({
+      ...toDashboardRate(rates.provider, rates),
+      model_id: rates.model_id,
+    } satisfies DashboardModelRate)),
+    aggregator_sources: tables.aggregatorSources,
+    aggregator_model_rates: tables.aggregatorModelRates,
+    notes: "Dashboard cost is recalculated from captured provider token usage and the latest matching rates. The original per-turn cost snapshots remain unchanged; legacy rows use content-length token estimates.",
+  };
 }
-
 
 function seedDayBuckets(now: Date, days: number): Map<string, DayBucket> {
   const out = new Map<string, DayBucket>();
   for (let i = days - 1; i >= 0; i -= 1) {
     const d = new Date(now.getTime() - (i * 24 * 60 * 60 * 1000));
-    const day = d.toISOString().slice(0, 10);
-    out.set(day, {
-      inputTokens: 0,
-      outputTokens: 0,
-      estimatedCost: 0,
-      cost_breakdown: emptyCostBreakdown(),
-      toolCalls: 0,
-      toolSuccesses: 0,
-      toolErrors: 0,
-      tier: { hot: 0, warm: 0, facts: 0, overhead: 0 },
-    });
+    out.set(d.toISOString().slice(0, 10), emptyDayBucket());
   }
   return out;
+}
+
+function emptyDayBucket(): DayBucket {
+  return {
+    inputTokens: 0, outputTokens: 0, estimatedCost: 0, cost_breakdown: emptyCostBreakdown(),
+    toolCalls: 0, toolSuccesses: 0, toolErrors: 0, tier: emptyTierBucket(),
+  };
+}
+
+const TIERS = ["hot", "warm", "facts", "overhead"] as const;
+
+function emptyTierBucket(): TierBucket {
+  return { hot: 0, warm: 0, facts: 0, overhead: 0 };
 }
 
 function emptyCostBreakdown(): DashboardCostBreakdown {
@@ -692,10 +592,6 @@ function addCostBreakdown(target: DashboardCostBreakdown, costs: DashboardCostBr
   target.input_cost_usd += costs.input_cost_usd;
   target.output_cost_usd += costs.output_cost_usd;
   target.unattributed_cost_usd += costs.unattributed_cost_usd;
-}
-
-function emptyTierTokens(): DashboardTierTokens {
-  return { hot_tokens: 0, warm_tokens: 0, facts_tokens: 0, overhead_tokens: 0, measured_input_tokens: 0 };
 }
 
 function tierBucketToTokens(b: TierBucket): DashboardTierTokens {
@@ -724,14 +620,7 @@ function estimateTokens(text: string): number {
 }
 
 function summarizeEvents(raw: string): { calls: number; successes: number; errors: number } {
-  let events: PersistedToolEvent[] = [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed)) events = parsed as PersistedToolEvent[];
-  } catch {
-    return { calls: 0, successes: 0, errors: 0 };
-  }
-
+  const events = parseJsonArrayColumn(raw) as PersistedToolEvent[];
   const resultById = new Map<string, boolean>();
   for (const ev of events) {
     if (!ev || ev.phase !== "result") continue;
