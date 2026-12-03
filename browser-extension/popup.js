@@ -5,13 +5,18 @@ import { BRAND, applyBrand } from "./lib/brand.mjs";
 
 applyBrand();
 
-function getAgentSelect() {
-  return document.getElementById("agent");
+const $ = (id) => document.getElementById(id);
+const errorOf = (res) => res?.body?.error ?? "unknown error";
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
 function currentAgentId() {
-  const sel = getAgentSelect();
-  const v = String(sel?.value ?? "").trim();
+  const v = String($("agent")?.value ?? "").trim();
   return v.length > 0 ? v : null;
 }
 
@@ -24,9 +29,9 @@ function initials(name) {
 }
 
 function setStatus(text, kind = "") {
-  const el = document.getElementById("status");
-  el.textContent = text;
-  el.className = `status ${kind}`.trim();
+  const status = $("status");
+  status.textContent = text;
+  status.className = `status ${kind}`.trim();
 }
 
 async function callBackground(type, payload) {
@@ -34,17 +39,15 @@ async function callBackground(type, payload) {
 }
 
 function renderAgentAvatar(agent) {
-  const img = document.getElementById("agent-avatar-img");
-  const fallback = document.getElementById("agent-avatar-fallback");
+  const img = $("agent-avatar-img");
+  const fallback = $("agent-avatar-fallback");
   const rawIcon = typeof agent?.icon === "string" ? agent.icon.trim() : "";
-  // bundle:* literals are toolbar-icon hints, not real image URLs — they
-  // would 404 silently as <img src> and leave the avatar blank. Treat them
-  // (and anything else that's clearly not a URL / data URL) as "no icon"
-  // so the initials fallback renders.
+  // bundle:* values are toolbar-icon hints, not image URLs; anything that is
+  // not a URL / data URL renders the initials fallback instead of a blank <img>.
   const isLoadable =
     rawIcon.length > 0 &&
     !rawIcon.toLowerCase().startsWith("bundle:") &&
-    (rawIcon.startsWith("data:") || rawIcon.startsWith("http://") || rawIcon.startsWith("https://") || rawIcon.startsWith("/"));
+    ["data:", "http://", "https://", "/"].some((prefix) => rawIcon.startsWith(prefix));
 
   function showFallback() {
     img.style.display = "none";
@@ -57,7 +60,6 @@ function renderAgentAvatar(agent) {
     showFallback();
     return;
   }
-
   img.onerror = () => { showFallback(); };
   img.onload = () => {
     img.style.display = "block";
@@ -66,78 +68,65 @@ function renderAgentAvatar(agent) {
   img.src = rawIcon;
 }
 
-async function loadAgents() {
-  const sel = getAgentSelect();
-  if (!sel) return;
-
+function setOptions(sel, options) {
   sel.innerHTML = "";
-  const loading = document.createElement("option");
-  loading.value = "";
-  loading.textContent = "Loading agents...";
-  sel.appendChild(loading);
+  for (const [value, label] of options) {
+    const opt = el("option", "", label);
+    opt.value = value;
+    sel.appendChild(opt);
+  }
+}
+
+async function loadAgents() {
+  const sel = $("agent");
+  if (!sel) return;
+  setOptions(sel, [["", "Loading agents..."]]);
 
   const [listRes, savedRes] = await Promise.all([
     callBackground("jarela-list-agents"),
     callBackground("jarela-get-agent"),
   ]);
-
   if (!listRes?.ok) {
-    sel.innerHTML = "";
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "No agents available";
-    sel.appendChild(opt);
-    setStatus(`Could not load agents: ${listRes?.body?.error ?? "unknown error"}`, "err");
+    setOptions(sel, [["", "No agents available"]]);
+    setStatus(`Could not load agents: ${errorOf(listRes)}`, "err");
     renderAgentAvatar(null);
     return;
   }
 
   const agents = Array.isArray(listRes?.body?.agents) ? listRes.body.agents : [];
-  const savedAgentId = typeof savedRes?.body?.agent_id === "string" ? savedRes.body.agent_id : "";
-  const defaultAgentId = typeof listRes?.body?.default_agent_id === "string" ? listRes.body.default_agent_id : "";
-
-  sel.innerHTML = "";
-  for (const a of agents) {
-    const opt = document.createElement("option");
-    opt.value = a.id;
-    opt.textContent = a.is_default ? `${a.name} (default)` : a.name;
-    sel.appendChild(opt);
-  }
-
   if (agents.length === 0) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "No agents available";
-    sel.appendChild(opt);
+    setOptions(sel, [["", "No agents available"]]);
     renderAgentAvatar(null);
     return;
   }
+  setOptions(sel, agents.map((a) => [a.id, a.is_default ? `${a.name} (default)` : a.name]));
 
+  const savedAgentId = typeof savedRes?.body?.agent_id === "string" ? savedRes.body.agent_id : "";
+  const defaultAgentId = typeof listRes?.body?.default_agent_id === "string" ? listRes.body.default_agent_id : "";
   const target = savedAgentId || defaultAgentId || agents[0].id;
   sel.value = agents.some((a) => a.id === target) ? target : agents[0].id;
   renderAgentAvatar(agents.find((a) => a.id === sel.value) ?? agents[0]);
   await callBackground("jarela-set-agent", { agent_id: sel.value });
 
   sel.addEventListener("change", async () => {
-    const picked = agents.find((a) => a.id === currentAgentId()) ?? null;
-    renderAgentAvatar(picked);
+    renderAgentAvatar(agents.find((a) => a.id === currentAgentId()) ?? null);
     await callBackground("jarela-set-agent", { agent_id: currentAgentId() });
   });
 }
 
-document.getElementById("pick").addEventListener("click", async () => {
+$("pick").addEventListener("click", async () => {
   setStatus("Starting picker…");
   const res = await callBackground("jarela-start-picker");
   if (res?.ok) {
     setStatus("Picker started in active tab.", "ok");
     window.close();
   } else {
-    setStatus(`Picker failed: ${res?.body?.error ?? "unknown error"}`, "err");
+    setStatus(`Picker failed: ${errorOf(res)}`, "err");
   }
 });
 
-// Pre-fetched window/tab ids so the side-panel click handler can call
-// chrome.sidePanel.open() synchronously inside its user gesture.
+// Pre-fetched so the click handler can call chrome.sidePanel.open()
+// synchronously: any await before it loses the user gesture.
 let cachedWindowId = null;
 let cachedTabId = null;
 
@@ -158,10 +147,8 @@ async function primeSidePanelContext() {
   }
 }
 
-document.getElementById("open-jarela").addEventListener("click", (event) => {
-  // chrome.sidePanel.open() requires a user gesture AND must be invoked
-  // synchronously — any await before it loses the gesture. We use the
-  // pre-fetched windowId/tabId so no async work runs first.
+$("open-jarela").addEventListener("click", () => {
+  const openFailed = (err) => setStatus(`Could not open ${BRAND.name}: ${err?.message ?? String(err)}`, "err");
   setStatus(`Opening ${BRAND.name}…`);
   if (cachedWindowId === null && cachedTabId === null) {
     setStatus(`Could not open ${BRAND.name}: no active window yet, try again.`, "err");
@@ -169,46 +156,32 @@ document.getElementById("open-jarela").addEventListener("click", (event) => {
   }
   let openPromise;
   try {
-    const opts = cachedWindowId !== null ? { windowId: cachedWindowId } : { tabId: cachedTabId };
-    openPromise = chrome.sidePanel.open(opts);
+    openPromise = chrome.sidePanel.open(cachedWindowId !== null ? { windowId: cachedWindowId } : { tabId: cachedTabId });
   } catch (err) {
-    setStatus(`Could not open ${BRAND.name}: ${err?.message ?? String(err)}`, "err");
+    openFailed(err);
     return;
   }
-
   Promise.resolve(openPromise)
     .then(() => {
       setStatus(`Opened ${BRAND.name}.`, "ok");
       window.close();
     })
-    .catch((err) => {
-      setStatus(`Could not open ${BRAND.name}: ${err?.message ?? String(err)}`, "err");
-    });
+    .catch(openFailed);
 });
 
 void loadAgents();
 void primeSidePanelContext();
 
-// --------------------------------------------------------------------- //
-// Tab pinning + connection status                                       //
-// --------------------------------------------------------------------- //
-
-const TARGET_CARD = {
-  dot: () => document.getElementById("target-dot"),
-  host: () => document.getElementById("target-host"),
-  sub: () => document.getElementById("target-sub"),
-  pin: () => document.getElementById("pin-tab"),
-  unpin: () => document.getElementById("unpin-tab"),
-};
+// ==== Tab pinning + connection status
 
 function shortenUrl(url) {
   if (typeof url !== "string" || url.length === 0) return "";
+  const clip = (s) => (s.length > 42 ? `${s.slice(0, 39)}…` : s);
   try {
     const u = new URL(url);
-    const path = `${u.pathname}${u.search}`;
-    return path.length > 42 ? `${path.slice(0, 39)}…` : path;
+    return clip(`${u.pathname}${u.search}`);
   } catch {
-    return url.length > 42 ? `${url.slice(0, 39)}…` : url;
+    return clip(url);
   }
 }
 
@@ -217,16 +190,12 @@ function tabLabel(tab) {
 }
 
 function clearTabList(text) {
-  const list = document.getElementById("tab-list");
+  const list = $("tab-list");
   if (!list) return;
   list.innerHTML = "";
-  const row = document.createElement("div");
-  row.className = "tab-row unusable";
-  const body = document.createElement("div");
-  const title = document.createElement("div");
-  title.className = "tab-title";
-  title.textContent = text;
-  body.appendChild(title);
+  const body = el("div");
+  body.appendChild(el("div", "tab-title", text));
+  const row = el("div", "tab-row unusable");
   row.appendChild(body);
   list.appendChild(row);
 }
@@ -239,19 +208,60 @@ function renderTabBadges(container, tab) {
   if (tab.self) badges.push(["self", ""]);
   else if (!tab.usable) badges.push(["blocked", ""]);
   for (const [label, cls] of badges) {
-    const badge = document.createElement("span");
-    badge.className = `tab-badge ${cls}`.trim();
-    badge.textContent = label;
-    container.appendChild(badge);
+    container.appendChild(el("span", `tab-badge ${cls}`.trim(), label));
   }
 }
 
+// Row buttons re-render the target card after their action completes.
+function tabButton(label, disabled, onClick) {
+  const button = el("button", "", label);
+  button.type = "button";
+  button.disabled = disabled;
+  button.addEventListener("click", async () => {
+    await onClick();
+    await renderTargetCard();
+  });
+  return button;
+}
+
+function renderTabRow(tab) {
+  const current = tab.foreground || (tab.active && tab.focused_window);
+  const row = el("div", `tab-row ${current ? "current" : ""} ${tab.usable ? "" : "unusable"}`.trim());
+
+  const body = el("div", "tab-body");
+  const title = el("div", "tab-title", tabLabel(tab));
+  title.title = tab.title || "";
+  const meta = el("div", "tab-meta", tab.host || shortenUrl(tab.url) || tab.unusable_reason || "metadata unavailable");
+  meta.title = tab.url || tab.unusable_reason || "";
+  const badges = el("div", "tab-badges");
+  renderTabBadges(badges, tab);
+  body.append(title, meta, badges);
+
+  const buttons = el("div", "tab-buttons");
+  buttons.append(
+    tabButton("Focus", !tab.tab_id || Boolean(tab.self), async () => {
+      setStatus(`Focusing ${tabLabel(tab)}…`);
+      const out = await callBackground("jarela-activate-tab", { tab_id: tab.tab_id });
+      if (out?.ok) setStatus("Focused tab.", "ok");
+      else setStatus(`Could not focus tab: ${errorOf(out)}`, "err");
+    }),
+    tabButton(tab.pinned_target ? "Pinned" : "Pin", !tab.usable || tab.pinned_target, async () => {
+      setStatus(`Pinning ${tabLabel(tab)}…`);
+      const out = await callBackground("jarela-pin-tab", { tab_id: tab.tab_id });
+      if (out?.ok) setStatus(`Pinned ${out.body?.pin?.host ?? "tab"}.`, "ok");
+      else setStatus(`Could not pin tab: ${errorOf(out)}`, "err");
+    }),
+  );
+  row.append(body, buttons);
+  return row;
+}
+
 async function renderTabList() {
-  const list = document.getElementById("tab-list");
+  const list = $("tab-list");
   if (!list) return;
   const res = await callBackground("jarela-list-tabs");
   if (!res?.ok) {
-    clearTabList(`Could not list tabs: ${res?.body?.error ?? "unknown error"}`);
+    clearTabList(`Could not list tabs: ${errorOf(res)}`);
     return;
   }
   const tabs = Array.isArray(res.body?.tabs) ? res.body.tabs : [];
@@ -260,67 +270,12 @@ async function renderTabList() {
     return;
   }
   list.innerHTML = "";
-  for (const tab of tabs) {
-    const row = document.createElement("div");
-    row.className = `tab-row ${tab.foreground || (tab.active && tab.focused_window) ? "current" : ""} ${tab.usable ? "" : "unusable"}`.trim();
-
-    const body = document.createElement("div");
-    body.className = "tab-body";
-    const title = document.createElement("div");
-    title.className = "tab-title";
-    title.textContent = tabLabel(tab);
-    title.title = tab.title || "";
-    const meta = document.createElement("div");
-    meta.className = "tab-meta";
-    meta.textContent = tab.host || shortenUrl(tab.url) || tab.unusable_reason || "metadata unavailable";
-    meta.title = tab.url || tab.unusable_reason || "";
-    const badges = document.createElement("div");
-    badges.className = "tab-badges";
-    renderTabBadges(badges, tab);
-    body.appendChild(title);
-    body.appendChild(meta);
-    body.appendChild(badges);
-
-    const buttons = document.createElement("div");
-    buttons.className = "tab-buttons";
-    const focus = document.createElement("button");
-    focus.type = "button";
-    focus.textContent = "Focus";
-    focus.disabled = !tab.tab_id || Boolean(tab.self);
-    focus.addEventListener("click", async () => {
-      setStatus(`Focusing ${tabLabel(tab)}…`);
-      const out = await callBackground("jarela-activate-tab", { tab_id: tab.tab_id });
-      if (out?.ok) setStatus("Focused tab.", "ok");
-      else setStatus(`Could not focus tab: ${out?.body?.error ?? "unknown error"}`, "err");
-      await renderTargetCard();
-    });
-    const pin = document.createElement("button");
-    pin.type = "button";
-    pin.textContent = tab.pinned_target ? "Pinned" : "Pin";
-    pin.disabled = !tab.usable || tab.pinned_target;
-    pin.addEventListener("click", async () => {
-      setStatus(`Pinning ${tabLabel(tab)}…`);
-      const out = await callBackground("jarela-pin-tab", { tab_id: tab.tab_id });
-      if (out?.ok) setStatus(`Pinned ${out.body?.pin?.host ?? "tab"}.`, "ok");
-      else setStatus(`Could not pin tab: ${out?.body?.error ?? "unknown error"}`, "err");
-      await renderTargetCard();
-    });
-    buttons.appendChild(focus);
-    buttons.appendChild(pin);
-
-    row.appendChild(body);
-    row.appendChild(buttons);
-    list.appendChild(row);
-  }
+  for (const tab of tabs) list.appendChild(renderTabRow(tab));
 }
 
+// Health drives the dot; the pin (or, without one, the tracked foreground
+// tab the agent will drive) drives the host/sub text.
 async function renderTargetCard() {
-  // We render three independent pieces of state into the same card:
-  //   - SW health drives the dot colour (server reachable or not).
-  //   - The pinned tab (if any) drives the host/sub text.
-  //   - The tracked foreground tab is shown when no pin is set, so
-  //     the user can see exactly which tab the agent will drive
-  //     without having to pin anything first.
   const [pinRes, statusRes, fgRes] = await Promise.all([
     callBackground("jarela-get-pinned-tab"),
     callBackground("jarela-get-status"),
@@ -330,39 +285,32 @@ async function renderTargetCard() {
   const fg = fgRes?.body?.foreground ?? null;
   const healthy = statusRes?.body?.healthy === true;
 
-  const dot = TARGET_CARD.dot();
+  const dot = $("target-dot");
   dot.className = `target-dot ${healthy ? "ok" : "err"}`;
   dot.title = healthy ? `Connected to ${BRAND.name}` : `Not connected to ${BRAND.name}`;
 
+  const pinBtn = $("pin-tab");
+  let host = "No active tab";
+  let sub = healthy ? "Open an http/https page to start" : `${BRAND.name} server not reachable`;
+  let canPin = true;
   if (pin) {
-    TARGET_CARD.host().textContent = `🎯 ${pin.host || "(unknown host)"}`;
-    TARGET_CARD.sub().textContent = pin.title || shortenUrl(pin.url) || "Pinned tab";
-    TARGET_CARD.unpin().hidden = false;
-    // Let the user swap the pin in one click instead of unpin → switch → pin.
-    // If the active foreground tab is a different scriptable tab, expose
-    // "Pin this tab instead"; the backend just overwrites the stored pin.
-    const canSwap = fg && fg.tabId && fg.tabId !== pin.tabId;
-    TARGET_CARD.pin().hidden = !canSwap;
-    TARGET_CARD.pin().textContent = canSwap ? "Pin this tab instead" : "Pin this tab";
+    host = `🎯 ${pin.host || "(unknown host)"}`;
+    sub = pin.title || shortenUrl(pin.url) || "Pinned tab";
+    // Swap the pin in one click when another scriptable tab is in front.
+    canPin = Boolean(fg && fg.tabId && fg.tabId !== pin.tabId);
   } else if (fg) {
-    TARGET_CARD.host().textContent = `👁️ ${fg.host || "(unknown host)"}`;
-    TARGET_CARD.sub().textContent = fg.title || shortenUrl(fg.url) || "Foreground tab";
-    TARGET_CARD.pin().hidden = false;
-    TARGET_CARD.pin().textContent = "Pin this tab";
-    TARGET_CARD.unpin().hidden = true;
-  } else {
-    TARGET_CARD.host().textContent = "No active tab";
-    TARGET_CARD.sub().textContent = healthy
-      ? "Open an http/https page to start"
-      : `${BRAND.name} server not reachable`;
-    TARGET_CARD.pin().hidden = false;
-    TARGET_CARD.pin().textContent = "Pin this tab";
-    TARGET_CARD.unpin().hidden = true;
+    host = `👁️ ${fg.host || "(unknown host)"}`;
+    sub = fg.title || shortenUrl(fg.url) || "Foreground tab";
   }
+  $("target-host").textContent = host;
+  $("target-sub").textContent = sub;
+  pinBtn.hidden = !canPin;
+  pinBtn.textContent = pin && canPin ? "Pin this tab instead" : "Pin this tab";
+  $("unpin-tab").hidden = !pin;
   await renderTabList();
 }
 
-document.getElementById("pin-tab").addEventListener("click", async () => {
+$("pin-tab").addEventListener("click", async () => {
   setStatus("Pinning current tab…");
   const prev = await callBackground("jarela-get-pinned-tab");
   const hadPin = !!prev?.body?.pin;
@@ -372,29 +320,24 @@ document.getElementById("pin-tab").addEventListener("click", async () => {
     setStatus(hadPin ? `Pinned ${host}. Previous pin released.` : `Pinned ${host}.`, "ok");
     await renderTargetCard();
   } else {
-    setStatus(`Could not pin tab: ${res?.body?.error ?? "unknown error"}`, "err");
+    setStatus(`Could not pin tab: ${errorOf(res)}`, "err");
   }
 });
 
-document.getElementById("unpin-tab").addEventListener("click", async () => {
+$("unpin-tab").addEventListener("click", async () => {
   const res = await callBackground("jarela-unpin-tab");
   if (res?.ok) {
     setStatus("Unpinned.", "ok");
     await renderTargetCard();
   } else {
-    setStatus(`Could not unpin: ${res?.body?.error ?? "unknown error"}`, "err");
+    setStatus(`Could not unpin: ${errorOf(res)}`, "err");
   }
 });
 
-// Keep the card live if the pin changes from outside this popup (e.g.
-// the SW auto-cleared it when the tab was closed while the popup was
-// open).
+// Keep the card live when the SW changes the pin/foreground (e.g. auto-release on close).
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if (
-    Object.prototype.hasOwnProperty.call(changes, "jarelaPinnedTab") ||
-    Object.prototype.hasOwnProperty.call(changes, "jarelaForegroundTab")
-  ) {
+  if (Object.hasOwn(changes, "jarelaPinnedTab") || Object.hasOwn(changes, "jarelaForegroundTab")) {
     void renderTargetCard();
   }
 });

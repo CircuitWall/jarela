@@ -1,48 +1,122 @@
-// Service worker — heartbeat + toolbar-icon state machine + click router.
-//
-// MV3 service workers get killed after ~30s idle. We use chrome.alarms to
-// revive ourselves on a 15s cadence; each tick pings GET /api/v1/health
-// and updates the action icon + tooltip accordingly. State lives in a
-// SW-local var; if the SW is killed mid-cycle the next alarm tick simply
-// re-evaluates from a fresh fetch.
-import { STORAGE_KEY, SELECTED_AGENT_STORAGE_KEY, FORM_SUBMISSION_CAPTURE_KEY, FORM_SUBMISSION_CAPTURE_ORIGINS, DEFAULT_CONFIG, parseConfig, healthUrl, captureUrl, extensionRefineUrl, extensionFillUrl, extensionTurnUrl, extensionAgentsUrl, formSubmissionUrl, allowedSitesUrl, allowedSiteHostUrl, browserPollUrl, browserResultUrl, browserProgressUrl, browserForegroundUrl, buildBase } from "./lib/config.mjs";
+// Service worker: health heartbeat + toolbar icon, message router, form
+// capture, cookie passthrough, ambient surroundings, the fill/rewrite menu,
+// and the browser-control long-poll loop. MV3 kills idle workers after ~30s;
+// chrome.alarms revive it and each tick re-evaluates from a fresh fetch.
+import {
+  FORM_SUBMISSION_CAPTURE_KEY, FORM_SUBMISSION_CAPTURE_ORIGINS, SELECTED_AGENT_STORAGE_KEY, STORAGE_KEY, DEFAULT_CONFIG,
+  parseConfig, loadStoredConfig, getSelectedAgentId, probeHealth, buildBase, captureUrl, extensionTurnUrl,
+  extensionAgentsUrl, formSubmissionUrl, allowedSitesUrl, allowedSiteHostUrl, browserPollUrl, browserResultUrl,
+  browserProgressUrl, browserForegroundUrl,
+} from "./lib/config.mjs";
 import { BRAND } from "./lib/brand.mjs";
-import { dispatchCommand } from "./lib/browser-control.mjs";
+import { cropBitmapToBase64 } from "./lib/helpers.mjs";
+import { dispatchCommand, selfTabRefusal } from "./lib/browser-control.mjs";
 import { gateCommand, setApproval } from "./lib/approvals.mjs";
 import { classifyCommandRisk } from "./lib/command-risk.mjs";
-import { resolveTargetTab as resolveTargetTabPure, getPinnedTab, setPinnedTab, clearPinnedTab, isUsableUrl } from "./lib/tab-target.mjs";
-import { getForegroundTab, buildForegroundPushPayload, handleTabActivated as handleTabActivatedFg, handleTabUpdated as handleTabUpdatedFg, handleWindowFocused as handleWindowFocusedFg, handleTabRemoved as handleTabRemovedFg, seedForegroundTab, recordSidePanelCurrentTab } from "./lib/foreground-tab.mjs";
-
-import { copyTextToClipboard, captureField, clearFillTarget, getFillContext, fillFocusedField, showFillSpinner, hideFillSpinner } from "./lib/form-editing.mjs";
+import { resolveTargetTab, getPinnedTab, setPinnedTab, clearPinnedTab, isUsableUrl, hostOf } from "./lib/tab-target.mjs";
+import {
+  getForegroundTab, buildForegroundPushPayload, handleTabActivated, handleTabUpdated, handleWindowFocused,
+  handleTabRemoved, seedForegroundTab, recordSidePanelCurrentTab,
+} from "./lib/foreground-tab.mjs";
+import {
+  copyTextToClipboard, captureField, clearFillTarget, getFillContext, fillFocusedField, showFillSpinner, hideFillSpinner,
+} from "./lib/form-editing.mjs";
 
 const ALARM_NAME = "jarela-health";
 const BROWSER_POLL_ALARM_NAME = "jarela-browser-poll";
 const HEALTH_INTERVAL_MIN = 0.25; // 15s
-const HEALTH_TIMEOUT_MS = 2000;
 const KEEPALIVE_PORT_NAME = "jarela-keepalive";
 const SIDEPANEL_PORT_NAME = "jarela-sidepanel";
 const FORM_SUBMISSION_SCRIPT_ID = "jarela-form-submission-capture";
-// Open side panels. Ambient surroundings are pushed only while > 0.
-let sidePanelPorts = 0;
 const OFFSCREEN_URL = "offscreen.html";
-const STORAGE_SELECTED_AGENT_ID = SELECTED_AGENT_STORAGE_KEY;
 const MENU_OPEN = "jarela-open";
-const REWRITE_DIRECTIONS = {
-  neutral: "Rewrite the selected text to improve clarity while preserving meaning.",
-  concise: "Rewrite the selected text to be concise while preserving meaning.",
-  formal: "Rewrite the selected text in a formal, polished tone while preserving meaning.",
-  friendly: "Rewrite the selected text in a friendly, approachable tone while preserving meaning.",
-  technical: "Rewrite the selected text with technical precision and explicit details while preserving meaning.",
-};
+const COOKIE_DEBOUNCE_MS = 500;
+const FOREGROUND_PUSH_DEBOUNCE_MS = 500;
+const APPROVAL_TIMEOUT_MS = 60_000;
+// Bump with BROWSER_PROTOCOL_VERSION in lib/api/browser-control.ts. Reported on
+// every poll so the app can tell a stale worker from a genuine defect.
+const BROWSER_PROTOCOL_VERSION = 3;
+const SELF_TAB_PIN_ERROR = "that tab is the Jarela app itself — pick a regular page";
 const REWRITE_PRESETS = [
-  { key: "neutral", label: "Improve clarity" },
-  { key: "concise", label: "Make it concise" },
-  { key: "formal", label: "Make it formal" },
-  { key: "friendly", label: "Make it friendly" },
-  { key: "technical", label: "Make it technical" },
+  { key: "neutral", label: "Improve clarity", direction: "Rewrite the selected text to improve clarity while preserving meaning." },
+  { key: "concise", label: "Make it concise", direction: "Rewrite the selected text to be concise while preserving meaning." },
+  { key: "formal", label: "Make it formal", direction: "Rewrite the selected text in a formal, polished tone while preserving meaning." },
+  { key: "friendly", label: "Make it friendly", direction: "Rewrite the selected text in a friendly, approachable tone while preserving meaning." },
+  { key: "technical", label: "Make it technical", direction: "Rewrite the selected text with technical precision and explicit details while preserving meaning." },
 ];
 
+const storage = chrome.storage.local;
+let currentConfig = { ...DEFAULT_CONFIG };
 let currentAgentIconKey = "auto"; // auto | blue | white
+let lastHealthy = false;
+let sidePanelPorts = 0; // ambient surroundings are pushed only while > 0
+
+const getTab = (id) => chrome.tabs.get(id);
+const queryTabs = (q) => chrome.tabs.query(q);
+const readPin = () => getPinnedTab(storage);
+const readForeground = () => getForegroundTab(storage);
+const activeTab = async () => (await queryTabs({ active: true, currentWindow: true }))[0];
+const foregroundTrackerDeps = { storage, getTab, queryTabs, isAppTabUrl: isAppUrl };
+// The resolver consults the foreground tracker before a live query, so the
+// popup stealing focus no longer retargets the agent.
+const tabTargetDeps = { ...foregroundTrackerDeps, getForegroundTab: readForeground };
+const chromeDeps = {
+  queryTabs,
+  resolveTargetTab: () => resolveTargetTab(tabTargetDeps),
+  getPinnedTab: readPin,
+  getForegroundTab: readForeground,
+  getLastFocusedWindow: () => chrome.windows.getLastFocused(),
+  updateTab: (opts) => chrome.tabs.update(opts.tabId, { url: opts.url }),
+  activateTab: (tabId) => chrome.tabs.update(tabId, { active: true }),
+  focusWindow: (windowId) => chrome.windows.update(windowId, { focused: true }),
+  executeScript: (opts) => chrome.scripting.executeScript(opts),
+  captureVisibleTab: captureVisibleTabDep,
+  waitTabLoaded,
+  isAppTabUrl: isAppUrl,
+  getTab,
+  goBack: (id) => chrome.tabs.goBack(id),
+  goForward: (id) => chrome.tabs.goForward(id),
+  reloadTab: (id) => chrome.tabs.reload(id),
+  cropPngBase64: cropBase64Image,
+  reportProgress: postCommandProgress,
+};
+
+async function loadConfig() {
+  currentConfig = await loadStoredConfig(storage);
+  return currentConfig;
+}
+
+// The app tab is never a browser-control target, capture target, or ambient
+// foreground context: it is the surface the user is talking to us in.
+function isAppUrl(url) {
+  try {
+    return typeof url === "string" && url.length > 0 && new URL(url).origin === buildBase(currentConfig);
+  } catch {
+    return false;
+  }
+}
+
+const jsonInit = (method, payload) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+
+async function fetchJson(url, init) {
+  const res = await fetch(url, init);
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch { json = { error: text }; }
+  return { ok: res.ok, status: res.status, body: json };
+}
+
+const postJson = (url, payload) => fetchJson(url, jsonInit("POST", payload));
+const getJson = (url) => fetchJson(url, { method: "GET", headers: { accept: "application/json" } });
+
+async function notify(title, message, ok = true) {
+  const iconUrl = ok ? "icons/icon-128.png" : "icons/icon-128-disabled.png";
+  try {
+    await chrome.notifications.create({ type: "basic", iconUrl, title, message, priority: 1 });
+  } catch {
+    // Notifications are best-effort.
+  }
+}
 
 async function ensureContextMenus() {
   try {
@@ -61,54 +135,22 @@ async function ensureContextMenus() {
   }
 }
 
-// Cached config — refreshed from chrome.storage on each tick and whenever
-// the user saves new values via the options page.
-let currentConfig = { ...DEFAULT_CONFIG };
+// ==== Automatic form-submission capture (opt-in, needs all-sites access).
 
-// Bump together with BROWSER_PROTOCOL_VERSION in lib/api/browser-control.ts.
-// The service worker reports it on every poll so the app can tell a stale
-// worker (which answers with the code it loaded at install time) from a
-// genuine defect instead of guessing from per-command errors.
-const BROWSER_PROTOCOL_VERSION = 3;
-
-async function loadConfig() {
-  try {
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
-    currentConfig = parseConfig(stored?.[STORAGE_KEY]);
-  } catch {
-    currentConfig = { ...DEFAULT_CONFIG };
-  }
-  return currentConfig;
-}
-
-// True when `url` is the Jarela app itself. The app tab is never a
-// browser-control target, never a capture target, and never the ambient
-// foreground context: it is the surface the user is talking to us in.
-function isAppUrl(url) {
-  try {
-    return typeof url === "string" && url.length > 0 && new URL(url).origin === buildBase(currentConfig);
-  } catch {
-    return false;
-  }
-}
+const hasAllSitesAccess = () => chrome.permissions.contains({ origins: FORM_SUBMISSION_CAPTURE_ORIGINS });
+const setCaptureFlag = (enabled) => storage.set({ [FORM_SUBMISSION_CAPTURE_KEY]: enabled });
+const isFormCaptureEnabled = async () => (await storage.get(FORM_SUBMISSION_CAPTURE_KEY))?.[FORM_SUBMISSION_CAPTURE_KEY] === true;
+const registeredCaptureScripts = () => chrome.scripting.getRegisteredContentScripts({ ids: [FORM_SUBMISSION_SCRIPT_ID] });
 
 async function unregisterFormSubmissionCapture() {
-  const registered = await chrome.scripting.getRegisteredContentScripts({
-    ids: [FORM_SUBMISSION_SCRIPT_ID],
-  });
-  if (registered.length > 0) {
+  if ((await registeredCaptureScripts()).length > 0) {
     await chrome.scripting.unregisterContentScripts({ ids: [FORM_SUBMISSION_SCRIPT_ID] });
   }
 }
 
 async function registerFormSubmissionCapture() {
-  const granted = await chrome.permissions.contains({ origins: FORM_SUBMISSION_CAPTURE_ORIGINS });
-  if (!granted) throw new Error("All-sites host permission is required for automatic form capture.");
-
-  const registered = await chrome.scripting.getRegisteredContentScripts({
-    ids: [FORM_SUBMISSION_SCRIPT_ID],
-  });
-  if (registered.length === 0) {
+  if (!(await hasAllSitesAccess())) throw new Error("All-sites host permission is required for automatic form capture.");
+  if ((await registeredCaptureScripts()).length === 0) {
     await chrome.scripting.registerContentScripts([{
       id: FORM_SUBMISSION_SCRIPT_ID,
       matches: FORM_SUBMISSION_CAPTURE_ORIGINS,
@@ -119,101 +161,72 @@ async function registerFormSubmissionCapture() {
   }
 }
 
-async function injectFormSubmissionCaptureIntoOpenTabs() {
-  const tabs = await chrome.tabs.query({ url: FORM_SUBMISSION_CAPTURE_ORIGINS });
-  for (const tab of tabs) {
+async function runInCaptureTabs(injection, verb) {
+  for (const tab of await queryTabs({ url: FORM_SUBMISSION_CAPTURE_ORIGINS })) {
     if (typeof tab.id !== "number") continue;
     try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        files: ["form-submission.js"],
-      });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, ...injection });
     } catch (err) {
-      console.warn("[jarela] could not enable form capture in an open tab:", err);
+      console.warn(`[jarela] could not ${verb} form capture in an open tab:`, err);
     }
   }
 }
 
-async function stopFormSubmissionCaptureInOpenTabs() {
-  const granted = await chrome.permissions.contains({ origins: FORM_SUBMISSION_CAPTURE_ORIGINS });
-  if (!granted) return;
+const injectFormSubmissionCaptureIntoOpenTabs = () => runInCaptureTabs({ files: ["form-submission.js"] }, "enable");
 
-  const tabs = await chrome.tabs.query({ url: FORM_SUBMISSION_CAPTURE_ORIGINS });
-  for (const tab of tabs) {
-    if (typeof tab.id !== "number") continue;
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: () => globalThis.__jarelaFormSubmissionCaptureStop?.(),
-      });
-    } catch (err) {
-      console.warn("[jarela] could not stop form capture in an open tab:", err);
-    }
-  }
+async function stopFormSubmissionCaptureInOpenTabs() {
+  if (!(await hasAllSitesAccess())) return;
+  await runInCaptureTabs({ func: () => globalThis.__jarelaFormSubmissionCaptureStop?.() }, "stop");
+}
+
+async function disableFormSubmissionCapture(clearFlag) {
+  if (clearFlag) await setCaptureFlag(false);
+  await stopFormSubmissionCaptureInOpenTabs();
+  await unregisterFormSubmissionCapture();
 }
 
 async function setFormSubmissionCapture(enabled) {
-  if (enabled) {
+  if (!enabled) {
+    await disableFormSubmissionCapture(true);
+  } else {
     try {
       await registerFormSubmissionCapture();
-      await chrome.storage.local.set({ [FORM_SUBMISSION_CAPTURE_KEY]: true });
+      await setCaptureFlag(true);
       await injectFormSubmissionCaptureIntoOpenTabs();
     } catch (err) {
-      await chrome.storage.local.set({ [FORM_SUBMISSION_CAPTURE_KEY]: false })
-        .catch((cleanupError) => console.warn("[jarela] failed to clear form-capture setting:", cleanupError));
-      await stopFormSubmissionCaptureInOpenTabs()
-        .catch((cleanupError) => console.warn("[jarela] failed to stop open-tab form capture:", cleanupError));
-      await unregisterFormSubmissionCapture()
-        .catch((cleanupError) => console.warn("[jarela] failed to unregister form capture:", cleanupError));
+      const warn = (what) => (cleanupError) => console.warn(`[jarela] failed to ${what}:`, cleanupError);
+      await setCaptureFlag(false).catch(warn("clear form-capture setting"));
+      await stopFormSubmissionCaptureInOpenTabs().catch(warn("stop open-tab form capture"));
+      await unregisterFormSubmissionCapture().catch(warn("unregister form capture"));
       throw err;
     }
-    return { ok: true, status: 200, body: { enabled: true } };
   }
-
-  await chrome.storage.local.set({ [FORM_SUBMISSION_CAPTURE_KEY]: false });
-  await stopFormSubmissionCaptureInOpenTabs();
-  await unregisterFormSubmissionCapture();
-  return { ok: true, status: 200, body: { enabled: false } };
+  return { ok: true, status: 200, body: { enabled } };
 }
 
 async function restoreFormSubmissionCapture() {
-  const stored = await chrome.storage.local.get(FORM_SUBMISSION_CAPTURE_KEY);
-  if (stored?.[FORM_SUBMISSION_CAPTURE_KEY] !== true) {
-    await stopFormSubmissionCaptureInOpenTabs();
-    await unregisterFormSubmissionCapture();
-    return;
-  }
-
-  const granted = await chrome.permissions.contains({ origins: FORM_SUBMISSION_CAPTURE_ORIGINS });
-  if (!granted) {
-    await chrome.storage.local.set({ [FORM_SUBMISSION_CAPTURE_KEY]: false });
-    await stopFormSubmissionCaptureInOpenTabs();
-    await unregisterFormSubmissionCapture();
-    return;
-  }
+  if (!(await isFormCaptureEnabled())) return disableFormSubmissionCapture(false);
+  if (!(await hasAllSitesAccess())) return disableFormSubmissionCapture(true);
   await registerFormSubmissionCapture();
   await injectFormSubmissionCaptureIntoOpenTabs();
 }
 
+// ==== Health heartbeat + toolbar icon.
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes[STORAGE_KEY]) return;
   currentConfig = parseConfig(changes[STORAGE_KEY].newValue);
-  // Re-evaluate health immediately so the icon reflects the new target.
-  void tickHealth();
+  void tickHealth(); // so the icon reflects the new target immediately
 });
 
-let lastHealthy = false;
-
 function normalizeAgentIconKey(raw) {
-  if (typeof raw !== "string") return null;
-  const v = raw.trim().toLowerCase();
-  if (v === "blue" || v === "white" || v === "auto") return v;
-  return null;
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : null;
+  return ["blue", "white", "auto"].includes(v) ? v : null;
 }
 
 async function detectPrefersDarkFromActiveTab() {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = await activeTab();
     if (!tab?.id) return false;
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -226,9 +239,8 @@ async function detectPrefersDarkFromActiveTab() {
 }
 
 function pickIconStem(prefersDark) {
-  if (currentAgentIconKey === "white") return "icon-white";
-  if (currentAgentIconKey === "blue") return "icon";
-  return prefersDark ? "icon-white" : "icon";
+  if (currentAgentIconKey === "auto") return prefersDark ? "icon-white" : "icon";
+  return currentAgentIconKey === "white" ? "icon-white" : "icon";
 }
 
 async function applyAgentIconHintFromBody(body) {
@@ -238,31 +250,16 @@ async function applyAgentIconHintFromBody(body) {
   await applyHealthState(lastHealthy);
 }
 
-async function checkHealth() {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS);
-    const res = await fetch(healthUrl(currentConfig), { signal: ctrl.signal, cache: "no-store" });
-    clearTimeout(t);
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
+const checkHealth = async () => (await probeHealth(currentConfig)).ok;
 
 async function applyHealthState(healthy) {
   const wasHealthy = lastHealthy;
   lastHealthy = healthy;
-  const prefersDark = await detectPrefersDarkFromActiveTab();
-  const stem = pickIconStem(prefersDark);
+  const stem = pickIconStem(await detectPrefersDarkFromActiveTab());
   const suffix = healthy ? "" : "-disabled";
-  await chrome.action.setIcon({
-    path: {
-      16: `icons/${stem}-16${suffix}.png`,
-      32: `icons/${stem}-32${suffix}.png`,
-      128: `icons/${stem}-128${suffix}.png`,
-    },
-  });
+  const path = {};
+  for (const size of [16, 32, 128]) path[size] = `icons/${stem}-${size}${suffix}.png`;
+  await chrome.action.setIcon({ path });
   const where = buildBase(currentConfig);
   await chrome.action.setTitle({
     title: healthy
@@ -276,28 +273,13 @@ async function tickHealth() {
   await loadConfig();
   const ok = await checkHealth();
   await applyHealthState(ok);
-  // Cookie watcher rides the same heartbeat — refresh the allow-list
-  // cache from the server whenever we already know we can talk to it.
-  if (ok) void refreshAllowedSites();
+  if (ok) void refreshAllowedSites(); // the cookie watcher rides the heartbeat
 }
 
-// ---------------------------------------------------------------------------
-// Cookie passthrough — sync browser cookies for allow-listed hosts.
-// ---------------------------------------------------------------------------
-//
-// On each health tick we fetch GET /api/v1/allowed-sites and rebuild a
-// local Set of approved hostnames. A single chrome.cookies.onChanged
-// listener filters events through that Set; on a hit we debounce per-host
-// 500ms then snapshot the host's full cookie set via chrome.cookies.getAll
-// and PUT it to /api/v1/allowed-sites/<host>. Keeps the server-side cookie
-// blob fresh without the user clicking "sync".
-//
-// chrome.cookies.getAll requires host_permissions for the origin. The
-// extension declares optional_host_permissions: ["http://*/*", "https://*/*"]
-// which the user grants per host on demand. Until granted, getAll returns
-// nothing and the PUT is a no-op — no spam, no error toast.
+// ==== Cookie passthrough: each heartbeat refreshes the allow-listed hosts; cookie
+// changes on them are debounced per host and the full cookie set is PUT to
+// /api/v1/allowed-sites/<host>. Requires per-host optional host permission.
 
-const COOKIE_DEBOUNCE_MS = 500;
 const allowedHosts = new Set();
 const cookiePushTimers = new Map();
 
@@ -307,21 +289,15 @@ async function refreshAllowedSites() {
     if (!res.ok || !Array.isArray(res.body?.sites)) return;
     allowedHosts.clear();
     for (const site of res.body.sites) {
-      if (site && typeof site.hostname === "string") {
-        allowedHosts.add(site.hostname.toLowerCase());
-      }
+      if (site && typeof site.hostname === "string") allowedHosts.add(site.hostname.toLowerCase());
     }
   } catch {
-    // Server unreachable — keep the previous cache. The next health tick
-    // will retry.
+    // Server unreachable — keep the previous cache; the next tick retries.
   }
 }
 
-// Suffix-match the cookie's domain against the persistent allow-list.
-// Mirror of the server-side rule: a request to `foo.bar.example.com`
-// matches an entry of `bar.example.com` or `example.com` but not
-// `notexample.com`. Returns the matched allow-list hostname (so we PUT
-// to the canonical entry, not the cookie's possibly-leading-dot domain).
+// Suffix-match like the server: `foo.bar.example.com` matches `example.com`
+// but not `notexample.com`. Returns the canonical allow-list entry.
 function matchAllowedHost(cookieDomain) {
   if (typeof cookieDomain !== "string") return null;
   const d = cookieDomain.replace(/^\./, "").toLowerCase();
@@ -335,21 +311,16 @@ function matchAllowedHost(cookieDomain) {
 
 async function hasCookieAccess(host) {
   try {
-    return await chrome.permissions.contains({
-      origins: [`https://${host}/*`, `http://${host}/*`],
-    });
+    return await chrome.permissions.contains({ origins: [`https://${host}/*`, `http://${host}/*`] });
   } catch {
     return false;
   }
 }
 
 async function pushCookiesForHost(host) {
-  // chrome.cookies.getAll requires host_permissions for the origin.
-  // Without it, getAll returns nothing — indistinguishable from "no
-  // cookies set". Gate the push on permissions first so we don't
-  // mistakenly clobber the server's blob with an empty array.
-  const granted = await hasCookieAccess(host);
-  if (!granted) return;
+  // Without host permission getAll returns nothing, which would clobber the
+  // server's blob with an empty array — so gate on the permission first.
+  if (!(await hasCookieAccess(host))) return;
   let cookies;
   try {
     cookies = await chrome.cookies.getAll({ domain: host });
@@ -357,71 +328,39 @@ async function pushCookiesForHost(host) {
     return;
   }
   const payload = {
-    cookies: (cookies ?? []).map((c) => ({
-      name: c.name,
-      value: c.value,
-      domain: c.domain,
-      path: c.path,
-      secure: c.secure,
-      httpOnly: c.httpOnly,
-      // chrome.cookies.Cookie.expirationDate is seconds since epoch;
-      // session cookies omit it. Pass through unchanged.
-      ...(typeof c.expirationDate === "number" ? { expirationDate: c.expirationDate } : {}),
+    cookies: (cookies ?? []).map(({ name, value, domain, path, secure, httpOnly, expirationDate }) => ({
+      name, value, domain, path, secure, httpOnly,
+      ...(typeof expirationDate === "number" ? { expirationDate } : {}),
     })),
   };
   try {
-    await fetch(allowedSiteHostUrl(currentConfig, host), {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    // Treat any non-2xx as benign (e.g., 403 if the user just removed
-    // the host from the allow-list between our cache refresh and the
-    // PUT). The next refreshAllowedSites tick will reconcile.
+    // Non-2xx (e.g. a host removed since the last refresh) is benign.
+    await fetch(allowedSiteHostUrl(currentConfig, host), jsonInit("PUT", payload));
   } catch {
     // Server unreachable; the next cookie change will retry.
   }
 }
 
 function scheduleCookiePush(host) {
-  const existing = cookiePushTimers.get(host);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(() => {
+  clearTimeout(cookiePushTimers.get(host));
+  cookiePushTimers.set(host, setTimeout(() => {
     cookiePushTimers.delete(host);
     void pushCookiesForHost(host);
-  }, COOKIE_DEBOUNCE_MS);
-  cookiePushTimers.set(host, t);
+  }, COOKIE_DEBOUNCE_MS));
 }
 
-if (chrome.cookies?.onChanged) {
-  chrome.cookies.onChanged.addListener((change) => {
-    const cookie = change?.cookie;
-    if (!cookie) return;
-    const matched = matchAllowedHost(cookie.domain);
-    if (!matched) return;
-    scheduleCookiePush(matched);
-  });
-}
+chrome.cookies?.onChanged?.addListener((change) => {
+  const matched = change?.cookie ? matchAllowedHost(change.cookie.domain) : null;
+  if (matched) scheduleCookiePush(matched);
+});
 
-// ---------------------------------------------------------------------------
-// Keep-alive — offscreen document holds a long-lived port to the SW so the
-// long-poll loop survives MV3's idle-termination between iterations.
-// ---------------------------------------------------------------------------
-//
-// chrome.alarms already revives us within 30s of a kill, but that gap is
-// long enough for the server to time out our long-poll and for the user
-// to perceive a stall. The offscreen doc keeps the port open, which keeps
-// the SW alive until Chrome's hard 5-minute cap forces a recycle. When
-// that happens the offscreen doc detects the disconnect and reconnects,
-// respawning the SW within milliseconds.
+// ==== Keep-alive: the offscreen document holds a port open so the long-poll loop
+// survives idle termination; after Chrome's hard 5-minute recycle it reconnects.
 
 async function ensureKeepAliveOffscreen() {
   if (!chrome.offscreen?.createDocument) return;
   try {
-    if (typeof chrome.offscreen.hasDocument === "function") {
-      const exists = await chrome.offscreen.hasDocument();
-      if (exists) return;
-    }
+    if (typeof chrome.offscreen.hasDocument === "function" && await chrome.offscreen.hasDocument()) return;
   } catch {
     // Fall through and let createDocument's own dedupe error guard us.
   }
@@ -433,8 +372,7 @@ async function ensureKeepAliveOffscreen() {
         "Hold a long-lived port to the service worker so the browser-control long-poll loop survives MV3 SW idle termination.",
     });
   } catch (err) {
-    // "Only a single offscreen document may be created" — benign race
-    // when both onInstalled and onStartup fire on a fresh install.
+    // Benign race when onInstalled and onStartup both fire on a fresh install.
     const msg = err instanceof Error ? err.message : String(err);
     if (!/single offscreen document/i.test(msg)) {
       console.warn("[jarela] failed to create keep-alive offscreen doc:", err);
@@ -444,8 +382,7 @@ async function ensureKeepAliveOffscreen() {
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === SIDEPANEL_PORT_NAME) {
-    // The panel holds this port open for exactly as long as it is open, so
-    // ambient pushes start and stop with it (ADR-0082).
+    // The panel holds this port exactly while open, bounding ambient pushes (ADR-0082).
     sidePanelPorts += 1;
     scheduleForegroundPush();
     port.onDisconnect.addListener(() => {
@@ -456,15 +393,13 @@ chrome.runtime.onConnect.addListener((port) => {
     return;
   }
   if (port.name !== KEEPALIVE_PORT_NAME) return;
-  // The mere existence of the port is what keeps the SW alive; we
-  // don't need to send anything on it. On disconnect (SW recycle or
-  // offscreen-doc reload) the offscreen page reconnects on its own.
+  // The port's existence is what keeps the SW alive; nothing is sent on it.
   port.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError; // swallow benign disconnect errors
+    void chrome.runtime.lastError;
   });
 });
 
-chrome.runtime.onInstalled.addListener(() => {
+function onLifecycle() {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: HEALTH_INTERVAL_MIN });
   void ensureContextMenus();
   void ensureKeepAliveOffscreen();
@@ -473,17 +408,13 @@ chrome.runtime.onInstalled.addListener(() => {
     console.warn("[jarela] failed to restore automatic form capture:", err);
   });
   void seedForegroundTab(foregroundTrackerDeps);
-});
-chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create(ALARM_NAME, { periodInMinutes: HEALTH_INTERVAL_MIN });
-  void ensureContextMenus();
-  void ensureKeepAliveOffscreen();
-  void tickHealth();
-  void restoreFormSubmissionCapture().catch((err) => {
-    console.warn("[jarela] failed to restore automatic form capture:", err);
-  });
-  void seedForegroundTab(foregroundTrackerDeps);
-});
+  // Revival alarm for the poll loop: 0.5 min is the MV3 minimum, inside the
+  // server's 35s liveness window.
+  chrome.alarms.create(BROWSER_POLL_ALARM_NAME, { periodInMinutes: 0.5 });
+  resumeBrowserPollLoop();
+}
+chrome.runtime.onInstalled.addListener(onLifecycle);
+chrome.runtime.onStartup.addListener(onLifecycle);
 
 chrome.permissions.onRemoved.addListener(() => {
   void restoreFormSubmissionCapture().catch((err) => {
@@ -496,146 +427,82 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === BROWSER_POLL_ALARM_NAME) void resumeBrowserPollLoop();
 });
 
+// ==== Tab events: icon refresh, foreground tracking, pin invalidation.
+
 chrome.tabs.onActivated.addListener((info) => {
   void applyHealthState(lastHealthy);
-  void handleTabActivatedFg(foregroundTrackerDeps, info).then(scheduleForegroundPushIf);
-  // The SW just woke for this event anyway; piggyback to resume the
-  // long-poll loop so the server sees us within seconds, not whenever
-  // the next revival alarm fires.
-  resumeBrowserPollLoop();
+  void handleTabActivated(foregroundTrackerDeps, info).then(scheduleForegroundPushIf);
+  resumeBrowserPollLoop(); // the SW just woke anyway; let the server see us sooner
 });
+
+// Release a closed or undrivable pin with a notification, so the popup never
+// shows a stale pin.
+async function releasePin(tabId, keep, explain) {
+  const pin = await readPin();
+  if (!pin || pin.tabId !== tabId || keep) return;
+  await clearPinnedTab(storage);
+  void notify(`${BRAND.name} pin released`, explain(pin.title || pin.url || "the pinned tab"));
+}
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete") void applyHealthState(lastHealthy);
-  void handleTabUpdatedFg(foregroundTrackerDeps, tabId, changeInfo, tab).then(scheduleForegroundPushIf);
+  void handleTabUpdated(foregroundTrackerDeps, tabId, changeInfo, tab).then(scheduleForegroundPushIf);
+  if (!changeInfo.url) return;
+  const keep = isUsableUrl(changeInfo.url) && !isAppUrl(changeInfo.url);
+  releasePin(tabId, keep, (label) =>
+    `${label} navigated to a page the agent can't drive (${changeInfo.url}). Pin a different tab if you want the agent to continue.`,
+  ).catch((err) => console.warn("[jarela] failed to auto-clear pinned tab on nav:", err));
 });
 
-// Window-level focus change is the missing signal that v1 dropped on
-// the floor: when the user alt-tabs from the app's window back to
-// their browser window, lastFocusedWindow flips and the live query
-// would have picked the wrong tab. Capture the active tab in the
-// newly focused window so the resolver has a stable target.
+// Window focus is the signal that catches alt-tabbing back from the app window.
 chrome.windows.onFocusChanged.addListener((windowId) => {
-  void handleWindowFocusedFg(foregroundTrackerDeps, windowId).then(scheduleForegroundPushIf);
+  void handleWindowFocused(foregroundTrackerDeps, windowId).then(scheduleForegroundPushIf);
   resumeBrowserPollLoop();
 });
 
-// Auto-invalidate a pinned tab when it's closed. Without this the next
-// dispatch would just see the resolver fall back, which is fine — but
-// the popup card would still show a stale pin until the next storage
-// write. Clearing here keeps the UI honest. We also fire a notification
-// so the user knows the pin is gone — otherwise they'd ask the agent
-// to drive "this tab" and silently get the foreground tab (or worse,
-// the popup tab) instead of what they thought they pinned.
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   try {
-    const pin = await getPinnedTab(chrome.storage.local);
-    if (pin && pin.tabId === tabId) {
-      await clearPinnedTab(chrome.storage.local);
-      const label = pin.title || pin.url || "the pinned tab";
-      void notify(
-        `${BRAND.name} pin released`,
-        `${label} was closed, so the agent is no longer locked to that tab. Pin a new one from the popup if you need it.`,
-      );
-    }
+    await releasePin(tabId, false, (label) =>
+      `${label} was closed, so the agent is no longer locked to that tab. Pin a new one from the popup if you need it.`);
   } catch (err) {
     console.warn("[jarela] failed to auto-clear pinned tab on close:", err);
   }
   try {
-    await handleTabRemovedFg(foregroundTrackerDeps, tabId);
+    await handleTabRemoved(foregroundTrackerDeps, tabId);
   } catch (err) {
     console.warn("[jarela] failed to clear foreground tab on close:", err);
   }
 });
 
-// Auto-invalidate a pinned tab when it navigates to an unscriptable
-// URL (chrome://, about:blank, extension pages, etc). The resolver
-// already refuses to use such a pin, but without clearing the storage
-// the popup card keeps showing a stale "Pinned: <old host>" indicator
-// and the user has no way to know why their agent commands keep failing.
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-  if (!changeInfo.url) return;
-  try {
-    const pin = await getPinnedTab(chrome.storage.local);
-    if (!pin || pin.tabId !== tabId) return;
-    if (isUsableUrl(changeInfo.url) && !isAppUrl(changeInfo.url)) return;
-    await clearPinnedTab(chrome.storage.local);
-    const label = pin.title || pin.url || "the pinned tab";
-    void notify(
-      `${BRAND.name} pin released`,
-      `${label} navigated to a page the agent can't drive (${changeInfo.url}). Pin a different tab if you want the agent to continue.`,
-    );
-  } catch (err) {
-    console.warn("[jarela] failed to auto-clear pinned tab on nav:", err);
-  }
-});
-
+// The picker captures page content into the app; refuse it on the app itself
+// here so every entry point (toolbar, popup, message) shares the guard.
 async function startPickerInTab(tabId) {
-  // The picker exists to capture page content into the app; running it on
-  // the app itself would capture its own chat surface. Refuse centrally so
-  // every entry point (toolbar, popup, message) shares the guard.
   if (typeof chrome.tabs.get === "function") {
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const tab = await getTab(tabId).catch(() => null);
     if (isAppUrl(tab?.url)) {
       const err = new Error(`the ${BRAND.name} app itself is not a capture target`);
       err.code = "jarela_self_tab";
       throw err;
     }
   }
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ["content.js"],
-  });
-  await chrome.scripting.insertCSS({
-    target: { tabId },
-    files: ["content.css"],
-  });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+  await chrome.scripting.insertCSS({ target: { tabId }, files: ["content.css"] });
 }
 
-async function postJson(url, payload) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const text = await res.text();
-  let json;
-  try { json = JSON.parse(text); } catch { json = { error: text }; }
-  return { ok: res.ok, status: res.status, body: json };
-}
+// ==== Ambient surroundings (ADR-0082): while the side panel is open, tell the app
+// which page the user is on. URL/title/host only — never page text.
 
-async function getJson(url) {
-  const res = await fetch(url, {
-    method: "GET",
-    headers: { accept: "application/json" },
-  });
-  const text = await res.text();
-  let json;
-  try { json = JSON.parse(text); } catch { json = { error: text }; }
-  return { ok: res.ok, status: res.status, body: json };
-}
-
-// ---------------------------------------------------------------------------
-// Ambient surroundings — tell the app which page the user is on (ADR-0082).
-// ---------------------------------------------------------------------------
-//
-// Only while the side panel is open: that panel IS the live conversation, so
-// its lifetime is the user's consent window. URL/title/host only; page text
-// stays behind the explicit browser_extract / browser_snapshot commands.
-
-const FOREGROUND_PUSH_DEBOUNCE_MS = 500;
 let foregroundPushTimer = null;
 
 function scheduleForegroundPush() {
   if (sidePanelPorts <= 0) return;
-  if (foregroundPushTimer) clearTimeout(foregroundPushTimer);
+  clearTimeout(foregroundPushTimer);
   foregroundPushTimer = setTimeout(() => {
     foregroundPushTimer = null;
     void pushForegroundTab();
   }, FOREGROUND_PUSH_DEBOUNCE_MS);
 }
 
-/** Listener-friendly wrapper: the tracker resolves true when it recorded. */
 function scheduleForegroundPushIf(recorded) {
   if (recorded) scheduleForegroundPush();
 }
@@ -643,9 +510,8 @@ function scheduleForegroundPushIf(recorded) {
 async function pushForegroundTab() {
   if (sidePanelPorts <= 0) return;
   try {
-    const payload = buildForegroundPushPayload(await getForegroundTab(chrome.storage.local));
-    if (!payload) return;
-    await postJson(browserForegroundUrl(currentConfig), payload);
+    const payload = buildForegroundPushPayload(await readForeground());
+    if (payload) await postJson(browserForegroundUrl(currentConfig), payload);
   } catch {
     // Server unreachable — the next tab event retries.
   }
@@ -659,385 +525,259 @@ async function retractForegroundTab() {
   }
 }
 
+// ==== Agent selection.
+
+function agentIconKey(icon) {
+  const raw = typeof icon === "string" ? icon.trim().toLowerCase() : "";
+  if (raw === "bundle:white" || raw === "white") return "white";
+  if (raw === "bundle:blue" || raw === "blue") return "blue";
+  return null;
+}
+
+// Older servers lack /extension/agents; fall back to /api/v1/agents.
 async function listAgentsCompat() {
   const primary = await getJson(extensionAgentsUrl(currentConfig));
   if (primary?.ok) return primary;
-
   const fallback = await getJson(`${buildBase(currentConfig)}/api/v1/agents`);
   if (!fallback?.ok) return primary;
 
-  const list = Array.isArray(fallback.body) ? fallback.body : [];
-  const agents = list.map((a) => {
-    const iconRaw = typeof a?.icon === "string" ? a.icon.trim().toLowerCase() : "";
-    const icon_key = iconRaw === "bundle:white" || iconRaw === "white"
-      ? "white"
-      : iconRaw === "bundle:blue" || iconRaw === "blue"
-        ? "blue"
-        : null;
-    return {
-      id: a?.id,
-      name: a?.name,
-      icon: typeof a?.icon === "string" ? a.icon : null,
-      icon_key,
-      is_default: Boolean(a?.is_default),
-    };
-  }).filter((a) => typeof a.id === "string" && a.id.length > 0 && typeof a.name === "string");
-
-  const defaultAgent = agents.find((a) => a.is_default) ?? null;
+  const agents = (Array.isArray(fallback.body) ? fallback.body : []).map((a) => ({
+    id: a?.id,
+    name: a?.name,
+    icon: typeof a?.icon === "string" ? a.icon : null,
+    icon_key: agentIconKey(a?.icon),
+    is_default: Boolean(a?.is_default),
+  })).filter((a) => typeof a.id === "string" && a.id.length > 0 && typeof a.name === "string");
   return {
     ok: true,
     status: 200,
     body: {
       ok: true,
-      default_agent_id: defaultAgent?.id ?? null,
+      default_agent_id: agents.find((a) => a.is_default)?.id ?? null,
       agents,
       fallback_from: "v1_agents",
     },
   };
 }
 
-async function getSelectedAgentId() {
-  try {
-    const stored = await chrome.storage.local.get(STORAGE_SELECTED_AGENT_ID);
-    const v = stored?.[STORAGE_SELECTED_AGENT_ID];
-    if (typeof v !== "string") return null;
-    const trimmed = v.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  } catch {
-    return null;
-  }
-}
-
 async function setSelectedAgentId(agentId) {
   if (typeof agentId === "string" && agentId.trim().length > 0) {
-    await chrome.storage.local.set({ [STORAGE_SELECTED_AGENT_ID]: agentId.trim() });
+    await storage.set({ [SELECTED_AGENT_STORAGE_KEY]: agentId.trim() });
     return;
   }
-  await chrome.storage.local.remove(STORAGE_SELECTED_AGENT_ID);
+  await storage.remove(SELECTED_AGENT_STORAGE_KEY);
 }
 
 async function withSelectedAgent(payload) {
-  const selected = await getSelectedAgentId();
+  const selected = await getSelectedAgentId(storage);
   if (!selected) return payload;
   const existing = typeof payload?.agent_id === "string" ? payload.agent_id.trim() : "";
-  if (existing.length > 0) return payload;
-  return { ...(payload ?? {}), agent_id: selected };
+  return existing.length > 0 ? payload : { ...(payload ?? {}), agent_id: selected };
 }
 
-async function collectPageInfo(tabId) {
-  const [{ result }] = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: () => {
-      function normalize(v, max = 4000) {
-        return (v || "").replace(/\s+/g, " ").trim().slice(0, max);
-      }
+// ==== Fill / rewrite menu (context menu + Alt+J).
 
-      const h1 = normalize(document.querySelector("h1")?.textContent || "", 300);
-      const h2 = normalize(document.querySelector("h2")?.textContent || "", 300);
-      const description = normalize(
-        document.querySelector('meta[name="description"]')?.getAttribute("content") || "",
-        400,
-      );
-
-      // Pull a snippet around the user's selection so the rewrite turn
-      // knows what came before/after the highlighted span. We anchor on
-      // the nearest block-level ancestor of the selection's start node so
-      // a one-sentence selection still carries paragraph-level context.
-      let surrounding = "";
-      let beforeSnippet = "";
-      let afterSnippet = "";
-      try {
-        const sel = window.getSelection?.();
-        if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-          const range = sel.getRangeAt(0);
-          let node = range.startContainer;
-          if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-          const BLOCK = /^(P|LI|TD|TH|BLOCKQUOTE|ARTICLE|SECTION|DIV|MAIN|H[1-6])$/;
-          let block = node;
-          while (block && block !== document.body && !BLOCK.test(block.tagName || "")) {
-            block = block.parentElement;
-          }
-          block = block || node;
-          const full = (block?.innerText || "").replace(/\s+/g, " ").trim();
-          const selText = sel.toString().replace(/\s+/g, " ").trim();
-          if (full && selText) {
-            const idx = full.indexOf(selText);
-            if (idx >= 0) {
-              beforeSnippet = full.slice(Math.max(0, idx - 600), idx).trim();
-              afterSnippet = full.slice(idx + selText.length, idx + selText.length + 600).trim();
-            } else {
-              surrounding = full.slice(0, 1200);
-            }
-          } else if (full) {
-            surrounding = full.slice(0, 1200);
-          }
-        }
-      } catch {
-        // Selection inspection is best-effort; fall back to metadata only.
-      }
-
-      const contextLines = [
-        `Host: ${location.host}`,
-        h1 ? `Main heading: ${h1}` : "",
-        h2 ? `Secondary heading: ${h2}` : "",
-        description ? `Meta description: ${description}` : "",
-        beforeSnippet ? `Text before selection:\n${beforeSnippet}` : "",
-        afterSnippet ? `Text after selection:\n${afterSnippet}` : "",
-        surrounding ? `Surrounding block:\n${surrounding}` : "",
-      ].filter(Boolean);
-
-      return {
-        url: location.href,
-        title: document.title,
-        page_context: contextLines.join("\n"),
-      };
-    },
-  });
-  return result;
-}
-
-// Prompt templates for the unified write path. Auto-fill (no user
-// intent) reads the field/page and drafts something plausible.
-// Custom-intent fill polishes the user's wording into a reply that fits
-// the surrounding context.
+// Auto-fill (no user intent): read the field and page, draft something plausible.
 const AUTO_FILL_PROMPT = [
-  "Fill the focused field with text the user would plausibly put there.",
-  "page_context gives you Field kind (heuristic guess) + raw HTML signals",
-  "(tag, type, maxlength, label, placeholder, aria-label, host).",
-  "If Field kind is missing or wrong, infer it from Host, URL, title/",
-  "headings/meta and the raw signals (gmail/outlook -> email; github",
-  "pull/issue -> code review or issue comment; x/linkedin -> social",
-  "post with platform length norms; jira/linear/asana -> ticket",
-  "comment; banking/billing -> short factual, no smalltalk).",
-  "Match that kind's conventions: search/form = bare keywords, respect",
-  "maxlength; email reply = greeting + substantive body + sign-off;",
-  "comment/forum = terse on-topic, no greeting; chat/social = short,",
-  "no sign-off, respect length caps (e.g. <=280 for X); title/subject",
-  "= one line.",
-  "For long-form bodies, read the page text and write a real reply",
-  "addressing the visible thread/item/form; skip chrome (nav, ads,",
-  "sidebars, unrelated previews). Don't stop at a generic greeting.",
-  "Write in the SAME LANGUAGE as the surrounding context, not this",
-  "instruction. Only fall back to English if the context language is",
-  "genuinely unclear.",
-  "Return ONLY the final text to insert: no preamble, quotes, markdown",
-  "fencing, or explanation.",
+  "Fill the focused field with text the user would plausibly put there. page_context gives you Field",
+  "kind (heuristic guess) + raw HTML signals (tag, type, maxlength, label, placeholder, aria-label,",
+  "host). If Field kind is missing or wrong, infer it from Host, URL, title/ headings/meta and the raw",
+  "signals (gmail/outlook -> email; github pull/issue -> code review or issue comment; x/linkedin ->",
+  "social post with platform length norms; jira/linear/asana -> ticket comment; banking/billing ->",
+  "short factual, no smalltalk). Match that kind's conventions: search/form = bare keywords, respect",
+  "maxlength; email reply = greeting + substantive body + sign-off; comment/forum = terse on-topic, no",
+  "greeting; chat/social = short, no sign-off, respect length caps (e.g. <=280 for X); title/subject =",
+  "one line. For long-form bodies, read the page text and write a real reply addressing the visible",
+  "thread/item/form; skip chrome (nav, ads, sidebars, unrelated previews). Don't stop at a generic",
+  "greeting. Write in the SAME LANGUAGE as the surrounding context, not this instruction. Only fall",
+  "back to English if the context language is genuinely unclear. Return ONLY the final text to insert:",
+  "no preamble, quotes, markdown fencing, or explanation.",
 ].join(" ");
 
+// Custom intent: polish the user's wording into a reply that fits the context.
 function buildCustomIntentFillPrompt(intent) {
   return [
     `User intent: "${intent.replace(/"/g, '\\"')}".`,
-    "Polish that intent into the final text for the focused field.",
-    "The intent is the message; the surrounding page is the situation",
-    "(tone, language, length, greeting/sign-off).",
-    "page_context gives you Field kind (heuristic guess) + raw HTML",
-    "signals (tag, type, maxlength, label, placeholder, aria-label,",
-    "host). If Field kind is missing or wrong, infer it from Host,",
-    "URL, title/headings/meta and the raw signals (gmail/outlook ->",
-    "email; github -> code review/issue comment; x/linkedin -> social",
-    "post with length norms; jira/linear/asana -> ticket; banking ->",
-    "short factual). Match that kind: email = greeting + sign-off;",
-    "chat = terse no sign-off; comment = on-topic no greeting; search",
-    "= bare keywords; short field = respect maxlength.",
-    "Write in the SAME LANGUAGE as the surrounding context, not this",
-    "instruction nor necessarily the intent. Only keep the intent's",
-    "language when the context language is genuinely unclear.",
-    "Faithfully convey the intent: no new content, no commitments or",
-    "facts the user didn't ask for, no softening a refusal into",
-    "agreement. You may expand a one-liner into greeting + body +",
-    "sign-off when the context calls for it, but the substance stays",
-    "the user's.",
-    "Return ONLY the final text to insert: no preamble, quotes,",
-    "markdown fencing, or explanation.",
+    "Polish that intent into the final text for the focused field. The intent is the message; the",
+    "surrounding page is the situation (tone, language, length, greeting/sign-off). page_context gives",
+    "you Field kind (heuristic guess) + raw HTML signals (tag, type, maxlength, label, placeholder,",
+    "aria-label, host). If Field kind is missing or wrong, infer it from Host, URL, title/headings/meta",
+    "and the raw signals (gmail/outlook -> email; github -> code review/issue comment; x/linkedin ->",
+    "social post with length norms; jira/linear/asana -> ticket; banking -> short factual). Match that",
+    "kind: email = greeting + sign-off; chat = terse no sign-off; comment = on-topic no greeting; search",
+    "= bare keywords; short field = respect maxlength. Write in the SAME LANGUAGE as the surrounding",
+    "context, not this instruction nor necessarily the intent. Only keep the intent's language when the",
+    "context language is genuinely unclear. Faithfully convey the intent: no new content, no commitments",
+    "or facts the user didn't ask for, no softening a refusal into agreement. You may expand a one-liner",
+    "into greeting + body + sign-off when the context calls for it, but the substance stays the user's.",
+    "Return ONLY the final text to insert: no preamble, quotes, markdown fencing, or explanation.",
   ].join(" ");
 }
 
-// Rewrite instruction = (preset baked direction) + (optional user
-// extra direction). Empty + empty = neutral preset.
+// Preset direction + optional extra direction; neither means the neutral preset.
 function buildRewriteInstruction(presetKey, customDirection) {
-  const base = presetKey ? REWRITE_DIRECTIONS[presetKey] : null;
+  const base = presetKey ? REWRITE_PRESETS.find((p) => p.key === presetKey)?.direction : null;
   const custom = (customDirection || "").trim();
   if (base && custom) return `${base} Additional direction: ${custom}`;
   if (base) return base;
   if (custom) {
     return `Rewrite the selected text per this direction: ${custom}. Preserve the original meaning unless the direction explicitly changes it.`;
   }
-  return REWRITE_DIRECTIONS.neutral;
+  return REWRITE_PRESETS[0].direction;
 }
 
-async function notify(title, message, ok = true) {
-  try {
-    await chrome.notifications.create({
-      type: "basic",
-      iconUrl: ok ? "icons/icon-128.png" : "icons/icon-128-disabled.png",
-      title,
-      message,
-      priority: 1,
+async function buildWritePayload(tabId, state, choice) {
+  if (state.original) {
+    return withSelectedAgent({
+      action: "rewrite_clipboard",
+      instruction: buildRewriteInstruction(choice.presetKey, choice.intent),
+      text: state.original.trim(),
     });
-  } catch {
-    // Notifications are best-effort.
   }
+  const ctx = await getFillContext(tabId, state.frameId, "");
+  if (!ctx?.has_target) return null;
+  const intent = (choice.intent || "").trim();
+  return withSelectedAgent({
+    action: "fill",
+    instruction: intent ? buildCustomIntentFillPrompt(intent) : AUTO_FILL_PROMPT,
+    url: ctx.url,
+    title: ctx.title,
+    text: ctx.text,
+    page_context: ctx.page_context,
+  });
 }
 
-// Single write path. Decides fill vs rewrite from `state.original` and
-// in-place vs clipboard from `state.hasField`. The captured range on
-// state lets fillFocusedField replace exactly that span.
-//   state:  { ok, frameId, hasField, original }
-//   choice: { intent, presetKey }
+async function deliverWrite(tabId, state, out, isRewrite) {
+  if (!state.hasField) {
+    const copied = await copyTextToClipboard(tabId, out);
+    await notify(
+      copied ? "Rewritten text copied" : "Rewrite complete",
+      copied ? "The rewritten result is on your clipboard." : "Clipboard write failed, but the rewrite was generated.",
+      copied,
+    );
+    return;
+  }
+  const applied = await fillFocusedField(tabId, state.frameId, out);
+  if (applied?.ok) {
+    await notify(
+      isRewrite ? "Selection rewritten" : "Field filled",
+      isRewrite ? "Replaced the selected text in place." : "The focused field was filled.",
+    );
+    return;
+  }
+  // The field went away between capture and write: keep the result on the clipboard.
+  const copied = await copyTextToClipboard(tabId, out);
+  await notify(
+    copied ? "Field gone, copied instead" : "Generated but couldn't apply",
+    copied
+      ? "Couldn't write back to the field, so the result is on your clipboard."
+      : `Couldn't insert or copy: ${applied?.reason ?? "unknown"}`,
+    copied,
+  );
+}
+
+// Single write path: fill vs rewrite from `state.original`, in place vs
+// clipboard from `state.hasField`. state: { ok, frameId, hasField, original }.
 async function runWrite(tabId, state, choice) {
-  const frameId = state.frameId;
+  const { frameId } = state;
+  const isRewrite = Boolean(state.original);
   await showFillSpinner(tabId, frameId);
   try {
-    let payload;
-    const isRewrite = Boolean(state.original);
-    if (isRewrite) {
-      const instruction = buildRewriteInstruction(choice.presetKey, choice.intent);
-      payload = await withSelectedAgent({
-        action: "rewrite_clipboard",
-        instruction,
-        text: state.original.trim(),
-      });
-    } else {
-      const ctx = await getFillContext(tabId, frameId, "");
-      if (!ctx?.has_target) {
-        await notify("No focused field", "Click into an input/textarea first.", false);
-        return;
-      }
-      const intent = (choice.intent || "").trim();
-      payload = await withSelectedAgent({
-        action: "fill",
-        instruction: intent ? buildCustomIntentFillPrompt(intent) : AUTO_FILL_PROMPT,
-        url: ctx.url,
-        title: ctx.title,
-        text: ctx.text,
-        page_context: ctx.page_context,
-      });
+    const payload = await buildWritePayload(tabId, state, choice);
+    if (!payload) {
+      await notify("No focused field", "Click into an input/textarea first.", false);
+      return;
     }
-
     const apiRes = await postJson(extensionTurnUrl(currentConfig), payload);
     await applyAgentIconHintFromBody(apiRes?.body);
     if (!apiRes?.ok) {
       await notify(isRewrite ? "Rewrite failed" : "Fill failed", apiRes?.body?.error ?? `HTTP ${apiRes?.status ?? "?"}`, false);
       return;
     }
-
     const out = String(apiRes.body?.assistant ?? "").trim();
     if (!out) {
       await notify("Empty response", "The agent returned no content.", false);
       return;
     }
-
-    if (state.hasField) {
-      const applied = await fillFocusedField(tabId, frameId, out);
-      if (applied?.ok) {
-        await notify(
-          isRewrite ? "Selection rewritten" : "Field filled",
-          isRewrite ? "Replaced the selected text in place." : "The focused field was filled.",
-        );
-      } else {
-        // Field went away between capture and write — fall back to
-        // clipboard so the result isn't lost.
-        const copied = await copyTextToClipboard(tabId, out);
-        await notify(
-          copied ? "Field gone, copied instead" : "Generated but couldn't apply",
-          copied
-            ? "Couldn't write back to the field, so the result is on your clipboard."
-            : `Couldn't insert or copy: ${applied?.reason ?? "unknown"}`,
-          copied,
-        );
-      }
-    } else {
-      const copied = await copyTextToClipboard(tabId, out);
-      await notify(
-        copied ? "Rewritten text copied" : "Rewrite complete",
-        copied ? "The rewritten result is on your clipboard." : "Clipboard write failed, but the rewrite was generated.",
-        copied,
-      );
-    }
+    await deliverWrite(tabId, state, out, isRewrite);
   } finally {
     await hideFillSpinner(tabId, frameId);
     if (state.hasField) await clearFillTarget(tabId, frameId);
   }
 }
 
-// Centered floating menu — single textarea + optional preset chips +
-// the captured selection preview. Replaces the old per-action button
-// list and the separate custom-intent modal: presets are baked intents
-// applied as ${preset} ${user text}. Resolves to:
-//   { intent: string, presetKey: string|null } or null on cancel.
-// Right-click is hijacked on many editors (Outlook PWA, custom rich
-// editors), so this lives in a high-z-index overlay inside the page.
+// Centered in-page menu (right-click is hijacked by many editors): preset
+// chips (rewrite only), an optional custom direction, and the selection
+// preview. Resolves to { intent, presetKey } or null on cancel.
 async function promptForAction(tabId, frameId, state) {
-  const presets = state.original ? REWRITE_PRESETS : [];
+  const presets = state.original ? REWRITE_PRESETS.map(({ key, label }) => ({ key, label })) : [];
   const [{ result } = {}] = await chrome.scripting.executeScript({
     target: typeof frameId === "number" ? { tabId, frameIds: [frameId] } : { tabId },
-    // `func` is serialized into the page, so it cannot close over BRAND —
-    // the product name travels through `args` instead.
+    // `func` is serialized into the page, so BRAND travels through `args`.
     args: [{ state, presets, brandName: BRAND.name }],
     func: ({ state, presets, brandName }) => new Promise((resolve) => {
       document.getElementById("jarela-action-menu")?.remove();
+      const node = (tag, css, text) => {
+        const el = document.createElement(tag);
+        if (tag === "button") el.type = "button";
+        if (css) el.style.cssText = css;
+        if (text) el.textContent = text;
+        return el;
+      };
+      const append = (parent, ...children) => {
+        for (const child of children) parent.appendChild(child);
+        return parent;
+      };
 
-      const backdrop = document.createElement("div");
+      const backdrop = node("div", "position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,0.55);"
+        + "display:flex;align-items:center;justify-content:center;"
+        + "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;animation:jarela-menu-fade 120ms ease-out");
       backdrop.id = "jarela-action-menu";
-      backdrop.style.cssText = [
-        "position:fixed", "inset:0", "z-index:2147483647",
-        "background:rgba(15,23,42,0.55)",
-        "display:flex", "align-items:center", "justify-content:center",
-        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif",
-        "animation:jarela-menu-fade 120ms ease-out",
-      ].join(";");
-
-      const style = document.createElement("style");
-      style.textContent = `
+      backdrop.appendChild(node("style", "", `
         @keyframes jarela-menu-fade { from { opacity: 0 } to { opacity: 1 } }
         @keyframes jarela-menu-pop { from { opacity: 0; transform: translateY(8px) scale(0.98) } to { opacity: 1; transform: none } }
-      `;
-      backdrop.appendChild(style);
+      `));
+      const dialog = node("div", "background:#fff;color:#0f172a;border-radius:14px;padding:18px;width:min(480px,92vw);"
+        + "max-height:80vh;overflow:auto;box-shadow:0 24px 60px rgba(15,23,42,0.35), 0 2px 6px rgba(15,23,42,0.12);"
+        + "display:flex;flex-direction:column;gap:12px;animation:jarela-menu-pop 140ms ease-out");
 
-      const dialog = document.createElement("div");
-      dialog.style.cssText = [
-        "background:#fff", "color:#0f172a",
-        "border-radius:14px", "padding:18px",
-        "width:min(480px,92vw)",
-        "max-height:80vh", "overflow:auto",
-        "box-shadow:0 24px 60px rgba(15,23,42,0.35), 0 2px 6px rgba(15,23,42,0.12)",
-        "display:flex", "flex-direction:column", "gap:12px",
-        "animation:jarela-menu-pop 140ms ease-out",
-      ].join(";");
-
-      const header = document.createElement("div");
-      header.style.cssText = "display:flex;align-items:center;gap:10px;";
-      const dot = document.createElement("div");
-      dot.style.cssText = "width:8px;height:8px;border-radius:50%;background:#4f46e5;flex:0 0 auto;";
-      const heading = document.createElement("div");
-      heading.textContent = brandName;
-      heading.style.cssText = "font-size:13px;font-weight:600;color:#475569;letter-spacing:0.02em;text-transform:uppercase;";
-      header.appendChild(dot);
-      header.appendChild(heading);
-
-      const subheading = document.createElement("div");
-      subheading.style.cssText = "font-size:13px;color:#475569;line-height:1.45;";
-      if (state.original && state.hasField) {
-        subheading.textContent = "Rewrite the selected text in place. Pick a preset, type a direction, or both.";
-      } else if (state.original) {
-        subheading.textContent = "Rewrite the selected text to your clipboard. Pick a preset, type a direction, or both.";
-      } else {
-        subheading.textContent = "Fill the focused field. Leave the box empty for auto, or describe what to say.";
-      }
-
-      const previewWrap = document.createElement("div");
+      const header = append(
+        node("div", "display:flex;align-items:center;gap:10px;"),
+        node("div", "width:8px;height:8px;border-radius:50%;background:#4f46e5;flex:0 0 auto;"),
+        node("div", "font-size:13px;font-weight:600;color:#475569;letter-spacing:0.02em;text-transform:uppercase;", brandName),
+      );
+      let subheading = "Fill the focused field. Leave the box empty for auto, or describe what to say.";
+      if (state.original && state.hasField) subheading = "Rewrite the selected text in place. Pick a preset, type a direction, or both.";
+      else if (state.original) subheading = "Rewrite the selected text to your clipboard. Pick a preset, type a direction, or both.";
+      append(dialog, header, node("div", "font-size:13px;color:#475569;line-height:1.45;", subheading));
       if (state.original) {
         const previewText = state.original.length > 240 ? `${state.original.slice(0, 240)}…` : state.original;
-        previewWrap.textContent = `"${previewText}"`;
-        previewWrap.style.cssText = "font-size:12px;color:#475569;background:#f1f5f9;padding:8px 10px;border-radius:8px;line-height:1.4;font-style:italic;white-space:pre-wrap;max-height:120px;overflow:auto;";
+        dialog.appendChild(node("div", "font-size:12px;color:#475569;background:#f1f5f9;padding:8px 10px;border-radius:8px;"
+          + "line-height:1.4;font-style:italic;white-space:pre-wrap;max-height:120px;overflow:auto;", `"${previewText}"`));
       }
 
-      // Preset chips (rewrite only). Clicking toggles selection; the
-      // selected preset is combined with whatever the user types.
-      const chipsWrap = document.createElement("div");
-      chipsWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;";
+      const textarea = node("textarea", "width:100%;box-sizing:border-box;padding:10px 12px;font-size:14px;line-height:1.45;"
+        + "border:1px solid #cbd5e1;border-radius:8px;resize:vertical;min-height:80px;font-family:inherit;color:#0f172a;"
+        + "background:#fff;outline:none;display:none");
+      textarea.rows = 4;
+      textarea.placeholder = state.original
+        ? "e.g. translate to swedish, keep under 280 chars, rewrite as a bulleted list"
+        : "e.g. accept the meeting, ask for a Monday slot instead";
+
+      // Preset chips toggle; the selected preset combines with the typed text.
       let selectedPreset = null;
-      const chipBtns = [];
+      const chipBtns = presets.map((p) => {
+        const chip = node("button", "padding:6px 10px;font-size:12px;border-radius:999px;border:1px solid #e2e8f0;"
+          + "background:#fff;color:#0f172a;cursor:pointer;font-family:inherit;"
+          + "transition:background 80ms, border-color 80ms, color 80ms", p.label);
+        chip.dataset.key = p.key;
+        chip.addEventListener("click", () => {
+          selectedPreset = selectedPreset === p.key ? null : p.key;
+          paintChips();
+          textarea.focus();
+        });
+        return chip;
+      });
       function paintChips() {
         for (const b of chipBtns) {
           const isSel = b.dataset.key === selectedPreset;
@@ -1046,58 +786,15 @@ async function promptForAction(tabId, frameId, state) {
           b.style.borderColor = isSel ? "#4f46e5" : "#e2e8f0";
         }
       }
-      for (const p of presets) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.dataset.key = p.key;
-        chip.textContent = p.label;
-        chip.style.cssText = [
-          "padding:6px 10px", "font-size:12px", "border-radius:999px",
-          "border:1px solid #e2e8f0", "background:#fff", "color:#0f172a",
-          "cursor:pointer", "font-family:inherit",
-          "transition:background 80ms, border-color 80ms, color 80ms",
-        ].join(";");
-        chip.addEventListener("click", () => {
-          selectedPreset = selectedPreset === p.key ? null : p.key;
-          paintChips();
-          textarea.focus();
-        });
-        chipBtns.push(chip);
-        chipsWrap.appendChild(chip);
-      }
+      if (presets.length) dialog.appendChild(append(node("div", "display:flex;flex-wrap:wrap;gap:6px;"), ...chipBtns));
 
-      const customWrap = document.createElement("div");
-      customWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
-      const customToggle = document.createElement("button");
-      customToggle.type = "button";
-      customToggle.style.cssText = [
-        "align-self:flex-start", "background:transparent", "border:none",
-        "padding:0", "cursor:pointer", "color:#4f46e5",
-        "font-size:12px", "font-weight:600", "font-family:inherit",
-        "display:flex", "align-items:center", "gap:4px",
-      ].join(";");
-      const customCaret = document.createElement("span");
-      customCaret.textContent = "▸";
-      customCaret.style.cssText = "display:inline-block;transition:transform 120ms;";
-      const customLabel = document.createElement("span");
-      customLabel.textContent = state.original ? "Custom direction" : "Add custom direction (optional)";
-      customToggle.appendChild(customCaret);
-      customToggle.appendChild(customLabel);
-
-      const textarea = document.createElement("textarea");
-      textarea.rows = 4;
-      textarea.placeholder = state.original
-        ? "e.g. translate to swedish, keep under 280 chars, rewrite as a bulleted list"
-        : "e.g. accept the meeting, ask for a Monday slot instead";
-      textarea.style.cssText = [
-        "width:100%", "box-sizing:border-box",
-        "padding:10px 12px", "font-size:14px", "line-height:1.45",
-        "border:1px solid #cbd5e1", "border-radius:8px",
-        "resize:vertical", "min-height:80px",
-        "font-family:inherit", "color:#0f172a", "background:#fff",
-        "outline:none", "display:none",
-      ].join(";");
-
+      const customCaret = node("span", "display:inline-block;transition:transform 120ms;", "▸");
+      const customToggle = append(
+        node("button", "align-self:flex-start;background:transparent;border:none;padding:0;cursor:pointer;color:#4f46e5;"
+          + "font-size:12px;font-weight:600;font-family:inherit;display:flex;align-items:center;gap:4px"),
+        customCaret,
+        node("span", "", state.original ? "Custom direction" : "Add custom direction (optional)"),
+      );
       let customOpen = false;
       function setCustomOpen(open) {
         customOpen = open;
@@ -1106,29 +803,17 @@ async function promptForAction(tabId, frameId, state) {
         if (open) setTimeout(() => textarea.focus(), 0);
       }
       customToggle.addEventListener("click", () => setCustomOpen(!customOpen));
+      dialog.appendChild(append(node("div", "display:flex;flex-direction:column;gap:6px;"), customToggle, textarea));
 
-      customWrap.appendChild(customToggle);
-      customWrap.appendChild(textarea);
-
-      const footer = document.createElement("div");
-      footer.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;";
-      const hint = document.createElement("div");
-      hint.textContent = "Esc cancels · Enter submits · Shift+Enter for newline";
-      hint.style.cssText = "font-size:11px;color:#94a3b8;";
-      const actions = document.createElement("div");
-      actions.style.cssText = "display:flex;gap:8px;";
-      const cancel = document.createElement("button");
-      cancel.type = "button";
-      cancel.textContent = "Cancel";
-      cancel.style.cssText = "padding:8px 14px;font-size:13px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;cursor:pointer;font-family:inherit;";
-      const submit = document.createElement("button");
-      submit.type = "button";
-      submit.textContent = state.hasField ? "Apply" : "Rewrite & copy";
-      submit.style.cssText = "padding:8px 14px;font-size:13px;border-radius:8px;border:1px solid #4f46e5;background:#4f46e5;color:#fff;cursor:pointer;font-weight:600;font-family:inherit;";
-      actions.appendChild(cancel);
-      actions.appendChild(submit);
-      footer.appendChild(hint);
-      footer.appendChild(actions);
+      const buttonCss = "padding:8px 14px;font-size:13px;border-radius:8px;cursor:pointer;font-family:inherit;";
+      const cancel = node("button", `${buttonCss}border:1px solid #cbd5e1;background:#fff;color:#0f172a;`, "Cancel");
+      const submit = node("button", `${buttonCss}border:1px solid #4f46e5;background:#4f46e5;color:#fff;font-weight:600;`,
+        state.hasField ? "Apply" : "Rewrite & copy");
+      dialog.appendChild(append(
+        node("div", "display:flex;justify-content:space-between;align-items:center;gap:8px;"),
+        node("div", "font-size:11px;color:#94a3b8;", "Esc cancels · Enter submits · Shift+Enter for newline"),
+        append(node("div", "display:flex;gap:8px;"), cancel, submit),
+      ));
 
       function cleanup(value) {
         backdrop.remove();
@@ -1140,9 +825,7 @@ async function promptForAction(tabId, frameId, state) {
       }
       function onKey(e) {
         if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); cleanup(null); return; }
-        // Plain Enter submits from anywhere inside the dialog. Shift+Enter
-        // keeps its native newline behaviour inside the textarea so users
-        // can still write multi-line custom directions.
+        // Enter submits anywhere; Shift+Enter keeps its newline in the textarea.
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
           e.stopPropagation();
           e.preventDefault();
@@ -1154,21 +837,10 @@ async function promptForAction(tabId, frameId, state) {
       backdrop.addEventListener("click", (e) => { if (e.target === backdrop) cleanup(null); });
       document.addEventListener("keydown", onKey, true);
 
-      dialog.appendChild(header);
-      dialog.appendChild(subheading);
-      if (state.original) dialog.appendChild(previewWrap);
-      if (presets.length) dialog.appendChild(chipsWrap);
-      dialog.appendChild(customWrap);
-      dialog.appendChild(footer);
       backdrop.appendChild(dialog);
       document.documentElement.appendChild(backdrop);
-
       paintChips();
-      // Both paths default collapsed: the dialog stays compact and the
-      // submit button is the focused affordance, so plain Enter fires the
-      // fast path (auto-fill or preset rewrite) without the user having
-      // to click anywhere. Click the toggle to expand for a custom
-      // direction.
+      // Collapsed by default with submit focused, so plain Enter takes the fast path.
       setCustomOpen(false);
       submit.focus();
     }),
@@ -1176,13 +848,8 @@ async function promptForAction(tabId, frameId, state) {
   return result ?? null;
 }
 
-// FIFO queue for write turns. Server-side `enqueueThreadRun` already
-// serialises by thread, but two overlapping client runs would still
-// trample each other's spinner element + `[data-jarela-fill-target]`
-// markers. This keeps every spinner-visible-to-spinner-cleared cycle
-// non-overlapping so the user always sees one fill in progress at a
-// time. Capture and the dialog stay synchronous to the user gesture —
-// only the network + DOM-write phase queues.
+// FIFO for write turns so overlapping runs never trample each other's spinner
+// and fill-target markers. Capture and the dialog stay on the user gesture.
 let writeQueue = Promise.resolve();
 function enqueueWrite(fn) {
   const next = writeQueue.then(fn, fn);
@@ -1190,9 +857,6 @@ function enqueueWrite(fn) {
   return next;
 }
 
-// Unified entry point used by both context menu and Alt+J. Captures
-// state (field + selection) in one pass, opens the menu, dispatches to
-// the single write path.
 async function openActionMenu(tabId) {
   const state = await captureField(tabId);
   if (!state?.ok) {
@@ -1208,19 +872,15 @@ async function openActionMenu(tabId) {
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (!tab?.id) return;
-  if (info.menuItemId !== MENU_OPEN) return;
+  if (!tab?.id || info.menuItemId !== MENU_OPEN) return;
   openActionMenu(tab.id).catch((err) => {
     console.warn("[jarela] context menu action failed:", err);
   });
 });
 
-// Keyboard shortcut for sites that hijack right-click (Outlook PWA,
-// custom editors). Binding declared in manifest.json under "commands";
-// users can rebind at chrome://extensions/shortcuts.
+// Shortcut for sites that hijack right-click; rebindable at chrome://extensions/shortcuts.
 chrome.commands?.onCommand.addListener((command, tab) => {
-  if (!tab?.id) return;
-  if (command !== "fill-focused-field") return;
+  if (!tab?.id || command !== "fill-focused-field") return;
   if (isAppUrl(tab.url)) {
     void notify(
       `${BRAND.name} fill menu`,
@@ -1234,24 +894,18 @@ chrome.commands?.onCommand.addListener((command, tab) => {
   });
 });
 
-// Toolbar click → enter picker mode in the active tab. If the app isn't
-// reachable, open the options page so the user can fix the port (and tell
-// them why — silence is bad UX when they asked something to happen).
+// Toolbar click → picker in the active tab, or the options page (with a
+// reason) when the app isn't reachable.
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab?.id) return;
-  // Re-check health right now in case the SW just woke up.
   const healthyNow = await checkHealth();
   await applyHealthState(healthyNow);
   if (!healthyNow) {
-    try {
-      await chrome.notifications.create({
-        type: "basic",
-        iconUrl: "icons/icon-128-disabled.png",
-        title: `Can't reach ${BRAND.name}`,
-        message: `${buildBase(currentConfig)} didn't respond. Opening settings — confirm the host and port, or start the ${BRAND.name} server.`,
-        priority: 1,
-      });
-    } catch { /* notifications optional */ }
+    await notify(
+      `Can't reach ${BRAND.name}`,
+      `${buildBase(currentConfig)} didn't respond. Opening settings — confirm the host and port, or start the ${BRAND.name} server.`,
+      false,
+    );
     try {
       await chrome.runtime.openOptionsPage();
     } catch (err) {
@@ -1263,295 +917,136 @@ chrome.action.onClicked.addListener(async (tab) => {
     await startPickerInTab(tab.id);
   } catch (err) {
     if (err?.code === "jarela_self_tab") {
-      try {
-        await chrome.notifications.create({
-          type: "basic",
-          iconUrl: "icons/icon-128.png",
-          title: "Can't capture this page",
-          message: `This is the ${BRAND.name} app itself. Open the page you want to capture and try again.`,
-          priority: 1,
-        });
-      } catch { /* */ }
+      await notify("Can't capture this page", `This is the ${BRAND.name} app itself. Open the page you want to capture and try again.`);
       return;
     }
     // Most common: the page disallows content scripts (chrome://, web store).
-    try {
-      await chrome.notifications.create({
-        type: "basic",
-        iconUrl: "icons/icon-128.png",
-        title: "Can't capture this page",
-        message: "Chrome blocks content scripts on this URL. Try a regular http(s) page.",
-        priority: 1,
-      });
-    } catch { /* */ }
+    await notify("Can't capture this page", "Chrome blocks content scripts on this URL. Try a regular http(s) page.");
     console.warn("[jarela] picker injection failed:", err);
   }
 });
 
-// Content script POSTs through the service worker so it can use the host
-// permissions granted to this extension (content scripts share the page
-// origin and would hit CORS without manifest host_permissions; routing
-// through the SW sidesteps that and centralises the URL).
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// ==== Message router. Content scripts POST through the SW so requests use the
+// extension's host permissions instead of hitting CORS from the page origin.
+
+const okResponse = (body) => ({ ok: true, status: 200, body });
+const errorResponse = (error, status = 0) => ({ ok: false, status, body: { error } });
+const commandResponse = (r) => ({ ok: r.ok, status: r.ok ? 200 : 0, body: r.ok ? r.data : { error: r.error } });
+
+function parseTabId(payload) {
+  const tabId = Number(payload?.tab_id);
+  return Number.isInteger(tabId) && tabId > 0 ? tabId : null;
+}
+
+async function handleFormSubmission(msg, sender) {
+  const senderUrl = typeof sender?.tab?.url === "string" ? sender.tab.url : "";
+  const submittedUrl = typeof msg.payload?.url === "string" ? msg.payload.url : "";
+  if (!senderUrl || !submittedUrl
+    || new URL(senderUrl).origin !== new URL(submittedUrl).origin
+    || new URL(submittedUrl).origin === buildBase(currentConfig)) {
+    return errorResponse("Submission URL does not match the sending tab.", 400);
+  }
+  if (!(await isFormCaptureEnabled())) return errorResponse("Automatic form capture is disabled.", 409);
+  const out = await postJson(formSubmissionUrl(currentConfig), await withSelectedAgent(msg.payload));
+  if (!out.ok) await notify("Form preference capture failed", out.body?.error ?? `HTTP ${out.status}`, false);
+  return out;
+}
+
+async function pinTab(tab, unusableError) {
+  if (!tab?.id || !isUsableUrl(tab.url) || isAppUrl(tab.url)) {
+    return errorResponse(isAppUrl(tab?.url) ? SELF_TAB_PIN_ERROR : unusableError);
+  }
+  return okResponse({ pin: await setPinnedTab(storage, tab) });
+}
+
+const MESSAGE_HANDLERS = {
+  "jarela-set-form-submission-capture": (msg) => setFormSubmissionCapture(msg.enabled === true),
+  "jarela-form-submission": handleFormSubmission,
+  "jarela-start-picker": async () => {
+    const tab = await activeTab();
+    if (!tab?.id) return errorResponse("No active tab");
+    if (isAppUrl(tab.url)) return errorResponse(`the ${BRAND.name} app itself is not a capture target`);
+    await startPickerInTab(tab.id);
+    return okResponse({ started: true });
+  },
+  // Content scripts can't call captureVisibleTab; the picker crops the PNG itself.
+  "jarela-capture-visible-tab": async (msg, sender) => {
+    const tab = await activeTab();
+    if (!tab?.id || tab.id !== sender?.tab?.id) return errorResponse("tab mismatch");
+    try {
+      return okResponse({ dataUrl: await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }) });
+    } catch (err) {
+      return errorResponse(String(err?.message ?? err));
+    }
+  },
+  // Routed through the selected agent, or every pick lands on the default agent.
+  "jarela-capture": async (msg) => {
+    const out = await postJson(captureUrl(currentConfig), await withSelectedAgent(msg.payload));
+    await applyAgentIconHintFromBody(out?.body);
+    return out;
+  },
+  "jarela-list-agents": listAgentsCompat,
+  "jarela-get-agent": async () => okResponse({ agent_id: await getSelectedAgentId(storage) }),
+  "jarela-set-agent": async (msg) => {
+    await setSelectedAgentId(msg.payload?.agent_id ?? null);
+    return okResponse({ saved: true });
+  },
+  "jarela-get-pinned-tab": async () => okResponse({ pin: await readPin() }),
+  "jarela-get-foreground-tab": async () => okResponse({ foreground: await readForeground() }),
+  "jarela-sidepanel-adopt-current-tab": async () => {
+    const result = await recordSidePanelCurrentTab({ ...foregroundTrackerDeps, getPinnedTab: readPin });
+    scheduleForegroundPush();
+    return okResponse(result);
+  },
+  "jarela-list-tabs": async () => commandResponse(await dispatchCommand(chromeDeps, { type: "tabs", include_unusable: true })),
+  "jarela-activate-tab": async (msg) => {
+    const tabId = parseTabId(msg.payload);
+    if (tabId === null) return errorResponse("invalid tab id");
+    return commandResponse(await dispatchCommand(chromeDeps, { type: "activate_tab", tab_id: tabId }));
+  },
+  // "This tab" from the popup: the resolver picks the last-focused page, not the popup.
+  "jarela-pin-current-tab": async () => {
+    const resolved = await resolveTargetTab(tabTargetDeps);
+    if (!resolved?.tab?.id) return errorResponse(resolved?.reason ?? "no tab to pin");
+    return pinTab(resolved.tab, SELF_TAB_PIN_ERROR);
+  },
+  "jarela-pin-tab": async (msg) => {
+    const tabId = parseTabId(msg.payload);
+    if (tabId === null) return errorResponse("invalid tab id");
+    return pinTab(await getTab(tabId), "tab URL is not scriptable (chrome:// / blank / extension page)");
+  },
+  "jarela-unpin-tab": async () => {
+    await clearPinnedTab(storage);
+    return okResponse({ pin: null });
+  },
+  "jarela-get-status": async () => okResponse({ healthy: lastHealthy, pollLoopActive: browserPollLoopActive }),
+};
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg?.type) return false;
   (async () => {
-    try {
-      if (msg.type === "jarela-set-form-submission-capture") {
-        const result = await setFormSubmissionCapture(msg.enabled === true);
-        sendResponse(result);
-        return;
-      }
-      if (msg.type === "jarela-form-submission") {
-        const senderUrl = typeof _sender?.tab?.url === "string" ? _sender.tab.url : "";
-        const submittedUrl = typeof msg.payload?.url === "string" ? msg.payload.url : "";
-        if (!senderUrl || !submittedUrl
-          || new URL(senderUrl).origin !== new URL(submittedUrl).origin
-          || new URL(submittedUrl).origin === buildBase(currentConfig)) {
-          sendResponse({ ok: false, status: 400, body: { error: "Submission URL does not match the sending tab." } });
-          return;
-        }
-        const stored = await chrome.storage.local.get(FORM_SUBMISSION_CAPTURE_KEY);
-        if (stored?.[FORM_SUBMISSION_CAPTURE_KEY] !== true) {
-          sendResponse({ ok: false, status: 409, body: { error: "Automatic form capture is disabled." } });
-          return;
-        }
-        const payload = await withSelectedAgent(msg.payload);
-        const out = await postJson(formSubmissionUrl(currentConfig), payload);
-        if (!out.ok) {
-          await notify(
-            "Form preference capture failed",
-            out.body?.error ?? `HTTP ${out.status}`,
-            false,
-          );
-        }
-        sendResponse(out);
-        return;
-      }
-      if (msg.type === "jarela-start-picker") {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (!tab?.id) {
-          sendResponse({ ok: false, status: 0, body: { error: "No active tab" } });
-          return;
-        }
-        if (isAppUrl(tab.url)) {
-          sendResponse({
-            ok: false,
-            status: 0,
-            body: { error: `the ${BRAND.name} app itself is not a capture target` },
-          });
-          return;
-        }
-        await startPickerInTab(tab.id);
-        sendResponse({ ok: true, status: 200, body: { started: true } });
-        return;
-      }
-      if (msg.type === "jarela-capture-visible-tab") {
-        // Content scripts can't call chrome.tabs.captureVisibleTab themselves
-        // (no "tabs"/"<all_urls>" permission). The picker requests a PNG of
-        // the currently visible viewport here and crops it to the picked
-        // element's bounding rect on its side. devicePixelRatio is read in
-        // the content script (the dataURL is at that scale already).
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (!tab?.id || tab.id !== _sender?.tab?.id) {
-          sendResponse({ ok: false, status: 0, body: { error: "tab mismatch" } });
-          return;
-        }
-        try {
-          const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-          sendResponse({ ok: true, status: 200, body: { dataUrl } });
-        } catch (err) {
-          sendResponse({ ok: false, status: 0, body: { error: String(err?.message ?? err) } });
-        }
-        return;
-      }
-      if (msg.type === "jarela-capture") {
-        // Route the picker's capture through the selected agent — without
-        // this, every pick lands on the system default agent regardless
-        // of what the popup's agent dropdown shows.
-        const payload = await withSelectedAgent(msg.payload);
-        const out = await postJson(captureUrl(currentConfig), payload);
-        await applyAgentIconHintFromBody(out?.body);
-        sendResponse(out);
-        return;
-      }
-      if (msg.type === "jarela-refine") {
-        const payload = await withSelectedAgent(msg.payload);
-        const out = await postJson(extensionRefineUrl(currentConfig), payload);
-        await applyAgentIconHintFromBody(out?.body);
-        sendResponse(out);
-        return;
-      }
-      if (msg.type === "jarela-fill") {
-        const payload = await withSelectedAgent(msg.payload);
-        const out = await postJson(extensionFillUrl(currentConfig), payload);
-        await applyAgentIconHintFromBody(out?.body);
-        sendResponse(out);
-        return;
-      }
-      if (msg.type === "jarela-turn") {
-        const payload = await withSelectedAgent(msg.payload);
-        const out = await postJson(extensionTurnUrl(currentConfig), payload);
-        await applyAgentIconHintFromBody(out?.body);
-        sendResponse(out);
-        return;
-      }
-      if (msg.type === "jarela-list-agents") {
-        sendResponse(await listAgentsCompat());
-        return;
-      }
-      if (msg.type === "jarela-get-agent") {
-        sendResponse({ ok: true, status: 200, body: { agent_id: await getSelectedAgentId() } });
-        return;
-      }
-      if (msg.type === "jarela-set-agent") {
-        await setSelectedAgentId(msg.payload?.agent_id ?? null);
-        sendResponse({ ok: true, status: 200, body: { saved: true } });
-        return;
-      }
-      if (msg.type === "jarela-open-sidepanel") {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (!tab?.id) {
-          sendResponse({ ok: false, status: 0, body: { error: "No active tab" } });
-          return;
-        }
-        await chrome.sidePanel.setOptions({
-          tabId: tab.id,
-          path: "panel.html",
-          enabled: true,
-        });
-        await chrome.sidePanel.open({ tabId: tab.id });
-        sendResponse({ ok: true, status: 200, body: { opened: true } });
-        return;
-      }
-      if (msg.type === "jarela-get-pinned-tab") {
-        const pin = await getPinnedTab(chrome.storage.local);
-        sendResponse({ ok: true, status: 200, body: { pin } });
-        return;
-      }
-      if (msg.type === "jarela-get-foreground-tab") {
-        const foreground = await getForegroundTab(chrome.storage.local);
-        sendResponse({ ok: true, status: 200, body: { foreground } });
-        return;
-      }
-      if (msg.type === "jarela-sidepanel-adopt-current-tab") {
-        const result = await recordSidePanelCurrentTab({
-          ...foregroundTrackerDeps,
-          getPinnedTab: () => getPinnedTab(chrome.storage.local),
-        });
-        scheduleForegroundPush();
-        sendResponse({ ok: true, status: 200, body: result });
-        return;
-      }
-      if (msg.type === "jarela-list-tabs") {
-        const result = await dispatchCommand(chromeDeps, { type: "tabs", include_unusable: true });
-        sendResponse({ ok: result.ok, status: result.ok ? 200 : 0, body: result.ok ? result.data : { error: result.error } });
-        return;
-      }
-      if (msg.type === "jarela-activate-tab") {
-        const tabId = Number(msg.payload?.tab_id);
-        if (!Number.isInteger(tabId) || tabId <= 0) {
-          sendResponse({ ok: false, status: 0, body: { error: "invalid tab id" } });
-          return;
-        }
-        const result = await dispatchCommand(chromeDeps, { type: "activate_tab", tab_id: tabId });
-        sendResponse({ ok: result.ok, status: result.ok ? 200 : 0, body: result.ok ? result.data : { error: result.error } });
-        return;
-      }
-      if (msg.type === "jarela-pin-current-tab") {
-        // Captures whatever tab the user currently considers "this tab"
-        // when they click the popup. Uses the resolver so we pick the
-        // last-focused http(s) tab, not the popup tab itself.
-        const resolved = await resolveTargetTabPure(tabTargetDeps);
-        if (!resolved?.tab?.id) {
-          sendResponse({ ok: false, status: 0, body: { error: resolved?.reason ?? "no tab to pin" } });
-          return;
-        }
-        if (!isUsableUrl(resolved.tab.url) || isAppUrl(resolved.tab.url)) {
-          sendResponse({ ok: false, status: 0, body: { error: "that tab is the Jarela app itself — pick a regular page" } });
-          return;
-        }
-        const saved = await setPinnedTab(chrome.storage.local, resolved.tab);
-        sendResponse({ ok: true, status: 200, body: { pin: saved } });
-        return;
-      }
-      if (msg.type === "jarela-pin-tab") {
-        const tabId = Number(msg.payload?.tab_id);
-        if (!Number.isInteger(tabId) || tabId <= 0) {
-          sendResponse({ ok: false, status: 0, body: { error: "invalid tab id" } });
-          return;
-        }
-        const tab = await chrome.tabs.get(tabId);
-        if (!tab?.id || !isUsableUrl(tab.url) || isAppUrl(tab.url)) {
-          sendResponse({
-            ok: false,
-            status: 0,
-            body: {
-              error: isAppUrl(tab?.url)
-                ? "that tab is the Jarela app itself — pick a regular page"
-                : "tab URL is not scriptable (chrome:// / blank / extension page)",
-            },
-          });
-          return;
-        }
-        const saved = await setPinnedTab(chrome.storage.local, tab);
-        sendResponse({ ok: true, status: 200, body: { pin: saved } });
-        return;
-      }
-      if (msg.type === "jarela-unpin-tab") {
-        await clearPinnedTab(chrome.storage.local);
-        sendResponse({ ok: true, status: 200, body: { pin: null } });
-        return;
-      }
-      if (msg.type === "jarela-get-status") {
-        sendResponse({
-          ok: true,
-          status: 200,
-          body: {
-            healthy: typeof lastHealthy === "boolean" ? lastHealthy : null,
-            pollLoopActive: browserPollLoopActive,
-          },
-        });
-        return;
-      }
-      sendResponse({ ok: false, status: 0, body: { error: `Unknown message type: ${msg.type}` } });
-    } catch (err) {
-      sendResponse({ ok: false, status: 0, body: { error: String(err) } });
-    }
-  })();
+    if (!Object.hasOwn(MESSAGE_HANDLERS, msg.type)) return errorResponse(`Unknown message type: ${msg.type}`);
+    return MESSAGE_HANDLERS[msg.type](msg, sender);
+  })()
+    .catch((err) => errorResponse(String(err)))
+    .then(sendResponse);
   return true; // async response
 });
 
-// --------------------------------------------------------------------- //
-// Browser-control long-poll loop                                        //
-// --------------------------------------------------------------------- //
-//
-// The agent enqueues browser commands (navigate, click, fill,
-// scroll, screenshot, extract) on the server queue at
-// /api/v1/extension/browser/poll. The SW long-polls (~25s) for the next
-// command, dispatches it through ./lib/browser-control.mjs into the
-// active tab, then POSTs the outcome to /browser/result.
-//
-// MV3 SWs get killed at ~30s idle. The 1-minute alarm
-// (BROWSER_POLL_ALARM_NAME) revives us so the loop self-heals after a
-// kill or a network blip.
+// ==== Browser-control long-poll loop: /browser/poll (~25s) → dispatch →
+// /browser/result. The revival alarm self-heals it.
 
 let browserPollLoopActive = false;
 let browserPollConsecutiveErrors = 0;
 
-// Returns one of:
-//   { command: <cmd> }     — server delivered a command
-//   { idle: true }          — server resolved with no command (long-poll timeout)
-//   { error: true }         — fetch failed or non-2xx
+// → { command } | { idle: true } (long-poll timeout) | { error: true }
 async function pollOnceForCommand() {
   const ctrl = new AbortController();
-  // Slightly above POLL_WAIT_MS on the server (25s) so a server-side
-  // idle resolve always lands before this client abort fires.
+  // Slightly above the server's 25s wait so its idle resolve lands first.
   const t = setTimeout(() => ctrl.abort(), 28_000);
   try {
     const res = await fetch(browserPollUrl(currentConfig), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ wait_ms: 25_000, protocol: BROWSER_PROTOCOL_VERSION, version: chrome.runtime.getManifest().version }),
+      ...jsonInit("POST", { wait_ms: 25_000, protocol: BROWSER_PROTOCOL_VERSION, version: chrome.runtime.getManifest().version }),
       signal: ctrl.signal,
     });
     clearTimeout(t);
@@ -1566,11 +1061,7 @@ async function pollOnceForCommand() {
 
 async function postCommandResult(cmdId, outcome) {
   try {
-    await fetch(browserResultUrl(currentConfig), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cmd_id: cmdId, ...outcome }),
-    });
+    await fetch(browserResultUrl(currentConfig), jsonInit("POST", { cmd_id: cmdId, ...outcome }));
   } catch (err) {
     console.warn("[jarela] failed to POST browser-control result:", err);
   }
@@ -1579,33 +1070,23 @@ async function postCommandResult(cmdId, outcome) {
 async function postCommandProgress(cmdId, phase) {
   if (!cmdId || !phase) return;
   try {
-    await fetch(browserProgressUrl(currentConfig), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cmd_id: cmdId, phase }),
-    });
+    await fetch(browserProgressUrl(currentConfig), jsonInit("POST", { cmd_id: cmdId, phase }));
   } catch {
-    // Best-effort only. The final result path remains authoritative.
+    // Best-effort only; the final result is authoritative.
   }
 }
 
-// chrome.tabs.captureVisibleTab ? base64 dataUrl. We expose it via the
-// dependency interface so the dispatcher stays mockable.
 function captureVisibleTabDep(windowId, opts) {
   return new Promise((resolve, reject) => {
     chrome.tabs.captureVisibleTab(windowId ?? null, { format: opts?.format ?? "png" }, (dataUrl) => {
       const err = chrome.runtime.lastError;
-      if (err) {
-        reject(new Error(err.message ?? "captureVisibleTab failed"));
-        return;
-      }
-      resolve(dataUrl);
+      if (err) reject(new Error(err.message ?? "captureVisibleTab failed"));
+      else resolve(dataUrl);
     });
   });
 }
 
-// Wait until a navigated tab reports `status === "complete"`. Returns
-// even if the timeout elapses so the dispatcher can continue.
+// Resolves once the tab reports `complete`, or after the timeout regardless.
 function waitTabLoaded(tabId, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
@@ -1623,97 +1104,34 @@ function waitTabLoaded(tabId, timeoutMs) {
   });
 }
 
-// Crop a base64 PNG/JPEG to the element bounds reported by the page.
-// Runs in the SW via OffscreenCanvas (available in MV3 service workers
-// since Chrome 119; manifest already requires >= 120).
+// Crop a base64 screenshot to the page-reported element bounds
+// (OffscreenCanvas is available in MV3 workers since Chrome 119).
 async function cropBase64Image(base64Full, bounds, format) {
-  const blob = await (await fetch(`data:image/${format};base64,${base64Full}`)).blob();
-  const bitmap = await createImageBitmap(blob);
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/${format};base64,${base64Full}`)).blob());
   const dpr = bounds.dpr ?? 1;
   const x = Math.max(0, Math.round(bounds.x * dpr));
   const y = Math.max(0, Math.round(bounds.y * dpr));
   const w = Math.min(bitmap.width - x, Math.round(bounds.width * dpr));
   const h = Math.min(bitmap.height - y, Math.round(bounds.height * dpr));
   if (w <= 0 || h <= 0) throw new Error("element bounds reduced to zero after clipping to viewport");
-  const canvas = new OffscreenCanvas(w, h);
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
-  const cropped = await canvas.convertToBlob({ type: `image/${format}` });
-  const buf = await cropped.arrayBuffer();
-  // Convert to base64 without exhausting the call stack on large images.
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
+  const cropped = await cropBitmapToBase64(bitmap, x, y, w, h, `image/${format}`);
+  if (cropped === null) throw new Error("2d canvas context unavailable");
+  return cropped;
 }
 
-// Deps the foreground-tab tracker needs (storage + a couple of
-// tabs.* calls). Used by the chrome.tabs / chrome.windows listeners
-// above to keep `jarelaForegroundTab` in storage up to date.
-const foregroundTrackerDeps = {
-  storage: chrome.storage.local,
-  getTab: (id) => chrome.tabs.get(id),
-  queryTabs: (q) => chrome.tabs.query(q),
-  isAppTabUrl: isAppUrl,
-};
-
-// Deps the pure tab-resolver needs (storage + a couple of tabs.* calls).
-// Kept separate from the dispatcher's deps so the resolver stays tiny.
-const tabTargetDeps = {
-  storage: chrome.storage.local,
-  getTab: (id) => chrome.tabs.get(id),
-  queryTabs: (q) => chrome.tabs.query(q),
-  // Lets the resolver consult the foreground tracker before falling
-  // back to a live `chrome.tabs.query`. This is the main fix for
-  // "agent targets the wrong tab when the popup steals focus".
-  getForegroundTab: () => getForegroundTab(chrome.storage.local),
-  // The app tab itself is never a target, even when it is focused.
-  isAppTabUrl: isAppUrl,
-};
-
-// chrome.* dependency bundle handed to the pure dispatcher.
-const chromeDeps = {
-  // queryActiveTab kept for back-compat with tests; the dispatcher
-  // prefers resolveTargetTab when present.
-  queryActiveTab: (opts) => chrome.tabs.query(opts),
-  queryTabs: (opts) => chrome.tabs.query(opts),
-  resolveTargetTab: () => resolveTargetTabPure(tabTargetDeps),
-  getPinnedTab: () => getPinnedTab(chrome.storage.local),
-  getForegroundTab: () => getForegroundTab(chrome.storage.local),
-  getLastFocusedWindow: () => chrome.windows.getLastFocused(),
-  updateTab: (opts) => chrome.tabs.update(opts.tabId, { url: opts.url }),
-  activateTab: (tabId) => chrome.tabs.update(tabId, { active: true }),
-  focusWindow: (windowId) => chrome.windows.update(windowId, { focused: true }),
-  executeScript: (opts) => chrome.scripting.executeScript(opts),
-  captureVisibleTab: captureVisibleTabDep,
-  waitTabLoaded,
-  isAppTabUrl: (url) => isAppUrl(url),
-  getTab: (id) => chrome.tabs.get(id),
-  goBack: (id) => chrome.tabs.goBack(id),
-  goForward: (id) => chrome.tabs.goForward(id),
-  reloadTab: (id) => chrome.tabs.reload(id),
-  cropPngBase64: cropBase64Image,
-  reportProgress: (cmdId, phase) => postCommandProgress(cmdId, phase),
-};
-
-async function browserPollLoop() {  if (browserPollLoopActive) return;
+async function browserPollLoop() {
+  if (browserPollLoopActive) return;
   browserPollLoopActive = true;
   try {
     while (true) {
       const r = await pollOnceForCommand();
       if (r?.error) {
-        // Back off exponentially on consecutive errors (server down,
-        // network blip) so we don't tight-loop hammering /poll. Capped
-        // at 30s — the 1-min poll-alarm will revive us regardless.
+        // Exponential backoff capped at 30s; the revival alarm covers the rest.
         browserPollConsecutiveErrors += 1;
         const wait = Math.min(1000 * Math.pow(2, browserPollConsecutiveErrors - 1), 30_000);
         await new Promise((res) => setTimeout(res, wait));
         continue;
       }
-      // A successful response (command or idle) resets the backoff.
       browserPollConsecutiveErrors = 0;
       const cmd = r?.command;
       if (!cmd) continue;
@@ -1732,54 +1150,20 @@ async function browserPollLoop() {  if (browserPollLoopActive) return;
 }
 
 function resumeBrowserPollLoop() {
-  if (!lastHealthy) return;
-  if (browserPollLoopActive) return;
+  if (!lastHealthy || browserPollLoopActive) return;
   void browserPollLoop();
 }
 
-// Re-arm the loop whenever the server first becomes reachable.
-// (Hook lives inside applyHealthState; this comment kept as a marker so
-// future readers don't add a duplicate.)
+// ==== Approval gate + overlay: a per-origin opt-in before driving a page the
+// user can't see; the banner shows who is in control during each command.
 
-// 30-second revival alarm — MV3 kills idle SWs at ~30s, so we ensure the
-// loop is back up on the next alarm tick after any kill. 0.5 minutes is
-// the MV3-imposed minimum; any value below is silently clamped. The
-// server-side liveness window is 35s, so a healthy extension that's
-// been killed will reconnect within that grace period.
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create(BROWSER_POLL_ALARM_NAME, { periodInMinutes: 0.5 });
-  resumeBrowserPollLoop();
-});
-chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create(BROWSER_POLL_ALARM_NAME, { periodInMinutes: 0.5 });
-  resumeBrowserPollLoop();
-});
-
-// ====================================================================== //
-// Approval gate + content-script overlay coordination
-// ====================================================================== //
-
-// Browser-control commands originate from the agent, not the user, so we
-// MUST get an explicit per-origin opt-in before driving the page. The
-// gate also injects a status banner content script for the duration of
-// each command so the user can never be unsure who is in control.
-
-const APPROVAL_TIMEOUT_MS = 60_000;
-const pendingApprovals = new Map(); // requestId -> { resolve, reject, timer }
-
-function newRequestId() {
-  return `appr_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
+const pendingApprovals = new Map(); // requestId -> { resolve, reject, timer, tabId }
 
 async function ensureOverlayInjected(tabId) {
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ["agent-overlay.js"],
-    });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["agent-overlay.js"] });
   } catch (err) {
-    // chrome:// pages, the Web Store, PDF viewer, etc. block scripting.
-    // We let dispatchCommand fail with its own error in that case.
+    // Scripting-blocked pages: dispatchCommand fails with its own error.
     console.warn("[jarela] could not inject overlay:", err);
   }
 }
@@ -1793,25 +1177,16 @@ async function sendOverlay(tabId, msg) {
 }
 
 function requestUserApproval(tabId, host, action, details = null) {
-  const requestId = newRequestId();
+  const requestId = `appr_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (pendingApprovals.has(requestId)) {
-        pendingApprovals.delete(requestId);
-        void sendOverlay(tabId, { type: "agent-overlay:cancel-approval" });
-        resolve(undefined); // soft-dismiss → gate rejects without persisting
-      }
+      if (!pendingApprovals.delete(requestId)) return;
+      void sendOverlay(tabId, { type: "agent-overlay:cancel-approval" });
+      resolve(undefined); // soft-dismiss → gate rejects without persisting
     }, APPROVAL_TIMEOUT_MS);
     pendingApprovals.set(requestId, { resolve, reject, timer, tabId });
     void chrome.tabs
-      .sendMessage(tabId, {
-        __jarela: true,
-        type: "agent-overlay:request-approval",
-        requestId,
-        host,
-        action,
-        details,
-      })
+      .sendMessage(tabId, { __jarela: true, type: "agent-overlay:request-approval", requestId, host, action, details })
       .catch((err) => {
         clearTimeout(timer);
         pendingApprovals.delete(requestId);
@@ -1820,63 +1195,38 @@ function requestUserApproval(tabId, host, action, details = null) {
   });
 }
 
+// For navigate the decision is about the destination, not the current page.
 function deriveCommandHost(tab, command) {
-  // For navigate commands the user's decision is about the *destination*,
-  // not the page they happen to be on right now (often blank / new tab).
   if (command?.type === "navigate" && typeof command.url === "string") {
     try { return new URL(command.url).hostname; } catch { /* fall through */ }
   }
-  if (typeof tab?.url === "string") {
-    try { return new URL(tab.url).hostname; } catch { /* fall through */ }
-  }
-  return "";
+  return hostOf(tab?.url);
 }
 
 async function gateAndDispatch(cmd) {
-  if (cmd?.type === "tabs" || cmd?.type === "activate_tab") {
-    return dispatchCommand(chromeDeps, cmd);
-  }
+  if (cmd?.type === "tabs" || cmd?.type === "activate_tab") return dispatchCommand(chromeDeps, cmd);
 
-  // Resolve the same way the dispatcher will, so the approval prompt
-  // appears on the right tab (and references the right hostname) even
-  // when the popup is focused or the user has pinned a tab.
-  const resolved = await resolveTargetTabPure(tabTargetDeps);
+  // Resolve like the dispatcher will, so the prompt lands on the right tab.
+  const resolved = await resolveTargetTab(tabTargetDeps);
   const tab = resolved?.tab;
-  if (!tab?.id) {
-    return { ok: false, error: resolved?.reason ?? "no active tab" };
-  }
-  // Refuse before the approval prompt and overlay: asking the user to
-  // approve an action that can never run on this tab is pure noise.
-  if (isAppUrl(tab.url)) {
-    return {
-      ok: false,
-      error: "this tab is the Jarela app itself — it is not a browser-control target. Target another tab instead.",
-      data: { needs_tab: "self" },
-    };
-  }
+  if (!tab?.id) return { ok: false, error: resolved?.reason ?? "no active tab" };
+  // Refuse before prompting: approving an action that can never run is noise.
+  if (isAppUrl(tab.url)) return selfTabRefusal();
   const host = deriveCommandHost(tab, cmd);
-  if (!host) {
-    return {
-      ok: false,
-      error: "cannot determine target origin for approval (chrome:// or empty tab)",
-    };
-  }
+  if (!host) return { ok: false, error: "cannot determine target origin for approval (chrome:// or empty tab)" };
 
   await ensureOverlayInjected(tab.id);
-  // The user is watching this tab only if it's both the tracked foreground
-  // tab and still the active one in its window. A pinned background target
-  // fails this, which is the point.
-  const foreground = await getForegroundTab(chrome.storage.local);
+  // Watched only if it is the tracked foreground tab and still active; a
+  // pinned background target fails this, which is the point (ADR-0083).
+  const foreground = await readForeground();
   const targetFocused = !!foreground && foreground.tabId === tab.id && tab.active !== false;
-  const risk = classifyCommandRisk(cmd, { host, url: tab.url });
   await postCommandProgress(cmd.cmd_id, targetFocused ? "approval_checking" : "approval_waiting_background");
-
   const gate = await gateCommand({
-    storage: chrome.storage.local,
+    storage,
     host,
     action: cmd.type,
     targetFocused,
-    promptDetails: risk,
+    promptDetails: classifyCommandRisk(cmd, { host, url: tab.url }),
     prompt: ({ host: h, action, details }) => requestUserApproval(tab.id, h, action, details),
   });
   if (!gate.allow) return { ok: false, error: gate.reason };
@@ -1899,23 +1249,18 @@ chrome.runtime.onMessage.addListener((msg) => {
       clearTimeout(entry.timer);
       entry.resolve(msg.choice);
     }
-    return undefined;
-  }
-  if (msg.type === "agent-overlay:stop-requested") {
-    // Best-effort kill switch: remember the active host as denied so any
-    // follow-up commands in the queue bounce without prompting again.
+  } else if (msg.type === "agent-overlay:stop-requested") {
+    // Kill switch: deny the active host so queued commands bounce without prompting.
     void (async () => {
       try {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = await activeTab();
         if (!tab?.url) return;
         const host = new URL(tab.url).hostname;
-        if (!host) return;
-        await setApproval(chrome.storage.local, host, "denied");
+        if (host) await setApproval(storage, host, "denied");
       } catch (err) {
         console.warn("[jarela] stop-requested handler failed:", err);
       }
     })();
-    return undefined;
   }
   return undefined;
 });
