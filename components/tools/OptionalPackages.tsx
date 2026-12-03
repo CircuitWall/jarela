@@ -7,13 +7,7 @@ import type { OptionalPackageStatusInfo, OptionalPackagesResponse } from "@/api/
 import { pushErrorToast } from "@/lib/ui/error-report";
 import { SettingsCard } from "@/components/ui/SettingsCard";
 
-/**
- * Optional packages grouped by category (ADR-0122).
- *
- * The goal is expectation-setting: every row says what installing it turns on,
- * roughly how much disk it costs, and what keeps working without it. Installing
- * is an explicit click, never a side effect of browsing.
- */
+/** Optional packages by category (ADR-0122): what each enables, its size, and what works without it. */
 export function OptionalPackages() {
   const [data, setData] = useState<OptionalPackagesResponse | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -21,8 +15,7 @@ export function OptionalPackages() {
 
   const load = useCallback(async () => {
     try {
-      const next = await api.dependencies.optional();
-      setData(next);
+      setData(await api.dependencies.optional());
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -35,27 +28,22 @@ export function OptionalPackages() {
 
   async function install(entry: OptionalPackageStatusInfo) {
     setBusy((b) => ({ ...b, [entry.id]: true }));
+    const context = { panel: "packages", package: entry.id };
     try {
       const outcome = await api.dependencies.install(entry.target);
       if (outcome.status === "installed" || outcome.status === "already_ready") {
         await load();
-        return;
-      }
-      if (outcome.status === "pending_approval") {
+      } else if (outcome.status === "pending_approval") {
         pushErrorToast({
           title: `${entry.label} needs approval`,
           error: new Error("The publisher is not allowlisted. Approve the pending install under Tools → Packages."),
-          context: { panel: "packages", package: entry.id },
+          context,
         });
-        return;
+      } else {
+        pushErrorToast({ title: `Couldn't install ${entry.label}`, error: outcome.error ?? `Install ended as ${outcome.status}`, context });
       }
-      pushErrorToast({
-        title: `Couldn't install ${entry.label}`,
-        error: outcome.error ?? `Install ended as ${outcome.status}`,
-        context: { panel: "packages", package: entry.id },
-      });
     } catch (err) {
-      pushErrorToast({ title: `Couldn't install ${entry.label}`, error: err, context: { panel: "packages", package: entry.id } });
+      pushErrorToast({ title: `Couldn't install ${entry.label}`, error: err, context });
     } finally {
       setBusy((b) => ({ ...b, [entry.id]: false }));
     }
@@ -64,16 +52,12 @@ export function OptionalPackages() {
   const categories = data?.categories.filter((group) => group.packages.length > 0) ?? [];
   const anyMissing = categories.some((group) => group.packages.some((pkg) => pkg.state !== "satisfied"));
 
-  // Never hide a failure: an empty card is indistinguishable from "there are
-  // no optional packages", which is exactly the confusion this panel exists to
-  // remove (a stale build without this route used to render nothing).
+  // Never hide a failure: an empty card would read as "no optional packages".
   if (!data) {
     if (!error) return null;
     return (
       <SettingsCard id="optional-packages" title="Optional packages">
-        <p className="text-xs text-danger-fg">
-          Couldn&apos;t load optional packages: {error}
-        </p>
+        <p className="text-xs text-danger-fg">Couldn&apos;t load optional packages: {error}</p>
         <p className="text-[11px] text-fg-faint pt-1">
           If this instance was just upgraded, restart it so the new API routes load.
         </p>
@@ -105,10 +89,7 @@ export function OptionalPackages() {
           {group.packages.map((pkg) => {
             const installed = pkg.state === "satisfied";
             return (
-              <div
-                key={pkg.id}
-                className="rounded-md border border-border px-3 py-2 space-y-1"
-              >
+              <div key={pkg.id} className="rounded-md border border-border px-3 py-2 space-y-1">
                 <div className="flex items-center gap-2">
                   {installed
                     ? <PackageCheck size={13} className="text-success-fg shrink-0" />
@@ -133,12 +114,7 @@ export function OptionalPackages() {
                     </button>
                   )}
                   {pkg.docsUrl && (
-                    <a
-                      href={pkg.docsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] text-fg-faint underline"
-                    >
+                    <a href={pkg.docsUrl} target="_blank" rel="noreferrer" className="text-[11px] text-fg-faint underline">
                       Package docs
                     </a>
                   )}

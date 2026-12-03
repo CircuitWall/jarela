@@ -5,10 +5,7 @@ import { api } from "@/api/client";
 import type { ExtensionsListResponse } from "@/api/types";
 import { pushErrorToast } from "@/lib/ui/error-report";
 
-// Drop-in CJS provider definitions hot-loaded from `$JARELA_PROVIDERS_DIR`.
-// These augment the built-in provider list (Anthropic, OpenAI, etc.)
-// without a rebuild. Read-only listing — operators edit by dropping a
-// `.cjs` file in the directory.
+// Read-only list of drop-in CJS providers hot-loaded from `$JARELA_PROVIDERS_DIR`.
 export function CustomProvidersSection() {
   const [data, setData] = useState<ExtensionsListResponse | null>(null);
   const [loading, setLoading] = useState(true);

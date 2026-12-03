@@ -8,37 +8,16 @@ import { ToolSettingsActionRow } from "./ToolSettingsActionRow";
 import { ToolSettingsStatus } from "./ToolSettingsStatus";
 import { SettingsCard } from "@/components/ui/SettingsCard";
 
-const TOOL_GROUPS: Array<{ title: string; vars: string[]; description: string }> = [
-  {
-    title: "Search & fetch",
-    description: "Web search fallback order and fetch payload limits.",
-    vars: ["JARELA_WEB_SEARCH_PROVIDER_ORDER", "JARELA_GOOGLE_SEARCH_ENGINE_ID", "JARELA_FETCH_TOOL_MAX_BYTES"],
-  },
-  {
-    title: "Files & command execution",
-    description: "Output/read/write byte caps for local tooling.",
-    vars: ["JARELA_EXEC_MAX_OUTPUT_BYTES", "JARELA_FILES_MAX_READ_BYTES", "JARELA_FILES_MAX_WRITE_BYTES"],
-  },
-  {
-    title: "Media generation",
-    description: "Per-request timeout limits for voice and image tools.",
-    vars: ["JARELA_VOICE_TIMEOUT_MS", "JARELA_IMAGE_TIMEOUT_MS"],
-  },
-  {
-    title: "Registry & safety",
-    description: "MCP discovery timeout and global tool safety mode.",
-    vars: ["JARELA_MCP_REGISTRY_TIMEOUT_MS", "JARELA_TOOL_SAFETY"],
-  },
+const TOOL_GROUPS = [
+  { title: "Search & fetch", description: "Web search fallback order and fetch payload limits.", vars: ["JARELA_WEB_SEARCH_PROVIDER_ORDER", "JARELA_GOOGLE_SEARCH_ENGINE_ID", "JARELA_FETCH_TOOL_MAX_BYTES"] },
+  { title: "Files & command execution", description: "Output/read/write byte caps for local tooling.", vars: ["JARELA_EXEC_MAX_OUTPUT_BYTES", "JARELA_FILES_MAX_READ_BYTES", "JARELA_FILES_MAX_WRITE_BYTES"] },
+  { title: "Media generation", description: "Per-request timeout limits for voice and image tools.", vars: ["JARELA_VOICE_TIMEOUT_MS", "JARELA_IMAGE_TIMEOUT_MS"] },
+  { title: "Registry & safety", description: "MCP discovery timeout and global tool safety mode.", vars: ["JARELA_MCP_REGISTRY_TIMEOUT_MS", "JARELA_TOOL_SAFETY"] },
 ];
 
-function ToolVarField({
-  row,
-  value,
-  saving,
-  onChange,
-  onSave,
-  onReset,
-}: {
+const INPUT_TYPES: Record<string, "number" | "boolean" | "enum"> = { int: "number", bool: "boolean", enum: "enum" };
+
+function ToolVarField({ row, value, saving, onChange, onSave, onReset }: {
   row: EnvSettingRow;
   value: string;
   saving: boolean;
@@ -67,7 +46,7 @@ function ToolVarField({
         <div className="flex-1">
           <ToolSettingInput
             label="Value"
-            type={row.type === "int" ? "number" : row.type === "bool" ? "boolean" : row.type === "enum" ? "enum" : "string"}
+            type={INPUT_TYPES[row.type] ?? "string"}
             value={value}
             onChange={onChange}
             placeholder={String(row.default)}
@@ -94,21 +73,14 @@ export function InternalToolConfigCard() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<string | null>(null);
 
-  const toolRows = useMemo(
-    () => rows.filter((r) => r.category === "tools"),
-    [rows],
-  );
-
-  const rowByName = useMemo(() => {
-    const m = new Map<string, EnvSettingRow>();
-    for (const r of toolRows) m.set(r.name, r);
-    return m;
+  const toolRows = useMemo(() => rows.filter((r) => r.category === "tools"), [rows]);
+  const grouped = useMemo(() => {
+    const rowByName = new Map(toolRows.map((r) => [r.name, r]));
+    return TOOL_GROUPS.map((group) => ({
+      ...group,
+      rows: group.vars.map((v) => rowByName.get(v)).filter(Boolean) as EnvSettingRow[],
+    })).filter((g) => g.rows.length > 0);
   }, [toolRows]);
-
-  const grouped = useMemo(() => TOOL_GROUPS.map((group) => ({
-    ...group,
-    rows: group.vars.map((v) => rowByName.get(v)).filter(Boolean) as EnvSettingRow[],
-  })).filter((g) => g.rows.length > 0), [rowByName]);
 
   async function saveVar(name: string, value: string | null) {
     setSaving((prev) => ({ ...prev, [name]: true }));
@@ -130,9 +102,7 @@ export function InternalToolConfigCard() {
     setError(null);
     setStatus(null);
     try {
-      for (const row of overridden) {
-        await saveEnv(row.name, null);
-      }
+      for (const row of overridden) await saveEnv(row.name, null);
       setStatus(`Reset ${overridden.length} tool settings to defaults.`);
     } catch (e) {
       setError((e as Error).message);
@@ -154,7 +124,6 @@ export function InternalToolConfigCard() {
         </button>
       )}
     >
-
       {loading && <p className="text-xs text-fg-muted">Loading tool settings…</p>}
       {!loading && grouped.length === 0 && (
         <p className="text-xs text-fg-muted">No internal tool settings are currently exposed.</p>

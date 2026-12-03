@@ -59,20 +59,47 @@ async function requestJson(url: string, signal: AbortSignal, body?: unknown, met
   return response.json();
 }
 
-function displayGenerationError(code: string): string {
-  if (code === "source_size_refused") {
-    return "The committed agent profile and exclusive-tool descriptions exceed the input limit. Shared tools are already omitted. Increase Maximum input characters (up to 16,000), or shorten the agent name, identity, or instructions; then save the agent and refresh the advertisement.";
-  }
-  if (code === "output_source_copy_refused") {
-    return "The provider repeated committed instructions instead of producing a summary. Regenerate the advertisement to retry with the safety filter.";
-  }
-  if (code === "output_invalid_json") {
-    return "The provider returned an invalid structured response. Regenerate the advertisement or choose a model with JSON mode enabled.";
-  }
-  if (code === "generation_failed") {
-    return "The selected provider did not return a usable advertisement. Check the model configuration and try again.";
-  }
-  return code;
+const GENERATION_ERRORS: Record<string, string> = {
+  source_size_refused: "The committed agent profile and exclusive-tool descriptions exceed the input limit. Shared tools are already omitted. Increase Maximum input characters (up to 16,000), or shorten the agent name, identity, or instructions; then save the agent and refresh the advertisement.",
+  output_source_copy_refused: "The provider repeated committed instructions instead of producing a summary. Regenerate the advertisement to retry with the safety filter.",
+  output_invalid_json: "The provider returned an invalid structured response. Regenerate the advertisement or choose a model with JSON mode enabled.",
+  generation_failed: "The selected provider did not return a usable advertisement. Check the model configuration and try again.",
+};
+
+const displayGenerationError = (code: string) => (Object.hasOwn(GENERATION_ERRORS, code) ? GENERATION_ERRORS[code] : code);
+
+// One request at a time; `start` is a no-op while another request is in flight.
+function useExclusiveRequest<B>(idle: B, initial: B = idle) {
+  const [busy, setBusy] = useState<B>(initial);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const controller = useRef<AbortController | null>(null);
+
+  const start = useCallback(async (label: B, task: (signal: AbortSignal) => Promise<void>, clearMessage = true) => {
+    if (controller.current) return;
+    const current = new AbortController();
+    controller.current = current;
+    setBusy(label);
+    setError(null);
+    if (clearMessage) setMessage(null);
+    try {
+      await task(current.signal);
+    } catch (err) {
+      if (!current.signal.aborted) setError(errorMessage(err));
+    } finally {
+      if (controller.current === current) {
+        controller.current = null;
+        if (!current.signal.aborted) setBusy(idle);
+      }
+    }
+  }, [idle]);
+
+  const abort = useCallback(() => {
+    controller.current?.abort();
+    controller.current = null;
+  }, []);
+
+  return { busy, error, message, setMessage, start, abort };
 }
 
 export function AdvertisementSection({ agentId, models, global = false }: { agentId?: string; models: ModelConfig[]; global?: boolean }) {
@@ -103,10 +130,7 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
   const [{ savedPolicy, draft }, setPolicyState] = useState<{ savedPolicy: Policy | null; draft: Policy | null }>({
     savedPolicy: null, draft: null,
   });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const controller = useRef<AbortController | null>(null);
+  const { busy, error, message, setMessage, start, abort } = useExclusiveRequest(false);
   const enabledModels = models.filter(isModelEnabled);
   const policy = draft ?? savedPolicy ?? defaults;
   const selectedModelAvailable = enabledModels.some((model) => model.name === policy.model_config_name);
@@ -118,60 +142,32 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
       ? "Choose an enabled configured model by name; there is no automatic fallback."
       : null;
 
-  const refresh = useCallback(async () => {
-    if (controller.current) return;
-    const current = new AbortController();
-    controller.current = current;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = policyResponseSchema.parse(await requestJson(endpoint, current.signal));
-      if (!current.signal.aborted) {
-        setPolicyState((previous) => ({
-          savedPolicy: result.policy,
-          draft: previous.draft === null || JSON.stringify(previous.draft) === JSON.stringify(previous.savedPolicy)
-            ? result.policy : previous.draft,
-        }));
-      }
-    } catch (err) {
-      if (!current.signal.aborted) setError(errorMessage(err));
-    } finally {
-      if (controller.current === current) {
-        controller.current = null;
-        if (!current.signal.aborted) setBusy(false);
-      }
-    }
-  }, []);
+  const refresh = useCallback(() => start(true, async (signal) => {
+    const result = policyResponseSchema.parse(await requestJson(endpoint, signal));
+    if (signal.aborted) return;
+    setPolicyState((previous) => ({
+      savedPolicy: result.policy,
+      draft: previous.draft === null || JSON.stringify(previous.draft) === JSON.stringify(previous.savedPolicy)
+        ? result.policy : previous.draft,
+    }));
+  }, false), [start]);
 
-  const save = useCallback(async () => {
-    if (controller.current || !draft) return;
-    const current = new AbortController();
-    controller.current = current;
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const saved = policyResponseSchema.parse(await requestJson(endpoint, current.signal, { policy: draft }, "PUT")).policy;
-      if (current.signal.aborted) return;
-      setPolicyState({ savedPolicy: saved, draft: saved });
-      setMessage("Global generation settings saved.");
-    } catch (err) {
-      if (!current.signal.aborted) setError(errorMessage(err));
-    } finally {
-      if (controller.current === current) {
-        controller.current = null;
-        if (!current.signal.aborted) setBusy(false);
-      }
-    }
-  }, [draft]);
+  const save = () => draft && start(true, async (signal) => {
+    const saved = policyResponseSchema.parse(await requestJson(endpoint, signal, { policy: draft }, "PUT")).policy;
+    if (signal.aborted) return;
+    setPolicyState({ savedPolicy: saved, draft: saved });
+    setMessage("Global generation settings saved.");
+  });
 
   useEffect(() => {
     void refresh();
-    return () => {
-      controller.current?.abort();
-      controller.current = null;
-    };
-  }, [refresh]);
+    return abort;
+  }, [refresh, abort]);
+
+  const editDraft = (patch: Partial<Policy>) => {
+    setPolicyState({ savedPolicy, draft: { ...policy, ...patch } });
+    setMessage(null);
+  };
 
   return (
     <Section title="Optional: Advertisement generation" defaultCollapsed>
@@ -185,13 +181,13 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
         <legend className="sr-only">Global advertisement generation settings</legend>
         <label className="flex items-center gap-2 text-xs text-fg-muted">
           <input type="checkbox" checked={policy.enabled}
-            onChange={(event) => { setPolicyState({ savedPolicy, draft: { ...policy, enabled: event.target.checked } }); setMessage(null); }} />
+            onChange={(event) => editDraft({ enabled: event.target.checked })} />
           Enable advertisement generation globally
         </label>
         <label className="block text-xs text-fg-muted">
           Generation model (explicit named selection)
           <select className={inputClass} value={selectedModelAvailable ? policy.model_config_name! : ""}
-            onChange={(event) => { setPolicyState({ savedPolicy, draft: { ...policy, model_config_name: event.target.value || null } }); setMessage(null); }}>
+            onChange={(event) => editDraft({ model_config_name: event.target.value || null })}>
             <option value="">Select a configured model (no fallback)</option>
             {enabledModels.map((model) => <option key={model.name} value={model.name}>
               {model.name} ({model.provider} / {model.model_id})
@@ -207,10 +203,7 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
             <label key={key} className="block text-xs text-fg-muted">
               {label}
               <input aria-label={label} className={inputClass} type="number" min={min} max={max} step={1} value={Number.isNaN(policy[key]) ? "" : policy[key]}
-                onChange={(event) => {
-                  setPolicyState({ savedPolicy, draft: { ...policy, [key]: event.target.valueAsNumber } });
-                  setMessage(null);
-                }} />
+                onChange={(event) => editDraft({ [key]: event.target.valueAsNumber })} />
               <span className="text-fg-faint">{min}–{max}</span>
             </label>
           ))}
@@ -229,50 +222,29 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
 
 function AgentAdvertisementControls({ agentId, models }: { agentId: string; models: ModelConfig[] }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [busy, setBusy] = useState<AgentOperation | null>("refresh");
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const controller = useRef<AbortController | null>(null);
+  const { busy, error, message, setMessage, start, abort } = useExclusiveRequest<AgentOperation | null>(null, "refresh");
   const enabledModels = models.filter(isModelEnabled);
   const advertisement = snapshot?.advertisement;
   const metadata = advertisement?.advertisement;
   const savedModelAvailable = enabledModels.some((model) => model.name === snapshot?.policy.model_config_name);
 
-  const run = useCallback(async (operation: AgentOperation) => {
-    if (controller.current) return;
-    const current = new AbortController();
-    controller.current = current;
-    setBusy(operation);
-    setError(null);
-    setMessage(null);
-    try {
-      const result = operation === "refresh"
-        ? await requestJson(`${endpoint}?agent_id=${encodeURIComponent(agentId)}`, current.signal)
-        : await requestJson(endpoint, current.signal, { agent_id: agentId, action: operation }, "POST");
-      const parsed = snapshotSchema.safeParse(result);
-      if (!parsed.success || (parsed.data.advertisement && parsed.data.advertisement.agent_id !== agentId)) {
-        throw new Error("Invalid advertisement response. Refresh to try again.");
-      }
-      if (current.signal.aborted) return;
-      setSnapshot(parsed.data);
-      if (operation !== "refresh") setMessage(operation === "regenerate" ? "Regeneration requested." : `Advertisement ${operation}d.`);
-    } catch (err) {
-      if (!current.signal.aborted) setError(errorMessage(err));
-    } finally {
-      if (controller.current === current) {
-        controller.current = null;
-        if (!current.signal.aborted) setBusy(null);
-      }
+  const run = useCallback((operation: AgentOperation) => start(operation, async (signal) => {
+    const result = operation === "refresh"
+      ? await requestJson(`${endpoint}?agent_id=${encodeURIComponent(agentId)}`, signal)
+      : await requestJson(endpoint, signal, { agent_id: agentId, action: operation }, "POST");
+    const parsed = snapshotSchema.safeParse(result);
+    if (!parsed.success || (parsed.data.advertisement && parsed.data.advertisement.agent_id !== agentId)) {
+      throw new Error("Invalid advertisement response. Refresh to try again.");
     }
-  }, [agentId]);
+    if (signal.aborted) return;
+    setSnapshot(parsed.data);
+    if (operation !== "refresh") setMessage(operation === "regenerate" ? "Regeneration requested." : `Advertisement ${operation}d.`);
+  }), [agentId, start, setMessage]);
 
   useEffect(() => {
     void run("refresh");
-    return () => {
-      controller.current?.abort();
-      controller.current = null;
-    };
-  }, [run]);
+    return abort;
+  }, [run, abort]);
 
   useEffect(() => {
     if (snapshot?.advertisement?.status !== "pending") return;

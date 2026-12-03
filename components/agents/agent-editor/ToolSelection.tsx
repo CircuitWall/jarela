@@ -5,6 +5,25 @@ import { ProviderLogo } from "@/components/models/ProviderLogo";
 import { groupByProvider, OTHER_PROVIDER_KEY } from "@/components/tools/provider-grouping";
 import { permissionKindForTool, toolScoreClass } from "./permissions";
 
+// Tri-state header checkbox over the selectable subset of `tools`.
+function useTriState(tools: ToolInfo[], selected: string[]) {
+  const selectable = tools.filter(isSelectableTool);
+  const selectedCount = selectable.filter((t) => selected.includes(t.name)).length;
+  const allOn = selectedCount === selectable.length && selectable.length > 0;
+  const someOn = selectedCount > 0 && !allOn;
+  const headerRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (headerRef.current) headerRef.current.indeterminate = someOn;
+  }, [someOn]);
+  return { selectable, selectedCount, allOn, headerRef };
+}
+
+function toggleEach(tools: ToolInfo[], selected: string[], enable: boolean, onToggleTool: (name: string) => void) {
+  for (const t of tools) {
+    if (enable !== selected.includes(t.name)) onToggleTool(t.name);
+  }
+}
+
 interface ToolGroupBlockProps {
   group: string;
   categories: Array<[string, ToolInfo[]]>;
@@ -14,36 +33,17 @@ interface ToolGroupBlockProps {
   onToggleGroup: (group: string, enable: boolean) => void;
 }
 
-// Collapsible parent group wrapping multiple ToolCategoryBlocks. Used today
-// for the "Work" header that gathers vendor-native tool categories (Atlassian,
-// GitHub) under one collapsible. Header tri-state flips every tool in every
-// child category on/off; the per-category blocks remain individually toggleable.
+// Collapsible parent group (e.g. "Work") whose header flips every tool in every child category.
 export function ToolGroupBlock({
   group, categories, selected,
   onToggleTool, onToggleCategory, onToggleGroup,
 }: ToolGroupBlockProps) {
-  const allTools = categories.flatMap(([, ts]) => ts);
-  const selectableTools = allTools.filter(isSelectableTool);
-  const selectedInGroup = selectableTools.filter((t) => selected.includes(t.name)).length;
-  const allOn = selectedInGroup === selectableTools.length && selectableTools.length > 0;
-  const someOn = selectedInGroup > 0 && !allOn;
-  const [open, setOpen] = useState(false);
-  const headerRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (headerRef.current) headerRef.current.indeterminate = someOn;
-  }, [someOn]);
-
+  const state = useTriState(categories.flatMap(([, ts]) => ts), selected);
   return (
     <ToolSelectionSection
       label={group}
-      open={open}
-      setOpen={setOpen}
-      selectedCount={selectedInGroup}
-      totalCount={selectableTools.length}
-      allOn={allOn}
+      state={state}
       onToggleAll={(enable) => onToggleGroup(group, enable)}
-      headerRef={headerRef}
       bodyClassName="space-y-1.5 px-2 pb-2 pt-0.5 border-t border-border/60"
     >
       {categories.map(([category, catTools]) => (
@@ -68,41 +68,14 @@ interface ToolCategoryBlockProps {
   onToggleCategory: (category: string, enable: boolean) => void;
 }
 
-// Collapsible per-category block with a tri-state header checkbox. The
-// header toggle flips the entire category on/off; individual tool checkboxes
-// stay available for fine-grained control.
-export function ToolCategoryBlock({
-  category, tools, selected,
-  onToggleTool,
-}: ToolCategoryBlockProps) {
-  const selectableTools = tools.filter(isSelectableTool);
-  const selectedInCat = selectableTools.filter((t) => selected.includes(t.name)).length;
-  const allOn = selectedInCat === selectableTools.length && selectableTools.length > 0;
-  const someOn = selectedInCat > 0 && !allOn;
-  const [open, setOpen] = useState(false);
-  const headerRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (headerRef.current) headerRef.current.indeterminate = someOn;
-  }, [someOn]);
-
-  const toggleAll = (enable: boolean) => {
-    for (const t of selectableTools) {
-      const isOn = selected.includes(t.name);
-      if (enable !== isOn) onToggleTool(t.name);
-    }
-  };
-
+// Collapsible per-category block; the header flips the category, tool checkboxes stay fine-grained.
+export function ToolCategoryBlock({ category, tools, selected, onToggleTool }: ToolCategoryBlockProps) {
+  const state = useTriState(tools, selected);
   return (
     <ToolSelectionSection
       label={category}
-      open={open}
-      setOpen={setOpen}
-      selectedCount={selectedInCat}
-      totalCount={selectableTools.length}
-      allOn={allOn}
-      onToggleAll={toggleAll}
-      headerRef={headerRef}
+      state={state}
+      onToggleAll={(enable) => toggleEach(state.selectable, selected, enable, onToggleTool)}
       bodyClassName="space-y-1.5 px-3 pb-2 pt-0.5 border-t border-border/60"
     >
       <ProviderGroupedToolGrid tools={tools} selected={selected} onToggleTool={onToggleTool} />
@@ -143,10 +116,7 @@ function ToolCheckbox({ tool, selected, onToggle }: { tool: ToolInfo; selected: 
           </span>
         )}
         {needsCreds && (
-          <span
-            className="shrink-0 text-amber-500/80"
-            title={`Requires credentials: ${creds!.join(", ")}`}
-          >
+          <span className="shrink-0 text-amber-500/80" title={`Requires credentials: ${creds!.join(", ")}`}>
             <KeyRound size={10} />
           </span>
         )}
@@ -161,23 +131,15 @@ function ToolCheckbox({ tool, selected, onToggle }: { tool: ToolInfo; selected: 
   );
 }
 
-// Renders the advanced-mode grid of per-tool checkboxes, but with tools
-// clustered into per-provider sub-boxes (Gmail / Outlook / iCloud / Other).
-// Wide categories like "Mail" span multiple vendors — the boxes let the
-// user pick "all of Outlook" without also flipping Gmail on. Provider
-// header carries a tri-state checkbox that toggles every tool inside.
-function ProviderGroupedToolGrid({
-  tools,
-  selected,
-  onToggleTool,
-}: {
+interface ToolListProps {
   tools: ToolInfo[];
   selected: string[];
   onToggleTool: (name: string) => void;
-}) {
+}
+
+// Per-provider boxes so multi-vendor categories (e.g. Mail) can toggle one vendor; a single provider renders flat.
+function ProviderGroupedToolGrid({ tools, selected, onToggleTool }: ToolListProps) {
   const groups = groupByProvider(tools, (t) => t.name);
-  // Single provider (typically "Other" for e.g. Memory / Files / Shell):
-  // skip the extra box chrome and render a flat grid like before.
   if (groups.length === 1) {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -203,33 +165,8 @@ function ProviderGroupedToolGrid({
   );
 }
 
-function ProviderToolBox({
-  provider,
-  label,
-  tools,
-  selected,
-  onToggleTool,
-}: {
-  provider: string;
-  label: string;
-  tools: ToolInfo[];
-  selected: string[];
-  onToggleTool: (name: string) => void;
-}) {
-  const selectable = tools.filter(isSelectableTool);
-  const selectedInProv = selectable.filter((t) => selected.includes(t.name)).length;
-  const allOn = selectedInProv === selectable.length && selectable.length > 0;
-  const someOn = selectedInProv > 0 && !allOn;
-  const headerRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (headerRef.current) headerRef.current.indeterminate = someOn;
-  }, [someOn]);
-  const toggleAll = (enable: boolean) => {
-    for (const t of selectable) {
-      const isOn = selected.includes(t.name);
-      if (enable !== isOn) onToggleTool(t.name);
-    }
-  };
+function ProviderToolBox({ provider, label, tools, selected, onToggleTool }: ToolListProps & { provider: string; label: string }) {
+  const { selectable, selectedCount, allOn, headerRef } = useTriState(tools, selected);
   return (
     <div className="rounded-lg border border-border/70 bg-surface-2/50">
       <div className="flex items-center gap-1.5 px-2 py-1 border-b border-border/50">
@@ -238,7 +175,7 @@ function ProviderToolBox({
           type="checkbox"
           className="rounded border-border"
           checked={allOn}
-          onChange={(e) => toggleAll(e.target.checked)}
+          onChange={(e) => toggleEach(selectable, selected, e.target.checked, onToggleTool)}
           aria-label={`Toggle all ${label} tools`}
         />
         {provider !== OTHER_PROVIDER_KEY && (
@@ -246,7 +183,7 @@ function ProviderToolBox({
         )}
         <span className="text-[11px] font-semibold text-fg-muted">{label}</span>
         <span className="text-[10px] text-fg-faint ml-auto">
-          {selectedInProv}/{tools.length}
+          {selectedCount}/{tools.length}
         </span>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2">
@@ -264,21 +201,15 @@ function isSelectableTool(tool: ToolInfo): boolean {
 
 interface ToolSelectionSectionProps {
   label: string;
-  open: boolean;
-  setOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  selectedCount: number;
-  totalCount: number;
-  allOn: boolean;
+  state: ReturnType<typeof useTriState>;
   onToggleAll: (enable: boolean) => void;
-  headerRef: React.RefObject<HTMLInputElement | null>;
   bodyClassName: string;
   children: React.ReactNode;
 }
 
-function ToolSelectionSection({
-  label, open, setOpen, selectedCount, totalCount, allOn,
-  onToggleAll, headerRef, bodyClassName, children,
-}: ToolSelectionSectionProps) {
+function ToolSelectionSection({ label, state, onToggleAll, bodyClassName, children }: ToolSelectionSectionProps) {
+  const { selectable, selectedCount, allOn, headerRef } = state;
+  const [open, setOpen] = useState(false);
   return (
     <div className="rounded-xl border border-border bg-surface-1/40 overflow-hidden">
       <div className="flex items-center gap-2 px-2.5 py-2 bg-surface-2/50">
@@ -300,7 +231,7 @@ function ToolSelectionSection({
           />
           <span className="text-[12px] font-semibold text-fg truncate">{label}</span>
         </label>
-        <span className="text-[10px] text-fg-faint shrink-0">{selectedCount}/{totalCount}</span>
+        <span className="text-[10px] text-fg-faint shrink-0">{selectedCount}/{selectable.length}</span>
       </div>
       {open && <div className={bodyClassName}>{children}</div>}
     </div>

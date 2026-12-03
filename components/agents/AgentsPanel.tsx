@@ -13,21 +13,7 @@ import { useAppContext } from "@/contexts/AppContext";
 
 import { confirmAction } from "@/lib/ui/confirm";
 import { errorMessage } from "@/lib/utils/error";
-
-const AVATAR_GRADIENTS = [
-  "from-violet-500 to-indigo-600",
-  "from-blue-500 to-cyan-600",
-  "from-emerald-500 to-teal-600",
-  "from-orange-500 to-amber-600",
-  "from-rose-500 to-pink-600",
-  "from-fuchsia-500 to-purple-600",
-];
-
-function agentGradient(id: string): string {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
-  return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
-}
+import { agentGradient } from "@/components/ui/agentGradient";
 
 function AgentAvatar({ icon, name, id }: { icon: string | null; name: string; id: string }) {
   if (icon) {
@@ -84,11 +70,8 @@ export function AgentsPanel() {
   }, []);
 
   async function handleSave(data: AgentConfigIn) {
-    if (editing === "new") {
-      await create(data);
-    } else if (editing) {
-      await update(editing.id, data);
-    }
+    if (editing === "new") await create(data);
+    else if (editing) await update(editing.id, data);
   }
 
   async function handleDuplicate(agent: AgentConfig) {
@@ -118,12 +101,10 @@ export function AgentsPanel() {
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <>
       <PanelHeader icon={<Bot size={14} />} title="Agents">
         <HeaderAction onClick={() => setEditing("new")} icon={<Plus size={14} />} label="New" />
       </PanelHeader>
 
-      {/* List */}
       <div ref={containerRef} className="flex-1 overflow-y-auto px-[calc(var(--workspace-gutter)/2)] pb-2">
         <AdvertisementSection global models={models} />
         {error && (
@@ -139,9 +120,7 @@ export function AgentsPanel() {
           </div>
         )}
         {actionError && <p role="alert" className="text-xs text-red-700 dark:text-red-400 py-2">{actionError}</p>}
-        {loading && (
-          <p className="text-fg-faint text-xs text-center py-4">Loading…</p>
-        )}
+        {loading && <p className="text-fg-faint text-xs text-center py-4">Loading…</p>}
         {!loading && !error && agents.length === 0 && (
           <p className="text-fg-faint text-xs text-center py-4 select-none">
             No agents yet. Create one to start chatting.
@@ -160,7 +139,6 @@ export function AgentsPanel() {
         ))}
       </div>
 
-      {/* Editor modal */}
       {editing !== null && (
         <AgentEditor
           agent={editing === "new" ? undefined : editing}
@@ -169,7 +147,6 @@ export function AgentsPanel() {
           onClose={() => setEditing(null)}
         />
       )}
-      </>
     </div>
   );
 }

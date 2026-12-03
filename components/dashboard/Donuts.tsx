@@ -39,12 +39,11 @@ export function SharedDonutChart({ ariaLabel, size, centerAmount, slices, hovere
 
   useEffect(() => { setAnimCycle((v) => v + 1); }, [animationSignature]);
 
+  const fractionOf = (s: DonutSlice) => (total > 0 ? Math.max(0, s.value) / total : 1 / Math.max(1, slices.length));
+  const fractions = slices.map(fractionOf);
   const segments = slices.map((slice, idx) => {
-    const value = Math.max(0, slice.value);
-    const fraction = total > 0 ? value / total : 1 / Math.max(1, slices.length);
-    const startAngle = -Math.PI / 2 + slices
-      .slice(0, idx)
-      .reduce((sum, s) => sum + (total > 0 ? Math.max(0, s.value) / total : 1 / Math.max(1, slices.length)), 0) * Math.PI * 2;
+    const fraction = fractions[idx];
+    const startAngle = -Math.PI / 2 + fractions.slice(0, idx).reduce((sum, f) => sum + f, 0) * Math.PI * 2;
     const sweep = fraction * Math.PI * 2;
     const gapSafe = Math.min(gap, sweep * 0.45);
     const arcStart = startAngle + (gapSafe / 2);
@@ -125,6 +124,19 @@ export function SharedDonutChart({ ariaLabel, size, centerAmount, slices, hovere
   );
 }
 
+function shareSlices<T>(items: T[], cost: (item: T) => number, palette: string[]) {
+  const values = items.map((item) => Math.max(0, cost(item)));
+  const total = values.reduce((sum, value) => sum + value, 0);
+  const slices = items.map((item, idx) => ({
+    item,
+    idx,
+    value: values[idx],
+    fraction: total > 0 ? values[idx] / total : 1 / items.length,
+    color: palette[idx % palette.length],
+  }));
+  return { total, slices };
+}
+
 const AGENT_PALETTE = ["#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6", "#f59e0b", "#ef4444"];
 
 interface AgentCostPieProps {
@@ -137,18 +149,7 @@ export function AgentCostPie({ agents, currencyInfo }: AgentCostPieProps) {
   if (agents.length === 0) {
     return <p className="text-xs text-[var(--text-secondary)]">No recent traffic yet.</p>;
   }
-  const total = agents.reduce((sum, a) => sum + Math.max(0, a.estimated_cost_usd), 0);
-  const fractions = agents.map((agent) => {
-    const value = Math.max(0, agent.estimated_cost_usd);
-    return total > 0 ? value / total : 1 / agents.length;
-  });
-  const slices = agents.map((agent, idx) => ({
-    idx,
-    agent,
-    value: Math.max(0, agent.estimated_cost_usd),
-    fraction: fractions[idx],
-    color: AGENT_PALETTE[idx % AGENT_PALETTE.length],
-  }));
+  const { total, slices } = shareSlices(agents, (a) => a.estimated_cost_usd, AGENT_PALETTE);
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-[190px_1fr]">
@@ -158,17 +159,12 @@ export function AgentCostPie({ agents, currencyInfo }: AgentCostPieProps) {
         centerAmount={formatMoneyCompact(total, currencyInfo)}
         hovered={hovered}
         onHoverChange={setHovered}
-        slices={slices.map((slice) => ({
-          id: slice.agent.agent_id,
-          label: slice.agent.agent_name,
-          value: slice.value,
-          color: slice.color,
-        }))}
+        slices={slices.map(({ item, value, color }) => ({ id: item.agent_id, label: item.agent_name, value, color }))}
       />
       <div className="space-y-2">
         {slices.map((slice) => (
           <div
-            key={slice.agent.agent_id}
+            key={slice.item.agent_id}
             onMouseEnter={() => setHovered(slice.idx)}
             onMouseLeave={() => setHovered(null)}
             className={`rounded-lg border px-3 py-2 transition-colors ${
@@ -180,14 +176,14 @@ export function AgentCostPie({ agents, currencyInfo }: AgentCostPieProps) {
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex min-w-0 items-center gap-2 text-sm text-[var(--text-primary)]">
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: slice.color }} />
-                <span className="truncate">{slice.agent.agent_name}</span>
+                <span className="truncate">{slice.item.agent_name}</span>
               </span>
               <span className="text-xs text-[var(--text-secondary)]">{formatMoney(slice.value, currencyInfo)}</span>
             </div>
             <div className="mt-1 text-xs text-[var(--text-secondary)]">
-              {(slice.fraction * 100).toFixed(1)}% · {formatInt(slice.agent.message_count)} msgs · {formatInt(slice.agent.input_tokens_est + slice.agent.output_tokens_est)} tokens
+              {(slice.fraction * 100).toFixed(1)}% · {formatInt(slice.item.message_count)} msgs · {formatInt(slice.item.input_tokens_est + slice.item.output_tokens_est)} tokens
             </div>
-            <CostBreakdown costs={slice.agent.cost_breakdown} currencyInfo={currencyInfo} />
+            <CostBreakdown costs={slice.item.cost_breakdown} currencyInfo={currencyInfo} />
           </div>
         ))}
       </div>
@@ -216,18 +212,7 @@ export function BreakdownPiePanel({ title, items, currencyInfo, emptyLabel }: Br
     );
   }
 
-  const total = items.reduce((sum, item) => sum + Math.max(0, item.cost), 0);
-  const fractions = items.map((item) => {
-    const value = Math.max(0, item.cost);
-    return total > 0 ? value / total : 1 / items.length;
-  });
-  const slices = items.map((item, idx) => ({
-    ...item,
-    idx,
-    value: Math.max(0, item.cost),
-    fraction: fractions[idx],
-    color: BREAKDOWN_PALETTE[idx % BREAKDOWN_PALETTE.length],
-  }));
+  const { total, slices } = shareSlices(items, (item) => item.cost, BREAKDOWN_PALETTE);
 
   return (
     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-primary)]/35 p-3">
@@ -239,12 +224,12 @@ export function BreakdownPiePanel({ title, items, currencyInfo, emptyLabel }: Br
           centerAmount={formatMoneyCompact(total, currencyInfo)}
           hovered={hovered}
           onHoverChange={setHovered}
-          slices={slices.map((slice) => ({ id: slice.id, label: slice.label, value: slice.value, color: slice.color }))}
+          slices={slices.map(({ item, value, color }) => ({ id: item.id, label: item.label, value, color }))}
         />
         <div className="max-h-56 space-y-1.5 overflow-auto pr-1">
           {slices.map((slice) => (
             <div
-              key={slice.id}
+              key={slice.item.id}
               onMouseEnter={() => setHovered(slice.idx)}
               onMouseLeave={() => setHovered(null)}
               className={`rounded-md px-2.5 py-2 ${
@@ -254,14 +239,14 @@ export function BreakdownPiePanel({ title, items, currencyInfo, emptyLabel }: Br
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-primary)]">
                   <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: slice.color }} />
-                  <span className="truncate">{slice.label}</span>
+                  <span className="truncate">{slice.item.label}</span>
                 </span>
                 <span className="text-[11px] text-[var(--text-secondary)]">{formatMoney(slice.value, currencyInfo)}</span>
               </div>
               <div className="mt-0.5 text-[10px] text-[var(--text-secondary)] truncate">
-                {(slice.fraction * 100).toFixed(1)}% · {slice.detail}
+                {(slice.fraction * 100).toFixed(1)}% · {slice.item.detail}
               </div>
-              <CostBreakdown costs={slice.costs} currencyInfo={currencyInfo} />
+              <CostBreakdown costs={slice.item.costs} currencyInfo={currencyInfo} />
             </div>
           ))}
         </div>

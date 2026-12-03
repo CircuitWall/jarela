@@ -2,20 +2,14 @@
 
 import { useEffect } from "react";
 
-/**
- * Registers the Serwist-generated service worker. Replaces the auto-injected
- * registration script that next-pwa used to emit. Only runs in production
- * (the SW is disabled in dev by withSerwist).
- */
+/** Registers the Serwist service worker in production (disabled in dev by withSerwist). */
 export function ServiceWorkerRegistration() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!("serviceWorker" in navigator)) return;
 
     if (process.env.NODE_ENV !== "production") {
-      // Dev mode safety: if a previous production build registered a SW,
-      // it can keep serving stale assets even though SW is disabled now.
-      // Purge registrations + caches once per tab session.
+      // Dev safety: purge a SW (and caches) left by a previous production build.
       const key = "jarela.dev.sw-cleaned";
       if (!window.sessionStorage.getItem(key)) {
         navigator.serviceWorker

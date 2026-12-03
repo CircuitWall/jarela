@@ -38,15 +38,7 @@ export interface StatusDotProps {
   title?: string;
 }
 
-export function StatusDot({
-  tone = "neutral",
-  size = "xs",
-  pulse,
-  className,
-  style,
-  label,
-  title,
-}: StatusDotProps) {
+export function StatusDot({ tone = "neutral", size = "xs", pulse, className, style, label, title }: StatusDotProps) {
   const composed = [
     "inline-block shrink-0 rounded-full",
     TONE_CLASS[tone],

@@ -5,23 +5,15 @@ import { dismissToast, type Toast, useToasts } from "@/lib/ui/toasts";
 import { useAppContext } from "@/contexts/AppContext";
 import { parseHref } from "@/lib/ui/navigate";
 import { buildReport } from "@/lib/ui/error-report";
-
-const GRADIENTS = [
-  "from-violet-500 to-indigo-600",
-  "from-blue-500 to-cyan-600",
-  "from-emerald-500 to-teal-600",
-  "from-orange-500 to-amber-600",
-  "from-rose-500 to-pink-600",
-  "from-fuchsia-500 to-purple-600",
-];
-function gradientFor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return GRADIENTS[Math.abs(h) % GRADIENTS.length];
-}
+import { agentGradient } from "@/components/ui/agentGradient";
 
 // Bottom-right stack, max 4 visible. Older toasts beyond that auto-collapse.
 const MAX_VISIBLE = 4;
+
+function exitThenDismiss(setExiting: (exiting: boolean) => void, id: Toast["id"]) {
+  setExiting(true);
+  setTimeout(() => dismissToast(id), 200);
+}
 
 export function Toaster() {
   const { state } = useAppContext();
@@ -32,16 +24,12 @@ export function Toaster() {
   return (
     <div
       className="app-toaster fixed z-50 flex flex-col-reverse gap-2 pointer-events-none w-[360px] max-w-[calc(100vw-2rem)]"
-      style={{
-        ...(chatPlacement
-          ? { top: "calc(var(--app-safe-top) + 4rem)" }
-          : { bottom: "max(1rem, calc(env(safe-area-inset-bottom) + 0.5rem))" }),
-      }}
+      style={chatPlacement
+        ? { top: "calc(var(--app-safe-top) + 4rem)" }
+        : { bottom: "max(1rem, calc(env(safe-area-inset-bottom) + 0.5rem))" }}
       aria-live="polite"
     >
-      {visible.map((t) => (
-        <ToastCard key={t.id} toast={t} />
-      ))}
+      {visible.map((t) => <ToastCard key={t.id} toast={t} />)}
     </div>
   );
 }
@@ -51,15 +39,11 @@ function useToastLifetime(toast: Toast) {
   const [exiting, setExiting] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remainingRef = useRef<number>(toast.ttl);
-  // Lazy useState init runs during the first render only and is invoked by
-  // React itself, satisfying react-hooks/purity. We capture mount time as a
-  // stable value (effectively a ref) without calling Date.now() inline.
+  // Lazy init captures mount time without calling Date.now() during render (react-hooks/purity).
   const [startedAt] = useState<number>(() => Date.now());
   const startedRef = useRef<number>(startedAt);
 
-  // Auto-dismiss with hover-to-pause. Reset timer on hover-out using the
-  // remaining duration so a 6s toast that you hovered for 3s still gets ~3s
-  // after you leave, not a fresh 6s.
+  // Auto-dismiss; hovering pauses and resumes with the remaining duration rather than a fresh ttl.
   useEffect(() => {
     if (toast.ttl <= 0) return;
     if (paused) {
@@ -68,29 +52,18 @@ function useToastLifetime(toast: Toast) {
       return;
     }
     startedRef.current = Date.now();
-    timerRef.current = setTimeout(() => {
-      setExiting(true);
-      setTimeout(() => dismissToast(toast.id), 200);
-    }, Math.max(remainingRef.current, 0));
+    timerRef.current = setTimeout(() => exitThenDismiss(setExiting, toast.id), Math.max(remainingRef.current, 0));
     return () => { if (timerRef.current) clearTimeout(timerRef.current); };
   }, [paused, toast.id, toast.ttl, toast.created_at]);
 
-  // When the store refreshes this toast via dedupe (same id, new
-  // created_at), reset the countdown so the fresh ttl gets a fresh
-  // window — otherwise the card would still dismiss at the ORIGINAL
-  // mount time + ttl even though the underlying error just re-fired.
+  // A dedupe refresh (same id, new created_at) restarts the countdown with a fresh ttl window.
   useEffect(() => {
     remainingRef.current = toast.ttl;
     startedRef.current = Date.now();
     setExiting(false);
   }, [toast.created_at, toast.ttl]);
 
-  function close() {
-    setExiting(true);
-    setTimeout(() => dismissToast(toast.id), 200);
-  }
-
-  return { paused, setPaused, exiting, close };
+  return { paused, setPaused, exiting, close: () => exitThenDismiss(setExiting, toast.id) };
 }
 
 function useToastReport(toast: Toast) {
@@ -136,8 +109,7 @@ function ToastCard({ toast }: { toast: Toast }) {
         window.dispatchEvent(new HashChangeEvent("hashchange"));
       }
     } else if (toast.thread_id && toast.agent_id) {
-      // Reply / scheduled-task / bridge-message toasts — land on the exact
-      // thread the event happened in, not just the agent's last-active one.
+      // Land on the exact thread the event happened in, not just the agent's last-active one.
       dispatch({ type: "SELECT_THREAD", threadId: toast.thread_id, agentId: toast.agent_id });
     } else if (toast.agent_id) {
       dispatch({ type: "SET_AGENT", agentId: toast.agent_id });
@@ -147,9 +119,7 @@ function ToastCard({ toast }: { toast: Toast }) {
   }
 
   const isError = toast.kind === "error";
-  // Error toasts with expandable details (stack trace + Copy + Report).
-  // Stop propagation on every interactive sub-element so clicks don't
-  // trigger the body's open()/navigate behavior.
+  // Error details (stack + Copy + Report) stop propagation so clicks don't trigger open().
   const hasReport = isError && (toast.details != null || toast.reportInput != null);
   const [expanded, setExpanded] = useState(false);
   return (
@@ -173,15 +143,9 @@ function ToastCard({ toast }: { toast: Toast }) {
               {toast.sourceLabel}
             </span>
             <span className="block text-sm font-medium text-fg truncate">{toast.title}</span>
-            {toast.preview ? (
-              <span className={`block text-xs ${isError ? "text-rose-700 dark:text-rose-300/90" : "text-fg-muted"} line-clamp-2 mt-0.5 italic`}>
-                “{toast.preview}”
-              </span>
-            ) : (
-              <span className={`block text-xs ${isError ? "text-rose-700 dark:text-rose-300/90" : "text-fg-subtle"} line-clamp-2 mt-0.5`}>
-                {toast.body}
-              </span>
-            )}
+            <span className={`block text-xs ${isError ? "text-rose-700 dark:text-rose-300/90" : toast.preview ? "text-fg-muted" : "text-fg-subtle"} line-clamp-2 mt-0.5${toast.preview ? " italic" : ""}`}>
+              {toast.preview ? `“${toast.preview}”` : toast.body}
+            </span>
             {toast.href ? (
               <span className="block text-[10px] text-accent/80 mt-1">{toast.hrefLabel ?? "Open →"}</span>
             ) : (toast.agent_id || toast.thread_id) ? (
@@ -244,9 +208,7 @@ function ToastCard({ toast }: { toast: Toast }) {
           )}
         </div>
       )}
-      {/* Bottom progress sliver showing time remaining; pauses on hover.
-          Keyed by created_at so a dedupe refresh restarts the CSS
-          animation from 100% instead of continuing the stale run. */}
+      {/* Time-remaining sliver; keyed by created_at so a dedupe refresh restarts the animation. */}
       {toast.ttl > 0 && !exiting && (
         <div
           key={toast.created_at}
@@ -263,7 +225,7 @@ function ToastCard({ toast }: { toast: Toast }) {
 
 function ToastAvatar({ toast }: { toast: Toast }) {
   return toast.agent_id ? (
-    <span className={`w-9 h-9 rounded-lg bg-gradient-to-br ${gradientFor(toast.agent_id)} flex items-center justify-center text-sm font-bold text-white shrink-0`}>
+    <span className={`w-9 h-9 rounded-lg bg-gradient-to-br ${agentGradient(toast.agent_id)} flex items-center justify-center text-sm font-bold text-white shrink-0`}>
       {toast.title.charAt(0).toUpperCase()}
     </span>
   ) : (
@@ -271,5 +233,4 @@ function ToastAvatar({ toast }: { toast: Toast }) {
       {toast.kind === "error" ? <AlertCircle size={16} className="text-rose-700 dark:text-rose-400" /> : <Bot size={16} className="text-fg-muted" />}
     </span>
   );
-
 }

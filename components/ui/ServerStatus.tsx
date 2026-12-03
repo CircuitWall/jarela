@@ -1,8 +1,6 @@
 "use client";
 
-// Keep liveness independent from SQLite and agent-config reads. Only a
-// confirmed outage is surfaced here; routine runtime details stay out of
-// the app's primary navigation area.
+// Liveness stays independent from SQLite and agent-config reads; only a confirmed outage is surfaced.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -57,11 +55,7 @@ function ServerUnavailable({ activeRuns }: { activeRuns: number | null }) {
             ? `Connection lost; the last response reported ${activeRuns} active agent ${activeRuns === 1 ? "run" : "runs"}. Retrying...`
             : "Cannot connect to Jarela. Retrying..."}
         </div>
-        <button
-          type="button"
-          onClick={() => window.location.reload()}
-          className="mt-1 text-xs underline text-fg-subtle hover:text-fg"
-        >
+        <button type="button" onClick={() => window.location.reload()} className="mt-1 text-xs underline text-fg-subtle hover:text-fg">
           Reload now
         </button>
       </div>
@@ -108,19 +102,12 @@ export function ServerStatus() {
           failureCountRef.current += 1;
           const failedAt = Date.now();
           outageStartedAt ??= failedAt;
-          const outageConfirmed =
-            failureCountRef.current >= FAILURE_THRESHOLD &&
-            failedAt - outageStartedAt >= DOWN_CONFIRMATION_MS;
-          if (outageConfirmed) {
+          const pastThreshold = failureCountRef.current >= FAILURE_THRESHOLD;
+          if (pastThreshold && failedAt - outageStartedAt >= DOWN_CONFIRMATION_MS) {
             wasDownRef.current = true;
             setDown(true);
-            timer = setTimeout(tick, DOWN_INTERVAL_MS);
-          } else {
-            timer = setTimeout(
-              tick,
-              failureCountRef.current >= FAILURE_THRESHOLD ? DOWN_INTERVAL_MS : RETRY_INTERVAL_MS,
-            );
           }
+          timer = setTimeout(tick, pastThreshold ? DOWN_INTERVAL_MS : RETRY_INTERVAL_MS);
           return;
         }
         failureCountRef.current = 0;
@@ -158,10 +145,6 @@ export function ServerStatus() {
     };
   }, []);
 
-  if (down) {
-    return typeof document === "undefined"
-      ? null
-      : createPortal(<ServerUnavailable activeRuns={activeRuns} />, document.body);
-  }
-  return null;
+  if (!down || typeof document === "undefined") return null;
+  return createPortal(<ServerUnavailable activeRuns={activeRuns} />, document.body);
 }

@@ -36,10 +36,7 @@ export function buildPayload(form: ModelEditorForm) {
   return result;
 }
 
-// Only a finite integer at or above the field's floor is persisted. Blank or
-// invalid input omits the key, so the runtime inherits the global
-// JARELA_PROVIDER_TOOL_LIMIT / JARELA_TOOL_BIND_BUDGET — the same treatment
-// the other numeric fields give non-numeric text.
+// Only a finite integer at or above the floor is persisted; anything else inherits the global setting.
 function intParam(raw: string, min: number): number | undefined {
   const text = raw.trim();
   if (!text) return undefined;

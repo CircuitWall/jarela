@@ -7,16 +7,8 @@ import { BrowserPanel } from "@/components/tools/BrowserPanel";
 import { PackagesPanel } from "./PackagesPanel";
 import { SubTabBar, type SubTabItem } from "@/components/ui/SubTabBar";
 
-// "Tools" segregates capability surfaces by ownership model:
-//   - "Packages"  — built-in tools, default LangChain packages, hot-loaded
-//                   manifests, and drop-in `.cjs` files. One home for
-//                   everything that turns into a LangChain tool.
-//   - "Skills"    — markdown playbooks (repos) the agent reads/writes on demand.
-//   - Knowledge now has its own Advanced-menu destination.
-//   - "MCP"       — external Model Context Protocol servers.
-//   - "Bridges"   — mobile / messaging bridge pairings.
-//   - "Browser"   — the local Chromium extension as an agent runtime surface.
-// Credentials still flow through Settings → Credentials.
+// Tools sub-tabs by ownership model: Packages (everything that becomes a LangChain tool), Skills, MCP,
+// Bridges, and Browser. Knowledge and Credentials live elsewhere.
 
 type Sub =
   | "packages"
@@ -35,8 +27,7 @@ const SUB_TITLES: Record<Sub, string> = {
   bridges: "Bridges",
 };
 
-// Old sub-tab ids redirect to their new home so existing deep links
-// keep resolving.
+// Old sub-tab ids redirect to their new home so existing deep links keep resolving.
 const LEGACY_SUBS: Record<string, Sub> = {
   builtin: "packages",
   extensions: "packages",

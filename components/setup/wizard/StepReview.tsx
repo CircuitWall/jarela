@@ -45,48 +45,24 @@ export function StepReview({ name, about, preset, models, agents, integrations, 
         label={`Models · ${enabledModels.length}`}
         primary={defaultModel ? defaultModel.name : "No enabled model yet"}
         secondary={defaultModel ? `${defaultModel.provider} · ${defaultModel.model_id}` : undefined}
-        tertiary={
-          enabledModels.length > 1
-            ? `+${enabledModels.length - 1} more model${enabledModels.length - 1 === 1 ? "" : "s"}`
-            : undefined
-        }
+        tertiary={moreLabel(enabledModels.length, "model")}
       />
 
       <ReviewSection
         icon={<Bot size={14} />}
         label={`Agents · ${agentCount}`}
         primary={defaultAgent?.name ?? starterAgent?.name ?? "No assistant yet"}
-        secondary={
-          defaultAgent
-            ? [
-                defaultAgent.model_config_name ?? "automatic routing",
-                defaultAgent.voice_enabled ? "voice on" : undefined,
-              ]
-                .filter(Boolean)
-                .join(" · ")
-            : starterAgent
-              ? `${starterAgent.modelConfigName} · ready when you finish`
-              : undefined
-        }
-        tertiary={
-          agents.length > 1
-            ? `+${agents.length - 1} more agent${agents.length - 1 === 1 ? "" : "s"}`
-            : undefined
-        }
+        secondary={defaultAgent
+          ? [defaultAgent.model_config_name ?? "automatic routing", defaultAgent.voice_enabled ? "voice on" : undefined].filter(Boolean).join(" · ")
+          : starterAgent ? `${starterAgent.modelConfigName} · ready when you finish` : undefined}
+        tertiary={moreLabel(agents.length, "agent")}
       />
 
       {defaultModel && (
         <details className="rounded-xl border border-border bg-surface-2/60 px-3 py-2 text-xs text-fg-subtle">
           <summary className="cursor-pointer font-medium text-fg">What this model can do</summary>
           <div className="mt-3">
-            <ModelFeatureGuide
-              provider={defaultModel.provider}
-              modelId={defaultModel.model_id}
-              models={models}
-              integrations={integrations}
-              title=""
-              description=""
-            />
+            <ModelFeatureGuide provider={defaultModel.provider} modelId={defaultModel.model_id} models={models} integrations={integrations} title="" description="" />
           </div>
         </details>
       )}
@@ -94,13 +70,7 @@ export function StepReview({ name, about, preset, models, agents, integrations, 
   );
 }
 
-function ReviewSection({
-  icon,
-  label,
-  primary,
-  secondary,
-  tertiary,
-}: {
+function ReviewSection({ icon, label, primary, secondary, tertiary }: {
   icon: React.ReactNode;
   label: string;
   primary: string;
@@ -120,6 +90,10 @@ function ReviewSection({
       </div>
     </div>
   );
+}
+
+function moreLabel(count: number, noun: string): string | undefined {
+  return count > 1 ? `+${count - 1} more ${noun}${count - 1 === 1 ? "" : "s"}` : undefined;
 }
 
 function truncate(s: string, n: number): string {

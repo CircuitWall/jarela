@@ -1,22 +1,12 @@
 "use client";
 
-// Non-removable upstream attribution.
-//
-// Rebranded overlays can replace the app name, description, logo, icons, and
-// accent color (see lib/env/app-config.ts), but this credit line is
-// deliberately hardcoded — UPSTREAM_NAME / UPSTREAM_URL are constants, not
-// env-backed getters. It renders once, subtly, next to the version tag on
-// the boot screen.
-//
-// This is distinct from `getAppIssueUrl()`, which IS overridable and points
-// at the *fork's* bug tracker.
+// Non-removable upstream attribution: UPSTREAM_NAME / UPSTREAM_URL are deliberately hardcoded, unlike
+// the overridable branding in lib/env/app-config.ts and getAppIssueUrl().
 
 import { getAppName, UPSTREAM_NAME, UPSTREAM_URL } from "@/lib/env/app-config";
 
 export function PoweredBy({ className = "" }: { className?: string }) {
-  // Upstream builds already say "Jarela" everywhere; a "Powered by Jarela"
-  // line under the Jarela wordmark would just be noise. Only overlays that
-  // actually renamed the app get the credit line.
+  // Upstream builds already say "Jarela"; only renamed overlays get the credit line.
   if (getAppName() === UPSTREAM_NAME) return null;
 
   return (

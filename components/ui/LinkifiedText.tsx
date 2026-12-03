@@ -13,9 +13,7 @@ function splitToken(token: string): { core: string; suffix: string } {
   return { core: token.slice(0, token.length - match[0].length), suffix: match[0] };
 }
 
-// Plain-text transcript rows (tool steps, delegate turns, raw payloads) keep
-// their references usable: web URLs open in a new window and file paths open
-// with the OS default app. Prose is preserved verbatim between tokens.
+// Plain-text rows keep references usable: URLs open in a new window, file paths with the OS default app.
 export function LinkifiedText({ text }: { text: string }): ReactNode {
   const parts = text.split(/(\s+)/);
   return (

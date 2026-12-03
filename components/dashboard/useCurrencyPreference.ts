@@ -47,19 +47,11 @@ export function useCurrencyPreference(): UseCurrencyPreferenceResult {
 
   useEffect(() => {
     let cancelled = false;
-    if (currencyMode === "manual") {
-      api.dashboard.currency({ currency: manualCurrency })
-        .then((resolved) => { if (!cancelled) setCurrencyInfo(resolved); })
-        .catch(() => { if (!cancelled) setCurrencyInfo(USD_CURRENCY); });
-      return () => { cancelled = true; };
-    }
     const hasLocation = Number.isFinite(profileLocation.lat) && Number.isFinite(profileLocation.lng);
-    const country = hasLocation ? null : detectBrowserCountry();
-    api.dashboard.currency(
-      hasLocation
-        ? { lat: profileLocation.lat, lng: profileLocation.lng }
-        : { country },
-    )
+    const query = currencyMode === "manual"
+      ? { currency: manualCurrency }
+      : hasLocation ? { lat: profileLocation.lat, lng: profileLocation.lng } : { country: detectBrowserCountry() };
+    api.dashboard.currency(query)
       .then((resolved) => { if (!cancelled) setCurrencyInfo(resolved); })
       .catch(() => { if (!cancelled) setCurrencyInfo(USD_CURRENCY); });
     return () => { cancelled = true; };

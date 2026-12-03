@@ -1,12 +1,7 @@
 "use client";
 
-// Surfaces a dismissible banner when the running version is behind the latest
-// published to npm. Backed by /api/v1/update.
-//
-// Adds a one-click "Update now" affordance that POSTs to
-// /api/v1/update/apply, polls the in-memory job state, then once the
-// server exits and is back up clears the SW + Cache Storage so the new
-// HTML/JS/CSS isn't served from the precache.
+// Dismissible banner when the running version is behind the published one (/api/v1/update).
+// "Update now" applies it, waits for the restarted server, then clears SW + Cache Storage before reloading.
 
 import { useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, X } from "lucide-react";
@@ -21,53 +16,51 @@ type UpdateInfo = {
   currentCommit?: string;
 };
 
+type ApplyRun = { startedAt: number; lines: string[] };
 type ApplyState =
   | { state: "idle" }
-  | { state: "running"; startedAt: number; lines: string[] }
-  | {
-      state: "completed";
-      startedAt: number;
-      finishedAt: number;
-      lines: string[];
-      willExitAt: number;
-    }
-  | {
-      state: "failed";
-      startedAt: number;
-      finishedAt: number;
-      lines: string[];
-      exitCode: number;
-    };
+  | ({ state: "running" } & ApplyRun)
+  | ({ state: "completed"; finishedAt: number; willExitAt: number } & ApplyRun)
+  | ({ state: "failed"; finishedAt: number; exitCode: number } & ApplyRun);
 
-type Phase =
-  | "preview"
-  | "installing"
-  | "restarting"
-  | "waiting-for-server"
-  | "failed";
+type Phase = "preview" | "installing" | "restarting" | "waiting-for-server" | "failed";
+
+const HEADLINES: Record<Exclude<Phase, "preview">, string> = {
+  installing: "Installing update…",
+  restarting: "Update installed — restarting server…",
+  "waiting-for-server": "Waiting for server to come back…",
+  failed: "Update failed",
+};
 
 const DISMISS_KEY = "jarela:update-banner-dismissed-for";
 const POLL_INTERVAL_MS = 1000;
 const HEALTH_POLL_INTERVAL_MS = 1500;
 const HEALTH_POLL_TIMEOUT_MS = 120_000;
 
-async function clearCachesAndReload() {
+function dismissKeyFor(info: UpdateInfo | null) {
+  return info?.channel === "main" && info.latestCommit?.sha
+    ? `${info.latest}@${info.latestCommit.sha}`
+    : info?.latest;
+}
+
+async function bestEffort(task: () => Promise<unknown>) {
   try {
+    await task();
+  } catch {
+    /* best-effort */
+  }
+}
+
+async function clearCachesAndReload() {
+  await bestEffort(async () => {
     if ("serviceWorker" in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
       await Promise.all(regs.map((r) => r.unregister()));
     }
-  } catch {
-    /* best-effort */
-  }
-  try {
-    if ("caches" in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
-  } catch {
-    /* best-effort */
-  }
+  });
+  await bestEffort(async () => {
+    if ("caches" in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+  });
   // Force a hard navigation that bypasses both the precache and HTTP cache.
   const sep = window.location.search ? "&" : "?";
   const nextUrl = `${window.location.pathname}${window.location.search}${sep}_=${Date.now()}${window.location.hash}`;
@@ -88,21 +81,11 @@ function useAppUpdate() {
     fetch("/api/v1/update")
       .then((r) => r.json())
       .then((j: UpdateInfo) => {
-        if (cancelled) return;
-        if (!j?.behind || !j.latest) return;
-        const dismissKey =
-          j.channel === "main" && j.latestCommit?.sha
-            ? `${j.latest}@${j.latestCommit.sha}`
-            : j.latest;
-        const dismissedFor = readBrowserValue(DISMISS_KEY);
-        if (dismissedFor === dismissKey) {
-          setDismissed(true);
-        }
+        if (cancelled || !j?.behind || !j.latest) return;
+        if (readBrowserValue(DISMISS_KEY) === dismissKeyFor(j)) setDismissed(true);
         setInfo(j);
       })
-      .catch(() => {
-        /* update check is best-effort */
-      });
+      .catch(() => {}); // update check is best-effort
     return () => {
       cancelled = true;
     };
@@ -114,6 +97,11 @@ function useAppUpdate() {
     };
   }, []);
 
+  function awaitServer() {
+    setPhase("waiting-for-server");
+    void waitForServerThenReload();
+  }
+
   async function pollApplyStatus() {
     try {
       const r = await fetch("/api/v1/update/apply", { cache: "no-store" });
@@ -122,37 +110,25 @@ function useAppUpdate() {
       if (s.state === "running") {
         setLines(s.lines.slice(-8));
         pollTimerRef.current = setTimeout(pollApplyStatus, POLL_INTERVAL_MS);
-        return;
-      }
-      if (s.state === "completed") {
+      } else if (s.state === "completed") {
         setLines(s.lines.slice(-8));
         setPhase("restarting");
-        const waitFor = Math.max(0, s.willExitAt + 500 - Date.now());
-        pollTimerRef.current = setTimeout(() => {
-          setPhase("waiting-for-server");
-          waitForServerThenReload();
-        }, waitFor);
-        return;
-      }
-      if (s.state === "failed") {
+        pollTimerRef.current = setTimeout(awaitServer, Math.max(0, s.willExitAt + 500 - Date.now()));
+      } else if (s.state === "failed") {
         setLines(s.lines.slice(-12));
         setPhase("failed");
         setErrorMsg(`Update exited ${s.exitCode}. See log below.`);
-        return;
+      } else {
+        awaitServer();
       }
-      setPhase("waiting-for-server");
-      waitForServerThenReload();
     } catch {
-      setPhase("waiting-for-server");
-      waitForServerThenReload();
+      awaitServer();
     }
   }
 
   async function waitForServerThenReload() {
     const deadline = Date.now() + HEALTH_POLL_TIMEOUT_MS;
-    // Require two consecutive healthy probes. A single success can still be
-    // the old process during shutdown; reloading then leaves the new page
-    // racing the supervisor restart and its first agent fetch can fail.
+    // Two consecutive healthy probes: a single success can still be the old process shutting down.
     let healthyProbes = 0;
     while (Date.now() < deadline) {
       try {
@@ -168,9 +144,7 @@ function useAppUpdate() {
       await new Promise((res) => setTimeout(res, HEALTH_POLL_INTERVAL_MS));
     }
     setPhase("failed");
-    setErrorMsg(
-      "Server didn't come back within 2 minutes. Restart it manually then refresh the page.",
-    );
+    setErrorMsg("Server didn't come back within 2 minutes. Restart it manually then refresh the page.");
   }
 
   async function applyUpdate() {
@@ -182,15 +156,11 @@ function useAppUpdate() {
         method: "POST",
         headers: { "content-type": "application/json" },
       });
-      if (r.status === 409) {
-        pollApplyStatus();
-        return;
-      }
-      if (!r.ok) {
+      if (!r.ok && r.status !== 409) {
         const detail = (await r.json().catch(() => ({}))) as { error?: string };
         throw new Error(detail.error ?? `apply failed (${r.status})`);
       }
-      pollApplyStatus();
+      void pollApplyStatus();
     } catch (e) {
       setPhase("failed");
       setErrorMsg(e instanceof Error ? e.message : String(e));
@@ -198,9 +168,7 @@ function useAppUpdate() {
   }
 
   function dismiss() {
-    const key = info?.channel === "main" && info.latestCommit?.sha
-      ? `${info.latest}@${info.latestCommit.sha}`
-      : info?.latest;
+    const key = dismissKeyFor(info);
     if (key) writeBrowserValue(DISMISS_KEY, key);
     setDismissed(true);
   }
@@ -215,18 +183,9 @@ export function UpdateAvailableBanner() {
   const shortRemote = info.latestCommit?.sha?.slice(0, 7);
   const shortLocal = info.currentCommit?.slice(0, 7);
 
-  const headline =
-    phase === "preview"
-      ? isMain
-        ? "Experimental update available"
-        : "Update available"
-      : phase === "installing"
-        ? "Installing update…"
-        : phase === "restarting"
-          ? "Update installed — restarting server…"
-          : phase === "waiting-for-server"
-            ? "Waiting for server to come back…"
-            : "Update failed";
+  const headline = phase !== "preview"
+    ? HEADLINES[phase]
+    : isMain ? "Experimental update available" : "Update available";
 
   return (
     <div className="pointer-events-auto flex flex-col gap-1 border border-emerald-900/40 rounded-lg bg-emerald-950/60 backdrop-blur px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
@@ -273,11 +232,7 @@ export function UpdateAvailableBanner() {
       {(lines.length > 0 || errorMsg) && (
         <div className="ml-6 mt-1 max-h-32 overflow-y-auto rounded bg-emerald-950/40 px-2 py-1 font-mono text-[10px] leading-snug text-emerald-100/80">
           {errorMsg && <div className="text-rose-300">{errorMsg}</div>}
-          {lines.map((l, i) => (
-            <div key={i} className="whitespace-pre-wrap break-all">
-              {l}
-            </div>
-          ))}
+          {lines.map((l, i) => <div key={i} className="whitespace-pre-wrap break-all">{l}</div>)}
         </div>
       )}
     </div>

@@ -20,8 +20,7 @@ type UsageStrategyOverride = "" | UsageStrategy;
 
 export type AgentEditorForm = ReturnType<typeof useAgentEditorForm>;
 
-// Flat composition hook. Each useState is an orthogonal form field —
-// splitting further would add seams without simplifying anything.
+// Flat composition hook: each useState is an orthogonal form field.
 export function useAgentEditorForm(agent: AgentConfig | undefined) {
   const { tools } = useTools();
   const iconInputRef = useRef<HTMLInputElement>(null);
@@ -38,12 +37,8 @@ export function useAgentEditorForm(agent: AgentConfig | undefined) {
   const [hotTurnLimit, setHotTurnLimit] = useState<number>(agent?.hot_turn_limit ?? DEFAULT_HOT_TURN_LIMIT);
   const [warmSummaryLimit, setWarmSummaryLimit] = useState<number>(agent?.warm_summary_limit ?? 50);
   const [selectedTools, setSelectedTools] = useState<string[]>(agent?.tools ?? []);
-  const [toolCredentials, setToolCredentials] = useState<Record<string, string>>(
-    agent?.tool_credentials ?? {},
-  );
-  // Imperative setter for the per-tool credential dropdown. Passing
-  // `null` clears the override so the resolver falls back to the
-  // integration's default credential.
+  const [toolCredentials, setToolCredentials] = useState<Record<string, string>>(agent?.tool_credentials ?? {});
+  // `null` clears the override so the resolver falls back to the integration's default credential.
   const setToolCredentialFor = (toolName: string, credentialId: string | null) => {
     setToolCredentials((prev) => {
       const next = { ...prev };
@@ -57,8 +52,7 @@ export function useAgentEditorForm(agent: AgentConfig | undefined) {
   const [antiHallucMode, setAntiHallucMode] = useState<AntiHallucMode>(agent?.anti_hallucination_mode ?? "");
   const [antiHallucModel, setAntiHallucModel] = useState<string>(agent?.anti_hallucination_model_config ?? "");
   const [citationStrictness, setCitationStrictness] = useState<CitationStrictness>(agent?.citation_strictness ?? "standard");
-  // ADR-0043. `null` = inherit from the model; only flips to non-null when
-  // the user drags a handle, so saving an unmodified agent keeps inherit.
+  // ADR-0043. `null` = inherit from the model until the user drags a handle.
   const [tierOverride, setTierOverride] = useState<TierOverride>(agent?.context_tier_proportions ?? null);
   const [adaptivePersonaEnabled, setAdaptivePersonaEnabled] = useState<boolean>(agent?.adaptive_persona_enabled ?? false);
   const [adaptiveStrength, setAdaptiveStrength] = useState(agent?.adaptive_persona_strength ?? DEFAULT_PERSONA_STYLE.strength);
@@ -177,21 +171,10 @@ function buildAgentPayload(f: PayloadFields): AgentConfigIn {
     anti_hallucination_mode: f.antiHallucMode === "" ? null : f.antiHallucMode,
     anti_hallucination_model_config: f.antiHallucModel.trim() === "" ? null : f.antiHallucModel.trim(),
     citation_strictness: f.citationStrictness,
-    // Drop overrides for tools the user has since disabled — the dead
-    // entries would never be read but would clutter the persisted JSON.
-    tool_credentials: pruneToolCredentials(f.toolCredentials, f.selectedTools),
+    // Drop overrides for tools the user has since disabled.
+    tool_credentials: Object.fromEntries(Object.entries(f.toolCredentials).filter(([k]) => f.selectedTools.includes(k))),
     router_policy: f.routerPolicy === "" ? null : f.routerPolicy,
     router_enabled: f.routerEnabled,
     usage_strategy: f.usageStrategy === "" ? null : f.usageStrategy,
   };
-}
-
-function pruneToolCredentials(
-  map: Record<string, string>,
-  selected: string[],
-): Record<string, string> {
-  const allowed = new Set(selected);
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(map)) if (allowed.has(k)) out[k] = v;
-  return out;
 }

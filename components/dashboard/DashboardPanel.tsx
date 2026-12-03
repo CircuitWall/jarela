@@ -13,15 +13,8 @@ import { useCurrencyPreference } from "./useCurrencyPreference";
 import { useDashboardData } from "./useDashboardData";
 
 export function DashboardPanel() {
-  const {
-    days, setDays, loading, error, data,
-    refreshingPricing, refreshHint, onRefreshPricing,
-    pricingTask, settingUpPricingTask, pricingTaskHint, onSetupPricingTask,
-  } = useDashboardData(30);
-  const {
-    currencyInfo, currencyMode, setCurrencyMode,
-    manualCurrency, setManualCurrency,
-  } = useCurrencyPreference();
+  const { days, setDays, loading, error, data, ...pricingControls } = useDashboardData(30);
+  const { currencyInfo, currencyMode, setCurrencyMode, manualCurrency, setManualCurrency } = useCurrencyPreference();
   const [toolSort, setToolSort] = useState<ToolSort>("best");
   const [modelVendorFilter, setModelVendorFilter] = useState<string>("all");
   const [modelFunctionFilter, setModelFunctionFilter] = useState<string>("all");
@@ -29,15 +22,14 @@ export function DashboardPanel() {
   const [modelSort, setModelSort] = useState<ModelSort>("model_asc");
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
-  // Drop the day selection whenever the window changes; otherwise the
-  // breakdown would silently show stale numbers for a day no longer in range.
+  // Drop the day selection when the window changes so the breakdown never shows an out-of-range day.
   useEffect(() => { setSelectedDay(null); }, [days]);
 
   const series = useMemo(() => data?.series ?? [], [data]);
-  const dayBreakdown = useMemo(() => {
-    if (!data || !selectedDay) return null;
-    return data.breakdowns_by_day[selectedDay] ?? null;
-  }, [data, selectedDay]);
+  const dayBreakdown = useMemo(
+    () => (data && selectedDay ? data.breakdowns_by_day[selectedDay] ?? null : null),
+    [data, selectedDay],
+  );
 
   const effectiveTopAgents = dayBreakdown?.top_agents ?? data?.top_agents ?? [];
   const effectiveByProvider = dayBreakdown?.by_provider ?? data?.by_provider ?? [];
@@ -59,19 +51,9 @@ export function DashboardPanel() {
           <div className="absolute top-64 -left-24 w-80 h-80 rounded-full bg-emerald-500/10 blur-3xl" />
         </div>
 
-        <DashboardHeader
-          days={days}
-          onDaysChange={setDays}
-          refreshingPricing={refreshingPricing}
-          refreshHint={refreshHint}
-          onRefreshPricing={onRefreshPricing}
-          pricingTask={pricingTask}
-          settingUpPricingTask={settingUpPricingTask}
-          pricingTaskHint={pricingTaskHint}
-          onSetupPricingTask={onSetupPricingTask}
-        />
+        <DashboardHeader days={days} onDaysChange={setDays} {...pricingControls} />
 
-        {data ? (
+        {data && (
           <SummaryStrip
             data={data}
             currencyInfo={currencyInfo}
@@ -80,7 +62,7 @@ export function DashboardPanel() {
             avgDailyTokens={avgDailyTokens}
             avgDailyCostUsd={avgDailyCostUsd}
           />
-        ) : null}
+        )}
 
         <CurrencyPickerRow
           currencyMode={currencyMode}
@@ -94,11 +76,7 @@ export function DashboardPanel() {
 
         {data && (
           <>
-            <MetricCardsGrid
-              effectiveSummary={effectiveSummary}
-              currencyInfo={currencyInfo}
-              selectedDay={selectedDay}
-            />
+            <MetricCardsGrid effectiveSummary={effectiveSummary} currencyInfo={currencyInfo} selectedDay={selectedDay} />
 
             <p className="text-[11px] text-[var(--text-secondary)]">
               {currencyInfo.source === "manual"

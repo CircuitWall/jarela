@@ -1,10 +1,6 @@
 "use client";
 
-// Persistent warning surfaced when the at-rest encryption master key
-// could not be stored in the host OS keychain and fell back to a
-// 0600-permissioned keyfile next to the database (ADR-0005). The user
-// should know their secrets are no better protected than the DB file
-// itself in this mode.
+// Warns when the master key fell back to a 0600 keyfile next to the database (ADR-0005).
 
 import { useEffect, useState } from "react";
 import { ShieldAlert, X } from "lucide-react";

@@ -202,9 +202,13 @@ Common mappings:
   `lib/ui/browser-store.ts`, including theme and experience mode in
   `contexts/`; the UI data-access ratchet treats direct calls as new debt.
   Durable preferences belong in stores.
-- **Duplicating shared logic** — the avatar-gradient hash exists twice
-  (`components/agents/AgentsPanel.tsx`, `components/ui/Toaster.tsx`); extract a
-  shared helper instead of adding a third copy.
+- **Duplicating shared logic** — reuse the existing shared helper instead of
+  adding a copy: the avatar gradient lives in
+  [agentGradient.ts](./ui/agentGradient.ts), wizard blocks in
+  [StepParts.tsx](./setup/wizard/StepParts.tsx), task-card parts in
+  [card-parts.tsx](./scheduled-tasks/card-parts.tsx), env setting rows in
+  [EnvSettingRow.tsx](./env/EnvSettingRow.tsx), and skill-runner fields in
+  [runner-shared.ts](./skills/runner-shared.ts) (ADR-0144).
 - **Oversized components** — chat transcripts
   ([MessageList.tsx](./chat/MessageList.tsx),
   [MessageBubble.tsx](./chat/MessageBubble.tsx),

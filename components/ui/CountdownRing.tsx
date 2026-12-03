@@ -3,18 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { runtimeConfig } from "@/api/runtime-config";
 
-// Drains a small SVG ring over the run's *effective* wall-clock budget
-// (`runMaxMs`), mirroring the adaptive logic in lib/agents/run-registry.ts:
-// the wall-clock bounds agent + provider time only, so time spent inside
-// tool calls does not advance the ring. While `inflightToolCount > 0` the
-// drain pauses; when all tools resolve it resumes from where it left off.
-//
-// Progress is driven in JS via rAF (not a CSS keyframe) so the pause can
-// happen mid-stream without a janky restart. A separate spinner arc keeps
-// rotating regardless — that's the "still alive" cue.
+// Drains over the run's effective wall-clock budget (see lib/agents/run-registry.ts); pauses while tools
+// are inflight. Driven by rAF so it can pause mid-stream; a separate spinner arc shows liveness.
 export function CountdownRing({ inflightToolCount = 0 }: { inflightToolCount?: number }) {
-  // Re-resolve runMaxMs on mount so the EnvVarsPanel can change the budget
-  // and new streams pick it up without a page reload.
+  // Re-resolve runMaxMs on mount so budget changes apply without a reload.
   const [deadlineMs, setDeadlineMs] = useState(() => runtimeConfig().runMaxMs);
   useEffect(() => {
     setDeadlineMs(runtimeConfig().runMaxMs);
@@ -25,11 +17,9 @@ export function CountdownRing({ inflightToolCount = 0 }: { inflightToolCount?: n
   const spinnerArc = c * 0.25;
 
   const progressRef = useRef<SVGCircleElement | null>(null);
-  // Cumulative ms the ring has drained — only advances while no tools
-  // are inflight. Kept in a ref so the rAF loop never triggers re-renders.
+  // Drained ms (advances only while no tools are inflight); a ref so rAF never re-renders.
   const activeMsRef = useRef(0);
-  // performance.now() of the previous tick. Reset to null on pause/resume
-  // so the paused interval doesn't get retroactively counted.
+  // Previous tick; reset on pause/resume so the paused interval isn't counted.
   const lastTickRef = useRef<number | null>(null);
   const inflightRef = useRef(inflightToolCount);
 

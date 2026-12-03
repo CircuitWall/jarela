@@ -24,3 +24,23 @@ export function InsightChip({ label, value, hint, icon }: { label: string; value
     </div>
   );
 }
+
+export const FILTER_CLASS = "rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs text-[var(--text-primary)]";
+const OPTION_STYLE = { color: "var(--text-primary)", backgroundColor: "var(--bg-secondary)" };
+
+export function FilterSelect({ value, onChange, options }: {
+  value: string;
+  onChange: (value: string) => void;
+  options: ReadonlyArray<{ value: string; label: string }>;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={FILTER_CLASS}
+      style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-primary)" }}
+    >
+      {options.map((opt) => <option key={opt.value} value={opt.value} style={OPTION_STYLE}>{opt.label}</option>)}
+    </select>
+  );
+}

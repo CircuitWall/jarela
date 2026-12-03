@@ -10,11 +10,7 @@ import { UnifiedPackageList } from "./UnifiedPackageList";
 import { WebSearchConfigCard } from "./WebSearchConfigCard";
 import { InternalToolConfigCard } from "./InternalToolConfigCard";
 
-// Single home for everything that turns into a LangChain tool.
-//
-// Layout (top → bottom): install action, the grouped package list, then
-// runtime settings and the per-tool catalog as one-open-at-a-time drawers so
-// the page stays short until you ask for the detail.
+// Single home for everything that becomes a LangChain tool: install, package list, then drawers.
 export function PackagesPanel() {
   return (
     <div>

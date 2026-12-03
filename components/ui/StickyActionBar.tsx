@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import { Button } from "./Button";
 
-// Pinned Save/Discard bar for inline (non-modal) forms. Sticks to the bottom
-// of the nearest scroll container and only appears once there is something to
-// save, so edits made at the top never require scrolling down to commit them.
+// Sticky Save/Discard bar for inline forms; appears only when there is something to save.
 export function StickyActionBar({
   dirty,
   saving = false,

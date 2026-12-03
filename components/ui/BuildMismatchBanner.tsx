@@ -1,11 +1,7 @@
 "use client";
 
-// Persistent warning surfaced when the running server process reports a
-// different build id than the bundle currently installed on disk. The running
-// identity is captured once at process boot, so an in-place update or redeploy
-// leaves the server on the older build until it restarts. The banner stays
-// silent for older/dev servers that do not report identity, and for matching
-// ids.
+// Warns when the running server reports a different build id than the bundle on disk (restart needed).
+// Silent for servers that omit identity and for matching ids.
 
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";

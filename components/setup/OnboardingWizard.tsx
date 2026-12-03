@@ -31,6 +31,9 @@ interface Props {
   onReady?: () => void;
 }
 
+const PRIMARY_BUTTON_CLASS =
+  "inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50";
+
 const STEPS: StepInfo[] = [
   { id: "profile", title: "Tell me who you are", short: "You" },
   { id: "credentials", title: "Let's connect a provider", short: "Provider" },
@@ -50,32 +53,21 @@ function useWizardData() {
 
   const [name, setName] = useState("");
   const [about, setAbout] = useState("");
-  const [preset, setPreset] =
-    useState<NonNullable<UserProfile["preset"]>>("home");
+  const [preset, setPreset] = useState<NonNullable<UserProfile["preset"]>>("home");
 
-  const refreshModels = useCallback(async () => {
-    try {
-      setModels(await api.models.list({ force: true }));
-    } catch {
-      setLoadError(true);
-    }
-  }, []);
-  const refreshAgents = useCallback(async () => {
-    try {
-      setAgents(await api.agents.list({ force: true }));
-    } catch {
-      setLoadError(true);
-    }
-  }, []);
-  const refreshIntegrations = useCallback(async () => {
-    try {
-      const res = await api.integrations.list();
-      setIntegrationDefs(res.definitions);
-      setIntegrations(res.statuses);
-    } catch {
-      setLoadError(true);
-    }
-  }, []);
+  const failLoad = useCallback(() => setLoadError(true), []);
+  const refreshModels = useCallback(
+    () => api.models.list({ force: true }).then(setModels, failLoad),
+    [failLoad],
+  );
+  const refreshAgents = useCallback(
+    () => api.agents.list({ force: true }).then(setAgents, failLoad),
+    [failLoad],
+  );
+  const refreshIntegrations = useCallback(() => api.integrations.list().then((res) => {
+    setIntegrationDefs(res.definitions);
+    setIntegrations(res.statuses);
+  }, failLoad), [failLoad]);
 
   const handleModelsChanged = useCallback(() => {
     void refreshModels();
@@ -114,12 +106,10 @@ function useWizardData() {
         if (cancelled) return;
         const [profileResult, modelResult, agentResult, integrationResult] = results;
         if (profileResult.status === "fulfilled") {
-          setName(profileResult.value?.name ?? "");
-          setAbout(profileResult.value?.about ?? "");
-          setPreset(
-            (profileResult.value?.preset as NonNullable<UserProfile["preset"]> | null) ??
-              "home",
-          );
+          const profile = profileResult.value;
+          setName(profile?.name ?? "");
+          setAbout(profile?.about ?? "");
+          setPreset((profile?.preset as NonNullable<UserProfile["preset"]> | null) ?? "home");
         }
         if (modelResult.status === "fulfilled") setModels(modelResult.value);
         if (agentResult.status === "fulfilled") setAgents(agentResult.value);
@@ -143,6 +133,22 @@ function useWizardData() {
     name, setName, about, setAbout, preset, setPreset,
     handleModelsChanged, handleProviderConfigured, handleAgentsChanged,
   };
+}
+
+async function createStarterAgent(model: ModelConfig | undefined, name: string, icon: string | null, goal: string) {
+  if (!model) throw new Error("Add a model before finishing setup.");
+  const availableTools = await api.tools.list({ includeDisabled: true });
+  return api.agents.create({
+    name,
+    icon,
+    identity: getAppAssistantIdentity(),
+    instructions: buildFirstRunAgentInstructions(goal),
+    tools: availableTools
+      .filter((tool) => tool.status !== "disabled" && tool.status !== "unavailable" && isBasicToolCategory(tool.category))
+      .map((tool) => tool.name),
+    model_config_name: model.name,
+    is_default: true,
+  });
 }
 
 function useWizardController({ context, onReady }: Props) {
@@ -181,32 +187,13 @@ function useWizardController({ context, onReady }: Props) {
     setSaveError(null);
     try {
       let targetAgent = createdAgent ?? agents.find((a) => a.is_default) ?? agents[0] ?? null;
-      if (context === "setup") {
-        if (!targetAgent) {
-          const model = starterModel;
-          if (!model) throw new Error("Add a model before finishing setup.");
-          const availableTools = await api.tools.list({ includeDisabled: true });
-          const created = await api.agents.create({
-            name: assistantName.trim(),
-            icon: assistantIcon,
-            identity: getAppAssistantIdentity(),
-            instructions: buildFirstRunAgentInstructions(starterGoal.trim()),
-            tools: availableTools
-              .filter((tool) => tool.status !== "disabled" && tool.status !== "unavailable" && isBasicToolCategory(tool.category))
-              .map((tool) => tool.name),
-            model_config_name: model.name,
-            is_default: true,
-          });
-          targetAgent = created;
-          setCreatedAgent(created);
-          setAgents((current) => current.some((row) => row.id === created.id) ? current : [...current, created]);
-        }
+      if (context === "setup" && !targetAgent) {
+        const created = await createStarterAgent(starterModel, assistantName.trim(), assistantIcon, starterGoal.trim());
+        targetAgent = created;
+        setCreatedAgent(created);
+        setAgents((current) => current.some((row) => row.id === created.id) ? current : [...current, created]);
       }
-      await api.profile.update({
-        name: name.trim(),
-        about: about.trim(),
-        preset,
-      });
+      await api.profile.update({ name: name.trim(), about: about.trim(), preset });
       if (context === "setup") {
         if (!targetAgent) throw new Error("Create your assistant before finishing setup.");
         const firstRunThread = await api.threads.create(targetAgent.id, "Getting to know you");
@@ -242,13 +229,12 @@ function useWizardController({ context, onReady }: Props) {
 
   const fullScreen = context === "setup";
 
-  const canAdvance = (() => {
-    if (step === 0) return hasName;
-    if (step === 1) return true;
-    if (step === 2) return hasModel;
-    if (step === 3) return context === "setup" ? assistantName.trim().length > 0 : hasAgent;
-    return canSave;
-  })();
+  const canAdvance = [
+    hasName,
+    true,
+    hasModel,
+    context === "setup" ? assistantName.trim().length > 0 : hasAgent,
+  ][step] ?? canSave;
   const isLast = step === STEPS.length - 1;
 
   return {
@@ -265,9 +251,7 @@ export function OnboardingWizard(props: Props) {
   const { loading, fullScreen, state, step, setStep, loadError, setLoadAttempt, saveError, isLast } = wizard;
   if (loading) {
     return (
-      <div
-        className={`flex items-center justify-center ${fullScreen ? "min-h-screen" : "h-full"} bg-surface text-fg`}
-      >
+      <div className={`flex items-center justify-center ${fullScreen ? "min-h-screen" : "h-full"} bg-surface text-fg`}>
         <div className="inline-flex items-center gap-2 text-sm text-fg-faint">
           <Loader2 size={16} className="animate-spin" /> Getting your setup ready
         </div>
@@ -276,9 +260,7 @@ export function OnboardingWizard(props: Props) {
   }
 
   return (
-    <main
-      className={`flex ${fullScreen ? "min-h-screen" : "h-full"} flex-col bg-surface text-fg`}
-    >
+    <main className={`flex ${fullScreen ? "min-h-screen" : "h-full"} flex-col bg-surface text-fg`}>
       <header className="sticky top-0 z-20 border-b border-border bg-surface/85 px-4 py-3 backdrop-blur-xl sm:px-8">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
           <div className="flex items-center gap-3">
@@ -299,11 +281,7 @@ export function OnboardingWizard(props: Props) {
               Step {step + 1} of {STEPS.length}
             </div>
           </div>
-          <WizardStepper
-            steps={STEPS}
-            current={step}
-            onJump={(i) => setStep(i)}
-          />
+          <WizardStepper steps={STEPS} current={step} onJump={(i) => setStep(i)} />
         </div>
       </header>
 
@@ -427,13 +405,9 @@ function WizardFooter({ wizard }: { wizard: WizardController }) {
             type="button"
             onClick={handleSave}
             disabled={saving || !canSave}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className={PRIMARY_BUTTON_CLASS}
           >
-            {saving ? (
-              <Loader2 size={14} className="animate-spin" />
-            ) : (
-              <CheckCircle2 size={14} />
-            )}
+            {saving ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
             {context === "setup" ? "Start our first chat" : "Save and open chat"}
           </button>
         ) : (
@@ -441,9 +415,9 @@ function WizardFooter({ wizard }: { wizard: WizardController }) {
             type="button"
             onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
             disabled={!canAdvance}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className={PRIMARY_BUTTON_CLASS}
           >
-              Continue <ArrowRight size={14} />
+            Continue <ArrowRight size={14} />
           </button>
         )}
       </div>

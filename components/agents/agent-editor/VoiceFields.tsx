@@ -58,21 +58,35 @@ export function VoiceFields({ form, models, integrations, selectedModel, onClose
   );
 }
 
+function VoiceSelect({ label, value, onChange, disabled, children }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="block">
+      <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
+      <Select value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}>
+        {children}
+      </Select>
+    </label>
+  );
+}
+
 function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: ReplyTtsEngine }) {
+  const disabled = !form.voiceEnabled;
   return (
     <>
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Speech recognition engine</span>
-        <Select
-          value={form.voiceSttEngine}
-          onChange={(e) => form.setVoiceSttEngine(e.target.value as SttEngine)}
-          disabled={!form.voiceEnabled}
-        >
-          {STT_ENGINES.map((engine) => (
-            <option key={engine} value={engine}>{sttEngineLabel(engine)}</option>
-          ))}
-        </Select>
-      </label>
+      <VoiceSelect
+        label="Speech recognition engine"
+        value={form.voiceSttEngine}
+        onChange={(v) => form.setVoiceSttEngine(v as SttEngine)}
+        disabled={disabled}
+      >
+        {STT_ENGINES.map((engine) => <option key={engine} value={engine}>{sttEngineLabel(engine)}</option>)}
+      </VoiceSelect>
       <p className="text-[11px] text-fg-faint">
         Browser: free and instant, but Chromium/Safari only and weaker on technical terms.
         Chrome and Edge may send audio to the browser vendor&apos;s speech service.
@@ -81,27 +95,18 @@ function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: R
       </p>
       {form.voiceEnabled && form.voiceSttEngine === "whisper" && <WhisperModelPanel />}
       {form.voiceSttEngine === "gemini" && (
-        <label className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">Transcription model</span>
-          <Select value={form.voiceSttModel} onChange={(e) => form.setVoiceSttModel(e.target.value)} disabled={!form.voiceEnabled}>
-            {GEMINI_STT_MODELS.map((m) => (<option key={m.id} value={m.id}>{m.id} — {m.label}</option>))}
-          </Select>
-        </label>
+        <VoiceSelect label="Transcription model" value={form.voiceSttModel} onChange={form.setVoiceSttModel} disabled={disabled}>
+          {GEMINI_STT_MODELS.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
+        </VoiceSelect>
       )}
       {ttsEngine === "gemini" ? (
         <>
-          <label className="block">
-            <span className="text-xs text-fg-subtle mb-1 block">TTS model</span>
-            <Select value={form.voiceModel} onChange={(e) => form.setVoiceModel(e.target.value)} disabled={!form.voiceEnabled}>
-              {GEMINI_TTS_MODELS.map((m) => (<option key={m.id} value={m.id}>{m.id} — {m.label}</option>))}
-            </Select>
-          </label>
-          <label className="block">
-            <span className="text-xs text-fg-subtle mb-1 block">Voice</span>
-            <Select value={form.voiceName} onChange={(e) => form.setVoiceName(e.target.value)} disabled={!form.voiceEnabled}>
-              {GEMINI_VOICES.map((v) => (<option key={v.id} value={v.id}>{v.label}</option>))}
-            </Select>
-          </label>
+          <VoiceSelect label="TTS model" value={form.voiceModel} onChange={form.setVoiceModel} disabled={disabled}>
+            {GEMINI_TTS_MODELS.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
+          </VoiceSelect>
+          <VoiceSelect label="Voice" value={form.voiceName} onChange={form.setVoiceName} disabled={disabled}>
+            {GEMINI_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+          </VoiceSelect>
         </>
       ) : (
         <>
@@ -119,7 +124,7 @@ function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: R
           className="rounded border-border"
           checked={form.voiceAutoSpeak}
           onChange={(e) => form.setVoiceAutoSpeak(e.target.checked)}
-          disabled={!form.voiceEnabled}
+          disabled={disabled}
         />
         <span className="text-xs text-fg-subtle">Auto-speak reply when I send a voice message</span>
       </label>
@@ -149,18 +154,10 @@ function BrowserVoicePicker({ form }: { form: AgentEditorForm }) {
   return (
     <label className="block">
       <span className="text-xs text-fg-subtle mb-1 block">Device voice</span>
-      <Select
-        value={form.voiceBrowserVoice}
-        onChange={(e) => form.setVoiceBrowserVoice(e.target.value)}
-        disabled={!form.voiceEnabled}
-      >
+      <Select value={form.voiceBrowserVoice} onChange={(e) => form.setVoiceBrowserVoice(e.target.value)} disabled={!form.voiceEnabled}>
         <option value="">Device default</option>
-        {voices.map((voice) => (
-          <option key={voice.key} value={voice.key}>{voice.label}</option>
-        ))}
-        {missing && (
-          <option value={form.voiceBrowserVoice}>{form.voiceBrowserVoice} — not installed here</option>
-        )}
+        {voices.map((voice) => <option key={voice.key} value={voice.key}>{voice.label}</option>)}
+        {missing && <option value={form.voiceBrowserVoice}>{form.voiceBrowserVoice} — not installed here</option>}
       </Select>
       {missing && (
         <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-300">
@@ -181,10 +178,6 @@ interface WhisperStatus {
   runtime_installed: boolean;
   runtime_package: string;
   download_disabled: boolean;
-}
-
-function formatMegabytes(bytes: number): string {
-  return `${Math.round(bytes / 1_000_000)} MB`;
 }
 
 /** One-time local model install for the Whisper engine (ADR-0123). */
@@ -225,7 +218,7 @@ function WhisperModelPanel() {
     }
   }
 
-  const size = status ? formatMegabytes(status.model.totalBytes) : "";
+  const size = status ? `${Math.round(status.model.totalBytes / 1_000_000)} MB` : "";
   const runtimeMissing = !!status && !status.runtime_installed;
   return (
     <div className="rounded-lg border border-border/50 bg-surface-muted/40 px-3 py-2 text-[11px] leading-snug">
@@ -263,11 +256,7 @@ function WhisperModelPanel() {
   );
 }
 
-function VoiceReadinessNotice({
-  onOpenCredentials,
-}: {
-  onOpenCredentials: () => void;
-}) {
+function VoiceReadinessNotice({ onOpenCredentials }: { onOpenCredentials: () => void }) {
   return (
     <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
       <p>Gemini spoken replies need the Google AI integration.</p>

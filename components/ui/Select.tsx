@@ -11,9 +11,7 @@ const BASE_CLASSES =
   "rounded border border-border bg-surface-3 text-fg " +
   "focus:outline-none focus:ring-1 focus:ring-accent " +
   "disabled:opacity-50 disabled:cursor-not-allowed " +
-  // Force a contrast-safe palette for the OS-rendered <option> menu
-  // (Firefox + some Chromium themes inherit the page bg, which lands on
-  // surface-2 cards and reads as low-contrast).
+  // Contrast-safe palette for the OS-rendered <option> menu.
   "[&>option]:bg-surface-3 [&>option]:text-fg";
 
 export type SelectProps = Omit<React.SelectHTMLAttributes<HTMLSelectElement>, "size"> & {

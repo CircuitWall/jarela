@@ -1,11 +1,12 @@
 "use client";
-import { Bot, ImagePlus, Info, Plus, Star, Trash2 } from "lucide-react";
+import { Bot, ImagePlus, Star, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import type { AgentConfig, AgentConfigIn, ModelConfig } from "@/api/types";
 import { api } from "@/api/client";
 import { AgentEditor } from "@/components/agents/AgentEditor";
 import { errorMessage } from "@/lib/utils/error";
 import { StepShell } from "./StepShell";
+import { AddAnotherButton, CreateFirstButton, RowIconButton, StepTips } from "./StepParts";
 
 import { confirmAction } from "@/lib/ui/confirm";
 import { useIconFile } from "@/hooks/useIconFile";
@@ -29,15 +30,7 @@ export function StepAgent({ agents, models, onChanged, readOnly = false, starter
   const [editing, setEditing] = useState<AgentConfig | null | "new">(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (starter) {
-    return (
-      <StarterAgent
-        agents={agents}
-        starter={starter}
-        error={error}
-      />
-    );
-  }
+  if (starter) return <StarterAgent agents={agents} starter={starter} error={error} />;
 
   async function handleSave(data: AgentConfigIn) {
     setError(null);
@@ -62,17 +55,36 @@ export function StepAgent({ agents, models, onChanged, readOnly = false, starter
   }
 
   return (
-    <AgentManagement
-      agents={agents}
-      models={models}
-      readOnly={readOnly}
-      editing={editing}
-      setEditing={setEditing}
-      error={error}
-      handleSave={handleSave}
-      handleRemove={handleRemove}
-      onChanged={onChanged}
-    />
+    <StepShell
+      icon={<Bot size={18} />}
+      eyebrow="Step 4 · Create an agent"
+      title={readOnly ? "Here's your assistant" : "Let's give your assistant a personality"}
+      description={readOnly
+        ? "I'll leave your current assistant just as it is. You can make changes later in Settings → Agents."
+        : "Start with one assistant. You can shape its name, instructions, and tools as you go."}
+    >
+      {!readOnly && (
+        <StepTips title="We&apos;ll keep it simple to start" footer="You can change everything later in Settings → Agents.">
+          <li>• <strong>Name and identity</strong> — how your assistant introduces itself.</li>
+          <li>• <strong>Instructions</strong> — the work it should focus on and how it should respond.</li>
+          <li>• <strong>Model</strong> — choose from the models you connected.</li>
+          <li>• <strong>Tools</strong> — optional. Add capabilities whenever you need them.</li>
+        </StepTips>
+      )}
+      <AgentList agents={agents} readOnly={readOnly} setEditing={setEditing} handleRemove={handleRemove} />
+      {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+      {!readOnly && editing !== null && (
+        <AgentEditor
+          agent={editing === "new" ? undefined : editing}
+          models={models}
+          onSave={handleSave}
+          onClose={() => {
+            setEditing(null);
+            onChanged();
+          }}
+        />
+      )}
+    </StepShell>
   );
 }
 
@@ -120,13 +132,7 @@ function StarterAgent({ agents, starter, error }: {
                 <img src={starter.icon} alt="" className="h-full w-full object-cover" />
               ) : <ImagePlus size={17} />}
             </button>
-            <input
-              ref={iconInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleIconFile}
-            />
+            <input ref={iconInputRef} type="file" accept="image/*" className="hidden" onChange={handleIconFile} />
           </div>
           <label className="block min-w-0 flex-1">
             <span className="mb-1 block text-xs font-medium text-fg-subtle">What should I call myself? <span className="font-normal text-fg-faint">Required</span></span>
@@ -151,7 +157,7 @@ function StarterAgent({ agents, starter, error }: {
           />
         </label>
         <p className="text-xs leading-relaxed text-fg-faint">
-              I&apos;ll use this and your profile to start our first chat, ask what I&apos;m still missing, and then suggest instructions that fit you.
+          I&apos;ll use this and your profile to start our first chat, ask what I&apos;m still missing, and then suggest instructions that fit you.
         </p>
         {!existingAgent && !starter.name.trim() && (
           <p className="text-xs text-fg-faint">Give me a name so we can get started.</p>
@@ -167,119 +173,51 @@ function validateStarterIcon(file: File): string | null {
   return file.size > 1024 * 1024 ? "Choose an image smaller than 1 MB." : null;
 }
 
-function AgentManagement({ agents, models, readOnly, editing, setEditing, error, handleSave, handleRemove, onChanged }: {
+function AgentList({ agents, readOnly, setEditing, handleRemove }: {
   agents: AgentConfig[];
-  models: ModelConfig[];
   readOnly: boolean;
-  editing: AgentConfig | null | "new";
   setEditing: (agent: AgentConfig | null | "new") => void;
-  error: string | null;
-  handleSave: (data: AgentConfigIn) => Promise<void>;
   handleRemove: (agent: AgentConfig) => Promise<void>;
-  onChanged: () => void;
 }) {
+  if (agents.length === 0 && readOnly) {
+    return (
+      <p className="rounded-xl border border-border bg-surface-3 px-3 py-3 text-sm text-fg-subtle">
+        No assistant is configured yet. Exit this review to return to your profile without changing anything.
+      </p>
+    );
+  }
+  if (agents.length === 0) {
+    return <CreateFirstButton label="Create your first agent" hint="Opens the agent editor" onClick={() => setEditing("new")} />;
+  }
   return (
-    <StepShell
-      icon={<Bot size={18} />}
-      eyebrow="Step 4 · Create an agent"
-      title={readOnly ? "Here's your assistant" : "Let's give your assistant a personality"}
-      description={readOnly
-        ? "I'll leave your current assistant just as it is. You can make changes later in Settings → Agents."
-        : "Start with one assistant. You can shape its name, instructions, and tools as you go."}
-    >
-      {!readOnly && <div className="flex items-start gap-2 rounded-xl border border-accent/30 bg-accent/5 px-3 py-2.5 text-xs text-fg">
-        <Info size={14} className="mt-0.5 shrink-0 text-accent" />
-        <div className="leading-relaxed">
-          <p className="font-medium">We&apos;ll keep it simple to start</p>
-          <ul className="mt-1 space-y-0.5 text-fg-subtle">
-            <li>• <strong>Name and identity</strong> — how your assistant introduces itself.</li>
-            <li>• <strong>Instructions</strong> — the work it should focus on and how it should respond.</li>
-            <li>• <strong>Model</strong> — choose from the models you connected.</li>
-            <li>• <strong>Tools</strong> — optional. Add capabilities whenever you need them.</li>
-          </ul>
-          <p className="mt-1 text-fg-subtle">You can change everything later in Settings → Agents.</p>
-        </div>
-      </div>}
-
-      {agents.length === 0 && readOnly ? (
-        <p className="rounded-xl border border-border bg-surface-3 px-3 py-3 text-sm text-fg-subtle">
-          No assistant is configured yet. Exit this review to return to your profile without changing anything.
-        </p>
-      ) : agents.length === 0 ? (
-        <button
-          type="button"
-          onClick={() => setEditing("new")}
-          className="flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-border bg-surface-3/40 px-4 py-10 text-sm text-fg-subtle transition-colors hover:border-accent/60 hover:bg-accent/5 hover:text-fg"
+    <div className="space-y-2">
+      {agents.map((a) => (
+        <div
+          key={a.id}
+          onClick={readOnly ? undefined : () => setEditing(a)}
+          className={`flex items-center gap-3 rounded-xl border border-border bg-surface-3 px-3 py-2.5 transition-colors ${readOnly ? "" : "cursor-pointer hover:bg-surface-3/70"}`}
         >
-          <Plus size={20} />
-          <span className="font-medium">Create your first agent</span>
-          <span className="text-[11px] text-fg-faint">Opens the agent editor</span>
-        </button>
-      ) : (
-        <div className="space-y-2">
-          {agents.map((a) => (
-            <div
-              key={a.id}
-              onClick={readOnly ? undefined : () => setEditing(a)}
-              className={`flex items-center gap-3 rounded-xl border border-border bg-surface-3 px-3 py-2.5 transition-colors ${readOnly ? "" : "cursor-pointer hover:bg-surface-3/70"}`}
-            >
-              <Bot size={14} className="shrink-0 text-fg-subtle" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-fg">{a.name}</span>
-                  {a.is_default && (
-                    <Star
-                      size={11}
-                      className="shrink-0 fill-yellow-400 text-yellow-700 dark:text-yellow-400"
-                    />
-                  )}
-                  {a.voice_enabled && (
-                    <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-fg-subtle">
-                      voice
-                    </span>
-                  )}
-                </div>
-                <p className="truncate text-[11px] text-fg-faint">
-                  {a.model_config_name ?? "automatic routing"}
-                </p>
-              </div>
-              {!readOnly && <div className="flex shrink-0 items-center gap-0.5">
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); handleRemove(a); }}
-                  className="p-1 text-fg-subtle transition-colors hover:text-red-600 dark:hover:text-red-400"
-                  title="Remove"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>}
+          <Bot size={14} className="shrink-0 text-fg-subtle" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium text-fg">{a.name}</span>
+              {a.is_default && <Star size={11} className="shrink-0 fill-yellow-400 text-yellow-700 dark:text-yellow-400" />}
+              {a.voice_enabled && (
+                <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-fg-subtle">
+                  voice
+                </span>
+              )}
             </div>
-          ))}
-          {!readOnly && <button
-            type="button"
-            onClick={() => setEditing("new")}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface-3/40 px-4 py-2.5 text-xs text-fg-subtle transition-colors hover:border-fg-faint hover:text-fg"
-          >
-            <Plus size={14} /> Add another agent
-          </button>}
+            <p className="truncate text-[11px] text-fg-faint">{a.model_config_name ?? "automatic routing"}</p>
+          </div>
+          {!readOnly && <div className="flex shrink-0 items-center gap-0.5">
+            <RowIconButton title="Remove" hoverClass="hover:text-red-600 dark:hover:text-red-400" onClick={() => handleRemove(a)}>
+              <Trash2 size={13} />
+            </RowIconButton>
+          </div>}
         </div>
-      )}
-
-      {error && (
-        <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
-      )}
-
-      {!readOnly && editing !== null && (
-        <AgentEditor
-          agent={editing === "new" ? undefined : editing}
-          models={models}
-          onSave={handleSave}
-          onClose={() => {
-            setEditing(null);
-            onChanged();
-          }}
-        />
-      )}
-    </StepShell>
+      ))}
+      {!readOnly && <AddAnotherButton label="Add another agent" onClick={() => setEditing("new")} />}
+    </div>
   );
 }

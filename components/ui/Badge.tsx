@@ -45,15 +45,7 @@ export interface BadgeProps {
   children?: ReactNode;
 }
 
-export function Badge({
-  tone = "neutral",
-  size = "xs",
-  bordered = false,
-  icon,
-  className,
-  title,
-  children,
-}: BadgeProps) {
+export function Badge({ tone = "neutral", size = "xs", bordered = false, icon, className, title, children }: BadgeProps) {
   const composed = [
     "inline-flex items-center shrink-0 rounded-full font-medium",
     TONE_BG[tone],

@@ -29,7 +29,7 @@ const PROVIDER_COLORS: Record<string, string> = {
 
 type RouterMode = "off" | "heuristic";
 type RouterPolicy = "cheap" | "fast" | "balanced" | "quality";
-type GlobalStrategy = "cost_saving" | "fast" | "balanced" | "high_reasoning";
+type GlobalStrategy = UsageStrategy;
 
 interface EnvEntry {
   name: string;
@@ -50,23 +50,19 @@ export function ModelsPanel() {
     refresh();
   }
 
-  async function handleSetDefault(m: ModelConfig) {
+  async function attempt(failure: string, run: () => Promise<unknown>) {
     setDeleteError(null);
     try {
-      await setDefault(m.name);
+      await run();
     } catch (e) {
-      setDeleteError(`Could not set "${m.name}" as default: ${errorMessage(e)}`);
+      setDeleteError(`${failure}: ${errorMessage(e)}`);
     }
   }
 
-  async function handleToggleEnabled(m: ModelConfig) {
-    setDeleteError(null);
-    try {
-      await setEnabled(m.name, !m.enabled);
-    } catch (e) {
-      setDeleteError(`Could not ${m.enabled ? "disable" : "enable"} "${m.name}": ${errorMessage(e)}`);
-    }
-  }
+  const handleSetDefault = (m: ModelConfig) =>
+    attempt(`Could not set "${m.name}" as default`, () => setDefault(m.name));
+  const handleToggleEnabled = (m: ModelConfig) =>
+    attempt(`Could not ${m.enabled ? "disable" : "enable"} "${m.name}"`, () => setEnabled(m.name, !m.enabled));
 
   async function handleRemove(name: string) {
     const affectedAgents = assignments
@@ -76,13 +72,7 @@ export function ModelsPanel() {
       const warning = `${affectedAgents.join(", ")} will use automatic model selection after deletion.`;
       if (!(await confirmAction({ message: `Delete model config "${name}"?\n\n${warning}`, destructive: true }))) return;
     }
-
-    setDeleteError(null);
-    try {
-      await remove(name);
-    } catch (e) {
-      setDeleteError(`Could not delete "${name}": ${errorMessage(e)}`);
-    }
+    await attempt(`Could not delete "${name}"`, () => remove(name));
   }
 
   return (
@@ -99,16 +89,13 @@ export function ModelsPanel() {
           </SettingsGroup>
         </div>
 
-        {/* Model list */}
         <div className="workspace-gutter py-2">
           {loading && models.length === 0 && <PanelMessage>Loading…</PanelMessage>}
           {!loading && models.length === 0 && <PanelMessage>No model configs yet</PanelMessage>}
           {deleteError && (
             <p className="text-red-700 dark:text-red-400 text-xs mb-2 px-1">{deleteError}</p>
           )}
-          {models.map((m) => {
-            const inUse = assignments.some((a) => a.model_config_name === m.name);
-            return (
+          {models.map((m) => (
             <ModelRow
               key={m.name}
               m={m}
@@ -116,10 +103,9 @@ export function ModelsPanel() {
               handleSetDefault={handleSetDefault}
               handleToggleEnabled={handleToggleEnabled}
               handleRemove={handleRemove}
-              inUse={inUse}
+              inUse={assignments.some((a) => a.model_config_name === m.name)}
             />
-            );
-          })}
+          ))}
         </div>
 
         <CustomProvidersSection />
@@ -223,27 +209,45 @@ function ModelRoutingSettings({ agentsLoading, agents }: {
   );
 }
 
+const STRATEGY_FROM_POLICY: Record<RouterPolicy, UsageStrategy> = {
+  cheap: "cost_saving",
+  fast: "fast",
+  balanced: "balanced",
+  quality: "high_reasoning",
+};
+const POLICY_FROM_STRATEGY: Record<UsageStrategy, RouterPolicy> = {
+  cost_saving: "cheap",
+  fast: "fast",
+  balanced: "balanced",
+  high_reasoning: "quality",
+};
+
+function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? value as T : fallback;
+}
+
+async function patchEnv(body: unknown) {
+  const r = await fetch("/api/v1/env", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const payload = (await r.json().catch(() => ({}))) as { error?: string };
+    throw new Error(payload.error ?? `${r.status} ${r.statusText}`);
+  }
+  refreshRuntimeConfig();
+}
+
 function useModelRoutingSettings(agents: AgentConfig[]) {
   const strategyOverrides = agents.filter((agent) => agent.usage_strategy != null);
   const [routerMode, setRouterMode] = useState<RouterMode>("off");
   const [routerPolicy, setRouterPolicy] = useState<RouterPolicy>("balanced");
   const [usageStrategy, setUsageStrategy] = useState<UsageStrategy>("balanced");
   const [routerLoading, setRouterLoading] = useState(true);
-  const [routerSaving, setRouterSaving] = useState<null | "mode" | "policy" | "strategy">(null);
+  const [routerSaving, setRouterSaving] = useState<null | "mode" | "strategy">(null);
   const [routerError, setRouterError] = useState<string | null>(null);
-  const globalStrategy: GlobalStrategy = usageStrategy === "cost_saving"
-    ? "cost_saving"
-    : usageStrategy === "fast"
-      ? "fast"
-      : usageStrategy === "high_reasoning"
-      ? "high_reasoning"
-      : routerPolicy === "fast"
-        ? "fast"
-        : routerPolicy === "cheap"
-          ? "cost_saving"
-          : routerPolicy === "quality"
-            ? "high_reasoning"
-            : "balanced";
+  const globalStrategy: GlobalStrategy = usageStrategy !== "balanced" ? usageStrategy : STRATEGY_FROM_POLICY[routerPolicy];
 
   useEffect(() => {
     let cancelled = false;
@@ -252,17 +256,11 @@ function useModelRoutingSettings(agents: AgentConfig[]) {
         const r = await fetch("/api/v1/env", { cache: "no-store" });
         if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
         const body = (await r.json()) as { entries: EnvEntry[] };
-        const mode = body.entries.find((e) => e.name === "JARELA_MODEL_ROUTER_MODE")?.current;
-        const policy = body.entries.find((e) => e.name === "JARELA_MODEL_ROUTER_POLICY")?.current;
-        const strategy = body.entries.find((e) => e.name === "JARELA_USAGE_STRATEGY")?.current;
+        const current = (name: string) => body.entries.find((e) => e.name === name)?.current;
         if (!cancelled) {
-          setRouterMode(mode === "heuristic" ? "heuristic" : "off");
-          setRouterPolicy(
-            policy === "cheap" || policy === "fast" || policy === "quality" ? policy : "balanced",
-          );
-          setUsageStrategy(
-            strategy === "cost_saving" || strategy === "fast" || strategy === "high_reasoning" ? strategy : "balanced",
-          );
+          setRouterMode(current("JARELA_MODEL_ROUTER_MODE") === "heuristic" ? "heuristic" : "off");
+          setRouterPolicy(oneOf<RouterPolicy>(current("JARELA_MODEL_ROUTER_POLICY"), ["cheap", "fast", "quality"], "balanced"));
+          setUsageStrategy(oneOf<UsageStrategy>(current("JARELA_USAGE_STRATEGY"), ["cost_saving", "fast", "high_reasoning"], "balanced"));
           setRouterError(null);
         }
       } catch (e) {
@@ -274,76 +272,39 @@ function useModelRoutingSettings(agents: AgentConfig[]) {
     return () => { cancelled = true; };
   }, []);
 
-  async function persistRouterSetting(name: string, value: string, field: "mode" | "policy" | "strategy") {
+  async function save(field: "mode" | "strategy", body: unknown, rollback: () => void) {
     setRouterSaving(field);
     setRouterError(null);
     try {
-      const r = await fetch("/api/v1/env", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, value }),
-      });
-      if (!r.ok) {
-        const body = (await r.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? `${r.status} ${r.statusText}`);
-      }
-      refreshRuntimeConfig();
+      await patchEnv(body);
     } catch (e) {
+      rollback();
       setRouterError(errorMessage(e));
-      throw e;
     } finally {
       setRouterSaving(null);
     }
   }
 
-  async function handleRouterModeChange(next: RouterMode) {
+  function handleRouterModeChange(next: RouterMode) {
     const prev = routerMode;
     setRouterMode(next);
-    try {
-      await persistRouterSetting("JARELA_MODEL_ROUTER_MODE", next, "mode");
-    } catch {
-      setRouterMode(prev);
-    }
+    return save("mode", { name: "JARELA_MODEL_ROUTER_MODE", value: next }, () => setRouterMode(prev));
   }
 
-  async function handleGlobalStrategyChange(next: GlobalStrategy) {
-    const previousUsageStrategy = usageStrategy;
-    const previousRouterPolicy = routerPolicy;
-    const nextUsageStrategy: UsageStrategy = next === "cost_saving" || next === "fast" || next === "high_reasoning"
-      ? next
-      : "balanced";
-    const nextRouterPolicy: RouterPolicy = next === "cost_saving"
-      ? "cheap"
-      : next === "high_reasoning"
-        ? "quality"
-        : next;
-    setUsageStrategy(nextUsageStrategy);
-    setRouterPolicy(nextRouterPolicy);
-    try {
-      setRouterSaving("strategy");
-      setRouterError(null);
-      const response = await fetch("/api/v1/env", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          updates: [
-            { name: "JARELA_USAGE_STRATEGY", value: nextUsageStrategy },
-            { name: "JARELA_MODEL_ROUTER_POLICY", value: nextRouterPolicy },
-          ],
-        }),
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string };
-        throw new Error(body.error ?? `${response.status} ${response.statusText}`);
-      }
-      refreshRuntimeConfig();
-    } catch (error) {
-      setUsageStrategy(previousUsageStrategy);
-      setRouterPolicy(previousRouterPolicy);
-      setRouterError(errorMessage(error));
-    } finally {
-      setRouterSaving(null);
-    }
+  function handleGlobalStrategyChange(next: GlobalStrategy) {
+    const [prevStrategy, prevPolicy] = [usageStrategy, routerPolicy];
+    const nextPolicy = POLICY_FROM_STRATEGY[next];
+    setUsageStrategy(next);
+    setRouterPolicy(nextPolicy);
+    return save("strategy", {
+      updates: [
+        { name: "JARELA_USAGE_STRATEGY", value: next },
+        { name: "JARELA_MODEL_ROUTER_POLICY", value: nextPolicy },
+      ],
+    }, () => {
+      setUsageStrategy(prevStrategy);
+      setRouterPolicy(prevPolicy);
+    });
   }
 
   return {

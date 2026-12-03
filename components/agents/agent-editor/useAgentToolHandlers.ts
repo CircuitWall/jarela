@@ -70,10 +70,7 @@ function applyBulkSelection(
   });
 }
 
-// Known categories in preferred display order. Unknown categories (from
-// drop-in external or MCP tools) are sorted alphabetically and inserted
-// between "Other" and "MCP" automatically — no code change required when
-// a new tool declares a custom category.
+// Preferred display order; unknown categories sort alphabetically between "Other" and "MCP".
 const PINNED_CATEGORIES = [
   "Memory", "Documents", "Files", "Shell", "Web", "Images", "Voice",
   "Schedule", "Atlassian", "GitHub", "Mail", "Calendar", "Tasks", "Config", "Other",

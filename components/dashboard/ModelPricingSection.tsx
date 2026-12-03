@@ -10,6 +10,7 @@ import {
   type ModelSort,
 } from "@/lib/dashboard/sort";
 import { MODEL_SORT_OPTIONS } from "./dashboard-constants";
+import { FILTER_CLASS, FilterSelect } from "./Cards";
 
 interface ModelPricingSectionProps {
   pricing: DashboardMetrics["pricing"];
@@ -68,54 +69,23 @@ export function ModelPricingSection({
         </p>
         <div className="px-3 pb-2">
           <div className="grid gap-2 md:grid-cols-[160px_160px_1fr_190px]">
-            <select
+            <FilterSelect
               value={modelVendorFilter}
-              onChange={(e) => onVendorFilterChange(e.target.value)}
-              className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs text-[var(--text-primary)]"
-              style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-primary)" }}
-            >
-              <option value="all" style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-secondary)" }}>All vendors</option>
-              {vendors.map((provider) => (
-                <option key={provider} value={provider} style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-secondary)" }}>
-                  {provider}
-                </option>
-              ))}
-            </select>
-            <select
+              onChange={onVendorFilterChange}
+              options={[{ value: "all", label: "All vendors" }, ...vendors.map((v) => ({ value: v, label: v }))]}
+            />
+            <FilterSelect
               value={modelFunctionFilter}
-              onChange={(e) => onFunctionFilterChange(e.target.value)}
-              className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs text-[var(--text-primary)]"
-              style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-primary)" }}
-            >
-              <option value="all" style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-secondary)" }}>All functions</option>
-              {functionalities.map((func) => (
-                <option key={func} value={func} style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-secondary)" }}>
-                  {func}
-                </option>
-              ))}
-            </select>
+              onChange={onFunctionFilterChange}
+              options={[{ value: "all", label: "All functions" }, ...functionalities.map((f) => ({ value: f, label: f }))]}
+            />
             <input
               value={modelSearch}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter models (e.g. gpt, gemini, deepseek)"
-              className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs text-[var(--text-primary)]"
+              className={FILTER_CLASS}
             />
-            <select
-              value={modelSort}
-              onChange={(e) => onSortChange(e.target.value as ModelSort)}
-              className="rounded-md border border-[var(--border)] bg-[var(--bg-primary)] px-2 py-1 text-xs text-[var(--text-primary)]"
-              style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-primary)" }}
-            >
-              {MODEL_SORT_OPTIONS.map((opt) => (
-                <option
-                  key={opt.value}
-                  value={opt.value}
-                  style={{ color: "var(--text-primary)", backgroundColor: "var(--bg-secondary)" }}
-                >
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <FilterSelect value={modelSort} onChange={(v) => onSortChange(v as ModelSort)} options={MODEL_SORT_OPTIONS} />
           </div>
         </div>
         <div className="max-h-72 overflow-auto">
@@ -140,9 +110,7 @@ export function ModelPricingSection({
             <span
               key={source.id}
               title={source.error ?? (source.ok ? `Last checked ${source.fetched_at}` : `Last successful fetch ${source.last_successful_at ?? "never"}`)}
-              className={`rounded-full px-2 py-0.5 text-[10px] ${source.ok
-                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                : "bg-amber-500/15 text-amber-700 dark:text-amber-300"}`}
+              className={`rounded-full px-2 py-0.5 text-[10px] ${source.ok ? TONE.ok : TONE.warn}`}
             >
               {source.name}: {source.model_rate_count}{source.ok ? " rates" : " stale"}
             </span>
@@ -186,6 +154,16 @@ export function ModelPricingSection({
   );
 }
 
+const TONE = {
+  ok: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  warn: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  bad: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+};
+const CONFIDENCE_TONE: Record<string, string> = { high: TONE.ok, medium: TONE.warn };
+
+const rateLabel = (rate: number | null | undefined, currencyInfo: DashboardCurrencyInfo) =>
+  typeof rate === "number" && Number.isFinite(rate) ? formatMoney(rate, currencyInfo) : "n/a";
+
 function priceDelta(aggregator: number | null, direct: number | null): string | null {
   if (aggregator == null || direct == null || direct === 0) return null;
   const percent = ((aggregator - direct) / direct) * 100;
@@ -212,36 +190,20 @@ function ModelPricingGroup({ provider, rows, currencyInfo }: { provider: string;
 }
 
 function ModelPricingRow({ row, currencyInfo }: { row: DashboardMetrics["pricing"]["model_rates"][number]; currencyInfo: DashboardCurrencyInfo }) {
-  const inputLabel = typeof row.input_per_1m_usd === "number" && Number.isFinite(row.input_per_1m_usd)
-    ? formatMoney(row.input_per_1m_usd, currencyInfo)
-    : "n/a";
-  const outputLabel = typeof row.output_per_1m_usd === "number" && Number.isFinite(row.output_per_1m_usd)
-    ? formatMoney(row.output_per_1m_usd, currencyInfo)
-    : "n/a";
   return (
     <div className="px-3 py-2 border-t border-[var(--border)]/40 hover:bg-[var(--bg-primary)]/35 transition-colors">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 break-all text-sm text-[var(--text-primary)]">{row.model_id}</span>
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-[var(--text-secondary)]">
-          <span>Input: <span className="text-[var(--text-primary)]">{inputLabel}</span> / 1M tokens</span>
-          <span>Output: <span className="text-[var(--text-primary)]">{outputLabel}</span> / 1M tokens</span>
+          <span>Input: <span className="text-[var(--text-primary)]">{rateLabel(row.input_per_1m_usd, currencyInfo)}</span> / 1M tokens</span>
+          <span>Output: <span className="text-[var(--text-primary)]">{rateLabel(row.output_per_1m_usd, currencyInfo)}</span> / 1M tokens</span>
         </div>
       </div>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-        <span className={`rounded-full px-1.5 py-0.5 font-medium ${
-          row.inferred
-            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-        }`}>
+        <span className={`rounded-full px-1.5 py-0.5 font-medium ${row.inferred ? TONE.warn : TONE.ok}`}>
           {row.inferred ? "inferred" : "explicit"}
         </span>
-        <span className={`rounded-full px-1.5 py-0.5 font-medium ${
-          row.confidence === "high"
-            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-            : row.confidence === "medium"
-            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-            : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-        }`}>
+        <span className={`rounded-full px-1.5 py-0.5 font-medium ${CONFIDENCE_TONE[row.confidence] ?? TONE.bad}`}>
           {row.confidence}
         </span>
         <span className="rounded-full bg-[var(--bg-primary)]/60 px-1.5 py-0.5 text-[var(--text-secondary)]">
@@ -250,7 +212,7 @@ function ModelPricingRow({ row, currencyInfo }: { row: DashboardMetrics["pricing
         {row.source === "jarela:known-rates" ? (
           <span
             title="Curated Jarela fallback rate; it may be older than the live vendor pricing snapshot."
-            className="ml-auto rounded-full bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300"
+            className={`ml-auto rounded-full px-1.5 py-0.5 ${TONE.warn}`}
           >
             curated fallback
           </span>
