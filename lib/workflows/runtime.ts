@@ -80,8 +80,6 @@ function decode(row: WorkflowRunRow) {
   return { state, definition, outputs, invocation };
 }
 
-// Host adapters remain responsible for capability checks, consent and process
-// ownership. This coordinator cannot turn a choice response into authorization.
 const executionHost = globalThis as typeof globalThis & { __jarelaWorkflowExecutions?: Map<string, Promise<void>> };
 export const workflowExecutions = executionHost.__jarelaWorkflowExecutions ??= new Map<string, Promise<void>>();
 

@@ -1,29 +1,17 @@
-// Incremental speech chunking for a reply that is still streaming in.
-//
-// The reader speaks from the first complete sentence instead of waiting for
-// the whole reply: the splitter consumes a growing buffer, hands back every
-// slice that is safe to read, and keeps the unfinished tail for next time.
-// Code fences and table rows are dropped rather than read aloud, and an
-// unclosed fence is buffered until it closes so a half-written block is never
-// spoken.
 import { cleanSpeechChunk } from "./text";
 
 const FENCE = "```";
 const DEFAULT_MAX_CHARS = 180;
 
-// A sentence terminator followed by whitespace, or a blank line between blocks.
 const BOUNDARY_RE = /[.!?…](?=["'”’)\]]*\s)|\n\s*\n/g;
 const SENTENCE_SPLIT_RE = /(?<=[.!?…])\s+/;
 
 export interface StreamingSpeechSplitter {
-  /** Consumes new text and returns the slices that are ready to speak. */
   take(buffer: string, options?: { flush?: boolean }): string[];
-  /** Forgets position and buffered text — used when a run restarts. */
   reset(): void;
 }
 
 export interface StreamingSpeechConfig {
-  /** Longest slice spoken as one clip; longer prose splits at a word gap. */
   maxChars?: number;
 }
 
@@ -36,12 +24,7 @@ function lastBoundary(text: string): number {
 }
 
 function speakableSlices(raw: string): string[] {
-  const slices: string[] = [];
-  for (const piece of raw.split(SENTENCE_SPLIT_RE)) {
-    const clean = cleanSpeechChunk(piece);
-    if (clean) slices.push(clean);
-  }
-  return slices;
+  return raw.split(SENTENCE_SPLIT_RE).map((piece) => cleanSpeechChunk(piece)).filter(Boolean);
 }
 
 export function createStreamingSpeechSplitter(config: StreamingSpeechConfig = {}): StreamingSpeechSplitter {
@@ -56,7 +39,6 @@ export function createStreamingSpeechSplitter(config: StreamingSpeechConfig = {}
       out.push(...speakableSlices(pending.slice(0, boundary)));
       pending = pending.slice(boundary);
     }
-    // Prose without any terminator still has to be read eventually.
     while (pending.length > maxChars) {
       const space = pending.lastIndexOf(" ", maxChars);
       const cut = space > 0 ? space : maxChars;
@@ -91,7 +73,6 @@ export function createStreamingSpeechSplitter(config: StreamingSpeechConfig = {}
           harvest(false, out);
           continue;
         }
-        // A fence starts here: speak the prose that led into it.
         harvest(true, out);
         inFence = true;
         cursor += FENCE.length;

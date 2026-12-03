@@ -100,24 +100,16 @@ export function assertBoundedSkillJson(value: unknown, label = "Manifest"): void
   let nodes = 0;
   while (pending.length > 0) {
     const entry = pending.pop()!;
-    if (++nodes > SKILL_INSPECTION_LIMITS.jsonNodes || entry.depth > SKILL_INSPECTION_LIMITS.jsonDepth) {
-      throw new Error(`${label} JSON exceeds depth or node limits`);
-    }
-    if (typeof entry.value === "number" && !Number.isFinite(entry.value)) {
-      throw new Error(`${label} JSON must contain finite numbers`);
-    }
+    if (++nodes > SKILL_INSPECTION_LIMITS.jsonNodes || entry.depth > SKILL_INSPECTION_LIMITS.jsonDepth) throw new Error(`${label} JSON exceeds depth or node limits`);
+    if (typeof entry.value === "number" && !Number.isFinite(entry.value)) throw new Error(`${label} JSON must contain finite numbers`);
     if (entry.value && typeof entry.value === "object") {
-      for (const child of Object.values(entry.value)) {
-        pending.push({ value: child, depth: entry.depth + 1 });
-      }
+      for (const child of Object.values(entry.value)) pending.push({ value: child, depth: entry.depth + 1 });
     }
   }
 }
 
 export function parseSkillExecutionManifest(text: string): SkillExecutionManifest {
-  if (Buffer.byteLength(text, "utf8") > SKILL_INSPECTION_LIMITS.manifestBytes) {
-    throw new Error("Manifest exceeds 64 KiB");
-  }
+  if (Buffer.byteLength(text, "utf8") > SKILL_INSPECTION_LIMITS.manifestBytes) throw new Error("Manifest exceeds 64 KiB");
   const raw: unknown = JSON.parse(text);
   assertBoundedSkillJson(raw);
   return manifestSchema.parse(raw);
@@ -143,9 +135,7 @@ export function inspectSkillExecution(directory: string | null): SkillExecutionI
   try {
     const root = lstatSync(directory);
     if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("Skill directory must not be a symbolic link");
-    try {
-      lstatSync(join(directory, "execution.json"));
-    } catch (error) {
+    try { lstatSync(join(directory, "execution.json")); } catch (error) {
       if (errorCode(error) === "ENOENT") return { status: "not_declared", execution_available: false };
       throw error;
     }

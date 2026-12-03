@@ -1,12 +1,3 @@
-// Representative-input fixtures for skills that pair a prompt procedure with
-// a deterministic checking tool. A skill folder may contain `tests/*.json`:
-//
-//   { "name": "...", "tool": "validate_x", "input": {...},
-//     "expect": { "ok": false, "issue_paths": ["briefing.items.0.source_ids"] } }
-//
-// Fixtures only ever run read-capability tools, so exercising a workflow with
-// synthetic inputs can never send, write, or execute anything.
-
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -16,17 +7,13 @@ const FixtureSchema = z.object({
   name: z.string().trim().min(1),
   tool: z.string().trim().min(1),
   input: z.unknown(),
-  expect: z.object({
-    ok: z.boolean(),
-    issue_paths: z.array(z.string()).optional(),
-  }),
+  expect: z.object({ ok: z.boolean(), issue_paths: z.array(z.string()).optional() }),
 });
 
 export type SkillFixture = z.infer<typeof FixtureSchema>;
 
-export type FixtureToolResolver = (
-  name: string,
-) => { tool: { invoke: (input: never) => Promise<unknown> }; capability: Capability | undefined } | undefined;
+type ResolvedFixtureTool = { tool: { invoke: (input: never) => Promise<unknown> }; capability: Capability | undefined };
+export type FixtureToolResolver = (name: string) => ResolvedFixtureTool | undefined;
 
 export type FixtureResult = { name: string; passed: true } | { name: string; passed: false; reason: string };
 
@@ -38,9 +25,7 @@ export function loadSkillFixtures(skillDir: string): SkillFixture[] {
     .sort()
     .map((file) => {
       let raw: unknown;
-      try {
-        raw = JSON.parse(readFileSync(join(testsDir, file), "utf8"));
-      } catch (err) {
+      try { raw = JSON.parse(readFileSync(join(testsDir, file), "utf8")); } catch (err) {
         throw new Error(`${file}: invalid JSON (${(err as Error).message})`);
       }
       const parsed = FixtureSchema.safeParse(raw);
@@ -61,16 +46,12 @@ export async function runSkillFixture(fixture: SkillFixture, resolve: FixtureToo
   }
 
   let output: unknown;
-  try {
-    output = await resolved.tool.invoke(fixture.input as never);
-  } catch (err) {
+  try { output = await resolved.tool.invoke(fixture.input as never); } catch (err) {
     return fail(`tool ${fixture.tool} threw: ${(err as Error).message}`);
   }
 
   let result: { ok?: unknown; issues?: Array<{ path?: unknown }> };
-  try {
-    result = typeof output === "string" ? JSON.parse(output) : (output as typeof result);
-  } catch {
+  try { result = typeof output === "string" ? JSON.parse(output) : (output as typeof result); } catch {
     return fail(`tool ${fixture.tool} did not return JSON`);
   }
   if (typeof result?.ok !== "boolean") return fail(`tool ${fixture.tool} did not return JSON with a boolean ok`);

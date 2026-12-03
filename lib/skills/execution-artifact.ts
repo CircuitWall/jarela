@@ -30,7 +30,6 @@ function frame(hash: ReturnType<typeof createHash>, value: Buffer) {
   hash.update(size).update(value);
 }
 
-// In-memory content identity only: no staged executable, filesystem lock or consent.
 export class SkillExecutionArtifact {
   readonly revision: string;
   readonly totalBytes: number;
@@ -109,7 +108,6 @@ export class SkillExecutionArtifact {
       if (total > SKILL_INSPECTION_LIMITS.totalBytes) throw new SkillFileSizeError("Captured artifact exceeds 4 MiB including metadata");
       contents.set(path, bytes);
     }
-    // Detect ordinary source changes across capture; this is not an atomic filesystem snapshot.
     for (const [path, bytes] of contents) {
       if (!bytes.equals(readSkillFileBytes(root, path, fileLimit(path)))) throw new Error("Skill source changed during artifact capture");
     }

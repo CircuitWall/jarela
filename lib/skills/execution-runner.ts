@@ -99,8 +99,6 @@ export async function runStagedSkill(input: {
     if (policy.blocked) { error = "policy_denied"; throw new Error("Policy denied"); }
     if (input.signal.aborted) { status = "cancelled"; throw new Error("Run aborted"); }
     input.consent.consume(input.proposalId, input.binding, policy);
-    // A throwing launch may have started a process without returning its owner.
-    // Retain staging and fail cleanup unless ownership is positively established.
     cleanupVerified = false;
     staging.markLaunched();
     child = input.owner.launch({

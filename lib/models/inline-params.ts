@@ -13,8 +13,6 @@ export function redactInlineModelParams(raw: string): Record<string, unknown> {
   return safe;
 }
 
-// Resolve echoed masks from the row read inside the caller's mutation lock.
-// Missing rows retain the existing upsert behavior; omitted fields stay omitted.
 export function preserveInlineModelSecrets(
   incoming: Record<string, unknown>,
   existingRaw: string | undefined,

@@ -13,18 +13,10 @@ export class SkillExecutionOutputError extends Error {
   }
 }
 
-type Capture = {
-  bytes: Buffer;
-  length: number;
-  decoder: TextDecoder;
-};
+type Capture = { bytes: Buffer; length: number; decoder: TextDecoder };
 
 function capture(limit: number): Capture {
-  return {
-    bytes: Buffer.alloc(limit),
-    length: 0,
-    decoder: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }),
-  };
+  return { bytes: Buffer.alloc(limit), length: 0, decoder: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }) };
 }
 
 // A protocol pass is not process success or cleanup evidence. The owner must
@@ -64,10 +56,8 @@ export class SkillExecutionOutput {
       if (!(error instanceof z.ZodError) && !(error instanceof Error)) throw error;
       this.#fail("invalid_result", "stdout", "Skill stdout failed result validation");
     }
-    const result = {
-      output, diagnostics: stderr.bytes.toString("utf8", 0, stderr.length),
-      stdoutBytes: stdout.length, stderrBytes: stderr.length,
-    };
+    const diagnostics = stderr.bytes.toString("utf8", 0, stderr.length);
+    const result = { output, diagnostics, stdoutBytes: stdout.length, stderrBytes: stderr.length };
     this.dispose();
     return result;
   }
@@ -83,18 +73,14 @@ export class SkillExecutionOutput {
   #write(stream: OutputStream, bytes: Uint8Array): void {
     this.#assertOpen();
     const value = stream === "stdout" ? this.#stdout! : this.#stderr!;
-    if (bytes.byteLength > value.bytes.length - value.length) {
-      this.#fail("output_limit", stream, `Skill ${stream} exceeds its byte limit`);
-    }
+    if (bytes.byteLength > value.bytes.length - value.length) this.#fail("output_limit", stream, `Skill ${stream} exceeds its byte limit`);
     this.#decode(stream, () => value.decoder.decode(bytes, { stream: true }));
     value.bytes.set(bytes, value.length);
     value.length += bytes.byteLength;
   }
 
   #decode(stream: OutputStream, decode: () => void): void {
-    try {
-      decode();
-    } catch (error) {
+    try { decode(); } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       this.#fail("invalid_utf8", stream, `Skill ${stream} must contain valid UTF-8`);
     }

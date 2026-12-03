@@ -1,7 +1,3 @@
-// Runtime copy of the release-documentation prompt. The CLI copy in
-// scripts/prompts/release-docs.txt is the source used by scripts/release-docs.mjs;
-// scripts/release-docs.test.mjs asserts both renderers produce identical text.
-
 export const RELEASE_DOCUMENTATION_PROMPT = `Review and update the public Jarela documentation for the release input below.
 
 1. Input: version is the intended app release, previousTag is its previous

@@ -1,6 +1,3 @@
-// Mic-level voice activity monitor for the server STT engines (Whisper and
-// Gemini). Web Speech owns its own audio, so the browser engine drives the
-// same silence detector from transcript inactivity instead (see InputBar).
 import { computeRms, createSilenceDetector, VOICE_TIMING, type SilenceEvent } from "./silence";
 
 const SAMPLE_INTERVAL_MS = 100;
@@ -9,10 +6,7 @@ type AudioContextCtor = new () => AudioContext;
 
 function audioContextCtor(): AudioContextCtor | null {
   if (typeof window === "undefined") return null;
-  const scope = window as unknown as {
-    AudioContext?: AudioContextCtor;
-    webkitAudioContext?: AudioContextCtor;
-  };
+  const scope = window as unknown as { AudioContext?: AudioContextCtor; webkitAudioContext?: AudioContextCtor };
   return scope.AudioContext ?? scope.webkitAudioContext ?? null;
 }
 
@@ -28,29 +22,15 @@ export interface VoiceActivityMonitor {
 }
 
 export interface VoiceActivityMonitorOptions {
-  /** Override the leading-silence window (conversation mode uses 5 s). */
   noSpeechMs?: number;
 }
 
-/**
- * Watch a live mic stream and report the same pause/resume/end events as the
- * browser engine. Returns null when the browser has no Web Audio support — the
- * composer then exposes a manual Finish control instead of ending on silence.
- */
-export function monitorVoiceActivity(
-  stream: MediaStream,
-  handlers: VoiceActivityHandlers,
-  options: VoiceActivityMonitorOptions = {},
-): VoiceActivityMonitor | null {
+export function monitorVoiceActivity(stream: MediaStream, handlers: VoiceActivityHandlers, options: VoiceActivityMonitorOptions = {}): VoiceActivityMonitor | null {
   const Ctor = audioContextCtor();
   if (!Ctor) return null;
 
   let context: AudioContext;
-  try {
-    context = new Ctor();
-  } catch {
-    return null;
-  }
+  try { context = new Ctor(); } catch { return null; }
 
   let source: MediaStreamAudioSourceNode;
   let analyser: AnalyserNode;
@@ -66,10 +46,7 @@ export function monitorVoiceActivity(
 
   void context.resume?.().catch(() => {});
 
-  // Every other threshold is the shared VOICE_TIMING default.
-  const detector = createSilenceDetector(Date.now(), {
-    noSpeechMs: options.noSpeechMs ?? VOICE_TIMING.noSpeechMs,
-  });
+  const detector = createSilenceDetector(Date.now(), { noSpeechMs: options.noSpeechMs ?? VOICE_TIMING.noSpeechMs });
   const buffer = new Uint8Array(analyser.fftSize);
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -87,16 +64,12 @@ export function monitorVoiceActivity(
     for (const event of events) {
       if (event === "pause") handlers.onPause();
       else if (event === "resume") handlers.onResume();
-      else if (event === "end") {
+      else if (event === "end" || event === "no-speech") {
         stop();
-        handlers.onEnd();
-        return;
-      } else if (event === "no-speech") {
-        stop();
-        handlers.onNoSpeech();
+        if (event === "end") handlers.onEnd();
+        else handlers.onNoSpeech();
         return;
       }
-      // `speech-start` has no UI state of its own; "Listening…" is already shown.
     }
   }
 

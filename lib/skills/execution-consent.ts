@@ -32,17 +32,11 @@ export type SkillConsentProposal = Readonly<{
 }>;
 type ConsentEntry = { proposal: SkillConsentProposal; status: SkillConsentStatus; deadline: number };
 
-// Hash exact transport bytes: even semantically equivalent edits require fresh consent.
 export function skillInvocationDigest(inputJson: string): string {
   parseSkillInvocationJson(inputJson);
   return createHash("sha256").update(inputJson, "utf8").digest("hex");
 }
 
-/**
- * Run-local transition contract, not an approval endpoint or execution permission.
- * The eventual runner must supply a verified snapshot digest and resolved workspace,
- * route decisions through pending_actions, and recheck policy immediately before spawn.
- */
 export class SkillRunConsent {
   readonly #scope: Readonly<SkillConsentScope>;
   readonly #entries = new Map<string, ConsentEntry>();
@@ -62,7 +56,6 @@ export class SkillRunConsent {
     const checked = Object.freeze(bindingSchema.parse(binding));
     if (!this.#sameScope(checked)) throw new Error("Consent binding does not belong to this run");
     if (this.#entries.size >= SKILL_CONSENT_MAX_PROPOSALS) throw new Error("Skill consent proposal limit reached for this run");
-    // At most one outstanding proposal per run; changing the artifact needs new consent.
     for (const entry of this.#entries.values()) {
       this.#expire(entry);
       if (entry.status === "pending" || entry.status === "approved") entry.status = "stale";
@@ -108,7 +101,6 @@ export class SkillRunConsent {
       entry.status = "stale";
       throw new Error("Skill execution binding changed; fresh consent required");
     }
-    // Synchronous transition: only one caller can claim this consent in this instance.
     entry.status = "consumed";
     return entry.proposal.binding;
   }

@@ -1,23 +1,3 @@
-// Skills loader — reads packaged built-in skills plus user SKILL.md files
-// from the repos in the `skill_repos` table (lib/stores/skill-repos.ts,
-// ADR-0074).
-//
-// Supported layouts (both may coexist):
-//   repoPath/skill-name/SKILL.md   ← Claude-style (directory per skill)
-//   repoPath/skill-name.md         ← flat .md files
-//
-// Repos are scanned in created_at order; a later repo's skill wins over an
-// earlier repo's (and over built-ins) when ids collide. Writes and deletes
-// always target the one repo flagged `writable` in the DB, so the rest can
-// be read-only clones of shared skill sets.
-//
-// Writing always uses the Claude-style layout so output is compatible with
-// VS Code Copilot and any other tool that discovers skills by SKILL.md.
-//
-// Synchronous I/O is intentional: the caller (system-prompt assembly) is
-// synchronous, and skill directories are small enough that readFileSync
-// overhead is negligible per turn.
-
 import { existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync, rmSync, rmdirSync, type Dirent } from "node:fs";
 import path from "node:path";
 import { listEnabledSkillRepos, getWritableSkillRepo } from "@/lib/stores/skill-repos";
@@ -35,12 +15,10 @@ export interface SkillWithContent extends Skill {
   content: string;
 }
 
-// All enabled skill repo paths, in override order (later wins on id collision).
 export function getSkillsDirs(): readonly string[] {
   return listEnabledSkillRepos().map((r) => r.path);
 }
 
-// The writable skill repo's path, or "" if none is configured.
 export function getSkillsDir(): string {
   return getWritableSkillRepo()?.path ?? "";
 }
@@ -78,14 +56,6 @@ function parseSkill(id: string, content: string, source: Skill["source"]): Skill
   };
 }
 
-// listSkills() readdirs every skill repo and reads each SKILL.md, and the
-// system prompt calls it on every turn — measured at 1.85 ms for 3 skills,
-// ~60% of prompt assembly, because the cost is disk rather than row count.
-// Same shape as the drop-in tool cache in lib/tools/runtime/external.ts: a short TTL
-// so hand-edited files still appear promptly, plus explicit invalidation from
-// the in-process write paths so write_skill is visible on the very next turn.
-// The key covers repo enable/disable, which changes the result without
-// touching any skill file; the TTL only bounds hand edits made outside the app.
 const skillsCache = createKeyedCache<Skill[]>({
   ttlMs: 5_000,
   key: () => [getBuiltinSkillsDir(), ...getSkillsDirs()].join("|"),
@@ -100,7 +70,6 @@ const skillsCache = createKeyedCache<Skill[]>({
   },
 });
 
-/** Drop the cached skill list. Call after any write to a skill repo. */
 export function invalidateSkillsCache(): void {
   skillsCache.invalidate();
 }
@@ -109,7 +78,6 @@ export function listSkills(): Skill[] {
   return skillsCache.get();
 }
 
-// Unreadable or missing files are skipped rather than failing the whole list.
 function readSkillContent(file: string): string | null {
   if (!existsSync(file)) return null;
   try { return readFileSync(file, "utf8"); } catch { return null; }
@@ -119,11 +87,7 @@ function readSkillsFromDir(dir: string, source: Skill["source"]): Skill[] {
   if (!dir || !existsSync(dir)) return [];
 
   let entries: Dirent[];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
 
   const skills: Skill[] = [];
   for (const entry of entries) {
@@ -143,7 +107,6 @@ export function getSkill(id: string): SkillWithContent | null {
 export function resolveSkill(id: string): { skill: SkillWithContent; directory: string | null } | null {
   if (!sanitizeId(id)) return null;
 
-  // Later directories override earlier ones, so search in reverse.
   const dirs = getSkillsDirs();
   for (let i = dirs.length - 1; i >= 0; i--) {
     const user = readSkillFromDir(dirs[i], id, "user");
@@ -154,7 +117,6 @@ export function resolveSkill(id: string): { skill: SkillWithContent; directory: 
 
 function readSkillFromDir(dir: string, id: string, source: Skill["source"]): ReturnType<typeof resolveSkill> {
   if (!dir) return null;
-  // Claude-style first, then flat .md.
   const candidates = [
     { file: path.join(dir, id, "SKILL.md"), directory: path.join(dir, id) },
     { file: path.join(dir, `${id}.md`), directory: null },
@@ -173,12 +135,7 @@ export function writeSkill(id: string, content: string): void {
 
   const skillDir = path.join(dir, id);
   const skillFile = path.join(skillDir, "SKILL.md");
-
-  // Path escape guard
-  const resolvedBase = path.resolve(dir);
-  if (!path.resolve(skillFile).startsWith(resolvedBase + path.sep)) {
-    throw new Error("Path escape detected");
-  }
+  if (!path.resolve(skillFile).startsWith(path.resolve(dir) + path.sep)) throw new Error("Path escape detected");
 
   mkdirSync(skillDir, { recursive: true });
   writeFileSync(skillFile, content, "utf8");
