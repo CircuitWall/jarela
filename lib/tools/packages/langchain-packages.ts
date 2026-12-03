@@ -1,40 +1,9 @@
-/**
- * Hot-load vanilla LangChain tool packages from disk.
- *
- * Operator workflow:
- *
- *   1. Create `$JARELA_PACKAGES_DIR` (default `~/.jarela/packages/`) with
- *      its own `package.json` and install LangChain packages into it.
- *   2. Drop a manifest file in `$JARELA_PACKAGES_DIR/manifests/*.json`
- *      describing which package + named export to load, what category and
- *      capability to file it under, and any constructor args.
- *   3. Restart the server, or `POST /api/v1/packages/reload` to re-scan.
- *
- * Packages run with full Node trust, same as `$JARELA_TOOLS_DIR` extensions.
- *
- * Manifest shape (zod-validated):
- *
- *   {
- *     "package": "@langchain/community/tools/tavily_search",
- *     "export": "TavilySearchResults",   // default: "default"
- *     "category": "Web",                  // BuiltinCategory
- *     "capability": "read",               // default: "execute"
- *     "args": { "maxResults": 5 },        // optional constructor args
- *     "requiredEnv": ["TAVILY_API_KEY"]   // optional; skips if any unset
- *   }
- */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { StructuredToolInterface } from "@langchain/core/tools";
-import {
-  getManifestsDir as manifestsDir,
-  getPackagesDir as packagesDir,
-} from "./packages-dir";
-import {
-  registerLangChainPackage,
-  type RegisteredPackage,
-} from "./langchain-package";
+import { getManifestsDir as manifestsDir, getPackagesDir as packagesDir } from "./packages-dir";
+import { registerLangChainPackage, type RegisteredPackage } from "./langchain-package";
 import { categorizeByVerb } from "../runtime/categorize-by-verb";
 import { errorMessage } from "@/lib/utils/error";
 import { isPackageDisabled } from "@/lib/stores/disabled-packages";
@@ -42,45 +11,25 @@ import { getInjectedSubprocessEnv } from "@/lib/env/allowlist";
 import { BUILTIN_CATEGORIES } from "../runtime/registry";
 import { DependencySpecSchema, packageRootOf, type DependencySpec } from "@/lib/dependencies/schema";
 
-// Re-exported for convenience so callers already importing from
-// `langchain-packages` don't have to add a second import. The single
-// source of truth lives in `./registry`.
 export { BUILTIN_CATEGORIES };
 
 export const MANIFEST_SCHEMA = z.object({
   package: z.string().min(1),
-  // `"*"` triggers wildcard discovery: every function-valued export of
-  // the package is constructed (with and without `args`) and registered
-  // if the resulting instance shapes up as a StructuredTool. Anything
-  // else is treated as a named export.
   export: z.string().min(1).default("default"),
   category: z.enum(BUILTIN_CATEGORIES),
-  // Optional: when omitted, the loader derives the capability from the
-  // tool's verb (see lib/tools/runtime/categorize-by-verb.ts). Operators can
-  // pin a value here when the verb is genuinely ambiguous.
   capability: z.enum(["read", "write", "execute"]).optional(),
   args: z.record(z.string(), z.unknown()).optional(),
   requiredEnv: z.array(z.string().min(1)).optional(),
-  /**
-   * Extra binaries/runtimes the loaded tool needs (ADR-0121). The manifest's
-   * own `package` is always treated as a managed node-package dependency, so
-   * only list anything beyond it.
-   */
+  // ADR-0121
   dependencies: z.array(DependencySpecSchema).optional(),
 });
 
 export type LangChainPackageManifest = z.infer<typeof MANIFEST_SCHEMA>;
 
-/**
- * Dependencies a manifest implies (ADR-0121): its own package is a managed
- * node-package dependency, plus anything the manifest declares explicitly.
- */
+// ADR-0121
 export function manifestDependencies(manifest: LangChainPackageManifest): DependencySpec[] {
   const root = packageRootOf(manifest.package);
-  return [
-    { kind: "node-package", id: root, scope: "managed" },
-    ...(manifest.dependencies ?? []),
-  ];
+  return [{ kind: "node-package", id: root, scope: "managed" }, ...(manifest.dependencies ?? [])];
 }
 
 export interface LangChainPackageLoadError {
@@ -106,26 +55,14 @@ const handles: RegisteredPackage<unknown>[] = [];
 let cached: LangChainPackageLoadResult | null = null;
 let inflight: Promise<LangChainPackageLoadResult> | null = null;
 
-/**
- * Load + register every manifest under `$JARELA_PACKAGES_DIR/manifests/`.
- * Idempotent within a single process — subsequent calls return the cached
- * result. Use `_resetLangChainPackages()` (test-only) or
- * `reloadLangChainPackages()` to force a fresh load.
- */
 export async function loadLangChainPackages(): Promise<LangChainPackageLoadResult> {
   if (cached) return cached;
   if (inflight) return inflight;
   inflight = doLoad().finally(() => { inflight = null; });
-  const result = await inflight;
-  cached = result;
-  return result;
+  cached = await inflight;
+  return cached;
 }
 
-/**
- * Unregister every currently-loaded package and reload from disk. Returns
- * the new load result. Wired in for a future reload endpoint; not yet
- * exposed via HTTP / UI.
- */
 export async function reloadLangChainPackages(): Promise<LangChainPackageLoadResult> {
   for (const handle of handles.splice(0)) handle.unregister();
   cached = null;
@@ -135,12 +72,7 @@ export async function reloadLangChainPackages(): Promise<LangChainPackageLoadRes
 async function doLoad(): Promise<LangChainPackageLoadResult> {
   const packagesDir = getPackagesDir();
   const manifestsDir = getManifestsDir();
-  const result: LangChainPackageLoadResult = {
-    registered: [],
-    skipped: [],
-    errors: [],
-  };
-
+  const result: LangChainPackageLoadResult = { registered: [], skipped: [], errors: [] };
   if (!existsSync(manifestsDir)) return result;
 
   let entries: string[];
@@ -151,7 +83,6 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
   }
 
   const req = operatorRequire(packagesDir);
-
   dedupeSharedDeps(req);
 
   for (const entry of entries) {
@@ -163,10 +94,6 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
       continue;
     }
 
-    // Honor the operator's per-manifest disable flag (set via
-    // `setManifestEnabled` in lib/tools/packages/package-manifests.ts). Skip
-    // here rather than after parsing so a malformed manifest the user
-    // already turned off doesn't get reported as a load error.
     const manifestName = entry.slice(0, -".json".length);
     if (isPackageDisabled(`npm:${manifestName}`)) {
       result.skipped.push({ manifest: entry, reason: "disabled by operator" });
@@ -184,7 +111,7 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
       continue;
     }
     handles.push(loaded.handle as RegisteredPackage<unknown>);
-    for (const toolName of loaded.toolNames) result.registered.push(toolName);
+    result.registered.push(...loaded.toolNames);
   }
 
   return result;
@@ -195,100 +122,61 @@ type ManifestOutcome =
   | { skip: string }
   | { handle: RegisteredPackage<unknown>; toolNames: string[] };
 
+class ManifestLoadError extends Error {}
+
+function stage<T>(prefix: string, run: () => T): T {
+  try {
+    return run();
+  } catch (err) {
+    throw new ManifestLoadError(`${prefix}${errorMessage(err)}`);
+  }
+}
+
 async function loadOneManifest(req: NodeJS.Require, manifestPath: string): Promise<ManifestOutcome> {
-  let raw: string;
   try {
-    raw = readFileSync(manifestPath, "utf8");
+    return loadManifestOrThrow(req, manifestPath);
   } catch (err) {
-    return { error: `unreadable manifest: ${errorMessage(err)}` };
+    if (err instanceof ManifestLoadError) return { error: err.message };
+    throw err;
   }
+}
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    return { error: `invalid JSON: ${errorMessage(err)}` };
-  }
-
+function loadManifestOrThrow(req: NodeJS.Require, manifestPath: string): ManifestOutcome {
+  const raw = stage("unreadable manifest: ", () => readFileSync(manifestPath, "utf8"));
+  const parsed: unknown = stage("invalid JSON: ", () => JSON.parse(raw));
   const validated = MANIFEST_SCHEMA.safeParse(parsed);
-  if (!validated.success) {
-    return { error: `schema validation failed: ${validated.error.message}` };
-  }
+  if (!validated.success) return { error: `schema validation failed: ${validated.error.message}` };
   const manifest = validated.data;
 
   if (manifest.requiredEnv && manifest.requiredEnv.length > 0) {
-    // Treat values held in the encrypted integration store (via the
-    // env-sync allowlist) as satisfying the check, and surface them on
-    // process.env so the LangChain constructor — which reads env vars
-    // directly — picks them up. Mirrors how MCP children + local_exec
-    // already inherit `getInjectedSubprocessEnv()`. Swallow store
-    // errors (e.g. master key locked) so the loader still falls back
-    // to the plain process.env check.
     let injected: Record<string, string> = {};
     try {
       injected = getInjectedSubprocessEnv();
     } catch { /* keep injected empty */ }
     for (const k of manifest.requiredEnv) {
       const current = process.env[k];
-      if ((!current || current.trim() === "") && injected[k]) {
-        process.env[k] = injected[k];
-      }
+      if ((!current || current.trim() === "") && injected[k]) process.env[k] = injected[k];
     }
     const missing = manifest.requiredEnv.filter((k) => !process.env[k] || process.env[k]!.trim() === "");
-    if (missing.length > 0) {
-      return { skip: `required env not set: ${missing.join(", ")}` };
-    }
+    if (missing.length > 0) return { skip: `required env not set: ${missing.join(", ")}` };
   }
 
-  let resolved: string;
-  try {
-    resolved = req.resolve(manifest.package);
-  } catch (err) {
-    return { error: `cannot resolve package "${manifest.package}": ${errorMessage(err)}` };
-  }
-
-  let mod: Record<string, unknown>;
-  try {
-    mod = loadResolvedModule(req, resolved);
-  } catch (err) {
-    return { error: `dynamic import failed: ${errorMessage(err)}` };
-  }
-
-  // Wildcard discovery: walk every function-valued export, try to
-  // construct it, keep the ones that look like a StructuredTool. Lets
-  // operators install a package like `@langchain/community/tools/tavily_search`
-  // and pick up `TavilySearchResults` + `TavilyExtract` + ... without
-  // authoring one manifest per export.
-  if (manifest.export === "*") {
-    return loadWildcardManifest(manifest, mod);
-  }
+  const resolved = stage(`cannot resolve package "${manifest.package}": `, () => req.resolve(manifest.package));
+  const mod = stage("dynamic import failed: ", () => loadResolvedModule(req, resolved));
+  if (manifest.export === "*") return loadWildcardManifest(manifest, mod);
 
   const exportName = manifest.export;
   const Ctor = mod[exportName];
-  if (typeof Ctor !== "function") {
-    return { error: `export "${exportName}" is not a function/constructor` };
-  }
-
-  let instance: unknown;
-  try {
-    instance = new (Ctor as new (args?: Record<string, unknown>) => unknown)(manifest.args);
-  } catch (err) {
-    return { error: `constructor threw: ${errorMessage(err)}` };
-  }
-
+  if (typeof Ctor !== "function") return { error: `export "${exportName}" is not a function/constructor` };
+  const instance: unknown = stage("constructor threw: ", () =>
+    new (Ctor as new (args?: Record<string, unknown>) => unknown)(manifest.args));
   if (!isStructuredTool(instance)) {
     return { error: `export "${exportName}" did not produce a StructuredTool (missing name/description/schema/invoke)` };
   }
-
   return registerManifestTools(manifest, [instance]);
 }
 
-// Manifest may pin the capability; otherwise auto-derive it from each
-// tool's verb so operators don't have to classify every entry.
-function registerManifestTools(
-  manifest: LangChainPackageManifest,
-  instances: StructuredToolInterface[],
-): ManifestOutcome {
+function registerManifestTools(manifest: LangChainPackageManifest, instances: StructuredToolInterface[]): ManifestOutcome {
   const bucket: Record<"read" | "write" | "execute", StructuredToolInterface[]> = { read: [], write: [], execute: [] };
   for (const instance of instances) bucket[manifest.capability ?? categorizeByVerb(instance.name)].push(instance);
   try {
@@ -307,16 +195,11 @@ function registerManifestTools(
   }
 }
 
-function loadWildcardManifest(
-  manifest: LangChainPackageManifest,
-  mod: Record<string, unknown>,
-): ManifestOutcome {
+function loadWildcardManifest(manifest: LangChainPackageManifest, mod: Record<string, unknown>): ManifestOutcome {
   const instances = new Map<string, StructuredToolInterface>();
   for (const value of Object.values(mod)) {
     if (typeof value !== "function") continue;
     let instance: unknown;
-    // Try with args first (covers tools that need configuration), then
-    // fall back to no-args (covers tools where args would throw).
     try {
       instance = new (value as new (a?: Record<string, unknown>) => unknown)(manifest.args);
     } catch {
@@ -330,17 +213,11 @@ function loadWildcardManifest(
   }
 
   if (instances.size === 0) {
-    return {
-      error: `wildcard import: no exports in "${manifest.package}" produced a StructuredTool`,
-    };
+    return { error: `wildcard import: no exports in "${manifest.package}" produced a StructuredTool` };
   }
   return registerManifestTools(manifest, [...instances.values()]);
 }
 
-/**
- * A `require` anchored inside the operator's packages dir so its
- * node_modules wins over Jarela's. Same trick as lib/tools/runtime/external.ts.
- */
 export function operatorRequire(packagesDir: string): NodeJS.Require {
   const { createRequire } = (
     process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
@@ -360,72 +237,31 @@ export function isStructuredTool(v: unknown): v is StructuredToolInterface {
   );
 }
 
-/**
- * Load a resolved-on-disk module into the loader's address space.
- *
- * Uses the manifest-anchored `createRequire` rather than `await
- * import(file://…)` because Next.js's server bundler intercepts dynamic
- * `import()` calls and cannot resolve a `file://` URL to an installed
- * module at runtime — the operator hits "Cannot find module
- * 'file:///…/wikipedia_query_run.cjs'" even when the file exists.
- * On supported Node 24.15.0+ runtimes, `require()` transparently
- * handles ESM modules too, so this single code path covers both .cjs
- * and "type": "module" packages.
- */
 export function loadResolvedModule(req: NodeJS.Require, resolved: string): Record<string, unknown> {
   const loaded = req(resolved) as Record<string, unknown> | { default?: Record<string, unknown> };
-  // ESM modules required from CJS expose their named exports on the
-  // returned namespace object directly, but some bundles only set
-  // `default`. Merge so callers can read either shape.
   if (loaded && typeof loaded === "object" && "default" in loaded && loaded.default && typeof loaded.default === "object") {
     return { ...(loaded.default as Record<string, unknown>), ...loaded };
   }
   return loaded as Record<string, unknown>;
 }
 
-/** @internal — test-only: unregister every loaded tool and drop cache. */
 export function _resetLangChainPackages(): void {
   for (const handle of handles.splice(0)) handle.unregister();
   cached = null;
   inflight = null;
 }
 
-/**
- * Packages that BOTH Jarela and operator-loaded LangChain packages
- * depend on. If Node's resolver lands on a different physical copy for
- * the operator package than for Jarela itself, `instanceof` checks
- * break across the boundary — e.g. a `ToolMessage` returned by an
- * operator tool fails `chunk instanceof ToolMessage` in `lib/agents/
- * llm.ts` because the two `ToolMessage` classes were evaluated from
- * different files. The tool_result chunk is then silently dropped and
- * the UI stalls on a "running" pill.
- *
- * Add packages here when they expose constructors that Jarela checks
- * with `instanceof` across the operator/host boundary.
- */
 const SHARED_DEPS_TO_DEDUPE = ["@langchain/core"] as const;
 
-/**
- * For every subpath export of each shared dependency, force operator
- * packages to use Jarela's physical copy instead of any stray copy
- * Node's parent-directory walk happened to land on. We do this by
- * pre-populating `require.cache` so the next `require("@langchain/
- * core/tools")` from operator code returns Jarela's already-evaluated
- * module object (same constructor identities).
- *
- * Idempotent: rerunning is a no-op once the aliases are in place.
- */
 function dedupeSharedDeps(operatorReq: NodeJS.Require): void {
   const cache = (operatorReq as unknown as { cache: NodeJS.Dict<NodeJS.Module> }).cache;
   for (const pkg of SHARED_DEPS_TO_DEDUPE) {
-    let pkgJson: { exports?: Record<string, unknown> };
+    let exportsField: Record<string, unknown> | undefined;
     try {
-      // Jarela's own resolution — this is the copy we want to win.
-      pkgJson = require(`${pkg}/package.json`) as { exports?: Record<string, unknown> };
+      exportsField = (require(`${pkg}/package.json`) as { exports?: Record<string, unknown> }).exports;
     } catch {
       continue;
     }
-    const exportsField = pkgJson.exports;
     if (!exportsField || typeof exportsField !== "object") continue;
 
     for (const subpath of Object.keys(exportsField)) {
@@ -435,8 +271,6 @@ function dedupeSharedDeps(operatorReq: NodeJS.Require): void {
         const operatorPath = operatorReq.resolve(modId);
         const jarelaPath = require.resolve(modId);
         if (operatorPath === jarelaPath) continue;
-        // Eagerly evaluate Jarela's copy so its module record sits in
-        // require.cache, then alias the operator-resolved path to it.
         require(modId);
         const jarelaModule = require.cache[jarelaPath];
         if (jarelaModule) cache[operatorPath] = jarelaModule;

@@ -1,24 +1,8 @@
-/**
- * Native Google Calendar tools — direct REST calls to
- * calendar.googleapis.com, sharing the Gmail OAuth client (one Google
- * account, one refresh token, one access-token cache; see
- * lib/integrations/gmail-oauth.ts).
- *
- * Scope is deliberately **events on existing calendars** plus a read-only
- * calendar list — no calendar create/delete and no ACL editing (that needs a
- * broader GMAIL_SCOPES entry and a reconnect). calendarId defaults to
- * "primary" so a quick event needs no list_calendars call; a Meet link is
- * gated behind `add_meet_link` so unused calls don't trip Google's quota.
- */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { citeAs } from "@/lib/utils/source-link";
-import {
-  googleFetch,
-  resolveGoogleAuth,
-  type GoogleAuth,
-} from "@/lib/integrations/gmail-oauth";
+import { googleFetch, resolveGoogleAuth, type GoogleAuth } from "@/lib/integrations/gmail-oauth";
 import { defaultEventWindow, eventWindowError, slimmedOrError } from "./event-window";
 
 const CALENDAR_BASE = "https://www.googleapis.com/calendar/v3";
@@ -26,8 +10,7 @@ const calendarFetch = (auth: GoogleAuth, path: string, init?: RequestInit) =>
   googleFetch(auth, "Calendar", CALENDAR_BASE, path, init);
 
 const RFC3339_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const rfc3339DateTime = z
-  .string()
+const rfc3339DateTime = z.string()
   .regex(RFC3339_DATETIME, "Use a full RFC3339 datetime, e.g. 2026-05-19T16:00:00-07:00 or 2026-05-19T23:00:00Z");
 
 interface CalendarListEntry {
@@ -63,8 +46,6 @@ interface CalendarEvent {
   attendees?: EventAttendee[];
 }
 
-// Slim down a full event to the fields the agent actually needs in a
-// thread response. Keeps tool outputs small enough not to blow context.
 function slimEvent(e: CalendarEvent): Record<string, unknown> {
   return {
     id: e.id,
@@ -144,9 +125,7 @@ export const calendarListEventsTool = tool(
       error?: string;
     };
     if ("error" in data && data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      events: (data.items ?? []).map(slimEvent),
-    });
+    return JSON.stringify({ events: (data.items ?? []).map(slimEvent) });
   },
   {
     name: "calendar_list_events",
@@ -193,12 +172,8 @@ export const calendarCreateEventTool = tool(
     const auth = resolveGoogleAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
-    // `subject` is accepted as an alias for `summary` so agents trained on
-    // Outlook vocabulary don't fail the schema on first try.
     const eventSummary = summary ?? subject;
-    if (!eventSummary) {
-      return JSON.stringify({ error: "summary (or subject) is required" });
-    }
+    if (!eventSummary) return JSON.stringify({ error: "summary (or subject) is required" });
     const windowError = eventWindowError(start_iso, end_iso);
     if (windowError) return JSON.stringify({ error: windowError });
 
@@ -220,21 +195,16 @@ export const calendarCreateEventTool = tool(
     };
     if (description) body.description = description;
     if (location) body.location = location;
-    if (attendees && attendees.length > 0) {
-      body.attendees = attendees.map((email) => ({ email }));
-    }
+    if (attendees && attendees.length > 0) body.attendees = attendees.map((email) => ({ email }));
     if (add_meet_link) {
       body.conferenceData = {
         createRequest: {
-          // requestId must be unique per createRequest; Google echoes it back.
           requestId: `jarela-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           conferenceSolutionKey: { type: "hangoutsMeet" },
         },
       };
     }
 
-    // conferenceDataVersion=1 is required for Google to honor the
-    // createRequest and provision a Meet URL. Harmless to set without it.
     const params = add_meet_link ? "?conferenceDataVersion=1" : "";
     const data = await calendarFetch(
       auth,

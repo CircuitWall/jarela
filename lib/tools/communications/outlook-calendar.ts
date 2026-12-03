@@ -1,31 +1,9 @@
-/**
- * Outlook Calendar tools via Microsoft Graph. Mirrors lib/tools/communications/calendar.ts
- * (the Google Calendar set) one-for-one so the agent's mental model
- * carries over between providers.
- *
- * Graph differences vs Google Calendar worth knowing:
- *   - Each event's start/end is { dateTime, timeZone }; dateTime is a local
- *     wall-clock value without an offset. Inputs are RFC3339 instants and
- *     are converted to that shape in the requested IANA or Windows zone (UTC by default).
- *     We pass an explicit `Prefer: outlook.timezone="UTC"`
- *     header so reads come back in UTC and the agent doesn't have to
- *     navigate two TZ namespaces.
- *   - Listing events in a window uses /calendarView (auto-expands
- *     recurring series), parallel to Google's `singleEvents=true`.
- *   - Online meetings use `isOnlineMeeting:true` +
- *     `onlineMeetingProvider:"teamsForBusiness"`. Provisioning a Teams
- *     link is gated behind `add_teams_link` to keep create_event cheap
- *     when the agent just wants a plain event.
- */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { findIanaFromWindows } from "winzones";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { citeAs } from "@/lib/utils/source-link";
-import {
-  graphFetch,
-  resolveMicrosoftAuth,
-} from "@/lib/integrations/microsoft-oauth";
+import { graphFetch, resolveMicrosoftAuth } from "@/lib/integrations/microsoft-oauth";
 import { defaultEventWindow, eventWindowError, slimmedOrError } from "./event-window";
 
 interface GraphCalendar {
@@ -94,10 +72,7 @@ function toGraphDateTime(value: string, timeZone: string): GraphDateTimeTimeZone
     if (!year || !month || !day || !hour || !minute || !second) {
       return { error: "could not convert datetime to Microsoft Graph local time" };
     }
-    return {
-      dateTime: `${year}-${month}-${day}T${hour}:${minute}:${second}${fractionalSecond}`,
-      timeZone,
-    };
+    return { dateTime: `${year}-${month}-${day}T${hour}:${minute}:${second}${fractionalSecond}`, timeZone };
   } catch {
     return { error: `unsupported timezone "${timeZone}"; use an IANA or Windows timezone such as America/Los_Angeles or Pacific Standard Time` };
   }
@@ -149,7 +124,6 @@ function slimEvent(e: GraphEvent): Record<string, unknown> {
   };
 }
 
-// Force UTC in responses so the agent doesn't juggle Windows-TZ names.
 const UTC_PREFER = { Prefer: 'outlook.timezone="UTC"' };
 
 function eventPath(eventId: string): string {
@@ -196,8 +170,6 @@ export const outlookCalendarListEventsTool = tool(
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const window = defaultEventWindow(time_min, time_max);
     const top = Math.min(Math.max(max_results ?? 25, 1), 100);
-    // /calendarView expands recurring series into individual instances —
-    // the closest parallel to Google's singleEvents=true.
     const base = calendar_id
       ? `/me/calendars/${encodeURIComponent(calendar_id)}/calendarView`
       : "/me/calendarView";
@@ -212,9 +184,7 @@ export const outlookCalendarListEventsTool = tool(
       error?: string;
     };
     if ("error" in data && data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      events: (data.value ?? []).map(slimEvent),
-    });
+    return JSON.stringify({ events: (data.value ?? []).map(slimEvent) });
   },
   {
     name: "outlook_calendar_list_events",
@@ -245,9 +215,7 @@ export const outlookCalendarGetEventTool = tool(
     description:
       "Fetch one Outlook calendar event by id. Returns the same slim shape as " +
       "outlook_calendar_list_events but for a single event.",
-    schema: z.object({
-      event_id: z.string().describe("Event id (from outlook_calendar_list_events)"),
-    }),
+    schema: z.object({ event_id: z.string().describe("Event id (from outlook_calendar_list_events)") }),
   },
 );
 
@@ -259,12 +227,8 @@ export const outlookCalendarCreateEventTool = tool(
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
-    // `summary` is accepted as an alias for `subject` so agents trained on
-    // Google Calendar's vocabulary don't fail the schema on first try.
     const eventSubject = subject ?? summary;
-    if (!eventSubject) {
-      return JSON.stringify({ error: "subject (or summary) is required" });
-    }
+    if (!eventSubject) return JSON.stringify({ error: "subject (or summary) is required" });
     const windowError = eventWindowError(start_iso, end_iso);
     if (windowError) return JSON.stringify({ error: windowError });
 
@@ -403,9 +367,7 @@ export const outlookCalendarDeleteEventTool = tool(
       "Delete an Outlook calendar event by id. Attendees are notified. Returns " +
       "`{ ok: true, id }` on success. Use outlook_calendar_list_events to find " +
       "the event id first if you only know the title/time.",
-    schema: z.object({
-      event_id: z.string().describe("Event id to delete"),
-    }),
+    schema: z.object({ event_id: z.string().describe("Event id to delete") }),
   },
 );
 

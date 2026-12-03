@@ -25,16 +25,11 @@ export const memoryReadTool = tool(
     if (!row) return JSON.stringify(null);
     const revision = include_revision === true;
     const history = include_history === true;
-    // The default contract returns the stored value only. Structured records
-    // omit their maintenance-only revision history unless explicitly asked.
     if (!revision && history) return row.value;
     const parsed = parseStoredMemoryValue(row.value);
     const value = history ? parsed : withoutHistory(parsed);
     if (!revision) return typeof value === "string" ? row.value : JSON.stringify(value);
 
-    // Fingerprint the raw stored bytes (ciphertext for sensitive namespaces)
-    // before getMemory decrypted or lazily migrated them, or the marker will
-    // not match what memory_apply_maintenance compares against.
     const stored = getStoredMemoryValue(namespace, key);
     if (!stored) return JSON.stringify(null);
     return JSON.stringify({

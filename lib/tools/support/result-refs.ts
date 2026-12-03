@@ -8,8 +8,6 @@ const DEFAULT_PREVIEW_BYTES = 4 * 1024;
 const MAX_READ_BYTES = 1024 * 1024;
 const JSON_ARRAY_PREVIEW_ITEMS = 20;
 const FILES_ROUTE_PREFIX = "/api/v1/files/";
-// One path segment of the files route, stopping before any wrapper the model
-// may have copied along with it (`)`, `]`, quote, query, fragment, ...).
 const REF_SEGMENT = /^[A-Za-z0-9._%-]+/;
 const CONTENT_HASH_NAME = /^[A-F0-9]{64}(?:\.[A-Za-z0-9]+)?$/;
 
@@ -117,8 +115,6 @@ export async function readToolResultRef(args: {
     name = resolved.name;
     try {
       const stat = await file.stat();
-      // Read a few bytes either side so the window can be moved onto UTF-8
-      // character boundaries; paging must never split a multi-byte character.
       const windowStart = Math.min(Math.max(0, offset - 3), stat.size);
       const windowLength = Math.max(0, Math.min(stat.size - windowStart, offset - windowStart + limit + 3));
       const buf = Buffer.alloc(windowLength);
@@ -153,10 +149,6 @@ export async function readToolResultRef(args: {
   }
 }
 
-// Envelopes publish `uri` (the /api/v1/files route), `name`, and sometimes an
-// absolute `path` side by side, so a copied locator can arrive in any of those
-// forms. Map each back to the bare stored name; everything else stays as-is and
-// fails the isSafeFileName check, which is what keeps path traversal out.
 async function toStoredName(raw: unknown): Promise<string> {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
@@ -183,9 +175,6 @@ function decodeRefSegment(segment: string): string {
   }
 }
 
-// Stored spill names are `<lowercase sha256>.<ext>`. Fold a copied uppercase
-// hash so the reference resolves on case-sensitive file systems too; names that
-// are not content-addressed are left untouched.
 function normalizeStoredName(name: string): string {
   return CONTENT_HASH_NAME.test(name) ? name.toLowerCase() : name;
 }
@@ -195,7 +184,6 @@ async function openToolResultFile(name: string): Promise<
 > {
   const { fileAbsPath } = await import("@/lib/files");
   if (!/^[a-f0-9]{64}$/.test(name)) return { name, file: await fsp.open(fileAbsPath(name)!, "r") };
-  // Older callers copied the content hash rather than the full result filename.
   const matches: string[] = [];
   for (const extension of ["json", "txt"]) {
     const candidate = `${name}.${extension}`;
@@ -229,8 +217,6 @@ function buildPreview(value: string, mimeType: string): { value: unknown; bytes:
     try {
       const parsed = JSON.parse(value) as unknown;
       if (Array.isArray(parsed)) {
-        // Cap by bytes as well as items: a few huge rows must not smuggle the
-        // whole result back inline.
         for (let n = Math.min(parsed.length, JSON_ARRAY_PREVIEW_ITEMS); n > 0; n--) {
           const preview = parsed.slice(0, n);
           const bytes = Buffer.byteLength(JSON.stringify(preview));

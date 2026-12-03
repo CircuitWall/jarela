@@ -38,13 +38,8 @@ export const readHarnessTool = tool(
     name: "read_harness",
     description:
       "Read one agent harness preset, including section enabled flags and bodies. Read-only. Built-in harnesses are immutable; create a custom harness via proposal if changes are needed.",
-    schema: z.object({
-      id: z.string().describe("Harness id, e.g. 'builtin:default' or 'custom:<uuid>'."),
-    }),
+    schema: z.object({ id: z.string().describe("Harness id, e.g. 'builtin:default' or 'custom:<uuid>'.") }),
   },
 );
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { read: [listHarnessesTool, readHarnessTool] },
-});
+registerLangChainPackage({ category: "Config", tools: { read: [listHarnessesTool, readHarnessTool] } });

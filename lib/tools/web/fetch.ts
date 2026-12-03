@@ -9,16 +9,8 @@ import { errorMessage } from "@/lib/utils/error";
 import { readResponseTextCapped } from "@/lib/utils/http-json";
 import { getDeepSeekWebApiKey, postDeepSeekWebTool } from "./deepseek";
 
-const DeepSeekFetchResponseSchema = z.object({
-  title: z.string(),
-  content: z.string(),
-});
+const DeepSeekFetchResponseSchema = z.object({ title: z.string(), content: z.string() });
 
-// Whether the SSRF refusal for a private/loopback host should be
-// overridden because the user explicitly approved this host (with
-// ssrf_bypass=1) via the allowed-sites Settings panel. Lets the agent
-// reach intranet/SSO sites the user logged into in their browser
-// without flipping the global JARELA_ALLOW_PRIVATE_FETCH escape hatch.
 function ssrfBypassedForUrl(url: string): boolean {
   try {
     const host = new URL(url).hostname;
@@ -29,16 +21,8 @@ function ssrfBypassedForUrl(url: string): boolean {
   }
 }
 
-// JARELA_FETCH_TOOL_MAX_BYTES overrides the byte cap.
 function maxBytes(): number { return getConfig().fetchToolMaxBytes; }
-// Internal cap on a single fetch. The agent's wall-clock budget on the
-// tool call (see lib/tools/support/wallclock.ts) is the primary deadline; this is
-// a leak backstop that actually closes the socket via AbortController so a
-// stuck server can't tie up an fd indefinitely.
 const FETCH_INTERNAL_TIMEOUT_MS = 120_000;
-// Defense against SSRF redirect chains: every Location-hop is re-checked
-// against the SSRF policy. Cap the chain so a malicious server can't
-// pin us in a redirect loop.
 const MAX_REDIRECTS = 5;
 
 function extractTitle(html: string): string | null {
@@ -46,14 +30,6 @@ function extractTitle(html: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-// Pull image URLs out of a fetched page so the agent can embed them in its
-// reply via standard markdown `![alt](url)`. We expose three categories:
-//   - og: the page's primary OG image (most useful — chosen by the publisher)
-//   - twitter: the Twitter card image (close second)
-//   - samples: the first few <img src=…> tags (fallback when meta is missing)
-//
-// All URLs are resolved to absolute against the final fetched URL so the
-// agent can use them as-is. Data URIs and tracking pixels are filtered out.
 function extractImages(html: string, baseUrl: string): {
   og: string | null;
   twitter: string | null;
@@ -72,7 +48,6 @@ function extractImages(html: string, baseUrl: string): {
   for (const m of html.matchAll(/<img[^>]+src=["']([^"']+)["']/gi)) {
     const src = m[1];
     if (!src || src.startsWith("data:")) continue;
-    // Skip obvious tracking pixels and tiny svgs.
     if (/(?:1x1|pixel|spacer)\.(?:gif|png)/i.test(src)) continue;
     const abs = resolveUrl(src, baseUrl);
     if (!abs || seen.has(abs)) continue;
@@ -81,11 +56,7 @@ function extractImages(html: string, baseUrl: string): {
     if (samples.length >= 6) break;
   }
 
-  return {
-    og: resolveUrl(og, baseUrl),
-    twitter: resolveUrl(twitter, baseUrl),
-    samples,
-  };
+  return { og: resolveUrl(og, baseUrl), twitter: resolveUrl(twitter, baseUrl), samples };
 }
 
 function resolveUrl(u: string | null | undefined, base: string): string | null {
@@ -93,10 +64,6 @@ function resolveUrl(u: string | null | undefined, base: string): string | null {
   try { return new URL(u, base).toString(); } catch { return null; }
 }
 
-// Manual redirect chasing so each hop is re-checked against the SSRF
-// policy. A 30x to an attacker-controlled host could otherwise bounce us
-// into 169.254.x even though the initial URL looked public. Returns the
-// final Response + URL, or an error JSON string for the tool to forward.
 async function followRedirectsWithSsrfCheck(
   startUrl: string,
   signal: AbortSignal,
@@ -104,10 +71,6 @@ async function followRedirectsWithSsrfCheck(
   let currentUrl = startUrl;
   let res: Response;
   for (let hop = 0; ; hop++) {
-    // Re-resolve cookies on every hop against the *current* URL's host.
-    // A redirect off an allow-listed host strips the Cookie header so we
-    // never leak intranet.example.com cookies to a redirect that lands
-    // somewhere else.
     const cookieHeader = getCookieHeaderForUrl(currentUrl);
     const headers: Record<string, string> = {
       "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36",
@@ -115,11 +78,7 @@ async function followRedirectsWithSsrfCheck(
       "Accept-Language": "en-US,en;q=0.9",
     };
     if (cookieHeader) headers["Cookie"] = cookieHeader;
-    res = await fetch(currentUrl, {
-      signal,
-      redirect: "manual",
-      headers,
-    });
+    res = await fetch(currentUrl, { signal, redirect: "manual", headers });
     if (res.status < 300 || res.status >= 400) break;
     const loc = res.headers.get("location");
     if (!loc) break;
@@ -141,12 +100,7 @@ async function followRedirectsWithSsrfCheck(
   return { res, finalUrl: res.url || currentUrl };
 }
 
-function formatFetchError(
-  err: unknown,
-  url: string,
-  ctrl: AbortController,
-  timeoutMs: number,
-): string {
+function formatFetchError(err: unknown, url: string, ctrl: AbortController, timeoutMs: number): string {
   const msg = errorMessage(err);
   const aborted = ctrl.signal.aborted
     || (err instanceof Error && (err.name === "AbortError" || /abort/i.test(msg)));
@@ -171,13 +125,6 @@ export const webFetchTool = tool(
     const MAX_BYTES = maxBytes();
     const timeout = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
     try {
-      // SSRF guard. The LLM controls `url`, and our HTTP middleware
-      // treats loopback callers as the host machine's admin user — a
-      // prompt-injected page could otherwise ask the agent to fetch
-      // http://127.0.0.1:4312/api/v1/... and elevate. Same story for
-      // 169.254.169.254 (cloud metadata) and the RFC1918 ranges.
-      // Operators with a legitimate intranet need can opt back in via
-      // JARELA_ALLOW_PRIVATE_FETCH=1.
       const initialCheck = await checkPublicUrl(url);
       if (!initialCheck.allowed && !ssrfBypassedForUrl(url)) {
         return JSON.stringify({
@@ -187,7 +134,6 @@ export const webFetchTool = tool(
       }
 
       const deepSeekApiKey = getDeepSeekWebApiKey();
-      // Preserve local authentication, HTML, and private-fetch behavior.
       if (
         deepSeekApiKey &&
         mode !== "html" &&
@@ -274,7 +220,4 @@ export const webFetchTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Web",
-  tools: { read: [webFetchTool] },
-});
+registerLangChainPackage({ category: "Web", tools: { read: [webFetchTool] } });

@@ -24,9 +24,6 @@ const AUTO_STATE_KEY = "auto-file";
 const AUTO_FINGERPRINT_SCOPE = "tool-telemetry-issues";
 const AUTO_FINGERPRINT_KEY = "last-filed";
 const AUTO_SIGNATURE_KEY_PREFIX = "signature:";
-// A filed complaint is not refiled for the same failure signature until this
-// window passes. Long enough to stop nightly duplicates, short enough that a
-// regression of a fixed failure resurfaces.
 const AUTO_REFILE_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 const AUTO_THRESHOLD_SCOPE = "internal-metric-thresholds";
 const TOOL_FAILURE_TOTAL_METRIC = "tool_failure_patterns_total";
@@ -114,9 +111,7 @@ export async function createToolTelemetryGitHubIssue(input: {
   });
   const text = await res.text();
   const data = parseJsonSafe(text);
-  if (!res.ok) {
-    return { ok: false, error: `GitHub ${res.status}: ${text.slice(0, 500)}` };
-  }
+  if (!res.ok) return { ok: false, error: `GitHub ${res.status}: ${text.slice(0, 500)}` };
   return {
     ok: true,
     number: typeof data.number === "number" ? data.number : null,
@@ -393,10 +388,6 @@ function truncateBody(body: string): string {
   return `${body.slice(0, MAX_BODY_CHARS - 80)}\n\n_Trimmed to ${MAX_BODY_CHARS} characters._`;
 }
 
-// Fingerprint the failure identity, not the rendered body. The body carries
-// running totals and timestamps that move on every call, so hashing it made a
-// nightly re-run look like new evidence and refiled the same complaint once a
-// day (issues #951-#962 were one such family).
 function fingerprintIssue(title: string, rows: readonly TelemetryToolRow[]): string {
   const signature = rows
     .map((row) => [
@@ -417,12 +408,7 @@ async function githubTokenConfigured(): Promise<boolean> {
   return Boolean(await resolveGithubToken());
 }
 
-/**
- * ADR-0015 auth contract: `GITHUB_TOKEN`/`GH_TOKEN` env first, then the
- * credential saved in Settings → Credentials. Reading env alone made the
- * filer skip with `github_token_missing` on installs that authenticate
- * GitHub through the stored credential only.
- */
+// ADR-0015
 async function resolveGithubToken(): Promise<string | undefined> {
   const fromEnv = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
   if (fromEnv) return fromEnv;
@@ -443,7 +429,4 @@ function parseJsonSafe(text: string): Record<string, unknown> {
   }
 }
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { write: [reportToolTelemetryIssueTool] },
-});
+registerLangChainPackage({ category: "Config", tools: { write: [reportToolTelemetryIssueTool] } });

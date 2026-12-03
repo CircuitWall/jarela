@@ -1,12 +1,3 @@
-// generate_voice: synthesize spoken audio from text using Gemini TTS and
-// return a /api/v1/files/ URL the assistant should embed in its reply.
-//
-// Voice/model are NOT exposed to the agent — they're locked to the
-// active agent's per-agent voice config (set by the user in AgentEditor).
-// The agent only controls *what* to say, *how* to say it (style), and
-// whether to autoplay. Multi-speaker scenes still allow per-speaker
-// voice selection because that's compositional, not preference.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -42,15 +33,11 @@ function resolveAgentVoice(config?: RunnableConfig): { model: string; voice: str
 
 export const generateVoiceTool = withStreamDefault(tool(
   async ({ text, style, speakers, autoplay }, config) => {
-    // A reply-level `[[tone: …]]` marker is honoured here too, so an agent that
-    // carries the convention into a tool call does not get it read aloud.
     const directives = parseVoiceDirectives(text ?? "");
     const resolvedStyle = style?.trim() || directives.style || undefined;
     const trimmed = directives.text.trim();
     if (!trimmed) throw new Error("text is required and must be non-empty");
-    if (trimmed.length > MAX_TEXT_CHARS) {
-      throw new Error(`text exceeds ${MAX_TEXT_CHARS} character cap`);
-    }
+    if (trimmed.length > MAX_TEXT_CHARS) throw new Error(`text exceeds ${MAX_TEXT_CHARS} character cap`);
 
     const apiKey = resolveGoogleApiKey();
     if (!apiKey) {
@@ -124,7 +111,4 @@ export const generateVoiceTool = withStreamDefault(tool(
   },
 ), true);
 
-registerLangChainPackage({
-  category: "Voice",
-  tools: { execute: [generateVoiceTool] },
-});
+registerLangChainPackage({ category: "Voice", tools: { execute: [generateVoiceTool] } });

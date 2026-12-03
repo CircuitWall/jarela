@@ -80,13 +80,9 @@ export const writeSkillTool = tool(
     description:
       "Create or update a skill in the skills directory as a complete SKILL.md file, compatible with VS Code Copilot and other tools. The required content argument must contain the full markdown file, including its heading and instructions; do not omit it or send only a patch. Use this for user-requested skill edits and for proactive, scoped skill improvements that make repeated task handling more reliable.",
     schema: z.object({
-      id: z
-        .string()
-        .regex(/^[\p{L}\p{N}\p{M}_-]+$/u, "Letters, digits, underscores, and hyphens only")
+      id: z.string().regex(/^[\p{L}\p{N}\p{M}_-]+$/u, "Letters, digits, underscores, and hyphens only")
         .describe("Skill ID used as the directory name (e.g. 'code-review')"),
-      content: z
-        .string({ error: CONTENT_REQUIRED_MESSAGE })
-        .refine((value) => value.trim().length > 0, CONTENT_REQUIRED_MESSAGE)
+      content: z.string({ error: CONTENT_REQUIRED_MESSAGE }).refine((value) => value.trim().length > 0, CONTENT_REQUIRED_MESSAGE)
         .describe("Full markdown content of the skill: optional name/description YAML frontmatter, then a # Heading."),
     }),
   },

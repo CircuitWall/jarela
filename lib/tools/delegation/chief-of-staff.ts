@@ -1,9 +1,3 @@
-// Chief-of-staff tools: preflight a handoff, review a delegate's evidence, and
-// rank open delegations for a cadence decision. These tools are read-only and
-// deterministic — execution stays with claude_delegate / codex_delegate /
-// copilot_delegate / delegate_to_agent, and every irreversible action still
-// needs the user.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
@@ -79,10 +73,6 @@ function readLiveCadence(threadId?: string): LiveCadence {
   };
 }
 
-// The live store owns status and timestamps: it observed whether the job is
-// still running. A supplied record contributes the coordinator's review fields
-// for the same id — the verdict, attempt count, or blocker — without letting a
-// stale supplied status hide a finished job.
 function mergeCadenceRecords(provided: DelegationRecord[], live: DelegationRecord[]): DelegationRecord[] {
   const merged = new Map(live.map((record) => [record.id, record]));
   for (const record of provided) {

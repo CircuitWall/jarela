@@ -1,14 +1,3 @@
-// generate_image: produce an image from a text prompt using Google's Gemini
-// image-generation models (a.k.a. "nano banana") via the Generative Language
-// REST API. Falls back to Imagen if the user picks one of those model ids.
-//
-// API key resolution: integrations store ("google" → api_key) →
-// GEMINI_API_KEY env → GOOGLE_API_KEY env. The Integrations panel is the
-// recommended way to set this.
-//
-// Output: PNG bytes written to ~/.jarela/files/<uuid>.png. The tool returns
-// a relative URL the chat renderer can embed via markdown `![alt](url)`.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -169,15 +158,10 @@ export const generateImageTool = withStreamDefault(tool(
         ),
       count: z.number().int().min(1).max(4).optional()
         .describe("Number of images to generate. Only honored by Imagen models; Gemini models always return 1."),
-      aspect_ratio: z
-        .enum(["1:1", "3:4", "4:3", "9:16", "16:9"])
-        .optional()
+      aspect_ratio: z.enum(["1:1", "3:4", "4:3", "9:16", "16:9"]).optional()
         .describe("Aspect ratio. Only honored by Imagen models; ignored by Gemini image models."),
     }),
   },
 ), true);
 
-registerLangChainPackage({
-  category: "Images",
-  tools: { execute: [generateImageTool] },
-});
+registerLangChainPackage({ category: "Images", tools: { execute: [generateImageTool] } });

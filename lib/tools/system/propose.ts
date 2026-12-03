@@ -34,12 +34,8 @@ function validateProposalPayload(kind: string, payload: Record<string, unknown>)
   if (kind === "enable_tool_category") {
     return hasString("category") ? null : "enable_tool_category requires category";
   }
-  if (kind === "enable_dropin_tool") {
-    return hasString("name") ? null : "enable_dropin_tool requires name";
-  }
-  if (kind === "update_agent") {
-    return hasString("agent_id") ? null : "update_agent requires agent_id";
-  }
+  if (kind === "enable_dropin_tool") return hasString("name") ? null : "enable_dropin_tool requires name";
+  if (kind === "update_agent") return hasString("agent_id") ? null : "update_agent requires agent_id";
   if (kind === "start_oauth") {
     return hasString("integration_id") ? null : "start_oauth requires integration_id";
   }
@@ -48,15 +44,11 @@ function validateProposalPayload(kind: string, payload: Record<string, unknown>)
       ? null
       : "set_provider_key requires name, provider, and model_id";
   }
-  if (kind === "enable_integration") {
-    return hasString("id") ? null : "enable_integration requires id";
-  }
+  if (kind === "enable_integration") return hasString("id") ? null : "enable_integration requires id";
   if (kind === "upsert_harness") {
     return hasString("name") && hasObject("sections") ? null : "upsert_harness requires name and sections";
   }
-  if (kind === "allow_site") {
-    return hasString("hostname") ? null : "allow_site requires hostname";
-  }
+  if (kind === "allow_site") return hasString("hostname") ? null : "allow_site requires hostname";
   return null;
 }
 
@@ -75,9 +67,8 @@ export const proposeConfigChangeTool = tool(
     const storedPayload = kind === "ask_choice" ? choiceProposalSchema.parse(payload)
       : isArtifactProposalKind(kind) ? prepareArtifactProposal(kind, payload) : payload;
     const row = createPendingAction({ agent_id: agentId, kind, payload: storedPayload, reason });
-    // Surface as a browser notification so the user notices even if not on this agent.
     publishNotification({
-      type: "run_completed", // reuse channel; UI can branch on preview text
+      type: "run_completed",
       thread_id: "",
       agent_id: agentId,
       status: "done",
@@ -183,9 +174,7 @@ export const checkProposalTool = tool(
   {
     name: "check_proposal",
     description: "Check a submitted change or choice proposal by id. For ask_choice, returns the original choice question/options and reason alongside selected_values and optional text in approved results, even after intervening chat. Reconcile late answers with newer instructions; an answer does not itself execute or approve another change.",
-    schema: z.object({
-      proposal_id: z.string(),
-    }),
+    schema: z.object({ proposal_id: z.string() }),
   },
 );
 
@@ -195,8 +184,5 @@ function safeParse(s: string): unknown {
 
 registerLangChainPackage({
   category: "Config",
-  tools: {
-    read: [checkProposalTool],
-    write: [proposeConfigChangeTool],
-  },
+  tools: { read: [checkProposalTool], write: [proposeConfigChangeTool] },
 });

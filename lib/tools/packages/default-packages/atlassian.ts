@@ -10,12 +10,6 @@ const execute = optionalTools<StructuredToolInterface>("@circuitwall/atlassian-l
 const setAuthResolver = optionalFunction("@circuitwall/atlassian-langchain", "setAuthResolver", () => undefined);
 const resolveAuthFromEnv = optionalFunction("@circuitwall/atlassian-langchain", "resolveAtlassianAuthFromEnv", () => ({ error: "Atlassian package is not installed." }));
 
-/**
- * OAuth fallback: an integrations-store row written by the "Connect
- * Atlassian" flow holds client_id/client_secret/refresh_token. Exchange the
- * refresh token for an access token (cached in lib/integrations/atlassian-oauth)
- * and hand the package a Bearer-token auth shape.
- */
 export async function resolveAtlassianOAuthStoreAuth(
   raw: Record<string, string>,
 ): Promise<Record<string, unknown> | { error: string } | null> {

@@ -1,21 +1,11 @@
-// Shared projection of Jarela's configured MCP servers into the inline shapes
-// provider SDKs accept for a delegate session.
-//
-// Secrets (stdio env vars, HTTP headers) flow from the decrypted store spec
-// straight into the SDK map and must never be logged or turned into a step.
-// Unknown, disabled, malformed, and undecryptable servers are skipped: one bad
-// server must not fail a delegate session.
-
 import { getMcpServer, type McpServerRow } from "@/lib/stores/mcp-servers";
 
-/** A stdio MCP server as the provider SDKs accept it inline. */
 export interface McpStdioServerConfig {
   command: string;
   args?: string[];
   env?: Record<string, string>;
 }
 
-/** An HTTP MCP server as the provider SDKs accept it inline. */
 export interface McpHttpServerConfig {
   type: "http";
   url: string;
@@ -69,11 +59,7 @@ function projectRow(row: McpServerRow): McpServerConfig | null {
   return null;
 }
 
-/**
- * Resolve the named servers into the SDK-side map. An empty or absent list
- * yields an empty map. Skips unknown, disabled, malformed, and undecryptable
- * servers instead of throwing.
- */
+// Secrets flow straight into the SDK map and must never be logged or turned into a step.
 export function buildMcpServers(names?: readonly string[]): McpServerMap {
   const servers: McpServerMap = {};
   if (!names?.length) return servers;
@@ -83,11 +69,9 @@ export function buildMcpServers(names?: readonly string[]): McpServerMap {
     try {
       row = getMcpServer(name);
     } catch {
-      // Undecryptable spec or an unavailable store: skip this server.
       continue;
     }
     if (!row || row.enabled !== 1) continue;
-    // Malformed specs are skipped by projectRow rather than thrown.
     const config = projectRow(row);
     if (config) servers[name] = config;
   }

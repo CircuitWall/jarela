@@ -9,29 +9,12 @@ import { checkFsAllowed, resolveSafetyMode } from "../security/safety";
 import { getConfig } from "@/lib/env/config";
 import { currentWorkspace, type ToolConfig } from "./workspace-context";
 import { buildOutline, capOutline, shouldOutline } from "./file-outline";
-import {
-  locateOldString,
-  buildNotFoundDiagnostic,
-  buildMultipleMatchesDiagnostic,
-  applyEditAttempt,
-} from "./edit-match";
+import { locateOldString, buildNotFoundDiagnostic, buildMultipleMatchesDiagnostic, applyEditAttempt } from "./edit-match";
 
-// Dedicated file tools: shell-driven edits are hostile to in-place changes
-// (quoting differs per shell, multi-line strings break under cmd.exe), so
-// agents get a first-class read/write/targeted-edit surface.
-
-// JARELA_FILES_MAX_READ_BYTES / JARELA_FILES_MAX_WRITE_BYTES override these.
-// MAX_LIST_JSON_BYTES isn't user-tunable: the cap exists to keep file_list
-// JSON inside one LLM context budget; raising it just shifts the failure.
 function maxReadBytes(): number { return getConfig().filesMaxReadBytes; }
 function maxWriteBytes(): number { return getConfig().filesMaxWriteBytes; }
 const MAX_LIST_JSON_BYTES = 24_000;
 
-// Wall-clock backstop for a single fs.* call. Cloud-sync providers, network
-// mounts, and AV scanners can wedge fs calls indefinitely; this names the
-// stalled path instead of a generic run timeout. The agent-controlled budget
-// in lib/tools/support/wallclock.ts is the primary deadline — this only fires
-// when that budget is even longer.
 const FS_DEADLINE_BACKSTOP_MS = 360_000;
 export async function withFsDeadline<T>(
   label: string,
@@ -69,8 +52,6 @@ function mkdirParent(label: string, abs: string): Promise<string | undefined> {
   return withFsDeadline(label, path.dirname(abs), () => fs.mkdir(path.dirname(abs), { recursive: true }));
 }
 
-// If the destination is an existing directory, the source lands INSIDE it
-// preserving its basename — matches `mv src dir/` / `cp src dir/` semantics.
 async function resolveDestination(label: string, srcAbs: string, dstAbs: string) {
   const dstStat = await statOrNull(label, dstAbs);
   if (!dstStat?.isDirectory()) return { dstAbs, dstStat };
@@ -83,10 +64,6 @@ function clip(text: string, max: number): { value: string; truncated: boolean } 
   return { value: text.slice(0, max), truncated: true };
 }
 
-// Resolve agent-supplied paths: `~` and absolute paths as given; bare relative
-// paths against the workspace root when one is set, otherwise $HOME. Never
-// the process cwd — in production that is the install dir, where a relative
-// write would land buried and look like the tool didn't run.
 export function resolvePath(p: string, workspaceRoot?: string): string {
   if (!p.trim()) throw new Error("path is required");
   let s = p.trim();
@@ -99,11 +76,6 @@ export function resolvePath(p: string, workspaceRoot?: string): string {
   return path.resolve(workspaceRoot ?? os.homedir(), s);
 }
 
-/**
- * Resolver factory bound to the current tool call's workspace context.
- * Returns a `resolve()` that handles ~/abs/relative paths and enforces
- * `scoped: true` (absolute paths outside the workspace root are refused).
- */
 export function pathResolverFor(config?: ToolConfig): {
   resolve: (p: string) => string;
   workspace?: ReturnType<typeof currentWorkspace>;
@@ -124,17 +96,8 @@ export function pathResolverFor(config?: ToolConfig): {
   };
 }
 
-// Filesystem denylist for agent-driven file tools. HOME is open by design,
-// but credential subtrees (SSH, GPG, cloud tokens, gh, kube, docker) are
-// refused, and writes to ~/.jarela are refused so a prompt-injected page
-// can't rewrite the app's own state. JARELA_ALLOW_SENSITIVE_FILES=1 opts back in.
 function isInside(abs: string, parent: string): boolean {
-  // Walk up to the nearest existing ancestor before calling realpathSync so
-  // that intermediate symlinks are followed even when the leaf doesn't exist
-  // yet (new-file write case). A simple try/catch fallback to path.resolve
-  // would miss e.g. /safe/evil_link/newfile where evil_link→/etc: realpathSync
-  // throws ENOENT on the non-existent leaf, the catch returns the lexical path,
-  // and path.relative produces no ".." — isInside returns true incorrectly.
+  // Resolve the nearest existing ancestor so symlinks above a not-yet-created leaf are still followed.
   const resolveReal = (p: string): string => {
     let current = p;
     const tail: string[] = [];
@@ -144,7 +107,7 @@ function isInside(abs: string, parent: string): boolean {
         return tail.reduceRight((acc, seg) => path.join(acc, seg), real);
       } catch {
         const up = path.dirname(current);
-        if (up === current) return p; // reached fs root, give up
+        if (up === current) return p;
         tail.push(path.basename(current));
         current = up;
       }
@@ -173,7 +136,7 @@ function sensitiveFiles(): string[] {
   const home = os.homedir();
   return [
     path.join(home, ".netrc"),
-    path.join(home, "_netrc"), // Windows convention
+    path.join(home, "_netrc"),
     path.join(home, ".pgpass"),
   ];
 }
@@ -208,7 +171,6 @@ export function assertSafePath(abs: string, op: "read" | "write"): void {
       );
     }
   }
-  // Filename-based defense: catch private-key files anywhere on disk.
   const base = path.basename(abs).toLowerCase();
   if (CREDENTIAL_BASENAMES.has(base) || base.endsWith(".pem") || base.endsWith(".key")) {
     throw new Error(
@@ -270,11 +232,6 @@ export const fileReadTool = tool(
         lineRange = { start: s, end: e };
       }
       const clipped = clip(content, maxReadBytes());
-      // Attach a structural outline on exploration reads only — when
-      // the agent already passed a line range it knows where it's
-      // going and the outline would just be noise. The outline lets
-      // the next call jump directly to a function / heading via
-      // start_line/end_line instead of grepping and guessing.
       const exploring = !start_line && !end_line;
       let outline: { entries: ReturnType<typeof buildOutline>; truncated: boolean } | null = null;
       if (exploring && shouldOutline(abs, raw)) {
@@ -337,14 +294,9 @@ const CONTENT_REQUIRED_MESSAGE =
 
 const writeSchema = z.object({
   path: z.string().describe(FILE_PATH_DESCRIPTION),
-  content: z
-    .string({ error: CONTENT_REQUIRED_MESSAGE })
-    .min(1, CONTENT_REQUIRED_MESSAGE)
+  content: z.string({ error: CONTENT_REQUIRED_MESSAGE }).min(1, CONTENT_REQUIRED_MESSAGE)
     .describe("Required: full UTF-8 file content, not a patch or partial fragment. Overwrites the file if it exists."),
-  create_dirs: z
-    .boolean()
-    .optional()
-    .describe("Create missing parent directories (default true)"),
+  create_dirs: z.boolean().optional().describe("Create missing parent directories (default true)"),
 });
 
 export const fileWriteTool = tool(
@@ -353,18 +305,12 @@ export const fileWriteTool = tool(
     try {
       abs = pathResolverFor(config).resolve(filePath);
       const cap = maxWriteBytes();
-      const contentBytes = Buffer.byteLength(content, "utf8");
-      if (contentBytes > cap) {
+      if (Buffer.byteLength(content, "utf8") > cap) {
         return JSON.stringify({ ok: false, path: abs, error: `content exceeds ${cap} bytes` });
       }
       assertSafePath(abs, "write");
       if (create_dirs !== false) await mkdirParent("file_write.mkdir", abs);
-      let existed = true;
-      try {
-        await withFsDeadline("file_write.access", abs, () => fs.access(abs));
-      } catch {
-        existed = false;
-      }
+      const existed = await withFsDeadline("file_write.access", abs, () => fs.access(abs)).then(() => true, () => false);
       await withFsDeadline("file_write", abs, () => fs.writeFile(abs, content, "utf8"));
       return JSON.stringify({
         ok: true,
@@ -386,21 +332,14 @@ export const fileWriteTool = tool(
 
 const editSchema = z.object({
   path: z.string().describe(FILE_PATH_DESCRIPTION),
-  old_string: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "Exact literal substring to replace. Must appear EXACTLY ONCE in the file (include surrounding context to disambiguate).",
-    ),
+  old_string: z.string().min(1).optional()
+    .describe("Exact literal substring to replace. Must appear EXACTLY ONCE in the file (include surrounding context to disambiguate)."),
   new_string: z.string().optional().describe("Replacement text. May be empty to delete."),
   content: z.string().min(1).optional().describe("One UTF-8 chunk for a large-file write. Use instead of old_string/new_string."),
   offset_bytes: z.number().int().min(0).optional().describe("Chunk mode: zero-based byte offset; use the previous result's next_offset."),
   truncate: z.boolean().optional().describe("Chunk mode: truncate before writing. Defaults true when offset_bytes is 0."),
   replace_all: z.boolean().optional().describe("Replace every non-overlapping match instead of requiring exactly one match. Default false."),
-  strategy: z
-    .enum(["exact", "trim_trailing", "normalize_whitespace", "fuzzy"])
-    .optional()
+  strategy: z.enum(["exact", "trim_trailing", "normalize_whitespace", "fuzzy"]).optional()
     .describe(
       "Matching strategy, tried only after a plain exact match fails. 'exact' (default): byte-exact substring. 'trim_trailing': ignore trailing whitespace differences. 'normalize_whitespace': normalize line whitespace. 'fuzzy': allow small textual drift only when a unique high-confidence line block exists; ambiguous matches are refused. CRLF/LF differences are always tolerated.",
     ),
@@ -492,20 +431,16 @@ export const fileEditTool = tool(
 const moveSchema = z.object({
   source: z.string().describe("Existing file or directory path. Absolute or ~/foo; bare relative paths resolve against HOME."),
   destination: z.string().describe("New path (absolute or ~/foo; bare relative resolves against HOME). If it ends with a separator or is an existing directory, source is moved into it preserving its basename."),
-  overwrite: z
-    .boolean()
-    .optional()
+  overwrite: z.boolean().optional()
     .describe("Allow replacing an existing destination file (default false). Existing directories are never overwritten."),
-  create_dirs: z
-    .boolean()
-    .optional()
-    .describe("Create missing parent directories of the destination (default true)."),
+  create_dirs: z.boolean().optional().describe("Create missing parent directories of the destination (default true)."),
 });
 
 export const fileMoveTool = tool(
   async ({ source, destination, overwrite, create_dirs }, config?: ToolConfig) => {
     let srcAbs = source;
     let dstAbs = destination;
+    const fail = (error: string) => JSON.stringify({ ok: false, source: srcAbs, destination: dstAbs, error });
     try {
       const { resolve } = pathResolverFor(config);
       srcAbs = resolve(source);
@@ -515,25 +450,8 @@ export const fileMoveTool = tool(
       const srcStat = await withFsDeadline("file_move.stat", srcAbs, () => fs.stat(srcAbs));
       const target = await resolveDestination("file_move.stat", srcAbs, dstAbs);
       dstAbs = target.dstAbs;
-      const { dstStat } = target;
-      if (dstStat) {
-        if (dstStat.isDirectory()) {
-          return JSON.stringify({
-            ok: false,
-            source: srcAbs,
-            destination: dstAbs,
-            error: "destination is an existing directory; refusing to overwrite",
-          });
-        }
-        if (!overwrite) {
-          return JSON.stringify({
-            ok: false,
-            source: srcAbs,
-            destination: dstAbs,
-            error: "destination exists. Pass overwrite=true to replace it.",
-          });
-        }
-      }
+      if (target.dstStat?.isDirectory()) return fail("destination is an existing directory; refusing to overwrite");
+      if (target.dstStat && !overwrite) return fail("destination exists. Pass overwrite=true to replace it.");
       if (create_dirs !== false) await mkdirParent("file_move.mkdir", dstAbs);
       await withFsDeadline("file_move", srcAbs, () => fs.rename(srcAbs, dstAbs));
       return JSON.stringify({
@@ -543,19 +461,14 @@ export const fileMoveTool = tool(
         kind: srcStat.isDirectory() ? "directory" : "file",
       });
     } catch (err) {
-      // Cross-device rename fails with EXDEV on Linux/macOS. Fall back to
-      // copy+unlink so the agent doesn't need to know about device boundaries.
-      const e = err as NodeJS.ErrnoException;
-      if (e.code === "EXDEV") {
-        try {
-          await withFsDeadline("file_move.cp", dstAbs, () => fs.cp(srcAbs, dstAbs, { recursive: true, force: overwrite === true, errorOnExist: !overwrite }));
-          await withFsDeadline("file_move.rm", srcAbs, () => fs.rm(srcAbs, { recursive: true, force: true }));
-          return JSON.stringify({ ok: true, source: srcAbs, destination: dstAbs, cross_device: true });
-        } catch (err2) {
-          return JSON.stringify({ ok: false, source: srcAbs, destination: dstAbs, error: (err2 as Error).message });
-        }
+      if ((err as NodeJS.ErrnoException).code !== "EXDEV") return fail((err as Error).message);
+      try {
+        await withFsDeadline("file_move.cp", dstAbs, () => fs.cp(srcAbs, dstAbs, { recursive: true, force: overwrite === true, errorOnExist: !overwrite }));
+        await withFsDeadline("file_move.rm", srcAbs, () => fs.rm(srcAbs, { recursive: true, force: true }));
+        return JSON.stringify({ ok: true, source: srcAbs, destination: dstAbs, cross_device: true });
+      } catch (err2) {
+        return fail((err2 as Error).message);
       }
-      return JSON.stringify({ ok: false, source: srcAbs, destination: dstAbs, error: (err as Error).message });
     }
   },
   {
@@ -566,9 +479,6 @@ export const fileMoveTool = tool(
   },
 );
 
-// Directories that almost never contain anything the agent wants to
-// see in an exploration listing. Mirrors the file_grep / file_glob
-// skip set so depth-mode is consistent with search.
 const LIST_DEFAULT_EXCLUDE = new Set([
   "node_modules", ".git", "dist", "build", ".next", "out",
   "coverage", ".turbo", ".cache", ".venv", "venv", "__pycache__",
@@ -578,36 +488,15 @@ const LIST_DEFAULT_EXCLUDE = new Set([
 
 const listSchema = z.object({
   path: z.string().describe("Directory path. Absolute or ~/foo; bare relative paths resolve against HOME."),
-  max_entries: z
-    .number()
-    .int()
-    .min(1)
-    .max(500)
-    .optional()
-    .describe("Cap on returned entries (default 200, max 500)."),
-  include_hidden: z
-    .boolean()
-    .optional()
-    .describe("Include dot-prefixed entries (default false)"),
-  pattern: z
-    .string()
-    .optional()
-    .describe("Optional case-insensitive substring filter applied to the basename"),
-  depth: z
-    .number()
-    .int()
-    .min(1)
-    .max(4)
-    .optional()
+  max_entries: z.number().int().min(1).max(500).optional().describe("Cap on returned entries (default 200, max 500)."),
+  include_hidden: z.boolean().optional().describe("Include dot-prefixed entries (default false)"),
+  pattern: z.string().optional().describe("Optional case-insensitive substring filter applied to the basename"),
+  depth: z.number().int().min(1).max(4).optional()
     .describe("Recursion depth (default 1 = current directory only, max 4). Use 2-3 for first-look repo exploration to avoid round-tripping for every subdirectory. Always skips node_modules/.git/dist/build/.next/coverage/.venv/__pycache__/target/vendor regardless."),
 });
 
 type ListEntry = { path: string; kind: "file" | "directory" | "other"; size?: number; depth?: number };
 
-// Walks the readdir result applying include_hidden / pattern filters and
-// returns the kept entries plus whether we hit the cap. When `maxDepth`
-// is > 1 it recurses into subdirectories (skipping the LIST_DEFAULT_EXCLUDE
-// noise dirs) so the agent can map a subtree in one call.
 async function buildListEntries(
   abs: string,
   items: import("node:fs").Dirent[],
@@ -625,36 +514,22 @@ async function buildListEntries(
     const full = path.join(abs, it.name);
     const isDir = it.isDirectory();
     const kind: ListEntry["kind"] = isDir ? "directory" : it.isFile() ? "file" : "other";
-    // Filter applies to leaves; directories are always kept when
-    // recursing so the agent can see the tree structure even if no
-    // child basename matches.
     const passesFilter = !filter || it.name.toLowerCase().includes(filter);
     if (!isDir && !passesFilter) continue;
     let size: number | undefined;
     if (kind === "file") {
-      try {
-        const st = await withFsDeadline("file_list.stat", full, () => fs.stat(full));
-        size = st.size;
-      } catch { /* ignore stat failures */ }
+      size = await withFsDeadline("file_list.stat", full, () => fs.stat(full)).then((st) => st.size, () => undefined);
     }
-    // Only emit the directory entry itself when it passes the filter
-    // or we're at depth 1 (matches the non-recursive shape).
     if (!isDir || passesFilter || currentDepth === 1) {
       entries.push({ path: full, kind, size, depth: maxDepth > 1 ? currentDepth : undefined });
     }
     if (isDir && currentDepth < maxDepth && !LIST_DEFAULT_EXCLUDE.has(it.name)) {
-      let childItems: import("node:fs").Dirent[];
-      try {
-        childItems = await withFsDeadline("file_list.recurse", full, () => fs.readdir(full, { withFileTypes: true }));
-      } catch {
-        continue;
-      }
+      const childItems = await withFsDeadline("file_list.recurse", full, () => fs.readdir(full, { withFileTypes: true })).catch(() => null);
+      if (!childItems) continue;
       childItems.sort((a, b) => a.name.localeCompare(b.name));
       const remainingCap = cap - entries.length;
       if (remainingCap <= 0) { truncated = true; break; }
-      const child = await buildListEntries(
-        full, childItems, remainingCap, includeHidden, filter, maxDepth, currentDepth + 1,
-      );
+      const child = await buildListEntries(full, childItems, remainingCap, includeHidden, filter, maxDepth, currentDepth + 1);
       entries.push(...child.entries);
       if (child.truncated) { truncated = true; break; }
     }
@@ -662,10 +537,6 @@ async function buildListEntries(
   return { entries, truncated };
 }
 
-// Build the payload, then enforce a hard JSON byte cap. If the entry list
-// itself is too large (e.g. extremely long filenames), drop entries from
-// the tail until we fit so the LLM never gets a result that blows past
-// its prompt budget.
 function buildListPayload(
   abs: string,
   entries: ListEntry[],
@@ -689,7 +560,6 @@ function buildListPayload(
   });
   let payload = build(entries, 0);
   if (payload.length <= MAX_LIST_JSON_BYTES) return payload;
-  // Binary-trim entries from the tail until we fit.
   let lo = 0, hi = entries.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi + 1) / 2);
@@ -702,22 +572,13 @@ function buildListPayload(
 export const fileListTool = tool(
   async ({ path: dirPath, max_entries, include_hidden, pattern, depth }, config?: ToolConfig) => {
     let abs = dirPath;
-    try {
-      abs = pathResolverFor(config).resolve(dirPath);
-      assertSafePath(abs, "read");
-    } catch (err) {
-      return failure(abs, err);
-    }
     const cap = max_entries ?? 200;
     const filter = pattern?.toLowerCase() ?? null;
     const maxDepth = depth ?? 1;
     try {
-      let items: import("node:fs").Dirent[];
-      try {
-        items = await withFsDeadline("file_list", abs, () => fs.readdir(abs, { withFileTypes: true }));
-      } catch (err) {
-        return failure(abs, err);
-      }
+      abs = pathResolverFor(config).resolve(dirPath);
+      assertSafePath(abs, "read");
+      const items = await withFsDeadline("file_list", abs, () => fs.readdir(abs, { withFileTypes: true }));
       items.sort((a, b) => a.name.localeCompare(b.name));
       const { entries, truncated } = await buildListEntries(abs, items, cap, include_hidden, filter, maxDepth);
       return buildListPayload(abs, entries, truncated, {
@@ -764,10 +625,7 @@ export const fileMkdirTool = tool(
 
 const deleteSchema = z.object({
   path: z.string().describe("File or directory path to remove. Absolute or ~/foo; bare relative paths resolve against HOME."),
-  recursive: z
-    .boolean()
-    .optional()
-    .describe("Required to delete a non-empty directory (default false)"),
+  recursive: z.boolean().optional().describe("Required to delete a non-empty directory (default false)"),
 });
 
 export const fileDeleteTool = tool(
@@ -779,20 +637,12 @@ export const fileDeleteTool = tool(
       const st = await withFsDeadline("file_delete.stat", abs, () => fs.stat(abs));
       if (st.isDirectory()) {
         if (!recursive) {
-          // Try non-recursive rmdir first — succeeds only if empty.
           try {
             await withFsDeadline("file_delete.rmdir", abs, () => fs.rmdir(abs));
             return JSON.stringify({ ok: true, path: abs, kind: "directory", removed: "empty" });
           } catch (err) {
-            const e = err as NodeJS.ErrnoException;
-            if (e.code === "ENOTEMPTY") {
-              return JSON.stringify({
-                ok: false,
-                path: abs,
-                error: "directory is not empty. Pass recursive=true to delete its contents.",
-              });
-            }
-            throw err;
+            if ((err as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw err;
+            return JSON.stringify({ ok: false, path: abs, error: "directory is not empty. Pass recursive=true to delete its contents." });
           }
         }
         await withFsDeadline("file_delete.rm", abs, () => fs.rm(abs, { recursive: true, force: false }));
@@ -823,6 +673,7 @@ export const fileCopyTool = tool(
   async ({ source, destination, overwrite, recursive }, config?: ToolConfig) => {
     let srcAbs = source;
     let dstAbs = destination;
+    const fail = (error: string) => JSON.stringify({ ok: false, source: srcAbs, destination: dstAbs, error });
     try {
       const { resolve } = pathResolverFor(config);
       srcAbs = resolve(source);
@@ -832,22 +683,11 @@ export const fileCopyTool = tool(
       const srcStat = await withFsDeadline("file_copy.stat", srcAbs, () => fs.stat(srcAbs));
       const target = await resolveDestination("file_copy.stat", srcAbs, dstAbs);
       dstAbs = target.dstAbs;
-      if (target.dstStat && !overwrite) {
-        return JSON.stringify({
-          ok: false,
-          source: srcAbs,
-          destination: dstAbs,
-          error: "destination exists. Pass overwrite=true to replace it.",
-        });
-      }
+      if (target.dstStat && !overwrite) return fail("destination exists. Pass overwrite=true to replace it.");
       await mkdirParent("file_copy.mkdir", dstAbs);
       if (srcStat.isDirectory()) {
         if (recursive === false) {
-          return JSON.stringify({
-            ok: false,
-            source: srcAbs,
-            error: "source is a directory but recursive=false",
-          });
+          return JSON.stringify({ ok: false, source: srcAbs, error: "source is a directory but recursive=false" });
         }
         await withFsDeadline("file_copy.cp", dstAbs, () => fs.cp(srcAbs, dstAbs, { recursive: true, force: overwrite === true, errorOnExist: !overwrite }));
       } else {
@@ -860,7 +700,7 @@ export const fileCopyTool = tool(
         kind: srcStat.isDirectory() ? "directory" : "file",
       });
     } catch (err) {
-      return JSON.stringify({ ok: false, source: srcAbs, destination: dstAbs, error: (err as Error).message });
+      return fail((err as Error).message);
     }
   },
   {
@@ -893,10 +733,7 @@ export const fileStatTool = tool(
         mode: st.mode,
       });
     } catch (err) {
-      const e = err as NodeJS.ErrnoException;
-      if (e.code === "ENOENT") {
-        return JSON.stringify({ ok: true, path: abs, exists: false });
-      }
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return JSON.stringify({ ok: true, path: abs, exists: false });
       return failure(abs, err);
     }
   },

@@ -5,12 +5,7 @@ import type { RunnableConfig } from "@langchain/core/runnables";
 import "./builtins";
 
 import {
-  registeredCategory,
-  registeredCapability,
-  registeredGroup,
-  registeredIntegration,
-  registeredDependencies,
-  groupForCategory,
+  registeredCategory, registeredCapability, registeredGroup, registeredIntegration, registeredDependencies, groupForCategory,
   type ToolCategory,
 } from "./registry";
 import { getMcpTools, getMcpToolMeta } from "@/lib/mcp/client";
@@ -24,60 +19,49 @@ import { disabledCategories } from "@/lib/stores/builtin-tools";
 import { isDropinDisabled } from "@/lib/stores/disabled-dropin-tools";
 import { normalizeToolCategory } from "./categories";
 import { isAlwaysOnTool } from "./always-on";
-import {
-  allBuiltins,
-  getToolDependencies,
-  loadExternal,
-  toCatalogEntry,
-  type ToolCatalogEntry,
-} from "./catalog";
-import {
-  missingDependencies,
-  missingDependencyMessage,
-  probeDependencies,
-} from "@/lib/dependencies/probe";
+import { allBuiltins, getToolDependencies, loadExternal, toCatalogEntry, type ToolCatalogEntry } from "./catalog";
+import { missingDependencies, missingDependencyMessage, probeDependencies } from "@/lib/dependencies/probe";
+import { errorMessage } from "@/lib/utils/error";
 
 export * from "./catalog";
 
-function applyPolicy(
-  tools: StructuredToolInterface[],
-  policy?: ToolPolicy,
-): StructuredToolInterface[] {
+function applyPolicy(tools: StructuredToolInterface[], policy?: ToolPolicy): StructuredToolInterface[] {
   const allowSet = policy?.allow?.length ? new Set(policy.allow) : null;
   const denySet = policy?.deny?.length ? new Set(policy.deny) : null;
-  return tools.filter((t) => {
-    if (allowSet && !allowSet.has(t.name)) return false;
-    if (denySet && denySet.has(t.name)) return false;
-    return true;
-  });
+  return tools.filter((t) => (!allowSet || allowSet.has(t.name)) && !denySet?.has(t.name));
 }
 
 function applyCategoryToggles(tools: StructuredToolInterface[]): StructuredToolInterface[] {
   const disabled = disabledCategories();
   if (disabled.size === 0) return tools;
   return tools.filter((t) => {
-    if (isAlwaysOnTool(t.name)) return true;
     const cat = registeredCategory(t.name);
-    if (!cat) return true;
-    return !disabled.has(cat);
+    return isAlwaysOnTool(t.name) || !cat || !disabled.has(cat);
   });
 }
 
-export async function getAllToolCatalogAsync(): Promise<ToolCatalogEntry[]> {
+async function loadPackagesOrLog(message: string): Promise<void> {
   try {
     await loadLangChainPackages();
   } catch (err) {
-    console.error("[tools] LangChain package load failed while building catalog:", err);
+    console.error(message, err);
   }
+}
 
+async function mcpToolsOrLog(message: string): Promise<StructuredToolInterface[]> {
+  try {
+    return await getMcpTools();
+  } catch (err) {
+    console.error(message, err);
+    return [];
+  }
+}
+
+export async function getAllToolCatalogAsync(): Promise<ToolCatalogEntry[]> {
+  await loadPackagesOrLog("[tools] LangChain package load failed while building catalog:");
   const disabledBuiltinCategories = disabledCategories();
   const external = loadExternal();
-  let mcpTools: StructuredToolInterface[] = [];
-  try {
-    mcpTools = await getMcpTools();
-  } catch (err) {
-    console.error("[tools] MCP load failed while building catalog:", err);
-  }
+  const mcpTools = await mcpToolsOrLog("[tools] MCP load failed while building catalog:");
 
   const entries = new Map<string, ToolCatalogEntry>();
   for (const tool of allBuiltins()) {
@@ -129,28 +113,18 @@ export async function getAllToolCatalogAsync(): Promise<ToolCatalogEntry[]> {
 }
 
 export function getAllTools(policy?: ToolPolicy): StructuredToolInterface[] {
-  const ext = loadExternal();
   return applyPolicy(
     [
       ...applyCategoryToggles(allBuiltins()),
-      ...ext.tools.filter((t) => !isDropinDisabled(t.name)).map(wrapWithWallclock),
+      ...loadExternal().tools.filter((t) => !isDropinDisabled(t.name)).map(wrapWithWallclock),
     ],
     policy,
   );
 }
 
 export async function getAllToolsAsync(policy?: ToolPolicy): Promise<StructuredToolInterface[]> {
-  try {
-    await loadLangChainPackages();
-  } catch (err) {
-    console.error("[tools] LangChain package load failed, continuing without them:", err);
-  }
-  let mcpTools: StructuredToolInterface[] = [];
-  try {
-    mcpTools = await getMcpTools();
-  } catch (err) {
-    console.error("[tools] MCP load failed, continuing with built-ins only:", err);
-  }
+  await loadPackagesOrLog("[tools] LangChain package load failed, continuing without them:");
+  const mcpTools = await mcpToolsOrLog("[tools] MCP load failed, continuing with built-ins only:");
   return applyPolicy(
     [
       ...applyCategoryToggles(allBuiltins()),
@@ -175,18 +149,12 @@ export function toOpenAITools(tools: StructuredToolInterface[]): OpenAITool[] {
   });
 }
 
-/**
- * Refuse a tool whose required dependency is missing. Defense in depth for
- * stale agent configs: the catalog already marks these tools unavailable, so
- * the model should never call them (ADR-0121).
- */
+// ADR-0121
 async function assertDependenciesReady(name: string): Promise<void> {
   const specs = registeredDependencies(name);
   if (specs.length === 0) return;
   const blocking = missingDependencies(await probeDependencies(specs))[0];
-  if (blocking) {
-    throw new Error(`Tool "${name}" is unavailable: ${missingDependencyMessage(blocking)}`);
-  }
+  if (blocking) throw new Error(`Tool "${name}" is unavailable: ${missingDependencyMessage(blocking)}`);
 }
 
 export async function executeTool(
@@ -200,35 +168,25 @@ export async function executeTool(
     throw new Error(`Tool "${name}" is blocked in a read-only completion turn`);
   }
   let t = allBuiltins().find((x) => x.name === name);
-  if (t) {
-    const cat = registeredCategory(name);
-    if (cat && disabledCategories().has(cat) && !isAlwaysOnTool(name)) {
-      throw new Error(`Tool "${name}" is disabled (category ${cat} is turned off)`);
-    }
+  const cat = t ? registeredCategory(name) : undefined;
+  if (cat && disabledCategories().has(cat) && !isAlwaysOnTool(name)) {
+    throw new Error(`Tool "${name}" is disabled (category ${cat} is turned off)`);
   }
   if (!t) {
-    const extTool = loadExternal().tools.find((x) => x.name === name);
-    if (extTool) {
-      if (isDropinDisabled(name)) {
-        throw new Error(`Tool "${name}" is disabled`);
-      }
-      t = extTool;
-    }
+    t = loadExternal().tools.find((x) => x.name === name);
+    if (t && isDropinDisabled(name)) throw new Error(`Tool "${name}" is disabled`);
   }
   if (!t) {
     let mcpTools: StructuredToolInterface[] = [];
     try {
       mcpTools = await getMcpTools();
     } catch (err) {
-      throw new Error(`MCP tools are unavailable while resolving "${name}": ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`MCP tools are unavailable while resolving "${name}": ${errorMessage(err)}`);
     }
-    const mcpTool = mcpTools.find((x) => x.name === name);
-    if (mcpTool) t = mcpTool;
+    t = mcpTools.find((x) => x.name === name);
   }
   if (!t) throw new Error(`Unknown tool: ${name}`);
-  if (!registeredCategory(name)) {
-    t = wrapWithWallclock(t);
-  }
+  if (!registeredCategory(name)) t = wrapWithWallclock(t);
   await assertDependenciesReady(t.name);
   if (context.tool_credentials && Object.keys(context.tool_credentials).length > 0) {
     t = wrapToolForCredentialRouting(t, context.tool_credentials);
@@ -237,11 +195,7 @@ export async function executeTool(
   const awaitSettlement = context.await_tool_settlement ?? invocationConfig?.configurable?.await_tool_settlement === true;
   const config: ToolRunnableConfig = {
     ...invocationConfig,
-    // Keep progress correlation, but do not format the target's raw result as
-    // a ToolMessage belonging to the enclosing proxy call.
     toolCall: undefined,
-    // LangChain rejects on abort before a non-cooperative tool settles.
-    // Workflow callers race cancellation themselves and retain this promise.
     signal: awaitSettlement ? new AbortController().signal : context.signal ?? invocationConfig?.signal,
     configurable: { ...invocationConfig?.configurable, ...Object.fromEntries(Object.entries({
       thread_id: context.thread_id, signal_continuation: signalContinuation,
@@ -256,14 +210,12 @@ export async function executeTool(
   if (awaitSettlement) (context.signal ?? invocationConfig?.signal)?.throwIfAborted();
   const result = await t.invoke(args, config);
 
-  if (typeof result === "string") {
-    try {
-      return JSON.parse(result);
-    } catch {
-      return result;
-    }
+  if (typeof result !== "string") return result;
+  try {
+    return JSON.parse(result);
+  } catch {
+    return result;
   }
-  return result;
 }
 
 let initialized = false;
@@ -290,9 +242,7 @@ export function initTools(): InitToolsSummary {
       `[tools] ${summary.builtinCount} built-in tool(s) registered; ` +
       `${summary.externalCount} external tool(s) loaded from ${toolsDir}`,
     );
-    for (const err of summary.errors) {
-      console.error(`[tools] external ${err.file}: ${err.error}`);
-    }
+    for (const err of summary.errors) console.error(`[tools] external ${err.file}: ${err.error}`);
     initialized = true;
   }
   return summary;

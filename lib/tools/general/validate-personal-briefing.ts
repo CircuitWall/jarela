@@ -7,10 +7,7 @@ export { validatePersonalBriefing };
 
 const identifier = z.string().trim().min(1).max(200);
 const inputSchema = z.object({
-  sources: z.array(z.object({
-    id: identifier,
-    available: z.boolean(),
-  })).min(1).max(100),
+  sources: z.array(z.object({ id: identifier, available: z.boolean() })).min(1).max(100),
   briefing: z.object({
     items: z.array(z.object({
       text: z.string().trim().min(1).max(2000),
@@ -29,7 +26,4 @@ export const validatePersonalBriefingTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Agent",
-  tools: { read: [validatePersonalBriefingTool] },
-});
+registerLangChainPackage({ category: "Agent", tools: { read: [validatePersonalBriefingTool] } });

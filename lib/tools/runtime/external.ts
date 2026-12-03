@@ -5,19 +5,11 @@ import { getConfig } from "@/lib/env/config";
 import { createKeyedCache } from "@/lib/cache/keyed-cache";
 import { getToolSecret, type ToolSecretSlot } from "@/lib/stores/tool-secrets";
 import { getToolConfig, type ToolConfigSlot } from "@/lib/stores/tool-config";
-import {
-  scanCjsPlugins,
-  type PluginLoadError,
-} from "@/lib/utils/cjs-plugin-loader";
+import { scanCjsPlugins, type PluginLoadError } from "@/lib/utils/cjs-plugin-loader";
 import type { ToolCategory } from "./registry";
 
 export type { ToolConfigSlot };
 
-/**
- * Absolute path to the external tools directory. Resolved lazily from
- * `getConfig().toolsDir` so JARELA_TOOLS_DIR (and JARELA_DB_DIR fallback)
- * are honoured.
- */
 export function getToolsDir(): string {
   return getConfig().toolsDir;
 }
@@ -27,53 +19,31 @@ export interface ExternalToolDef {
   description: string;
   schema: object;
   category?: ToolCategory;
-  /**
-   * Credential keys the tool needs before it can run (e.g. `["api_key"]`).
-   * Surfaced as a key icon in the agent config panel so users know they must
-   * configure the credential before enabling the tool.
-   */
   credentials_required?: string[];
-  /** INTEGRATIONS key backing this tool, so the catalog can hide it when unconfigured. */
   integration?: string;
-  // Optional per-tool secret slots. Surfaced in the Tools → Packages
-  // panel as editable form fields; persisted (encrypted at rest) in the
-  // `tool-secrets` memory namespace. Read at run time via `ctx.getSecret`.
-  // See ADR-0023.
+  // ADR-0023
   secrets?: ToolSecretSlot[];
-  // Optional non-secret configuration slots. Surfaced as plain text/number/
-  // boolean fields in the Tools → Packages panel; stored unencrypted in the
-  // `tool-config` memory namespace. Read at run time via `ctx.getConfig`.
   config?: ToolConfigSlot[];
   run: (
     args: Record<string, unknown>,
     ctx: {
       thread_id?: string;
-      // Returns the persisted secret for this tool's slot, or `null` if
-      // it has not been configured. Always scoped to the current tool.
       getSecret: (key: string) => string | null;
-      // Returns the persisted config value for this tool's slot, or `null`
-      // if it has not been configured. Always scoped to the current tool.
       getConfig: (key: string) => string | null;
     },
   ) => unknown | Promise<unknown>;
 }
 
-// Legacy alias — see lib/providers/external.ts.
 export type ExtensionLoadError = PluginLoadError;
 
 export interface ExternalToolsResult {
   tools: StructuredToolInterface[];
   categories: Map<string, ToolCategory>;
   files: Map<string, string>;
-  // Declared secret slots per tool name (empty array if the tool did not
-  // declare any). Used by the Tools → Packages panel to render input fields.
   secrets: Map<string, ToolSecretSlot[]>;
-  // Declared config slots per tool name (empty array if the tool did not
-  // declare any). Used by the Tools → Packages panel to render input fields.
   configs: Map<string, ToolConfigSlot[]>;
   // Credential keys required by each tool (empty if none declared).
   credentialsRequired: Map<string, string[]>;
-  // Backing integration id per tool, when declared.
   integrations: Map<string, string>;
   errors: ExtensionLoadError[];
 }
@@ -148,12 +118,6 @@ function wrapExternalTool(def: ExternalToolDef): StructuredToolInterface {
   ) as unknown as StructuredToolInterface;
 }
 
-// Short-lived cache so multiple per-tool metadata accessors in a single
-// GET /api/v1/tools response share one filesystem scan instead of each
-// triggering a full readdirSync + require() sweep. 5 s covers the entire
-// request cycle while still picking up new tool files within seconds.
-// Keyed on the tools dir so pointing JARELA_TOOLS_DIR elsewhere takes effect
-// at once; `builtinNames` is process-stable and deliberately not part of it.
 let _builtinNamesForLoad: ReadonlySet<string> = new Set();
 
 const externalCache = createKeyedCache<ExternalToolsResult>({
@@ -162,12 +126,9 @@ const externalCache = createKeyedCache<ExternalToolsResult>({
   load: () => scanExternalTools(_builtinNamesForLoad),
 });
 
-/** @internal — reset the scan cache between tests. */
 export function _resetExternalCache(): void { externalCache.invalidate(); }
 
-export function loadExternalTools(
-  builtinNames: ReadonlySet<string>,
-): ExternalToolsResult {
+export function loadExternalTools(builtinNames: ReadonlySet<string>): ExternalToolsResult {
   _builtinNamesForLoad = builtinNames;
   return externalCache.get();
 }

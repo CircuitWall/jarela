@@ -1,11 +1,3 @@
-// Agent-callable knobs for the JARELA_* override store.
-//
-// Both tools are gated by the per-var schema flag `agentWritable` (default
-// false), and agents still need them in their selected toolset (default
-// agents do not include these). The response surfaces the schema's
-// tier/restart flags so the agent can tell the user what changed and
-// whether a restart fired (or is needed but skipped).
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
@@ -20,10 +12,8 @@ import { restartOperationIdForThread } from "@/lib/stores/system-signals";
 const writableEnvDefs = envSchemaList().filter((def) => def.agentWritable);
 const writableEnvNames = nonEmptyValues(writableEnvDefs.map((def) => def.name));
 const setEnvSchema = z.object({
-  name: z.enum(writableEnvNames)
-    .describe("Choose a setting the schema allows agents to change."),
-  value: z.union(nonEmptySchemas(writableEnvDefs.map(envToolValueSchema)))
-    .nullable()
+  name: z.enum(writableEnvNames).describe("Choose a setting the schema allows agents to change."),
+  value: z.union(nonEmptySchemas(writableEnvDefs.map(envToolValueSchema))).nullable()
     .describe(`Schema-derived value options: ${writableEnvDefs.map((def) => `${def.name}: ${def.description}`).join("; ")} Pass null to clear the override.`),
   reason: z.string().optional().describe("Short note explaining the change — logged for postmortems."),
 }).superRefine(({ name, value }, context) => {
@@ -123,10 +113,6 @@ const restartServer = tool(
       return JSON.stringify({ ok: false, code: "restart_not_authorized",
         hint: "Restart requires a persisted direct user request in this thread. No request was found; do not restart or attempt another route." });
     }
-    // Use the same endpoint the UI hits. Doing it via fetch instead of
-    // calling process.exit() directly here means the request response
-    // flushes back to the agent (and through it, the user) before the
-    // process tears down.
     try {
       const port = Number(process.env.JARELA_PORT ?? process.env.PORT ?? 4312);
       const host = process.env.JARELA_HOSTNAME ?? process.env.HOSTNAME ?? "127.0.0.1";
@@ -161,7 +147,4 @@ const restartServer = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { execute: [setEnvVar, restartServer] },
-});
+registerLangChainPackage({ category: "Config", tools: { execute: [setEnvVar, restartServer] } });

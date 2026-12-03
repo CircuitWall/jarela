@@ -1,15 +1,4 @@
-﻿// Browser-control agent tools. Each tool enqueues a command on the
-// shared queue in `lib/api/browser-control.ts`, awaits the extension's
-// outcome, and returns a stringified result the LLM can read. The
-// user's installed Jarela browser extension is the executor — these
-// tools are NO-OP without it (they will time out with a clear message).
-//
-// Why this lives in `lib/tools` instead of a `lib/integrations/browser`
-// entry: the executor is a runtime peer (the user's already-open
-// browser), not a third-party SaaS, so there are no credentials to
-// manage and no manifest to register. See ADR-0038 for the capability
-// classification — `read` for extract/screenshot, `write` for
-// navigate/click/fill/scroll (they mutate page state).
+﻿// ADR-0038
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
@@ -39,28 +28,15 @@ const TimeoutMs = z
     `Per-command timeout in milliseconds. Defaults to ${DEFAULT_COMMAND_TIMEOUT_MS}; capped at ${MAX_COMMAND_TIMEOUT_MS}.`,
   );
 
-async function run(
-  payload: BrowserCommandPayload,
-  timeout_ms: number | undefined,
-): Promise<BrowserResult> {
-  const { promise } = enqueueCommand(payload, { timeout_ms });
-  return promise;
+function run(payload: BrowserCommandPayload, timeout_ms: number | undefined): Promise<BrowserResult> {
+  return enqueueCommand(payload, { timeout_ms }).promise;
 }
 
-// A stale service worker and a broken command produce the same sentence
-// from the extension. When the extension reports an older wire contract,
-// say so — that is the difference between "reload it" and "debug it".
 function withMismatchHint(error: string): string {
   const hint = extensionMismatchHint();
   return hint ? `${error} (${hint})` : error;
 }
 
-// Chrome refuses to script a page whose origin the extension has no host
-// permission for ("Cannot access contents of the url ... Extension manifest
-// must request permission ..."), and `chrome.permissions.request` needs a user
-// gesture, so the agent can never fix this itself. Left as a bare error the
-// model retried the same call and eventually gave up without ever asking;
-// classifying it gives the tool-usage SOP something to branch on.
 const PERMISSION_DENIED_PATTERNS = [
   /cannot access contents of/i,
   /extension manifest must request permission/i,
@@ -72,15 +48,10 @@ const PERMISSION_DENIED_PATTERNS = [
 export function hostPermissionRequired(error: string | undefined): { hostname?: string } | null {
   if (!error) return null;
   if (!PERMISSION_DENIED_PATTERNS.some((re) => re.test(error))) return null;
-  // Chrome usually names the origin; take the first host it mentions.
   const match = error.match(/https?:\/\/([^\s/'"`]+)/i);
   return match ? { hostname: match[1].toLowerCase() } : {};
 }
 
-// The extension accepted a command and never answered. The common reason is
-// that it is holding the command behind its own approval prompt, on a tab the
-// user is not looking at — nobody answers, the command times out, and the
-// retryable wording sends the agent straight back into the same wall.
 const AWAITING_APPROVAL_PATTERN = /picked it up .*did not return a result/i;
 const EXTENSION_ASLEEP_PATTERN = /before the browser extension picked it up|browser extension is not connected/i;
 
@@ -141,9 +112,7 @@ function refuse(action: string, error: string): string {
 }
 
 function stringifyResult(action: string, result: BrowserResult): string {
-  if (!result.ok) {
-    return JSON.stringify({ action, ok: false, ...withAskInstruction(result.error) });
-  }
+  if (!result.ok) return JSON.stringify({ action, ok: false, ...withAskInstruction(result.error) });
   return JSON.stringify({ action, ok: true, data: result.data });
 }
 
@@ -180,8 +149,6 @@ function maybeReduceExtractResult(result: BrowserResult, output: ExtractOutputMo
 
   const ext = extensionForExtractFormat(data.format);
   const name = `browser-extract-${randomUUID()}.${ext}`;
-  // The agent must never have to reconstruct this path: return the absolute
-  // location the file actually landed in, alongside the ref used for paging.
   const savedTo = writeTextFile(name, content);
   const { content: _content, ...rest } = data;
   void _content;
@@ -211,14 +178,6 @@ function maybeReduceExtractResult(result: BrowserResult, output: ExtractOutputMo
   });
 }
 
-// The extension can return a fresh page snapshot piggybacked on a
-// click/fill/navigate result (`auto_snapshot: true`). We cache it
-// here so the next agent call can refer to elements by numeric
-// `handle` or by `role` + accessible `name` without first invoking
-// `browser_snapshot` again. A 5-minute TTL means a stale agent that
-// wakes up much later still gets a clear "no recent snapshot" error
-// rather than dispatching against a vanished DOM.
-
 export interface SnapshotInteractive {
   idx: number;
   ref: number;
@@ -246,17 +205,9 @@ interface CachedSnapshot {
   items: SnapshotInteractive[];
 }
 
-// Snapshots are cached per tab. The old single module-level slot meant a
-// workflow that touched two tabs constantly invalidated its own handles —
-// and handles are now durable refs, so the cache is only used to answer
-// `browser_snapshot` cheaply and to diff what an action changed.
 const SNAPSHOT_TTL_MS = 5 * 60_000;
 const snapshotsByTab = new Map<number, CachedSnapshot>();
-// Only used to answer a cheap `browser_snapshot` from cache; the cache
-// itself is still keyed per tab so two-tab workflows cannot collide.
 let lastSnapshotTabId: number | null = null;
-// `browser_tabs` hands out small symbolic handles because a raw Chrome tab
-// id is a large number that the redaction layer masks in tool output.
 const TAB_INVENTORY_TTL_MS = 5 * 60_000;
 let lastTabInventory: { at: number; byRef: Map<number, number>; selfTabIds: Set<number> } | null = null;
 
@@ -332,7 +283,6 @@ function cachedSnapshotResult(tabId: number | undefined, maxAgeMs: number | unde
   });
 }
 
-/** @internal — test-only: clear the snapshot cache. */
 export function _resetSnapshotCache(): void {
   snapshotsByTab.clear();
 }
@@ -340,7 +290,6 @@ export function _resetSnapshotCache(): void {
 export interface LocatorInput {
   selector?: string;
   ref?: number;
-  /** @deprecated alias for `ref`, kept so older prompts keep working. */
   handle?: number;
   role?: string;
   name?: string;
@@ -357,14 +306,6 @@ export type LocatorResolution =
   | { ok: true; locator: TargetLocator }
   | { ok: false; error: string };
 
-/**
- * Turn the tool's locator fields into the locator the extension will resolve
- * against the live DOM. There is deliberately no server-side lookup: a
- * handle is now the durable `ref` the extension handed out, and a
- * role + name pair is resolved in the page at execution time. That removes
- * the "no recent snapshot" failure mode entirely and, more importantly,
- * removes the stale CSS string that caused most click/fill misses.
- */
 export function resolveLocator(input: LocatorInput): LocatorResolution {
   const ref = typeof input.ref === "number" ? input.ref : input.handle;
   if (input.selector && (typeof ref === "number" || input.role || input.name)) {
@@ -404,10 +345,7 @@ function toItemRef(item: SnapshotInteractive): SnapshotItemRef {
   };
 }
 
-export function diffInteractive(
-  prev: CachedSnapshot | null,
-  next: CachedSnapshot,
-): SnapshotDiff {
+export function diffInteractive(prev: CachedSnapshot | null, next: CachedSnapshot): SnapshotDiff {
   if (!prev || prev.url !== next.url) {
     return {
       url: next.url,
@@ -444,15 +382,10 @@ function formatActionResult(action: string, result: BrowserResult): string {
   }
   const data = (result.data ?? {}) as Record<string, unknown>;
   const snap = asSnapshot(data.snapshot);
-  if (!snap) {
-    return JSON.stringify({ action, ok: true, data });
-  }
+  if (!snap) return JSON.stringify({ action, ok: true, data });
   const prev = getSnapshot(snap.tab_id);
   rememberSnapshot(snap);
   const diff = diffInteractive(prev, snap);
-  // Strip the bulky snapshot blob from `data`; the diff already carries
-  // every control the agent needs to chain the next step, and the `page`
-  // summary gives URL/title context.
   const { snapshot: _drop, ...rest } = data;
   void _drop;
   const rawSnap = data.snapshot as Record<string, unknown> | undefined;
@@ -477,11 +410,6 @@ function clipText(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-/**
- * Render the extension's structured tree as indented text. The tree is the
- * model's reading surface: it carries structure, labels, and the refs needed
- * to act, which is what removes the snapshot → extract second call.
- */
 export function formatTree(tree: unknown, limit = 200): string | null {
   if (!Array.isArray(tree) || tree.length === 0) return null;
   const lines: string[] = [];
@@ -497,7 +425,30 @@ export function formatTree(tree: unknown, limit = 200): string | null {
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
-export const browserNavigateTool = withStreamDefault(tool(
+function browserTool<S extends z.ZodObject<z.ZodRawShape>>(
+  name: string,
+  description: string,
+  schema: S,
+  func: (input: z.infer<S>) => Promise<string>,
+) {
+  return withStreamDefault(tool(func, { name, description, schema }), true);
+}
+
+export const browserNavigateTool = browserTool(
+  "browser_navigate",
+  "Drive the user's browser: open `url`, or move through history with `to: \"back\" | \"forward\" | \"reload\"`. The Jarela browser extension must be installed and connected. " +
+    "Returns once the page reports loaded (or `wait_for_selector` resolves) and reports a tab crash or discard instead of timing out. The response includes a `diff` of the interactive controls on the new page — use the numeric `ref` from those entries on the next `browser_click`/`browser_fill` instead of calling `browser_snapshot` first. " +
+    "Only http and https URLs are accepted. " +
+    "Uses a 90s default timeout so approval prompts and slow navigations have enough room; pass `timeout_ms` only when you intentionally want a different budget. " +
+    "Use this only when the user has explicitly asked you to drive their browser — opening arbitrary URLs surprises users.",
+  z.object({
+    url: z.string().url().optional().describe("Absolute http(s) URL to navigate the active tab to."),
+    to: z.enum(["back", "forward", "reload"]).optional()
+      .describe("History move instead of a URL. Use `reload` after the page changed server-side."),
+    wait_for_selector: Text2k.optional()
+      .describe("CSS selector to wait for before returning. Useful when the target page is JS-rendered."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ url, to, wait_for_selector, timeout_ms }) => {
     if (!url && !to) return refuse("browser_navigate", "provide either `url` or `to` (back/forward/reload).");
     if (url && to) return refuse("browser_navigate", "provide either `url` or `to`, not both.");
@@ -507,121 +458,84 @@ export const browserNavigateTool = withStreamDefault(tool(
     );
     return formatActionResult("browser_navigate", result);
   },
-  {
-    name: "browser_navigate",
-    description:
-      "Drive the user's browser: open `url`, or move through history with `to: \"back\" | \"forward\" | \"reload\"`. The Jarela browser extension must be installed and connected. " +
-      "Returns once the page reports loaded (or `wait_for_selector` resolves) and reports a tab crash or discard instead of timing out. The response includes a `diff` of the interactive controls on the new page — use the numeric `ref` from those entries on the next `browser_click`/`browser_fill` instead of calling `browser_snapshot` first. " +
-      "Only http and https URLs are accepted. " +
-      "Uses a 90s default timeout so approval prompts and slow navigations have enough room; pass `timeout_ms` only when you intentionally want a different budget. " +
-      "Use this only when the user has explicitly asked you to drive their browser — opening arbitrary URLs surprises users.",
-    schema: z.object({
-      url: z.string().url().optional().describe("Absolute http(s) URL to navigate the active tab to."),
-      to: z
-        .enum(["back", "forward", "reload"])
-        .optional()
-        .describe("History move instead of a URL. Use `reload` after the page changed server-side."),
-      wait_for_selector: Text2k
-        .optional()
-        .describe("CSS selector to wait for before returning. Useful when the target page is JS-rendered."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
 const LocatorFields = {
-  selector: Text2k
-    .optional()
-    .describe("CSS selector. Use this only when you already hold an exact selector; prefer `ref`."),
-  ref: z
-    .number()
-    .int()
-    .min(0)
-    .optional()
+  selector: Text2k.optional().describe("CSS selector. Use this only when you already hold an exact selector; prefer `ref`."),
+  ref: z.number().int().min(0).optional()
     .describe("Durable handle from browser_snapshot or a previous action `diff`. Resolved in the page, so it survives re-renders."),
-  role: z
-    .string()
-    .min(1)
-    .max(60)
-    .optional()
-    .describe("ARIA-like role (`button`, `link`, `textbox`, ...). Pair with `name`."),
-  name: z
-    .string()
-    .min(1)
-    .max(200)
-    .optional()
+  role: z.string().min(1).max(60).optional().describe("ARIA-like role (`button`, `link`, `textbox`, ...). Pair with `name`."),
+  name: z.string().min(1).max(200).optional()
     .describe("Accessible name (case-insensitive; exact match preferred, otherwise substring). Pair with `role`."),
 };
 
-export const browserClickTool = withStreamDefault(tool(
+export const browserClickTool = browserTool(
+  "browser_click",
+  "Click an element in the active tab. Identify the target with EXACTLY ONE of: `ref` (from the most recent snapshot or action diff), `role` + `name` (accessible-name lookup), or `selector` (CSS, last resort). " +
+    "Resolution happens against the live DOM and a stale or ambiguous target is retried once after refreshing the page map, so you do not need a `browser_snapshot` call between steps. " +
+    "The response includes a fresh diff so you can chain the next action directly.",
+  z.object({ ...LocatorFields, timeout_ms: TimeoutMs }),
   async ({ selector, ref, role, name, timeout_ms }) => {
     const loc = resolveLocator({ selector, ref, role, name });
     if (!loc.ok) return refuse("browser_click", loc.error);
-    const result = await run({ type: "click", ...loc.locator, auto_snapshot: true }, timeout_ms);
-    return formatActionResult("browser_click", result);
+    return formatActionResult("browser_click", await run({ type: "click", ...loc.locator, auto_snapshot: true }, timeout_ms));
   },
-  {
-    name: "browser_click",
-    description:
-      "Click an element in the active tab. Identify the target with EXACTLY ONE of: `ref` (from the most recent snapshot or action diff), `role` + `name` (accessible-name lookup), or `selector` (CSS, last resort). " +
-      "Resolution happens against the live DOM and a stale or ambiguous target is retried once after refreshing the page map, so you do not need a `browser_snapshot` call between steps. " +
-      "The response includes a fresh diff so you can chain the next action directly.",
-    schema: z.object({ ...LocatorFields, timeout_ms: TimeoutMs }),
-  },
-), true);
+);
 
-export const browserPressTool = withStreamDefault(tool(
+export const browserPressTool = browserTool(
+  "browser_press",
+  "Press a key or chord in the active tab: `key: \"Escape\"`, `\"Enter\"`, `\"Tab\"`, `\"ArrowDown\"`, or a chord such as `\"Control+a\"`. " +
+    "Without a locator the key goes to the focused element, which is how you dismiss a modal or a menu. With a locator the element is focused first. " +
+    "Use this instead of clicking when a control only reacts to the keyboard.",
+  z.object({
+    ...LocatorFields,
+    key: z.string().min(1).max(80).describe("Key, chord (`Control+a`), or named key such as `Enter` / `Escape` / `Tab`."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ selector, ref, role, name, key, timeout_ms }) => {
     const hasLocator = Boolean(selector) || typeof ref === "number" || Boolean(role) || Boolean(name);
     const loc = hasLocator
       ? resolveLocator({ selector, ref, role, name })
       : { ok: true as const, locator: {} };
     if (!loc.ok) return refuse("browser_press", loc.error);
-    const result = await run({ type: "press", ...loc.locator, key, auto_snapshot: true }, timeout_ms);
-    return formatActionResult("browser_press", result);
+    return formatActionResult("browser_press", await run({ type: "press", ...loc.locator, key, auto_snapshot: true }, timeout_ms));
   },
-  {
-    name: "browser_press",
-    description:
-      "Press a key or chord in the active tab: `key: \"Escape\"`, `\"Enter\"`, `\"Tab\"`, `\"ArrowDown\"`, or a chord such as `\"Control+a\"`. " +
-      "Without a locator the key goes to the focused element, which is how you dismiss a modal or a menu. With a locator the element is focused first. " +
-      "Use this instead of clicking when a control only reacts to the keyboard.",
-    schema: z.object({
-      ...LocatorFields,
-      key: z.string().min(1).max(80).describe("Key, chord (`Control+a`), or named key such as `Enter` / `Escape` / `Tab`."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserFillTool = withStreamDefault(tool(
+export const browserFillTool = browserTool(
+  "browser_fill",
+  "Type `value` into the input/textarea/contenteditable (or choose an option in a `<select>`) in the active tab. Identify the target with EXACTLY ONE of: `ref`, `role` + `name`, or `selector`. " +
+    "For a select, pass the option's value or its visible text. " +
+    "When `submit` is true the enclosing form is submitted after typing. The response includes a fresh diff so you can chain the next action without a separate snapshot call.",
+  z.object({
+    ...LocatorFields,
+    value: FillValue.describe("Text to type into the field. Replaces the existing value."),
+    submit: z.boolean().optional().describe("Submit the enclosing form (or press Enter) after typing."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ selector, ref, role, name, value, submit, timeout_ms }) => {
     const loc = resolveLocator({ selector, ref, role, name });
     if (!loc.ok) return refuse("browser_fill", loc.error);
-    const result = await run({ type: "fill", ...loc.locator, value, submit, auto_snapshot: true }, timeout_ms);
-    return formatActionResult("browser_fill", result);
+    return formatActionResult("browser_fill", await run({ type: "fill", ...loc.locator, value, submit, auto_snapshot: true }, timeout_ms));
   },
-  {
-    name: "browser_fill",
-    description:
-      "Type `value` into the input/textarea/contenteditable (or choose an option in a `<select>`) in the active tab. Identify the target with EXACTLY ONE of: `ref`, `role` + `name`, or `selector`. " +
-      "For a select, pass the option's value or its visible text. " +
-      "When `submit` is true the enclosing form is submitted after typing. The response includes a fresh diff so you can chain the next action without a separate snapshot call.",
-    schema: z.object({
-      ...LocatorFields,
-      value: FillValue.describe("Text to type into the field. Replaces the existing value."),
-      submit: z.boolean().optional().describe("Submit the enclosing form (or press Enter) after typing."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
 const LocatorField = z.object({
   ...LocatorFields,
   value: FillValue.describe("Text to type into the field. Replaces the existing value."),
 });
 
-export const browserFillManyTool = withStreamDefault(tool(
+export const browserFillManyTool = browserTool(
+  "browser_fill_many",
+  "Fill multiple fields in the active tab in one browser round-trip. Prefer this over repeated `browser_fill` calls for forms. " +
+    "Each field uses EXACTLY ONE locator: `ref`, `role` + `name`, or `selector`. " +
+    "Raw values are sent only to the local browser extension and are not included in command history. Use `submit_ref` (preferred) or `submit_selector` to submit after all fields are filled.",
+  z.object({
+    fields: z.array(LocatorField).min(1).max(25).describe("Fields to fill, in page order."),
+    submit_ref: z.number().int().min(0).optional().describe("Ref of the submit control to click after filling."),
+    submit_selector: Text2k.optional().describe("CSS selector for the submit button to click after all fields are filled."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ fields, submit_selector, submit_ref, timeout_ms }) => {
     const resolved = [];
     for (const [idx, field] of fields.entries()) {
@@ -635,45 +549,38 @@ export const browserFillManyTool = withStreamDefault(tool(
     );
     return formatActionResult("browser_fill_many", result);
   },
-  {
-    name: "browser_fill_many",
-    description:
-      "Fill multiple fields in the active tab in one browser round-trip. Prefer this over repeated `browser_fill` calls for forms. " +
-      "Each field uses EXACTLY ONE locator: `ref`, `role` + `name`, or `selector`. " +
-      "Raw values are sent only to the local browser extension and are not included in command history. Use `submit_ref` (preferred) or `submit_selector` to submit after all fields are filled.",
-    schema: z.object({
-      fields: z.array(LocatorField).min(1).max(25).describe("Fields to fill, in page order."),
-      submit_ref: z.number().int().min(0).optional().describe("Ref of the submit control to click after filling."),
-      submit_selector: Text2k.optional().describe("CSS selector for the submit button to click after all fields are filled."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserScrollTool = withStreamDefault(tool(
+export const browserScrollTool = browserTool(
+  "browser_scroll",
+  "Scroll the active tab. `to: top|bottom` scrolls the viewport. With `to: into-view` plus a locator (`ref`, `role` + `name`, or `selector`) scrolls that element into view.",
+  z.object({
+    ...LocatorFields,
+    to: z.enum(["top", "bottom", "into-view"]).describe("Scroll target."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ selector, ref, role, name, to, timeout_ms }) => {
     if (to !== "into-view") {
-      const result = await run({ type: "scroll", to }, timeout_ms);
-      return stringifyResult("browser_scroll", result);
+      return stringifyResult("browser_scroll", await run({ type: "scroll", to }, timeout_ms));
     }
     const loc = resolveLocator({ selector, ref, role, name });
     if (!loc.ok) return refuse("browser_scroll", loc.error);
-    const result = await run({ type: "scroll", ...loc.locator, to }, timeout_ms);
-    return stringifyResult("browser_scroll", result);
+    return stringifyResult("browser_scroll", await run({ type: "scroll", ...loc.locator, to }, timeout_ms));
   },
-  {
-    name: "browser_scroll",
-    description:
-      "Scroll the active tab. `to: top|bottom` scrolls the viewport. With `to: into-view` plus a locator (`ref`, `role` + `name`, or `selector`) scrolls that element into view.",
-    schema: z.object({
-      ...LocatorFields,
-      to: z.enum(["top", "bottom", "into-view"]).describe("Scroll target."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserWaitTool = withStreamDefault(tool(
+export const browserWaitTool = browserTool(
+  "browser_wait",
+  "Wait for a page condition before the next step: `for: \"selector\"` (element appears), `\"text\"` (visible text appears), `\"url\"` (location matches), `\"idle\"` (DOM quiet and document complete), `\"time\"` (fixed pause). " +
+    "Use this instead of re-snapshotting in a loop when an action starts a request or a render. `idle` is a DOM-quiet check, not a network-inspector claim.",
+  z.object({
+    for: z.enum(["selector", "text", "url", "idle", "time"]).describe("Condition to wait for."),
+    selector: Text2k.optional().describe("Required when `for` is `selector`."),
+    text: Text2k.optional().describe("Required when `for` is `text`. Case-insensitive substring."),
+    url: Text2k.optional().describe("Required when `for` is `url`. Case-insensitive substring of location.href."),
+    quiet_ms: z.number().int().positive().max(10_000).optional().describe("Quiet window for `for: idle`. Defaults to 500ms."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ for: waitFor, selector, text, url, quiet_ms, timeout_ms }) => {
     const result = await run(
       { type: "wait", for: waitFor, selector, text, url, quiet_ms, timeout_ms },
@@ -681,21 +588,7 @@ export const browserWaitTool = withStreamDefault(tool(
     );
     return stringifyResult("browser_wait", result);
   },
-  {
-    name: "browser_wait",
-    description:
-      "Wait for a page condition before the next step: `for: \"selector\"` (element appears), `\"text\"` (visible text appears), `\"url\"` (location matches), `\"idle\"` (DOM quiet and document complete), `\"time\"` (fixed pause). " +
-      "Use this instead of re-snapshotting in a loop when an action starts a request or a render. `idle` is a DOM-quiet check, not a network-inspector claim.",
-    schema: z.object({
-      for: z.enum(["selector", "text", "url", "idle", "time"]).describe("Condition to wait for."),
-      selector: Text2k.optional().describe("Required when `for` is `selector`."),
-      text: Text2k.optional().describe("Required when `for` is `text`. Case-insensitive substring."),
-      url: Text2k.optional().describe("Required when `for` is `url`. Case-insensitive substring of location.href."),
-      quiet_ms: z.number().int().positive().max(10_000).optional().describe("Quiet window for `for: idle`. Defaults to 500ms."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
 const BatchExpectField = z.object({
   selector: Text2k.optional(),
@@ -721,33 +614,39 @@ const BatchStepField = z.object({
   expect: BatchExpectField.optional(),
 });
 
-export const browserBatchTool = withStreamDefault(tool(
+export const browserBatchTool = browserTool(
+  "browser_batch",
+  "Run an ordered list of browser steps in ONE extension round trip. This is the default for any multi-step flow: click → type → press Enter → expect results, or fill several fields and submit. " +
+    "Each step is `{ action, ...step fields, expect? }`. Steps run in order and stop at the first failure or unmet expectation; later steps are reported as not executed, so nothing runs against a page that has already diverged. " +
+    "Put an `expect` on the step whose effect you care about (`selector`, `text`, `url`, or `idle`) instead of adding a `wait` step. " +
+    "The response lists per-step status plus one diff of the page afterwards. Do not wrap a single action in a batch; call that tool directly. " +
+    "A step that needs the user's approval stops the batch and surfaces the prompt.",
+  z.object({
+    steps: z.array(BatchStepField).min(1).max(20).describe("Ordered steps. Each is one action, optionally followed by its expectation."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ steps, timeout_ms }) => {
     const budget = timeout_ms ?? Math.min(MAX_COMMAND_TIMEOUT_MS, DEFAULT_BATCH_BASE_MS + steps.length * DEFAULT_BATCH_STEP_MS);
-    const result = await run({ type: "batch", steps, auto_snapshot: true }, budget);
-    return formatActionResult("browser_batch", result);
+    return formatActionResult("browser_batch", await run({ type: "batch", steps, auto_snapshot: true }, budget));
   },
-  {
-    name: "browser_batch",
-    description:
-      "Run an ordered list of browser steps in ONE extension round trip. This is the default for any multi-step flow: click → type → press Enter → expect results, or fill several fields and submit. " +
-      "Each step is `{ action, ...step fields, expect? }`. Steps run in order and stop at the first failure or unmet expectation; later steps are reported as not executed, so nothing runs against a page that has already diverged. " +
-      "Put an `expect` on the step whose effect you care about (`selector`, `text`, `url`, or `idle`) instead of adding a `wait` step. " +
-      "The response lists per-step status plus one diff of the page afterwards. Do not wrap a single action in a batch; call that tool directly. " +
-      "A step that needs the user's approval stops the batch and surfaces the prompt.",
-    schema: z.object({
-      steps: z.array(BatchStepField).min(1).max(20).describe("Ordered steps. Each is one action, optionally followed by its expectation."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
 interface ScreenshotData {
   base64?: string;
   media_type?: string;
 }
 
-export const browserScreenshotTool = withStreamDefault(tool(
+export const browserScreenshotTool = browserTool(
+  "browser_screenshot",
+  "Take a screenshot of the active tab and store it as a local file. Returns a `/api/v1/files/<name>` URL and a ready-to-use `markdown` snippet. " +
+    "Without a locator the visible viewport is captured; with `ref` or `selector` only that element is cropped. A pinned or background target is briefly activated for the capture and the user's tab is restored afterwards. " +
+    "Screenshots are a visual fallback — use `browser_snapshot` for reading structure and text. `full_page` cannot be honoured from a viewport capture and says so.",
+  z.object({
+    ...LocatorFields,
+    format: z.enum(["png", "jpeg"]).optional().describe("Image format. Defaults to png."),
+    full_page: z.boolean().optional().describe("Request the whole scrollable page. Reported back as unavailable when it cannot be honoured."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ selector, ref, format, full_page, timeout_ms }) => {
     const hasLocator = Boolean(selector) || typeof ref === "number";
     const loc = hasLocator ? resolveLocator({ selector, ref }) : { ok: true as const, locator: {} };
@@ -759,9 +658,6 @@ export const browserScreenshotTool = withStreamDefault(tool(
     if (!result.ok) return stringifyResult("browser_screenshot", result);
     const sd = (result.data ?? {}) as ScreenshotData & { activated_for_capture?: boolean };
     if (!sd.base64) return refuse("browser_screenshot", "extension returned no image data");
-    // Persist the PNG/JPEG to ~/.jarela/files so the chat UI can render
-    // it inline via the markdown URL and the file outlives the SSE turn.
-    // Same storage shape `generate_image` already uses.
     const mime = sd.media_type ?? (format === "jpeg" ? "image/jpeg" : "image/png");
     const ext = mime === "image/jpeg" ? "jpg" : "png";
     const name = `browser-${randomUUID()}.${ext}`;
@@ -782,22 +678,24 @@ export const browserScreenshotTool = withStreamDefault(tool(
       hint: "Embed the screenshot in your reply by writing the `markdown` field verbatim.",
     });
   },
-  {
-    name: "browser_screenshot",
-    description:
-      "Take a screenshot of the active tab and store it as a local file. Returns a `/api/v1/files/<name>` URL and a ready-to-use `markdown` snippet. " +
-      "Without a locator the visible viewport is captured; with `ref` or `selector` only that element is cropped. A pinned or background target is briefly activated for the capture and the user's tab is restored afterwards. " +
-      "Screenshots are a visual fallback — use `browser_snapshot` for reading structure and text. `full_page` cannot be honoured from a viewport capture and says so.",
-    schema: z.object({
-      ...LocatorFields,
-      format: z.enum(["png", "jpeg"]).optional().describe("Image format. Defaults to png."),
-      full_page: z.boolean().optional().describe("Request the whole scrollable page. Reported back as unavailable when it cannot be honoured."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserExtractTool = withStreamDefault(tool(
+export const browserExtractTool = browserTool(
+  "browser_extract",
+  "Read text or HTML from the active tab. Without `selector` returns the whole body; with one returns the matching element. " +
+    "`format: text` strips markup (default), `html` returns innerHTML, `outerHTML` includes the element tag itself. " +
+    "For large pages, read in chunks: if `truncated` is true, call again with `offset` set to `next_offset` until it returns null.",
+  z.object({
+    selector: Text2k.optional().describe("CSS selector to scope the extraction to. Omit to extract the whole page body."),
+    format: z.enum(["text", "html", "outerHTML"]).optional().describe("Output format. Defaults to `text`."),
+    max_chars: z.number().int().positive().max(200_000).optional()
+      .describe("Cap the returned content at this many characters. Default is unbounded up to the extension's own page-size limit."),
+    offset: z.number().int().min(0).optional()
+      .describe("Start reading at this character offset. Use `next_offset` from a truncated prior result to continue a large page."),
+    output: z.enum(["auto", "inline", "file"]).optional()
+      .describe("How to return extracted content. `auto` writes large/truncated content to a local file with preview metadata; `inline` returns content directly; `file` always writes a local file."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ selector, format, max_chars, offset, output, timeout_ms }) => {
     const result = await run(
       { type: "extract", selector, format: format ?? "text", max_chars, offset },
@@ -805,40 +703,28 @@ export const browserExtractTool = withStreamDefault(tool(
     );
     return maybeReduceExtractResult(result, output ?? "auto");
   },
-  {
-    name: "browser_extract",
-    description:
-      "Read text or HTML from the active tab. Without `selector` returns the whole body; with one returns the matching element. " +
-      "`format: text` strips markup (default), `html` returns innerHTML, `outerHTML` includes the element tag itself. " +
-      "For large pages, read in chunks: if `truncated` is true, call again with `offset` set to `next_offset` until it returns null.",
-    schema: z.object({
-      selector: Text2k
-        .optional()
-        .describe("CSS selector to scope the extraction to. Omit to extract the whole page body."),
-      format: z.enum(["text", "html", "outerHTML"]).optional().describe("Output format. Defaults to `text`."),
-      max_chars: z
-        .number()
-        .int()
-        .positive()
-        .max(200_000)
-        .optional()
-        .describe("Cap the returned content at this many characters. Default is unbounded up to the extension's own page-size limit."),
-      offset: z
-        .number()
-        .int()
-        .min(0)
-        .optional()
-        .describe("Start reading at this character offset. Use `next_offset` from a truncated prior result to continue a large page."),
-      output: z
-        .enum(["auto", "inline", "file"])
-        .optional()
-        .describe("How to return extracted content. `auto` writes large/truncated content to a local file with preview metadata; `inline` returns content directly; `file` always writes a local file."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserSnapshotTool = withStreamDefault(tool(
+export const browserSnapshotTool = browserTool(
+  "browser_snapshot",
+  "Return the page as an indented accessibility tree — role, accessible name, and a durable `ref` for every control — plus a text excerpt. This is the primary read: it is enough to decide the next action in one call. " +
+    "`filter: \"interactive\"` (default) lists only controls; `\"text\"` adds text-bearing nodes; `\"all\"` also includes containers. `depth` caps nesting, `ref` scopes the read to one subtree. " +
+    "Repeated calls reuse a recent page map per tab; pass `force_refresh: true` after switching tabs, or when the cached tree looks stale. " +
+    "You usually do NOT need this after an action: navigate/click/fill already return a diff with refs.",
+  z.object({
+    filter: z.enum(["interactive", "text", "all"]).optional().describe("What to include. Defaults to interactive."),
+    depth: z.number().int().positive().max(40).optional().describe("Maximum nesting depth. Defaults to 15."),
+    ref: z.number().int().min(0).optional().describe("Scope the read to this element's subtree."),
+    max_items: z.number().int().positive().max(300).optional()
+      .describe("Cap the number of interactive elements returned. Defaults to 80."),
+    include_inventory: z.boolean().optional()
+      .describe("Also return the flat inventory (selectors, hrefs, select options). Off by default to keep the payload small."),
+    include_hidden: z.boolean().optional().describe("Include elements hidden by CSS / aria-hidden. Defaults to false."),
+    force_refresh: z.boolean().optional().describe("Ignore the per-tab snapshot cache and rediscover the page."),
+    max_age_ms: z.number().int().positive().max(SNAPSHOT_TTL_MS).optional()
+      .describe("Maximum age of a reusable cached snapshot. Defaults to 5 minutes."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ filter, depth, ref, max_items, include_inventory, include_hidden, force_refresh, max_age_ms, timeout_ms }) => {
     const effectiveFilter = filter ?? "interactive";
     const cacheable =
@@ -869,9 +755,6 @@ export const browserSnapshotTool = withStreamDefault(tool(
     const textValue = typeof text === "string" ? clipText(text, 12_000) : null;
     const hasStructure = tree !== null || typeof rest.url === "string";
     if (!hasStructure && !textValue) {
-      // A success with no payload is the worst possible answer: the agent
-      // cannot tell a broken extension from an empty page, and every
-      // ref-based follow-up then fails for the wrong reason.
       return JSON.stringify({
         action: "browser_snapshot",
         ok: false,
@@ -899,58 +782,23 @@ export const browserSnapshotTool = withStreamDefault(tool(
           : "The page exposed no actionable structure. Try filter: \"text\" to read it, or browser_extract for raw text.",
     });
   },
-  {
-    name: "browser_snapshot",
-    description:
-      "Return the page as an indented accessibility tree — role, accessible name, and a durable `ref` for every control — plus a text excerpt. This is the primary read: it is enough to decide the next action in one call. " +
-      "`filter: \"interactive\"` (default) lists only controls; `\"text\"` adds text-bearing nodes; `\"all\"` also includes containers. `depth` caps nesting, `ref` scopes the read to one subtree. " +
-      "Repeated calls reuse a recent page map per tab; pass `force_refresh: true` after switching tabs, or when the cached tree looks stale. " +
-      "You usually do NOT need this after an action: navigate/click/fill already return a diff with refs.",
-    schema: z.object({
-      filter: z.enum(["interactive", "text", "all"]).optional().describe("What to include. Defaults to interactive."),
-      depth: z.number().int().positive().max(40).optional().describe("Maximum nesting depth. Defaults to 15."),
-      ref: z.number().int().min(0).optional().describe("Scope the read to this element's subtree."),
-      max_items: z
-        .number()
-        .int()
-        .positive()
-        .max(300)
-        .optional()
-        .describe("Cap the number of interactive elements returned. Defaults to 80."),
-      include_inventory: z
-        .boolean()
-        .optional()
-        .describe("Also return the flat inventory (selectors, hrefs, select options). Off by default to keep the payload small."),
-      include_hidden: z
-        .boolean()
-        .optional()
-        .describe("Include elements hidden by CSS / aria-hidden. Defaults to false."),
-      force_refresh: z
-        .boolean()
-        .optional()
-        .describe("Ignore the per-tab snapshot cache and rediscover the page."),
-      max_age_ms: z
-        .number()
-        .int()
-        .positive()
-        .max(SNAPSHOT_TTL_MS)
-        .optional()
-        .describe("Maximum age of a reusable cached snapshot. Defaults to 5 minutes."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserTabsTool = withStreamDefault(tool(
+export const browserTabsTool = browserTool(
+  "browser_tabs",
+  "List browser tabs known to the Jarela extension: a small `tab_ref`, tab id, window id, active/focused/pinned/foreground markers, title, URL/host when permissions allow, and whether the tab can be scripted. " +
+    "The Jarela app's own tab is marked `self: true` and `usable: false`; it is never a valid target. " +
+    "Use `tab_ref` with `browser_activate_tab`. The inventory is a snapshot in time: re-run this if a target tab was opened or closed since. " +
+    "Tabs whose title and URL were withheld need host access granted in the extension options.",
+  z.object({
+    include_unusable: z.boolean().optional().describe("Include chrome://, extension, blank, or metadata-unavailable tabs. Defaults to true."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ include_unusable, timeout_ms }) => {
     const result = await run({ type: "tabs", include_unusable: include_unusable ?? true }, timeout_ms);
     if (!result.ok) return stringifyResult("browser_tabs", result);
     const data = (result.data ?? {}) as { tabs?: unknown; [k: string]: unknown };
     const tabs = Array.isArray(data.tabs) ? (data.tabs as Array<Record<string, unknown>>) : [];
-    // `tab_id` is a large browser number, and the redaction layer masks
-    // numeric runs of eight or more digits in tool output. Give the model a
-    // small symbolic handle it can actually repeat back to
-    // `browser_activate_tab`, and keep the numeric id for humans and logs.
     const byRef = new Map<number, number>();
     const selfTabIds = new Set<number>();
     const annotated = tabs.map((tab, index) => {
@@ -988,21 +836,18 @@ export const browserTabsTool = withStreamDefault(tool(
       hint: "Address a tab with `tab_ref` (small and stable for this inventory) rather than `tab_id`. Tabs marked `self` are the Jarela app and are not operable.",
     });
   },
-  {
-    name: "browser_tabs",
-    description:
-      "List browser tabs known to the Jarela extension: a small `tab_ref`, tab id, window id, active/focused/pinned/foreground markers, title, URL/host when permissions allow, and whether the tab can be scripted. " +
-      "The Jarela app's own tab is marked `self: true` and `usable: false`; it is never a valid target. " +
-      "Use `tab_ref` with `browser_activate_tab`. The inventory is a snapshot in time: re-run this if a target tab was opened or closed since. " +
-      "Tabs whose title and URL were withheld need host access granted in the extension options.",
-    schema: z.object({
-      include_unusable: z.boolean().optional().describe("Include chrome://, extension, blank, or metadata-unavailable tabs. Defaults to true."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
-export const browserActivateTabTool = withStreamDefault(tool(
+export const browserActivateTabTool = browserTool(
+  "browser_activate_tab",
+  "Focus a browser tab. Pass `tab_ref` from the most recent `browser_tabs` (preferred) or a literal `tab_id`. " +
+    "This activates the tab and asks Chromium to focus its window. " +
+    "Use only when the user asked you to control browser focus or a workflow clearly needs a different open tab. This does not change the pinned target unless the user pins that tab separately.",
+  z.object({
+    tab_ref: z.number().int().positive().optional().describe("`tab_ref` from the most recent browser_tabs result."),
+    tab_id: z.number().int().positive().optional().describe("Literal Chrome tab id, when you already have one."),
+    timeout_ms: TimeoutMs,
+  }),
   async ({ tab_ref, tab_id, timeout_ms }) => {
     let resolved = tab_id;
     if (typeof resolved !== "number") {
@@ -1032,22 +877,9 @@ export const browserActivateTabTool = withStreamDefault(tool(
         ...withAskInstruction("this tab is the Jarela app itself — it is not a browser-control target"),
       });
     }
-    const result = await run({ type: "activate_tab", tab_id: resolved }, timeout_ms);
-    return stringifyResult("browser_activate_tab", result);
+    return stringifyResult("browser_activate_tab", await run({ type: "activate_tab", tab_id: resolved }, timeout_ms));
   },
-  {
-    name: "browser_activate_tab",
-    description:
-      "Focus a browser tab. Pass `tab_ref` from the most recent `browser_tabs` (preferred) or a literal `tab_id`. " +
-      "This activates the tab and asks Chromium to focus its window. " +
-      "Use only when the user asked you to control browser focus or a workflow clearly needs a different open tab. This does not change the pinned target unless the user pins that tab separately.",
-    schema: z.object({
-      tab_ref: z.number().int().positive().optional().describe("`tab_ref` from the most recent browser_tabs result."),
-      tab_id: z.number().int().positive().optional().describe("Literal Chrome tab id, when you already have one."),
-      timeout_ms: TimeoutMs,
-    }),
-  },
-), true);
+);
 
 registerLangChainPackage({
   category: "Web",

@@ -1,15 +1,10 @@
-// `agent_session` — provider-neutral, multi-turn programmatic sessions for
-// Claude Code, Codex, and GitHub Copilot (ADR-0137).
-//
-// The provider SDK is optional (ADR-0122): a missing package returns a
-// structured DEPENDENCY_MISSING result and the existing *_delegate tools
-// remain available. Sessions are in-memory, thread-scoped, and explicitly
-// closed; no new persistence schema is introduced.
+// ADR-0137, ADR-0122
 
 import { randomUUID } from "node:crypto";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { isRuntimePackageInstalled } from "@/lib/dependencies/runtime-package";
+import { errorMessage } from "@/lib/utils/error";
 import { resolveSafetyMode } from "../security/safety";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { currentWorkspace, reportToolProgress, type ToolConfig } from "../filesystem/workspace-context";
@@ -44,15 +39,8 @@ const DEFAULT_FACTORIES: Record<AgentSessionProvider, AgentSessionAdapterFactory
 interface SessionEntry extends AgentSessionRecord {
   adapter: AgentSessionAdapter | null;
   chain: Promise<void>;
-  /** The turn currently in flight; null when the session is idle. */
   turn: Promise<AgentSessionTurnResult> | null;
-  /**
-   * Resolves once the adapter's run has registered its active turn. Concurrent
-   * steer/stop calls wait on it so they cannot land before the detached run
-   * begins (a second tool call in one assistant message is dispatched first).
-   */
   turnStarted: Promise<void> | null;
-  /** Set while a stop is unwinding so the turn settlement does not overwrite it. */
   stopRequested: boolean;
 }
 
@@ -67,9 +55,16 @@ function registry(): Map<string, SessionEntry> {
 
 let factoryOverride: AgentSessionAdapterFactory | null = null;
 
-/** @internal — test seam; the override applies to every provider. */
 export function _setAgentSessionAdapterFactoryForTests(factory: AgentSessionAdapterFactory | null): void {
   factoryOverride = factory;
+}
+
+const SESSION_OPTION_KEYS = [
+  "maxTurns", "maxBudgetUsd", "sandboxMode", "approvalPolicy", "reasoningEffort", "networkAccess", "webSearch", "mcpServers",
+] as const;
+
+function pickDefined<T extends object, K extends keyof T>(source: T, keys: readonly K[]): Partial<Pick<T, K>> {
+  return Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]])) as Partial<Pick<T, K>>;
 }
 
 function threadId(config?: ToolConfig): string | undefined {
@@ -87,11 +82,7 @@ function sessionFor(id: string, config?: ToolConfig): SessionEntry | null {
 }
 
 function activeCount(): number {
-  let count = 0;
-  for (const entry of registry().values()) {
-    if (entry.state === "running" || entry.state === "ready") count += 1;
-  }
-  return count;
+  return [...registry().values()].filter((entry) => entry.state === "running" || entry.state === "ready").length;
 }
 
 function noteStep(entry: SessionEntry, config: ToolConfig | undefined, step: string): void {
@@ -106,16 +97,11 @@ function summarizePrompt(prompt: string): string {
   return compact.length > 200 ? `${compact.slice(0, 197)}...` : compact;
 }
 
-/** Run a turn detached from the tool call so the caller keeps control. */
-function beginTurn(
-  entry: SessionEntry,
-  run: (adapter: AgentSessionAdapter) => Promise<AgentSessionTurnResult>,
-): void {
+function beginTurn(entry: SessionEntry, run: (adapter: AgentSessionAdapter) => Promise<AgentSessionTurnResult>): void {
   const adapter = entry.adapter;
   if (!adapter) return;
   entry.state = "running";
   entry.error = null;
-  // A new turn must not expose the previous turn's answer while it runs.
   entry.result = null;
   entry.stopRequested = false;
   entry.updatedAt = Date.now();
@@ -123,10 +109,6 @@ function beginTurn(
   const turnStarted = new Promise<void>((resolve) => { markStarted = resolve; });
   entry.turnStarted = turnStarted;
   const turn = entry.chain.then(() => {
-    // Adapters register their active-turn state synchronously before their
-    // first await, so resolving the latch immediately after the call is what
-    // lets a same-message steer/stop reach the run instead of racing it. The
-    // finally also releases anyone waiting if an adapter throws synchronously.
     try {
       return run(adapter);
     } finally {
@@ -147,16 +129,13 @@ function beginTurn(
       entry.turn = null;
       entry.turnStarted = null;
       entry.state = "error";
-      entry.error = error instanceof Error ? error.message : String(error);
+      entry.error = errorMessage(error);
       entry.updatedAt = Date.now();
     },
   );
 }
 
 function applyResult(entry: SessionEntry, result: AgentSessionTurnResult): void {
-  // Steps are written live from the adapter's onStep callback; the turn
-  // result carries the same list for direct adapter consumers. Do not append
-  // it again here or every step is recorded twice.
   entry.result = result.text || entry.result;
   if (result.providerSessionId) entry.providerSessionId = result.providerSessionId;
   entry.approvals = result.approvals;
@@ -203,7 +182,6 @@ export interface StartAgentSessionInput {
   task: string;
   cwd?: string;
   model?: string;
-  /** Optional short human-readable label for the delegated work. */
   taskName?: string;
   maxTurns?: number;
   maxBudgetUsd?: number;
@@ -215,15 +193,10 @@ export interface StartAgentSessionInput {
   mcpServers?: string[];
 }
 
-export async function startAgentSession(
-  input: StartAgentSessionInput,
-  config?: ToolConfig,
-): Promise<string> {
+export async function startAgentSession(input: StartAgentSessionInput, config?: ToolConfig): Promise<string> {
   const safetyMode = resolveSafetyMode();
   if (safetyMode === "safe") {
-    return failure("SAFETY_BLOCKED", "agent_session requires JARELA_TOOL_SAFETY to be at least 'mostly_safe'.", {
-      safety_mode: safetyMode,
-    });
+    return failure("SAFETY_BLOCKED", "agent_session requires JARELA_TOOL_SAFETY to be at least 'mostly_safe'.", { safety_mode: safetyMode });
   }
   const cwd = input.cwd?.trim() || currentWorkspace(config)?.root;
   if (!cwd) {
@@ -233,9 +206,7 @@ export async function startAgentSession(
   if (activeCount() >= AGENT_SESSION_MAX_SESSIONS) {
     return failure("SESSION_LIMIT", `At most ${AGENT_SESSION_MAX_SESSIONS} agent sessions can be active. Close one first.`);
   }
-  if (!isRuntimePackageInstalled(PROVIDER_PACKAGE[input.provider])) {
-    return missingPackage(input.provider);
-  }
+  if (!isRuntimePackageInstalled(PROVIDER_PACKAGE[input.provider])) return missingPackage(input.provider);
 
   const entry: SessionEntry = {
     id: `agent_${randomUUID()}`,
@@ -266,29 +237,19 @@ export async function startAgentSession(
       cwd,
       task: input.task,
       ...(input.model ? { model: input.model } : {}),
-      ...(input.maxTurns !== undefined ? { maxTurns: input.maxTurns } : {}),
-      ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
-      ...(input.sandboxMode !== undefined ? { sandboxMode: input.sandboxMode } : {}),
-      ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
-      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
-      ...(input.networkAccess !== undefined ? { networkAccess: input.networkAccess } : {}),
-      ...(input.webSearch !== undefined ? { webSearch: input.webSearch } : {}),
-      ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
+      ...pickDefined(input, SESSION_OPTION_KEYS),
       onStep: (step) => noteStep(entry, config, step),
     };
     if (taskName) options.onStep(`▶ ${taskName}`);
-    const adapter = await create(options);
-    entry.adapter = adapter;
+    entry.adapter = await create(options);
     registry().set(entry.id, entry);
     beginTurn(entry, (session) => session.start());
-    // Let the adapter's run begin (it registers its active-turn state
-    // synchronously before its first await) so an immediate steer can land.
     await Promise.resolve();
     return JSON.stringify(output(entry));
   } catch (error) {
     registry().delete(entry.id);
     try { await entry.adapter?.close(); } catch { /* startup failure cleanup is best effort */ }
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     if (/not installed/i.test(message) && /package/i.test(message)) return missingPackage(input.provider);
     return failure("SESSION_START_FAILED", message, { provider: input.provider, cwd });
   }
@@ -304,11 +265,6 @@ export async function sendAgentSession(
   if (!entry.adapter) return failure("SESSION_NOT_STARTED", `Agent session "${input.sessionId}" has no adapter.`);
 
   if (entry.state === "running") {
-    // A message sent while the agent works steers the running turn instead of
-    // being refused as busy. Wait for the adapter's run to register first:
-    // beginTurn sets "running" synchronously but the detached run is a
-    // separate microtask, so a same-message send would otherwise hit an
-    // adapter that has no active turn yet.
     if (entry.turnStarted) await entry.turnStarted;
     const adapter = entry.adapter;
     if (entry.state === "running" && adapter) {
@@ -318,13 +274,8 @@ export async function sendAgentSession(
         return JSON.stringify({ ...output(entry), steered: true });
       } catch (error) {
         if (entry.state === "running") {
-          return failure("STEER_FAILED", error instanceof Error ? error.message : String(error), {
-            session_id: entry.id,
-            provider: entry.provider,
-          });
+          return failure("STEER_FAILED", errorMessage(error), { session_id: entry.id, provider: entry.provider });
         }
-        // The turn settled while the steer was being delivered. Fall through
-        // and run this message as the next turn instead of losing it.
       }
     }
   }
@@ -334,42 +285,24 @@ export async function sendAgentSession(
   return JSON.stringify(output(entry));
 }
 
-export async function stopAgentSession(
-  sessionId: string,
-  config?: ToolConfig,
-): Promise<string> {
+export async function stopAgentSession(sessionId: string, config?: ToolConfig): Promise<string> {
   const entry = sessionFor(sessionId, config);
   if (!entry) return failure("SESSION_NOT_FOUND", `No active agent session "${sessionId}".`);
-  if (entry.state !== "running" || !entry.adapter) {
-    return JSON.stringify({ ...output(entry), stopped: false });
-  }
-
-  // A stop issued in the same assistant message as the start/send must wait
-  // for the detached run to register, or it stops nothing and still reports
-  // stopped:true while the whole turn runs to completion.
-  if (entry.turnStarted) await entry.turnStarted;
-  if (entry.state !== "running" || !entry.adapter) {
-    return JSON.stringify({ ...output(entry), stopped: false });
-  }
+  if (entry.state === "running" && entry.adapter && entry.turnStarted) await entry.turnStarted;
+  if (entry.state !== "running" || !entry.adapter) return JSON.stringify({ ...output(entry), stopped: false });
 
   const adapter = entry.adapter;
   const turn = entry.turn;
   entry.stopRequested = true;
   entry.updatedAt = Date.now();
-  try {
-    await adapter.stop();
-  } catch {
-    // Stopping is best effort; the turn settlement still returns control.
-  }
+  try { await adapter.stop(); } catch { /* best effort; the turn settlement still returns control */ }
   let partial: AgentSessionTurnResult | null = null;
   let failureMessage: string | null = null;
   if (turn) {
     try {
       partial = await turn;
     } catch (error) {
-      // A provider failure is not a clean stop; record it instead of erasing
-      // it when the session returns to idle.
-      failureMessage = error instanceof Error ? error.message : String(error);
+      failureMessage = errorMessage(error);
     }
   }
   entry.stopRequested = false;
@@ -407,11 +340,7 @@ export async function closeAgentSession(sessionId: string, config?: ToolConfig):
     if (entry.turnStarted) await entry.turnStarted;
     try { await entry.adapter?.stop(); } catch { /* best effort */ }
   }
-  try {
-    await entry.adapter?.close();
-  } catch {
-    // Closing is best effort; the local record still goes away.
-  }
+  try { await entry.adapter?.close(); } catch { /* best effort; the local record still goes away */ }
   registry().delete(sessionId);
   return JSON.stringify({ ok: true, session_id: sessionId, state: "closed" });
 }
@@ -432,7 +361,6 @@ export function listAgentSessions(config?: ToolConfig): string {
   return JSON.stringify({ ok: true, sessions });
 }
 
-/** Close every adapter; called from lifecycle shutdown. */
 export async function closeAllAgentSessions(): Promise<void> {
   const entries = [...registry().values()];
   registry().clear();
@@ -477,14 +405,7 @@ export const agentSessionTool = tool(
           ...(input.cwd ? { cwd: input.cwd } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.task_name ? { taskName: input.task_name } : {}),
-          ...(input.maxTurns !== undefined ? { maxTurns: input.maxTurns } : {}),
-          ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
-          ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
-          ...(input.sandboxMode !== undefined ? { sandboxMode: input.sandboxMode } : {}),
-          ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
-          ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
-          ...(input.networkAccess !== undefined ? { networkAccess: input.networkAccess } : {}),
-          ...(input.webSearch !== undefined ? { webSearch: input.webSearch } : {}),
+          ...pickDefined(input, SESSION_OPTION_KEYS),
         }, config);
       case "send":
         if (!input.session_id) return failure("INVALID_INPUT", "session_id is required for action='send'.");

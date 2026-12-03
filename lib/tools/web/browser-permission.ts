@@ -1,27 +1,9 @@
-/**
- * Ask-once host access for the browser tools.
- *
- * The extension only holds static host permissions for the Jarela server;
- * every other origin needs the user to grant it (`chrome.permissions.request`
- * needs a gesture, so the agent cannot do it itself). Without this tool the
- * agent saw a generic failure, retried, and eventually stopped with a retry
- * notice — it never asked.
- *
- * The decision is stored in `allowed_sites`, which the Settings → Allowed
- * sites panel already lists and revokes, and which the extension caches for
- * cookie passthrough. One place to manage the answer.
- */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { getExtensionStatus } from "@/lib/api/browser-control";
 import { isHostAllowed } from "@/lib/stores/allowed-sites";
 import { registerLangChainPackage } from "../packages/langchain-package";
 
-// The layer Jarela cannot verify: Chrome/Edge only exposes a host grant to the
-// extension, so the server reports the manual check instead of guessing. The
-// extension should report `chrome.permissions.getAll()` on its poll so this
-// layer becomes a boolean too (follow-up; the contract is fixed here so the
-// result shape does not change when it lands).
 const BROWSER_GRANT_LAYER = {
   ok: null,
   blocker: "browser_host_grant_unverified",
@@ -49,9 +31,6 @@ export const browserPermissionTool = tool(
       return JSON.stringify({ allowed: false, error: "provide a URL or hostname, e.g. https://example.com/path" });
     }
 
-    // Preflight is per layer, because each layer has a different owner and a
-    // different fix. Reporting a single boolean is what let the agent navigate
-    // first and discover the block a timeout later.
     const status = getExtensionStatus();
     const channel = status.connected
       ? { ok: true }

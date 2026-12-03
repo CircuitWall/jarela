@@ -13,7 +13,6 @@ import { withStreamDefault } from "../support/tool-metadata";
 const DEFAULT_SHELL = platform() === "win32" ? "powershell.exe" : (process.env.SHELL || "/bin/bash");
 const pendingSendInput = new Map<string, string>();
 
-// Evict idle sessions every 60 s. .unref() so this timer doesn't keep Node alive.
 setInterval(() => {
   evictIdleSessions(getConfig().terminalIdleTtlMs);
   const activeIds = new Set(listSessions().map((session) => session.sessionId));

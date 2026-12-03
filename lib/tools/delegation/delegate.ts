@@ -3,33 +3,18 @@ import { z } from "zod";
 import type { RunnableConfig } from "@langchain/core/runnables";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { withStreamDefault } from "../support/tool-metadata";
-import {
-  getAgentConfig,
-  parseDelegateTargets,
-} from "@/lib/stores/agent-configs";
+import { getAgentConfig, parseDelegateTargets } from "@/lib/stores/agent-configs";
 import { getThread, getOrCreateAgentThread } from "@/lib/stores/threads";
 import { releaseSystemSignals } from "@/lib/stores/system-signals";
+import { MAX_DELEGATION_DEPTH, prepareThreadRun, persistAssistantMessage } from "@/lib/agents/run-thread";
 import {
-  MAX_DELEGATION_DEPTH,
-  prepareThreadRun,
-  persistAssistantMessage,
-} from "@/lib/agents/run-thread";
-import {
-  claimDelegationCall,
-  delegationBudgetDeadline,
-  delegationBudgetRemainingMs,
-  isDelegationBudget,
-  type DelegationBudget,
+  claimDelegationCall, delegationBudgetDeadline, delegationBudgetRemainingMs, isDelegationBudget, type DelegationBudget,
 } from "@/lib/agents/delegation-budget";
 import { finalizeRouteDecision } from "@/lib/agents/model-router";
 import { collectStream } from "@/lib/agents/stream-collector";
 import { enqueueThreadRun, QueueExpiredError } from "@/lib/agents/run-queue";
 import { resolveTurnProfile } from "@/lib/agents/turn-profile";
-import {
-  allowedToolNamesFromPermissionMap,
-  applyAgentPermissionsToCatalog,
-  getAllToolCatalogAsync,
-} from "@/lib/tools";
+import { allowedToolNamesFromPermissionMap, applyAgentPermissionsToCatalog, getAllToolCatalogAsync } from "@/lib/tools";
 import { errorMessage } from "@/lib/utils/error";
 
 const MAX_TASK_CHARS = 4_000;
@@ -75,34 +60,16 @@ function readDelegateContext(config?: RunnableConfig): DelegateContext | null {
   const thread = getThread(threadId);
   if (!thread) return null;
   const depthValue = config?.configurable?.delegation_depth;
-  const depth = typeof depthValue === "number" && Number.isInteger(depthValue) && depthValue >= 0
-    ? depthValue
-    : 0;
-  const ancestorsRaw = config?.configurable?.delegation_ancestors as
-    | readonly string[]
-    | undefined;
+  const depth = typeof depthValue === "number" && Number.isInteger(depthValue) && depthValue >= 0 ? depthValue : 0;
+  const ancestorsRaw = config?.configurable?.delegation_ancestors as readonly string[] | undefined;
   const ancestors = Array.isArray(ancestorsRaw)
     ? ancestorsRaw.filter((ancestor): ancestor is string => typeof ancestor === "string")
     : [];
-  return {
-    parentAgentId: thread.agent_id,
-    parentThreadId: threadId,
-    depth,
-    ancestors,
-    budget,
-    signal: config?.signal,
-  };
+  return { parentAgentId: thread.agent_id, parentThreadId: threadId, depth, ancestors, budget, signal: config?.signal };
 }
 
 function fail(code: string, message: string, extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    ok: false,
-    terminal: "error",
-    retryable: false,
-    error_code: code,
-    message,
-    ...extra,
-  });
+  return JSON.stringify({ ok: false, terminal: "error", retryable: false, error_code: code, message, ...extra });
 }
 
 function formatHandoff(handoff: Handoff): string {
@@ -137,8 +104,7 @@ async function validateDelegationTarget(
     return { error: fail("permission_denied", "Delegation is no longer permitted for the current agent.") };
   }
 
-  const roster = parseDelegateTargets(parent.delegate_targets);
-  if (!roster.includes(agentId)) {
+  if (!parseDelegateTargets(parent.delegate_targets).includes(agentId)) {
     return { error: fail("not_in_roster", "The requested delegate is not currently authorized.") };
   }
   const child = getAgentConfig(agentId);
@@ -152,9 +118,7 @@ function validateDelegatedResult(
   timedOut: boolean,
   threadId: string,
 ): DelegatedRunFailure | null {
-  const failure = (errorCode: string, message: string): DelegatedRunFailure => ({
-    errorCode, message, threadId, sideEffects: "unknown",
-  });
+  const failure = (errorCode: string, message: string): DelegatedRunFailure => ({ errorCode, message, threadId, sideEffects: "unknown" });
   if (ctx.signal?.aborted) {
     return failure("aborted", "Delegation was cancelled; the child run did not complete successfully.");
   }
@@ -181,8 +145,6 @@ function validateDelegatedResult(
   return null;
 }
 
-// Runs in the per-thread queue. Authority is re-read only after this callback
-// actually starts so roster or permission changes while waiting take effect.
 async function runDelegatedTurn(
   childThreadId: string,
   handoff: Handoff,
@@ -230,8 +192,6 @@ async function runDelegatedTurn(
           _delegation_depth: ctx.depth + 1,
           _delegation_ancestors: [...ctx.ancestors, ctx.parentAgentId],
           _delegation_budget: ctx.budget,
-          // A delegated attempt is single-shot: an uncertain provider failure
-          // must not silently spend again or route around a failed handoff.
           _transient_retries_left: 0,
           _stall_retries_left: 0,
         });
@@ -388,7 +348,4 @@ export const delegateToAgentTool = withStreamDefault(tool(
   },
 ), true);
 
-registerLangChainPackage({
-  category: "Agent",
-  tools: { execute: [delegateToAgentTool] },
-});
+registerLangChainPackage({ category: "Agent", tools: { execute: [delegateToAgentTool] } });

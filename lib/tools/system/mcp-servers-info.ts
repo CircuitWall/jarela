@@ -1,8 +1,3 @@
-// Read-only introspection of configured MCP servers — names, transports,
-// enabled/disabled state, last connection error, and the count of tools each
-// server contributes to the live tool pool. Lets the agent answer "why is
-// my Jira tool unavailable?" without bouncing the user through the UI.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { listMcpServers } from "@/lib/stores/mcp-servers";
@@ -64,7 +59,4 @@ export const listMcpServersTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { read: [listMcpServersTool] },
-});
+registerLangChainPackage({ category: "Config", tools: { read: [listMcpServersTool] } });

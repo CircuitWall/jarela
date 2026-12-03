@@ -1,31 +1,10 @@
-// Interprets a tool outcome as evidence about the integration credential
-// behind it.
-//
-// The wall-clock wrapper calls `observeToolOutcome` once for every tool
-// registered with an integration id, so a rejected credential is recorded
-// even when the caller never repeats the call. Only authentication-shaped
-// failures count: a 401/403 paired with authentication context, or wording
-// like "bad credentials" / "invalid token" / "token expired". Network
-// errors, timeouts, 404s and 500s are not evidence about the credential.
-//
-// The observer is fail-open: it never throws and never changes the tool
-// result. A non-receipt success clears an invalid record (the store only
-// rewrites invalid -> verified, so healthy traffic does not write).
-
-import {
-  recordCredentialFailure,
-  recordCredentialSuccess,
-} from "@/lib/stores/integration-health";
+import { recordCredentialFailure, recordCredentialSuccess } from "@/lib/stores/integration-health";
 
 export interface AuthFailureDetection {
   statusCode: number | null;
   message: string;
 }
 
-// Context that turns a bare 401/403 into credential evidence. The status
-// and its context must sit near each other (same line, 40 chars) so a
-// number in an ordinary result (for example a search hit count) is not
-// mistaken for an HTTP status.
 const STATUS_CONTEXT =
   String.raw`http|status|code|error|failed|failure|unauthori[sz]ed|forbidden|auth\w*|credential\w*|token\w*|api[\s_-]?key|bearer`;
 
@@ -38,8 +17,6 @@ const STATUS_AFTER_RE = new RegExp(
   "i",
 );
 
-// Phrases that are authentication context on their own, with or without a
-// status code beside them.
 const AUTH_PHRASE_RE = new RegExp(
   String.raw`\b(?:unauthori[sz]ed|forbidden|bad credentials?` +
     String.raw`|invalid\s+(?:token|credentials?|api[\s_-]?key|auth(?:entication)?|bearer|access[\s_-]?token)` +
@@ -52,27 +29,14 @@ const AUTH_PHRASE_RE = new RegExp(
 const TEXT_FIELDS = ["error", "error_description", "message", "detail"] as const;
 const STATUS_FIELDS = ["status", "status_code", "statusCode"] as const;
 
-/**
- * Inspect an Error, a string (JSON or prose), or a parsed/returned object.
- * Returns the detected auth failure, or null when the value is not
- * authentication evidence. Never throws.
- */
 export function detectAuthFailure(value: unknown): AuthFailureDetection | null {
   try {
     return inspect(value, 0);
   } catch {
-    // A hostile getter or exotic value is simply not evidence.
     return null;
   }
 }
 
-/**
- * Record what a tool outcome says about an integration's credential.
- * `ok: false` inspects the thrown value; `ok: true` inspects a non-receipt
- * result (the GitHub package returns `{ error: "GitHub 401: ..." }` as a
- * normal result). Async receipts are not outcomes and are ignored.
- * Never throws.
- */
 export function observeToolOutcome(
   integrationId: string,
   outcome: { ok: true; result: unknown } | { ok: false; error: unknown },
@@ -112,9 +76,7 @@ function inspect(value: unknown, depth: number): AuthFailureDetection | null {
     return parsed === undefined ? matchText(value) : inspect(parsed, depth + 1);
   }
 
-  if (value instanceof Error) {
-    return matchText(value.message || value.name);
-  }
+  if (value instanceof Error) return matchText(value.message || value.name);
 
   if (!value || typeof value !== "object") return null;
 
@@ -146,8 +108,6 @@ function statusFromRecord(record: Record<string, unknown>): number | null {
   return null;
 }
 
-// Only object/array JSON is parsed; a bare number or string is not an
-// outcome envelope, and parsing it would turn a result count into a status.
 function parseJson(text: string): unknown {
   const trimmed = text.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined;

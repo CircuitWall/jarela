@@ -28,33 +28,17 @@ interface ResolvedOptionalPackage {
 }
 
 interface ResolveOptions {
-  /**
-   * When the managed packages dir does not have the package, also try the
-   * app root. Needed for packages that used to ship as regular dependencies
-   * (dev checkouts, and the initial rollout of an on-demand runtime).
-   * Workspace `@circuitwall/*` packages always use this fallback.
-   */
   appRootFallback?: boolean;
 }
 
-function resolveOptionalPackage(
-  packageName: string,
-  options: ResolveOptions = {},
-): ResolvedOptionalPackage | null {
+function resolveOptionalPackage(packageName: string, options: ResolveOptions = {}): ResolvedOptionalPackage | null {
   const managedReq = createRuntimeRequire(join(getPackagesDir(), "_anchor"));
   try {
-    return {
-      req: managedReq,
-      path: managedReq.resolve(managedPackagePath(packageName)),
-    };
+    return { req: managedReq, path: managedReq.resolve(managedPackagePath(packageName)) };
   } catch {
     // Workspace builds expose bundled @circuitwall packages from the app root.
   }
 
-  // Workspace builds expose bundled @circuitwall packages from the app root;
-  // on-demand runtimes opt in explicitly. An operator-set packages dir always
-  // wins over the app root, so a slim install never silently picks up a
-  // developer checkout.
   const eligible = packageName.startsWith("@circuitwall/") || options.appRootFallback === true;
   if (!eligible) return null;
   if (process.env.JARELA_PACKAGES_DIR?.trim()) return null;
@@ -67,10 +51,7 @@ function resolveOptionalPackage(
   }
 }
 
-export function loadOptionalPackage<T extends AnyModule>(
-  packageName: string,
-  options: ResolveOptions = {},
-): T | null {
+export function loadOptionalPackage<T extends AnyModule>(packageName: string, options: ResolveOptions = {}): T | null {
   const override = testOverrides.get(packageName);
   if (override) return override as T;
   const resolved = resolveOptionalPackage(packageName, options);
@@ -78,17 +59,11 @@ export function loadOptionalPackage<T extends AnyModule>(
   try {
     return resolved.req(resolved.path) as T;
   } catch (err) {
-    // Keep the optional boundary non-fatal, but leave the actual load failure
-    // visible so missing peer dependencies are diagnosable from server logs.
     console.error(`[optional-package] failed to load ${packageName}: ${err instanceof Error ? err.message : String(err)}`);
   }
   return null;
 }
 
-/**
- * Resolve an export at call time so an npm install followed by package reload
- * can activate a package that was absent when the server first booted.
- */
 export function optionalExport<T>(packageName: string, exportName: string, fallback: T): T {
   const mod = loadOptionalPackage<AnyModule>(packageName);
   const value = mod?.[exportName];
@@ -116,10 +91,7 @@ export function optionalFunction<T extends (...args: any[]) => any>(
   }) as T;
 }
 
-export function isOptionalPackageInstalled(
-  packageName: string,
-  options: ResolveOptions = {},
-): boolean {
+export function isOptionalPackageInstalled(packageName: string, options: ResolveOptions = {}): boolean {
   const resolved = resolveOptionalPackage(packageName, options);
   if (!resolved) return false;
   try {
@@ -131,12 +103,10 @@ export function isOptionalPackageInstalled(
   }
 }
 
-/** @internal — test-only seam for modules loaded through createRequire. */
 export function _setOptionalPackageForTests(packageName: string, module: AnyModule): void {
   testOverrides.set(packageName, module);
 }
 
-/** @internal — test-only. */
 export function _clearOptionalPackageTestOverrides(): void {
   testOverrides.clear();
 }

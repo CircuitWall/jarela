@@ -1,14 +1,3 @@
-// Meta-introspection: a hand-curated catalog of every place a third party
-// (or the agent itself, on behalf of the user) can extend or customize the
-// app. Read-only. The tool returns a structured map that points to the
-// registration entrypoint, the integration guide section, and an example
-// file for each surface — so the agent can answer "how do I add an X?"
-// or "what can be customized" without needing the docs in its context.
-//
-// SOURCE OF TRUTH: this file. When a new extension surface lands, add an
-// entry below — it's a single source for both the agent runtime and the
-// `docs/EXTENDING.md` table-of-contents anchor.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
@@ -175,7 +164,4 @@ export const describeExtensionSurfacesTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { read: [describeExtensionSurfacesTool] },
-});
+registerLangChainPackage({ category: "Config", tools: { read: [describeExtensionSurfacesTool] } });

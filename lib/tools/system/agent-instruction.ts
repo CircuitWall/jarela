@@ -14,14 +14,14 @@ import { applyInstructionEdits } from "@/lib/agents/instruction-edits";
 import { normalizeSttEngine } from "@/lib/voice/stt/types";
 import { systemSignalDiagnostics } from "@/lib/stores/system-signals";
 
-// These tools only ever act on the calling agent: returns its id, or the
-// refusal JSON when there is no agent context or another agent was named.
 function ownAgentId(agentId: string | undefined, config: Parameters<typeof agentIdFromConfig>[0], refusal: string): { id: string } | { error: string } {
   const currentAgentId = agentIdFromConfig(config);
   if (!currentAgentId) return { error: JSON.stringify({ error: "no agent context" }) };
   if (agentId && agentId !== currentAgentId) return { error: JSON.stringify({ error: refusal }) };
   return { id: currentAgentId };
 }
+
+const ownAgentIdField = z.string().optional().describe("Optional. Must match the current agent id when provided.");
 
 function agentNotFound(id: string): string {
   return JSON.stringify({ error: `agent \"${id}\" not found` });
@@ -48,9 +48,7 @@ export const readAgentInstructionTool = tool(
     description:
       "Read this agent's current persisted identity+instructions from config. " +
       "Use this before proposing instruction edits so replacements/dedupes are based on the real saved text.",
-    schema: z.object({
-      agent_id: z.string().optional().describe("Optional. Must match the current agent id when provided."),
-    }),
+    schema: z.object({ agent_id: ownAgentIdField }),
   },
 );
 
@@ -105,9 +103,7 @@ export const readAgentConfigTool = tool(
     name: "read_agent_config",
     description:
       "Read this agent's non-secret functional runtime configuration: tools, model override, history window and hot-turn limit, persona profile and direct style controls, harness, delegates, citation/router/voice settings, and instruction counts. Presentation-only fields such as icon/avatar are omitted. This tool can only read the current agent.",
-    schema: z.object({
-      agent_id: z.string().optional().describe("Optional. Must match the current agent id when provided."),
-    }),
+    schema: z.object({ agent_id: ownAgentIdField }),
   },
 );
 
@@ -116,15 +112,9 @@ export const updateAgentInstructionTool = tool(
     const own = ownAgentId(agent_id, config, "cross-agent instruction updates are not allowed; omit agent_id to update your own instruction");
     if ("error" in own) return own.error;
 
-    const modeCount = [
-      instructions !== undefined,
-      instructions_append !== undefined,
-      instructions_edits !== undefined,
-    ].filter(Boolean).length;
+    const modeCount = [instructions, instructions_append, instructions_edits].filter((mode) => mode !== undefined).length;
     if (modeCount !== 1) {
-      return JSON.stringify({
-        error: "provide exactly one update mode: instructions OR instructions_append OR instructions_edits",
-      });
+      return JSON.stringify({ error: "provide exactly one update mode: instructions OR instructions_append OR instructions_edits" });
     }
 
     const cfg = getAgentConfig(own.id);
@@ -168,9 +158,7 @@ export const updateAgentInstructionTool = tool(
       after_char_count: nextInstructions.length,
       instructions: nextInstructions,
       edit_summary: editSummary,
-      message: dry_run
-        ? "Preview only; no instruction changes were persisted"
-        : "Instruction updated successfully",
+      message: dry_run ? "Preview only; no instruction changes were persisted" : "Instruction updated successfully",
     });
   },
   {
@@ -180,7 +168,7 @@ export const updateAgentInstructionTool = tool(
       "Supports full replace, append, or deterministic edit operations (replace/remove/dedupe). " +
       "This tool can only edit the current agent.",
     schema: z.object({
-      agent_id: z.string().optional().describe("Optional. Must match the current agent id when provided."),
+      agent_id: ownAgentIdField,
       instructions: z.string().optional().describe("Full replacement text for instructions."),
       instructions_append: z.string().optional().describe("Text appended to the end of the current instructions."),
       instructions_edits: z.array(z.record(z.string(), z.unknown())).optional().describe(
@@ -194,8 +182,5 @@ export const updateAgentInstructionTool = tool(
 
 registerLangChainPackage({
   category: "Config",
-  tools: {
-    read: [readAgentInstructionTool, readAgentConfigTool],
-    write: [updateAgentInstructionTool],
-  },
+  tools: { read: [readAgentInstructionTool, readAgentConfigTool], write: [updateAgentInstructionTool] },
 });

@@ -1,7 +1,3 @@
-/**
- * Composition root and lifecycle manager for bundled LangChain packages.
- * Package-specific tools and auth wiring live in ./default-packages/<id>.ts.
- */
 import { isOptionalPackageInstalled } from "./optional-package";
 import type { RegisteredPackage } from "./langchain-package";
 import { setPackageAuthResolver } from "../runtime/auth-registry";
@@ -16,7 +12,6 @@ import { jiraAlignDefaultPackage } from "./default-packages/jira-align";
 
 export type { DefaultPackageDescriptor, DefaultPackageInfo } from "./default-packages/types";
 
-/** Dependency specs for one bundled package, or `[]` for an unknown id. */
 export function defaultPackageDependencies(id: string): DependencySpec[] {
   const descriptor = DESCRIPTORS.find((d) => d.id === id);
   return descriptor ? dependenciesFor(descriptor) : [];
@@ -31,16 +26,11 @@ const DESCRIPTORS: readonly DefaultPackageDescriptor[] = [
 
 const handles = new Map<string, RegisteredPackage<unknown>>();
 
-/**
- * Dependencies a bundled package needs before its tools can run (ADR-0121).
- * `workspace` keeps the dev/bundled resolution path while still allowing the
- * managed install location to satisfy a slim install.
- */
+// ADR-0121
 function dependenciesFor(descriptor: DefaultPackageDescriptor): DependencySpec[] {
   return [{ kind: "node-package", id: descriptor.npmPackage, scope: "workspace" }];
 }
 
-/** Register every default package whose disable flag is unset. Idempotent. */
 export function registerDefaultPackages(): void {
   for (const descriptor of DESCRIPTORS) {
     if (handles.has(descriptor.id)) continue;
@@ -49,7 +39,6 @@ export function registerDefaultPackages(): void {
   }
 }
 
-/** Catalogue used by the API + UI; status reflects the live registry. */
 export function listDefaultPackages(): DefaultPackageInfo[] {
   return DESCRIPTORS.map((descriptor) => ({
     id: descriptor.id,
@@ -69,10 +58,6 @@ export function findDefaultPackage(id: string): DefaultPackageDescriptor | null 
   return DESCRIPTORS.find((descriptor) => descriptor.id === id) ?? null;
 }
 
-/**
- * Register or unregister a single default package on demand. Used by
- * the API toggle endpoint so a flip takes effect without a restart.
- */
 export function setDefaultPackageEnabled(id: string, enabled: boolean): boolean {
   const descriptor = findDefaultPackage(id);
   if (!descriptor) return false;
@@ -88,7 +73,6 @@ export function setDefaultPackageEnabled(id: string, enabled: boolean): boolean 
   return true;
 }
 
-/** Re-read optional package modules after an install or uninstall. */
 export function reloadDefaultPackages(): void {
   _resetDefaultPackages();
   registerDefaultPackages();
@@ -101,7 +85,6 @@ function registerOne(descriptor: DefaultPackageDescriptor): void {
   setToolDependencies(handle.toolNames, dependenciesFor(descriptor));
 }
 
-/** @internal — test-only. */
 export function _resetDefaultPackages(): void {
   for (const handle of handles.values()) handle.unregister();
   handles.clear();

@@ -1,16 +1,6 @@
-// Read-only introspection for LLM provider adapters. Two paired tools:
-//   - list_providers: enumerate every adapter (built-in + external).
-//   - describe_provider: capability map + known model context windows for one.
-// Together they let the agent answer "what can we route to" or pick a model
-// by capability without hand-coded knowledge of the provider catalog.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import {
-  listProviderNames,
-  getProvider,
-  BUILTIN_PROVIDER_NAMES,
-} from "@/lib/providers";
+import { listProviderNames, getProvider, BUILTIN_PROVIDER_NAMES } from "@/lib/providers";
 import { listKnownModels } from "@/lib/providers/known-context-windows";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { errorMessage } from "@/lib/utils/error";
@@ -24,10 +14,7 @@ function sourceOf(name: string): ProviderSource {
 export const listProvidersTool = tool(
   async () => {
     const names = listProviderNames();
-    const providers = names.map((name) => ({
-      name,
-      source: sourceOf(name),
-    }));
+    const providers = names.map((name) => ({ name, source: sourceOf(name) }));
     return JSON.stringify({
       providers,
       count: providers.length,
@@ -59,11 +46,6 @@ export const describeProviderTool = tool(
       });
     }
 
-    // Capability inferred from which methods the adapter implements. We
-    // intentionally don't call listModels() here — that would hit the
-    // network and require valid credentials, which makes this a "read"-class
-    // tool that sometimes fails for credential reasons. Static introspection
-    // only.
     const capabilities = {
       chat: typeof provider.chat === "function",
       invoke: typeof provider.invoke === "function",
@@ -97,14 +79,9 @@ export const describeProviderTool = tool(
       "or to explain provider differences to the user. Call list_providers first " +
       "if you don't know the provider name.",
     schema: z.object({
-      name: z
-        .string()
-        .describe("Provider name from list_providers, e.g. 'anthropic', 'openai', 'gemini'"),
+      name: z.string().describe("Provider name from list_providers, e.g. 'anthropic', 'openai', 'gemini'"),
     }),
   },
 );
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { read: [listProvidersTool, describeProviderTool] },
-});
+registerLangChainPackage({ category: "Config", tools: { read: [listProvidersTool, describeProviderTool] } });

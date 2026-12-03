@@ -1,14 +1,4 @@
-// `claude_delegate` / `claude_delegate_status` — delegate a feature-scoped
-// coding task to a local Claude Code CLI process, with full tool access,
-// inside the calling agent's active workspace (ADR-0071). Gated by
-// `JARELA_TOOL_SAFETY`; every call returns a git-diff summary so the caller
-// has a checkable account of what changed instead of Claude's own prose.
-//
-// Sessions persist per project (`lib/stores/claude-delegate-sessions.ts`) so
-// the sub-agent accumulates context across calls; `claude-memory-bridge.ts`
-// round-trips Claude's auto-memory files against a `claude-sync:<hash>`
-// memory namespace. Background mode returns a job_id immediately; poll with
-// `claude_delegate_status`.
+// ADR-0071
 
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
@@ -78,14 +68,9 @@ export type SafetyGate =
 export function resolveSafetyGate(requestedPermissionMode: string | undefined): SafetyGate {
   const safetyMode = resolveSafetyMode();
   if (safetyMode === "safe") return { blocked: true, safetyMode };
-  // mostly_safe (default) and bypass both grant full access: Claude runs
-  // with the requested permission mode (default "bypassPermissions"),
-  // matching how a user invoking the CLI interactively would use it
-  // (ADR-0087). "safe" above is the only tier that refuses the call.
+  // ADR-0087
   return { blocked: false, safetyMode, permissionMode: requestedPermissionMode ?? "bypassPermissions" };
 }
-
-// ── stream-json parsing (ported from the prior external tool) ────────────
 
 interface StreamEvent {
   type?: string;
@@ -101,9 +86,6 @@ interface RawClaudeResult {
   duration_ms?: number;
   total_cost_usd?: number;
   num_turns?: number;
-  // Undocumented as of CLI 2.1.133 (no published stream-json schema exists —
-  // see anthropics/claude-code#24594) — treat as best-effort, not a stable
-  // contract. Confirmed present empirically on every denied tool call.
   permission_denials?: unknown[];
   _model?: string;
   _steps?: string[];
@@ -146,10 +128,6 @@ function summarizeInput(toolName: string, input: unknown): string {
   }
 }
 
-// `pending` tracks tool_use id -> tool name across calls so a later
-// tool_result (which only carries the id) can still be labelled with the
-// tool it came from. Caller owns the map's lifetime (one per spawnClaude
-// run) so unrelated runs never share state.
 function extractSteps(ev: StreamEvent, pending: Map<string, string>): string[] {
   if (!Array.isArray(ev.message?.content)) return [];
   const steps: string[] = [];
@@ -177,9 +155,6 @@ function extractSteps(ev: StreamEvent, pending: Map<string, string>): string[] {
   return steps;
 }
 
-// tool_result content is either a plain string or an array of content
-// blocks (Anthropic Messages API shape) — pull the readable text out of
-// either form for the step line.
 function summarizeToolResult(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -220,8 +195,6 @@ function buildDelegationTranscript(parentMessage: string, steps: string[], resul
   };
 }
 
-// ── spawn (event-driven; supports both sync and background) ──────────────
-
 interface BuildArgsOpts {
   prompt: string;
   sessionId: string;
@@ -237,7 +210,7 @@ interface BuildArgsOpts {
 function buildArgs(opts: BuildArgsOpts): string[] {
   const args = [
     "-p",
-    "--verbose", // required by --output-format stream-json when using -p
+    "--verbose",
     "--output-format", "stream-json",
     "--permission-mode", opts.permissionMode,
     "--tools", opts.toolsList,
@@ -261,7 +234,6 @@ interface SpawnClaudeOpts {
   timeoutMs: number;
   spawnImpl?: SpawnImpl;
   onStep: (step: string) => void;
-  /** Raw stdout activity, even when it does not parse into a visible step. */
   onActivity?: () => void;
   onDone: (result: RawClaudeResult) => void;
   onError: (err: Error) => void;
@@ -289,10 +261,7 @@ function spawnClaude(opts: SpawnClaudeOpts): ChildProcess | null {
   let killed = false;
   const pendingToolNames = new Map<string, string>();
 
-  // Idle timer, not a total-runtime budget: any stdout activity proves the
-  // process is alive and re-arms it, so a healthy long-running session is
-  // never killed just for taking a while — only a genuine stall (no output
-  // at all for timeoutMs) fires it. See ADR-0073.
+  // ADR-0073
   let timer!: NodeJS.Timeout;
   const armTimer = () => {
     clearTimeout(timer);
@@ -314,7 +283,7 @@ function spawnClaude(opts: SpawnClaudeOpts): ChildProcess | null {
     stdoutFallback += chunk;
     lineBuffer += chunk;
     const lines = lineBuffer.split("\n");
-    lineBuffer = lines.pop() ?? ""; // keep incomplete last line
+    lineBuffer = lines.pop() ?? "";
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
@@ -342,7 +311,6 @@ function spawnClaude(opts: SpawnClaudeOpts): ChildProcess | null {
 
   child.on("close", (code) => {
     clearTimeout(timer);
-    // flush any remaining partial line
     if (lineBuffer.trim()) {
       try {
         const ev = JSON.parse(lineBuffer) as StreamEvent;
@@ -357,8 +325,6 @@ function spawnClaude(opts: SpawnClaudeOpts): ChildProcess | null {
       opts.onError(new Error(`claude exited ${code}: ${stdoutFallback.slice(-500)}`));
       return;
     }
-    // Fallback: if no stream-json result line was found, try parsing the
-    // full stdout as a single JSON blob (keeps test mocks simple).
     if (!finalResult) {
       try { finalResult = JSON.parse(stdoutFallback) as RawClaudeResult; }
       catch { finalResult = { result: stdoutFallback }; }
@@ -383,8 +349,6 @@ function runClaude(
     });
   });
 }
-
-// ── memory sync + result shaping ───────────────────────────────────────────
 
 type SyncMode = "in" | "out" | "both" | false;
 
@@ -462,8 +426,6 @@ async function finalizeRun(raw: RawClaudeResult, opts: FinalizeOpts) {
     ...(syncReport ? { sync: syncReport } : {}),
   };
 }
-
-// ── claude_delegate ────────────────────────────────────────────────────────
 
 const permissionModeEnum = z.enum(["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"]);
 
@@ -643,13 +605,6 @@ export const claudeDelegateTool = withStreamDefault(tool(
   },
 ), true);
 
-// ── claude_delegate_status ─────────────────────────────────────────────────
-
-// An owned job's full step list is withheld while it runs (output is
-// encrypted until settlement), but a supervisor needs direction, not just
-// cadence. The tail is bounded in count and per-entry length so polling it
-// cannot inflate context, and every entry is a line the terminal result will
-// also carry.
 export const OWNED_STATUS_TAIL_STEPS = 8;
 export const OWNED_STATUS_TAIL_CHARS = 200;
 
@@ -713,7 +668,6 @@ registerLangChainPackage({
   tools: { execute: [claudeDelegateTool, claudeDelegateStatusTool] },
 });
 
-// Exposed for tests only — not part of the tool contract.
 export const __testing = {
   buildArgs, spawnClaude, runClaude, extractSteps, summarizeInput,
   projectKey, finalizeRun, normalizeSyncMode,

@@ -1,28 +1,11 @@
-/**
- * Native Outlook / Microsoft Graph mail tools. Mirrors lib/tools/communications/gmail.ts
- * one-for-one (search/get/list_folders/modify/create_draft/trash) but
- * targets graph.microsoft.com/v1.0/me/messages and uses the shared
- * Microsoft auth helpers from lib/integrations/microsoft-oauth.ts.
- *
- * Design parity with Gmail:
- *   - drafts for review by default, direct send only when the user asks.
- *   - same mail-management surface so the agent's mental model carries over.
- *   - JSON outputs slimmed to fields the agent actually uses; full
- *     bodies are capped at 30KB to keep context manageable.
- */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { stripHtml } from "@/lib/utils/html";
 import { truncateBytes } from "@/lib/utils/text";
 import { citeAs } from "@/lib/utils/source-link";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import {
-  graphFetch,
-  resolveMicrosoftAuth,
-  type MicrosoftAuth,
-} from "@/lib/integrations/microsoft-oauth";
+import { graphFetch, resolveMicrosoftAuth, type MicrosoftAuth } from "@/lib/integrations/microsoft-oauth";
 
-// Exposed for the integrations test endpoint.
 export function _resolveOutlookAuth(): MicrosoftAuth | { error: string } {
   return resolveMicrosoftAuth();
 }
@@ -101,7 +84,6 @@ function mailContent(subject: string | undefined, body: string | undefined, cont
   };
 }
 
-// Shared by outlook_create_draft and outlook_send_email.
 const composeFields = {
   to: z.array(z.string().email()).min(1).describe("Primary recipient emails"),
   cc: z.array(z.string().email()).optional().describe("CC recipient emails"),
@@ -117,13 +99,10 @@ export const outlookSearchTool = tool(
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
     const top = Math.min(Math.max(max_results ?? 25, 1), 100);
-    // Use $search (KQL); Graph requires the ConsistencyLevel:eventual header
-    // when $search is present on /messages.
     const params = new URLSearchParams({
       $top: String(top),
       $select: "id,conversationId,subject,bodyPreview,from,toRecipients,ccRecipients,receivedDateTime,isRead,isDraft,hasAttachments,categories,parentFolderId,webLink",
     });
-    // $search wants a quoted KQL query; pass through whatever the agent supplied.
     params.set("$search", `"${query.replace(/"/g, '\\"')}"`);
     const data = await graphFetch(
       auth,
@@ -177,9 +156,7 @@ export const outlookGetMessageTool = tool(
       "Fetch one Outlook message by id, including full headers and the decoded text body " +
       "(HTML stripped to plain text when needed). Body capped at 30KB with `truncated:true` " +
       "when cut off.",
-    schema: z.object({
-      id: z.string().describe("Outlook message id (from outlook_search results)"),
-    }),
+    schema: z.object({ id: z.string().describe("Outlook message id (from outlook_search results)") }),
   },
 );
 
@@ -199,9 +176,6 @@ export const outlookListFoldersTool = tool(
         parent_id: f.parentFolderId ?? null,
         total: f.totalItemCount ?? 0,
         unread: f.unreadItemCount ?? 0,
-        // Well-known shortcuts like 'inbox', 'drafts', 'sentitems',
-        // 'deleteditems', 'junkemail', 'archive', 'outbox'. Useful as
-        // stable ids when you need to move messages.
         well_known: f.wellKnownName ?? null,
       })),
     });
@@ -235,8 +209,6 @@ export const outlookModifyMessageTool = tool(
       lastResult = summarizeMessage(r);
     }
     if (move_to_folder) {
-      // The /move action returns the **new** message resource (id changes
-      // because Graph clones the item into the target folder).
       const r = await graphFetch(
         auth,
         `/me/messages/${encodeURIComponent(id)}/move`,
@@ -289,10 +261,7 @@ export const outlookCreateDraftTool = tool(
       "Create an Outlook draft email (saved to the Drafts folder, NOT sent). The user opens " +
       "Outlook to review and click Send. `to` and `cc` are arrays of plain email addresses. " +
       "`content_type` defaults to 'text'; pass 'html' if `body` contains HTML markup.",
-    schema: z.object({
-      ...composeFields,
-      ...composeBodyFields,
-    }),
+    schema: z.object({ ...composeFields, ...composeBodyFields }),
   },
 );
 
@@ -300,8 +269,6 @@ export const outlookTrashMessageTool = tool(
   async ({ id }) => {
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    // Move to the user's Deleted Items folder (well-known shortcut). This
-    // matches Gmail's "trash, don't hard-delete" behavior.
     const r = await graphFetch(
       auth,
       `/me/messages/${encodeURIComponent(id)}/move`,
@@ -315,9 +282,7 @@ export const outlookTrashMessageTool = tool(
     description:
       "Move an Outlook message to Deleted Items (recoverable from the trash for 30 days). " +
       "Does NOT permanently delete. Returns the new message id assigned after the move.",
-    schema: z.object({
-      id: z.string().describe("Outlook message id to trash"),
-    }),
+    schema: z.object({ id: z.string().describe("Outlook message id to trash") }),
   },
 );
 
@@ -336,10 +301,7 @@ export const outlookSendEmailTool = tool(
       "/me/sendMail",
       {
         method: "POST",
-        body: JSON.stringify({
-          message,
-          saveToSentItems: save_to_sent_items ?? true,
-        }),
+        body: JSON.stringify({ message, saveToSentItems: save_to_sent_items ?? true }),
       },
     ) as { ok?: boolean; error?: string };
     if (r.error) return JSON.stringify({ error: r.error });

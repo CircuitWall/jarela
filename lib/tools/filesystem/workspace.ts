@@ -1,45 +1,20 @@
-// `workspace_init` / `workspace_status` / `workspace_close`.
-//
-// Single agent-driven entry point for "I am working in this directory".
-// Returns a context bundle so the agent doesn't have to make a dozen
-// exploratory shell calls before it can start working: git state,
-// detected language / package manager / scripts, README head,
-// convention files (CLAUDE.md, CONTRIBUTING.md, ADR dir).
-//
-// Once set, every `file_*` and `local_exec` call with a relative path
-// resolves against the workspace root instead of the user's HOME.
-// Absolute paths are honoured as-is. Set `scoped: true` to refuse
-// absolute paths outside the root (off by default so the agent can
-// still read e.g. ~/Downloads to copy a file into the project).
-
 import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import {
-  currentWorkspace,
-  setWorkspace,
-  clearWorkspace,
-  type ToolConfig,
-} from "./workspace-context";
+import { currentWorkspace, setWorkspace, clearWorkspace, type ToolConfig } from "./workspace-context";
 import { probeGit, type GitProbe } from "../support/git-probe";
 import { jarelaDataDir, resolvePath, sensitiveBase } from "./files";
 import { getWorkspaceTreeScan, setWorkspaceTreeScan, type WorkspaceTreeScan } from "@/lib/stores/workspace-scan-cache";
 
-// Probe budget. Keep generous enough for slow filesystems but short
-// enough that the agent isn't blocked for tens of seconds on a stalled
-// cloud-sync provider.
 const PROBE_TIMEOUT_MS = 8_000;
 
 const MAX_TREE_DEFAULT = 200;
 const MAX_TREE_HARD_CAP = 1_000;
 const README_MAX_BYTES = 2_048;
 
-// The credential denylist from files.ts plus Jarela's data dir:
-// workspace_init is the only place where the *whole root* is gated (file
-// tools gate per call).
 function sensitiveRoots(): string[] {
   return [...sensitiveBase(), jarelaDataDir()];
 }
@@ -77,23 +52,16 @@ interface PackageManifest {
 
 async function readJsonIfExists(p: string): Promise<PackageManifest | null> {
   try {
-    const raw = await fs.readFile(p, "utf8");
-    return JSON.parse(raw) as PackageManifest;
+    return JSON.parse(await fs.readFile(p, "utf8")) as PackageManifest;
   } catch {
     return null;
   }
 }
 
-async function fileExists(p: string): Promise<boolean> {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
+function fileExists(p: string): Promise<boolean> {
+  return fs.access(p).then(() => true, () => false);
 }
 
-// Marker file → package manager, in priority order.
 const PACKAGE_MANAGER_MARKERS: ReadonlyArray<[string, string]> = [
   ["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lockb", "bun"], ["package-lock.json", "npm"],
   ["Pipfile", "pipenv"], ["poetry.lock", "poetry"], ["requirements.txt", "pip"], ["Cargo.toml", "cargo"], ["go.mod", "go"],
@@ -117,12 +85,9 @@ function allDeps(pkg: PackageManifest | null): Record<string, string> {
 function detectTestRunner(pkg: PackageManifest | null): string | undefined {
   const deps = allDeps(pkg);
   const runner = ["vitest", "jest", "mocha", "ava"].find((name) => deps[name]);
-  if (runner) return runner;
-  if (pkg?.scripts?.test) return "npm:test";
-  return undefined;
+  return runner ?? (pkg?.scripts?.test ? "npm:test" : undefined);
 }
 
-// Dependency → framework hint, in output order.
 const FRAMEWORK_DEPS: ReadonlyArray<[string, string]> = [
   ["next", "next"], ["react", "react"], ["vue", "vue"], ["svelte", "svelte"], ["@angular/core", "angular"],
   ["express", "express"], ["fastify", "fastify"], ["tailwindcss", "tailwind"], ["@langchain/core", "langchain"],
@@ -134,17 +99,13 @@ function detectFrameworks(pkg: PackageManifest | null): string[] {
 }
 
 async function parseMakefileTargets(root: string): Promise<string[]> {
-  const p = path.join(root, "Makefile");
   try {
-    const raw = await fs.readFile(p, "utf8");
+    const raw = await fs.readFile(path.join(root, "Makefile"), "utf8");
     const targets: string[] = [];
     for (const line of raw.split(/\r?\n/)) {
-      // Match `target:` or `target: dep1 dep2` but skip variable assignments
-      // and indented recipe lines.
       const m = /^([A-Za-z0-9_.-]+)\s*:(?!=)/.exec(line);
       if (m && !line.startsWith("\t")) targets.push(m[1]);
     }
-    // Dedupe preserving order; cap at 50.
     return Array.from(new Set(targets)).slice(0, 50);
   } catch {
     return [];
@@ -153,10 +114,8 @@ async function parseMakefileTargets(root: string): Promise<string[]> {
 
 async function detectLanguages(root: string): Promise<string[]> {
   const found = new Set<string>();
-  // Quick scan: top-level + one level of children. Avoids full recursive walk.
   try {
-    const entries = await fs.readdir(root, { withFileTypes: true });
-    for (const e of entries) {
+    for (const e of await fs.readdir(root, { withFileTypes: true })) {
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
       if (e.isFile()) markLanguage(e.name, found);
     }
@@ -186,11 +145,6 @@ function markLanguage(filename: string, into: Set<string>): void {
   if (l) into.add(l);
 }
 
-// Lightweight directory tree honouring a small ignore list. We don't
-// fully parse .gitignore — that's a heavy dep for this probe; the
-// default ignores cover the 95% case (node_modules, .git, dist, build,
-// .next, coverage, __pycache__, target, vendor). Returns at most
-// `maxEntries` rows; sets `truncated=true` if more existed.
 interface TreeEntry {
   path: string;
   kind: "file" | "dir";
@@ -203,10 +157,7 @@ const DEFAULT_IGNORE = new Set([
   ".turbo", ".cache", ".idea", ".vscode",
 ]);
 
-async function buildTree(
-  root: string,
-  maxEntries: number,
-): Promise<{ entries: TreeEntry[]; truncated: boolean }> {
+async function buildTree(root: string, maxEntries: number): Promise<{ entries: TreeEntry[]; truncated: boolean }> {
   const entries: TreeEntry[] = [];
   let truncated = false;
 
@@ -215,15 +166,10 @@ async function buildTree(
       truncated = true;
       return;
     }
-    if (depth > 4) return; // hard depth cap to keep probe bounded
-    let kids: import("node:fs").Dirent[];
-    try {
-      kids = await fs.readdir(dirAbs, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    if (depth > 4) return;
+    const kids = await fs.readdir(dirAbs, { withFileTypes: true }).catch(() => null);
+    if (!kids) return;
     kids.sort((a, b) => {
-      // dirs first, then files; alpha within group
       if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
@@ -251,13 +197,10 @@ async function buildTree(
 
 async function readReadme(root: string): Promise<{ path: string; head: string; truncated: boolean } | null> {
   try {
-    const entries = await fs.readdir(root);
-    const candidate = entries.find((e) => /^readme(\.[a-z0-9]+)?$/i.test(e));
+    const candidate = (await fs.readdir(root)).find((e) => /^readme(\.[a-z0-9]+)?$/i.test(e));
     if (!candidate) return null;
-    const abs = path.join(root, candidate);
-    const raw = await fs.readFile(abs, "utf8");
-    const head = raw.slice(0, README_MAX_BYTES);
-    return { path: candidate, head, truncated: raw.length > README_MAX_BYTES };
+    const raw = await fs.readFile(path.join(root, candidate), "utf8");
+    return { path: candidate, head: raw.slice(0, README_MAX_BYTES), truncated: raw.length > README_MAX_BYTES };
   } catch {
     return null;
   }
@@ -273,27 +216,20 @@ async function detectConventionFiles(root: string): Promise<{
   adr_dir: string | null;
 }> {
   const present = async (rel: string) => (await fileExists(path.join(root, rel))) ? rel : null;
-  const claude = await present("CLAUDE.md");
-  const agents = await present("AGENTS.md");
-  const copilot = await present(".github/copilot-instructions.md");
-  const instructionFiles = await listConventionFiles(root, ".github/instructions", (name) => name.endsWith(".instructions.md"));
-  const skillFiles = await listSkillFiles(root);
-  const contributing = await present("CONTRIBUTING.md");
-  // ADR dir conventions: docs/adr, docs/decisions, adr
-  let adrDir: string | null = null;
-  for (const candidate of ["docs/adr", "docs/decisions", "adr"]) {
-    adrDir = await present(candidate);
-    if (adrDir) break;
-  }
-  return {
-    claude_md: claude,
-    agents_md: agents,
-    copilot_instructions_md: copilot,
-    instruction_files: instructionFiles,
-    skill_files: skillFiles,
-    contributing_md: contributing,
-    adr_dir: adrDir,
+  const conventions = {
+    claude_md: await present("CLAUDE.md"),
+    agents_md: await present("AGENTS.md"),
+    copilot_instructions_md: await present(".github/copilot-instructions.md"),
+    instruction_files: await listConventionFiles(root, ".github/instructions", (name) => name.endsWith(".instructions.md")),
+    skill_files: await listSkillFiles(root),
+    contributing_md: await present("CONTRIBUTING.md"),
+    adr_dir: null as string | null,
   };
+  for (const candidate of ["docs/adr", "docs/decisions", "adr"]) {
+    conventions.adr_dir = await present(candidate);
+    if (conventions.adr_dir) break;
+  }
+  return conventions;
 }
 
 async function listConventionFiles(root: string, dirRel: string, accept: (name: string) => boolean): Promise<string[]> {
@@ -313,12 +249,8 @@ async function listSkillFiles(root: string): Promise<string[]> {
   const bases = [".github/skills", ".agents/skills", ".claude/skills"];
   const found: string[] = [];
   for (const base of bases) {
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await fs.readdir(path.join(root, base), { withFileTypes: true });
-    } catch {
-      continue;
-    }
+    const entries = await fs.readdir(path.join(root, base), { withFileTypes: true }).catch(() => null);
+    if (!entries) continue;
     for (const entry of entries) {
       if (entry.isDirectory() && await fileExists(path.join(root, base, entry.name, "SKILL.md"))) {
         found.push(`${base}/${entry.name}/SKILL.md`);
@@ -331,14 +263,6 @@ async function listSkillFiles(root: string): Promise<string[]> {
   return found.sort();
 }
 
-// Build the prioritised required-reading list the agent MUST read before
-// taking any other action. Order matters — earlier entries are higher
-// priority. We resolve each candidate to (relative path, byte size) so
-// the agent knows what it's about to spend tokens on.
-//
-// We deliberately do NOT inline contents here: the agent already has
-// file_read for that, the user sees the read calls in the tool stream,
-// and large convention files don't get force-loaded on every init.
 async function buildRequiredReading(
   root: string,
   conventions: Awaited<ReturnType<typeof detectConventionFiles>>,
@@ -360,38 +284,23 @@ async function buildRequiredReading(
     }
   };
 
-  // Priority order:
-  //   1. CLAUDE.md / AGENTS.md  — agent-specific operating instructions.
-  //   2. Copilot instructions    — repo-local chat/code customizations.
-  //   3. CONTRIBUTING.md         — contribution + commit + release rules.
-  //   4. README.md               — project overview & invariants.
-  //   5. Top-level ADR index     — architectural decisions if a docs/adr exists.
-  //   6. Caller-supplied extras  — project-specific must-reads.
   await push(conventions.claude_md, "agent operating instructions");
   await push(conventions.agents_md, "agent operating instructions");
   await push(conventions.copilot_instructions_md, "copilot repository instructions");
-  for (const rel of conventions.instruction_files) {
-    await push(rel, "copilot file instructions");
-  }
+  for (const rel of conventions.instruction_files) await push(rel, "copilot file instructions");
   await push(conventions.contributing_md, "contribution + commit + release rules");
   await push(readme?.path ?? null, "project overview");
 
   if (conventions.adr_dir) {
     for (const idx of ["README.md", "index.md", "0000-index.md"]) {
-      const rel = `${conventions.adr_dir}/${idx}`;
-      await push(rel, "architectural decision records (index)");
+      await push(`${conventions.adr_dir}/${idx}`, "architectural decision records (index)");
     }
   }
 
   for (const extraPath of extra) {
     const cleaned = extraPath.trim();
     if (!cleaned) continue;
-    // Refuse absolute paths or parent-escape — required_reading is always
-    // workspace-relative so the agent can't be coaxed into reading
-    // /etc/passwd via a prompt-injected init call.
-    if (path.isAbsolute(cleaned) || cleaned.startsWith("..") || cleaned.split(/[\\/]/).includes("..")) {
-      continue;
-    }
+    if (path.isAbsolute(cleaned) || cleaned.startsWith("..") || cleaned.split(/[\\/]/).includes("..")) continue;
     await push(cleaned.replace(/\\/g, "/"), "caller-supplied");
   }
 
@@ -411,9 +320,7 @@ function buildRecommendedNextSteps(input: {
   if (input.requiredReading.length > 0) {
     steps.push(`Read required docs first with file_read: ${input.requiredReading.map((r) => r.path).join(", ")}.`);
   }
-  if (!input.includeTree || input.treeTruncated) {
-    steps.push("Use file_glob to narrow file discovery before reading files.");
-  }
+  if (!input.includeTree || input.treeTruncated) steps.push("Use file_glob to narrow file discovery before reading files.");
   steps.push("Use file_grep with a narrow glob filter for code search, then file_read with explicit start_line/end_line around relevant hits or outline entries. Read a known range directly; do not page through entire files unless the task requires complete inspection. Prefer these tools over shell cat/type/Get-Content.");
   steps.push("Use file_edit for one targeted edit and file_multi_edit for multiple edits in the same file; avoid shell heredocs for file writes.");
   if (input.skillFiles.length > 0) {
@@ -424,9 +331,7 @@ function buildRecommendedNextSteps(input: {
   if (Object.keys(input.scripts).length > 0 || input.makefileTargets.length > 0) {
     steps.push("Use local_exec for focused package scripts, make targets, git, and test commands; use terminal_exec only for persistent interactive sessions or watchers.");
   }
-  if (input.git.is_repo) {
-    steps.push("Check git status before edits and before commits; do not overwrite unrelated user changes.");
-  }
+  if (input.git.is_repo) steps.push("Check git status before edits and before commits; do not overwrite unrelated user changes.");
   return steps;
 }
 
@@ -439,37 +344,17 @@ const initSchema = z.object({
   include_git: z.boolean().optional().describe("Probe git state. Default true."),
   include_scripts: z.boolean().optional().describe("Parse package.json scripts and Makefile targets. Default true."),
   include_readme: z.boolean().optional().describe("Return the head of the project README. Default true."),
-  extra_required_reading: z
-    .array(z.string())
-    .optional()
+  extra_required_reading: z.array(z.string()).optional()
     .describe("Additional workspace-relative paths to append to required_reading. Absolute paths and '..' segments are rejected."),
 });
 
-type WorkspaceProbe = {
-  git: GitProbe;
-  languages: Awaited<ReturnType<typeof detectLanguages>>;
-  packageManager: Awaited<ReturnType<typeof detectPackageManager>> | "none";
-  makefileTargets: string[];
-  tree: { entries: TreeEntry[]; truncated: boolean };
-  readme: Awaited<ReturnType<typeof readReadme>>;
-  conventions: Awaited<ReturnType<typeof detectConventionFiles>>;
-  hasDockerfile: boolean;
-  hasDevcontainer: boolean;
-};
-
-// realpath yields the on-disk casing, so one directory opened with different
-// casing shares a key while case-distinct directories never do.
 async function workspaceTreeCacheKey(root: string, maxEntries: number): Promise<string> {
   let canonicalRoot = path.resolve(root);
   try { canonicalRoot = await fs.realpath(canonicalRoot); } catch { /* keep the resolved path */ }
   return createHash("sha256").update(JSON.stringify({ root: canonicalRoot, maxEntries })).digest("hex");
 }
 
-// Validates the user-supplied path: must resolve cleanly, exist, be a
-// directory, and (unless explicitly allowed) not be inside a sensitive root.
-async function validateWorkspacePath(
-  rawPath: string,
-): Promise<{ abs: string } | { error: string }> {
+async function validateWorkspacePath(rawPath: string): Promise<{ abs: string } | { error: string }> {
   let abs: string;
   try {
     abs = resolvePath(rawPath);
@@ -487,8 +372,6 @@ async function validateWorkspacePath(
   if (!stat.isDirectory()) {
     return { error: JSON.stringify({ ok: false, path: abs, error: "path is not a directory", code: "WORKSPACE_NOT_DIR" }) };
   }
-  // Sensitive-root guard. Override by setting JARELA_ALLOW_SENSITIVE_FILES=1
-  // (same opt-out as the per-file denylist in files.ts).
   if (process.env.JARELA_ALLOW_SENSITIVE_FILES !== "1") {
     for (const base of sensitiveRoots()) {
       if (isInside(abs, base)) {
@@ -504,9 +387,6 @@ async function validateWorkspacePath(
   return { abs };
 }
 
-// Probes everything in parallel and tolerates individual failures. Each
-// probe is gated on the matching include_* flag so callers can opt out
-// (e.g. for a tiny init in an enormous monorepo).
 async function probeWorkspace(
   abs: string,
   opts: {
@@ -517,7 +397,7 @@ async function probeWorkspace(
     max_tree_entries: number | undefined;
     cached_tree?: WorkspaceTreeScan;
   },
-): Promise<WorkspaceProbe & { pkg: Awaited<ReturnType<typeof readJsonIfExists>> }> {
+) {
   const pkg = opts.include_scripts ? await readJsonIfExists(path.join(abs, "package.json")) : null;
 
   const [git, languages, packageManager, makefileTargets, tree, readme, conventions, hasDockerfile, hasDevcontainer] = await Promise.all([
@@ -557,8 +437,6 @@ export const workspaceInitTool = tool(
     if ("error" in validated) return validated.error;
     const { abs } = validated;
 
-    // Install the workspace before probing — so probe-time errors don't
-    // leave the agent without an active workspace.
     setWorkspace({ root: abs, scoped, opened_at: Date.now() }, config);
 
     const treeMaxEntries = Math.min(max_tree_entries ?? MAX_TREE_DEFAULT, MAX_TREE_HARD_CAP);
@@ -627,10 +505,7 @@ export const workspaceInitTool = tool(
 export const workspaceStatusTool = tool(
   async (_input, config?: ToolConfig) => {
     const ws = currentWorkspace(config);
-    if (!ws) {
-      return JSON.stringify({ ok: true, active: false });
-    }
-    // Re-probe git state cheaply — that's the only field that drifts.
+    if (!ws) return JSON.stringify({ ok: true, active: false });
     const git = await probeGit(ws.root).catch(() => ({ is_repo: false } as GitProbe));
     const conventions = await detectConventionFiles(ws.root);
     return JSON.stringify({
@@ -661,10 +536,7 @@ export const workspaceStatusTool = tool(
 );
 
 export const workspaceCloseTool = tool(
-  async (_input, config?: ToolConfig) => {
-    const cleared = clearWorkspace(config);
-    return JSON.stringify({ ok: true, was_active: cleared });
-  },
+  async (_input, config?: ToolConfig) => JSON.stringify({ ok: true, was_active: clearWorkspace(config) }),
   {
     name: "workspace_close",
     description:

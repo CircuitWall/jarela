@@ -1,8 +1,3 @@
-// local_exec — backward-compatible one-shot wrapper.
-// Each call creates a throwaway terminal session, runs the command, and
-// closes the session immediately. State does NOT persist between calls.
-// For stateful or interactive work, use terminal.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -41,7 +36,6 @@ export interface LocalCommandOptions {
   timeout_ms?: number;
   allow_unsafe?: boolean;
   workspaceRoot?: string;
-  /** Stream stdout/stderr as it arrives. Never changes the returned result. */
   onOutput?: (chunk: string) => void;
 }
 
@@ -49,11 +43,6 @@ export type LocalCommandStart =
   | { ok: false; error: string; safety_mode: string }
   | { ok: true; session: TerminalSession; result: Promise<string> };
 
-/**
- * Single place that applies the exec safety gate and builds a throwaway
- * session. `local_exec` waits on the result; background shell work keeps the
- * session handle so it can stream output and be stopped.
- */
 export function beginLocalCommand(command: string, options: LocalCommandOptions): LocalCommandStart {
   if (!command.trim()) return { ok: false, error: "command is required", safety_mode: resolveSafetyMode() };
 
@@ -105,7 +94,4 @@ export const localExecTool = withStreamDefault(tool(
   },
 ), true);
 
-registerLangChainPackage({
-  category: "Shell",
-  tools: { execute: [localExecTool] },
-});
+registerLangChainPackage({ category: "Shell", tools: { execute: [localExecTool] } });
