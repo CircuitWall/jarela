@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import { tool } from "@langchain/core/tools";
 import { wrapWithWallclock, __DEFAULT_DEADLINE_MS } from "./wallclock";
+import { getAsyncResult } from "./async-results";
 import { withStreamDefault } from "./tool-metadata";
 import { __resetCredentialHealthForTests, getCredentialHealth } from "@/lib/stores/integration-health";
 
@@ -344,9 +345,14 @@ describe("wrapWithWallclock", () => {
       const handoff = await wrapped.invoke({ value: "x", deadline_ms: 50, async_run: true, stream: true }, { writer } as never);
       const { key } = JSON.parse(handoff as string);
       expect(key).toBeTruthy();
-      // Give the background work time to finish (well past the 50ms deadline).
-      await new Promise((r) => setTimeout(r, 100));
-      expect(writer).toHaveBeenCalledTimes(2);
+      // Wait on the outcome instead of a fixed sleep: two 30ms ticks can land
+      // far later than any fixed window when the coverage run is loaded. A
+      // "done" record proves the 50ms deadline never fired, and two writer
+      // calls prove both progress ticks reached the caller.
+      await vi.waitFor(() => {
+        expect(getAsyncResult(key)?.status).toBe("done");
+        expect(writer).toHaveBeenCalledTimes(2);
+      }, { timeout: 5_000 });
     });
   });
 
