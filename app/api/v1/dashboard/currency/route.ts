@@ -16,45 +16,33 @@ let fxCache: { fetchedAt: number; rates: Record<string, number> } | null = null;
 const currencyByCountry = new Map<string, { currency: string; fetchedAt: number }>();
 
 export async function GET(req: NextRequest) {
-  const manualCurrencyRaw = req.nextUrl.searchParams.get("currency");
-  const manualCurrency =
-    manualCurrencyRaw && /^[A-Za-z]{3}$/.test(manualCurrencyRaw)
-      ? manualCurrencyRaw.toUpperCase()
-      : null;
-  const lat = Number(req.nextUrl.searchParams.get("lat"));
-  const lng = Number(req.nextUrl.searchParams.get("lng"));
-  const countryRaw = req.nextUrl.searchParams.get("country");
-  const country =
-    countryRaw && /^[A-Za-z]{2}$/.test(countryRaw)
-      ? countryRaw.toUpperCase()
-      : null;
+  const query = req.nextUrl.searchParams;
+  const code = (key: string, pattern: RegExp) => {
+    const raw = query.get(key);
+    return raw && pattern.test(raw) ? raw.toUpperCase() : null;
+  };
+  const manualCurrency = code("currency", /^[A-Za-z]{3}$/);
+  const country = code("country", /^[A-Za-z]{2}$/);
+  const lat = Number(query.get("lat"));
+  const lng = Number(query.get("lng"));
 
-  if (manualCurrency) {
-    try {
-      return await currencyResponse(manualCurrency, null, "manual");
-    } catch (err) {
-      console.warn("[currency] manual lookup failed, falling back to USD:", err);
-      return defaultCurrencyResponse();
-    }
-  }
+  const forCountry = async (cc: string) => currencyResponse(await resolveCurrencyForCountry(cc), cc, "location");
 
+  if (manualCurrency) return orUsd("manual", () => currencyResponse(manualCurrency, null, "manual"));
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-    if (country) {
-      try {
-        return await currencyResponse(await resolveCurrencyForCountry(country), country, "location");
-      } catch (err) {
-        console.warn("[currency] country lookup failed, falling back to USD:", err);
-      }
-    }
-    return defaultCurrencyResponse();
+    return country ? orUsd("country", () => forCountry(country)) : defaultCurrencyResponse();
   }
-
-  try {
+  return orUsd("location", async () => {
     const countryCode = await reverseCountryCode(lat, lng);
-    if (!countryCode) return defaultCurrencyResponse();
-    return await currencyResponse(await resolveCurrencyForCountry(countryCode), countryCode, "location");
+    return countryCode ? forCountry(countryCode) : defaultCurrencyResponse();
+  });
+}
+
+async function orUsd(lookup: string, respond: () => Promise<ReturnType<typeof defaultCurrencyResponse>>) {
+  try {
+    return await respond();
   } catch (err) {
-    console.warn("[currency] location lookup failed, falling back to USD:", err);
+    console.warn(`[currency] ${lookup} lookup failed, falling back to USD:`, err);
     return defaultCurrencyResponse();
   }
 }
@@ -63,9 +51,7 @@ function defaultCurrencyResponse(countryCode: string | null = null) {
   return formatCurrencyResponse("USD", 1, countryCode, "default");
 }
 
-function formatCurrencyResponse(
-  currency: string, rate: number, countryCode: string | null, source: CurrencyResponse["source"],
-) {
+function formatCurrencyResponse(currency: string, rate: number, countryCode: string | null, source: CurrencyResponse["source"]) {
   return cachedJson<CurrencyResponse>({
     currency,
     rate_from_usd: rate,
@@ -85,25 +71,14 @@ async function currencyResponse(currency: string | null, countryCode: string | n
 
 async function reverseCountryCode(lat: number, lng: number): Promise<string | null> {
   const url = new URL("https://nominatim.openstreetmap.org/reverse");
-  url.searchParams.set("format", "jsonv2");
-  url.searchParams.set("lat", String(lat));
-  url.searchParams.set("lon", String(lng));
-  url.searchParams.set("zoom", "3");
-  url.searchParams.set("addressdetails", "1");
+  url.search = new URLSearchParams({ format: "jsonv2", lat: String(lat), lon: String(lng), zoom: "3", addressdetails: "1" }).toString();
 
   const res = await fetch(url.toString(), {
-    headers: {
-      "user-agent": "jarela-dashboard-currency/1.0",
-      accept: "application/json",
-    },
+    headers: { "user-agent": "jarela-dashboard-currency/1.0", accept: "application/json" },
     signal: AbortSignal.timeout(8_000),
   });
   if (!res.ok) return null;
-  const body = await res.json() as {
-    address?: {
-      country_code?: string;
-    };
-  };
+  const body = await res.json() as { address?: { country_code?: string } };
   const cc = body.address?.country_code?.toUpperCase() ?? null;
   return cc && cc.length === 2 ? cc : null;
 }

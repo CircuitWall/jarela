@@ -1,6 +1,4 @@
-// ADR-0031 — list registered reaction scripts (`reaction.*` namespace).
-// Used by the watcher UI's reaction picker. Internal scripts (e.g.
-// documents.reindex_local_file) are filtered out by listReactionScripts.
+// ADR-0031 — user-facing `reaction.*` scripts for the watcher reaction picker.
 import { NextResponse } from "next/server";
 import { listReactionScripts } from "@/lib/triggers/scripts";
 

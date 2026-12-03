@@ -1,7 +1,4 @@
-import {
-  loadExternalProvidersDetailed,
-  PROVIDERS_DIR,
-} from "@/lib/providers/external";
+import { loadExternalProvidersDetailed, PROVIDERS_DIR } from "@/lib/providers/external";
 import { BUILTIN_PROVIDER_NAMES } from "@/lib/providers";
 import { loadExternalTools, getToolsDir } from "@/lib/tools/runtime/external";
 import { getBuiltinToolNames } from "@/lib/tools";
@@ -15,10 +12,7 @@ export function GET() {
   const tools = loadExternalTools(getBuiltinToolNames());
 
   return noStoreJson({
-    directories: {
-      providers: PROVIDERS_DIR,
-      tools: getToolsDir(),
-    },
+    directories: { providers: PROVIDERS_DIR, tools: getToolsDir() },
     providers: Object.values(provs.providers).map((p) => ({
       name: p.name,
       file: provs.files.get(p.name) ?? null,

@@ -9,9 +9,7 @@ import { localExecutionGuard } from "@/lib/api/local-execution-guard";
 import { errorResponse, errorJson } from "@/lib/api/responses";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
-const ApproveBody = z.object({
-  extras: z.record(z.string(), z.unknown()).optional(),
-});
+const ApproveBody = z.object({ extras: z.record(z.string(), z.unknown()).optional() });
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -23,15 +21,12 @@ export async function POST(req: NextRequest, { params }: Params) {
     const refused = localExecutionGuard(req);
     if (refused) return refused;
   }
-  if (action.status !== "pending") {
-    return errorResponse(`already ${action.status}`, 409);
-  }
+  if (action.status !== "pending") return errorResponse(`already ${action.status}`, 409);
   let payload: unknown;
   try { payload = JSON.parse(action.payload); }
   catch { return errorResponse("Invalid stored proposal; dismiss it and create a new proposal", 400); }
 
-  // User-entered choice answers or approval-time secrets (ADR-0010).
-  // Only choice answers are returned to the agent.
+  // Choice answers or approval-time secrets (ADR-0010); only choice answers reach the agent.
   let extras: Record<string, unknown> | undefined;
   const body = await req.text();
   if (body.trim()) {
@@ -64,10 +59,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
   const final = setActionStatus(id, result.ok ? "approved" : "failed", result.detail);
 
-  // The user's banner already disappears the moment the response lands;
-  // the notification is just for any subscribed clients (other browser
-  // tabs, mobile PWA). Fire it after the response so the approving tab
-  // returns immediately.
+  // For other subscribed clients; published after the response so the approving tab returns immediately.
   after(() => {
     publishNotification({
       type: "run_completed",

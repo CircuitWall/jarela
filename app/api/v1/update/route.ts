@@ -5,9 +5,5 @@ import { getCurrentVersion } from "@/lib/lifecycle/version";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const info = await checkForUpdate({
-    current: getCurrentVersion(),
-    packageRoot: process.cwd(),
-  });
-  return NextResponse.json(info);
+  return NextResponse.json(await checkForUpdate({ current: getCurrentVersion(), packageRoot: process.cwd() }));
 }

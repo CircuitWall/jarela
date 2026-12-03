@@ -12,29 +12,18 @@ const QuerySchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
+  const query = req.nextUrl.searchParams;
   const parsed = QuerySchema.safeParse({
-    q: req.nextUrl.searchParams.get("q"),
-    source: req.nextUrl.searchParams.get("source") ?? undefined,
-    limit: req.nextUrl.searchParams.get("limit") ?? undefined,
-    min_similarity: req.nextUrl.searchParams.get("min_similarity") ?? undefined,
-    min_chat_similarity: req.nextUrl.searchParams.get("min_chat_similarity") ?? undefined,
+    q: query.get("q"),
+    source: query.get("source") ?? undefined,
+    limit: query.get("limit") ?? undefined,
+    min_similarity: query.get("min_similarity") ?? undefined,
+    min_chat_similarity: query.get("min_chat_similarity") ?? undefined,
   });
-  if (!parsed.success) {
-    return errorResponse(parsed.error.issues[0]?.message ?? "invalid input", 400);
-  }
+  if (!parsed.success) return errorResponse(parsed.error.issues[0]?.message ?? "invalid input", 400);
 
   const { q, source, limit, min_similarity, min_chat_similarity } = parsed.data;
-  const hits = await searchMemory(q, {
-    sources: source,
-    limit,
-    literal: true,
-    minSimilarity: min_similarity,
-    minMessageSimilarity: min_chat_similarity ?? (source === "messages" ? getDefaultChatMinSimilarity() : undefined),
-  });
-  return NextResponse.json({
-    query: q,
-    source,
-    hits,
-    min_chat_similarity: min_chat_similarity ?? (source === "messages" ? getDefaultChatMinSimilarity() : null),
-  });
+  const chatFloor = min_chat_similarity ?? (source === "messages" ? getDefaultChatMinSimilarity() : undefined);
+  const hits = await searchMemory(q, { sources: source, limit, literal: true, minSimilarity: min_similarity, minMessageSimilarity: chatFloor });
+  return NextResponse.json({ query: q, source, hits, min_chat_similarity: chatFloor ?? null });
 }

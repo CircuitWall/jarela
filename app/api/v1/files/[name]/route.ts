@@ -6,27 +6,12 @@ import { fileAbsPath } from "@/lib/files";
 type Params = { params: Promise<{ name: string }> };
 
 const MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".pdf": "application/pdf",
-  ".txt": "text/plain; charset=utf-8",
-  ".html": "text/html; charset=utf-8",
-  ".json": "application/json",
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
+  ".svg": "image/svg+xml", ".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
+  ".html": "text/html; charset=utf-8", ".json": "application/json",
 };
 
-// GET /api/v1/files/[name]
-// Serves a file produced by a tool (e.g. generate_image) from
-// ~/.jarela/files/. Path-traversal safe — names must match a strict regex.
-//
-// Notes:
-// - We stream from disk (don't buffer the whole image into memory).
-// - We include Last-Modified/ETag/Accept-Ranges so iOS Safari's image
-//   decoder is happy — older code returned a bare Buffer with private
-//   Cache-Control, which Safari sometimes rejected silently.
+// Streams tool-produced files; fileAbsPath's strict name regex keeps it path-traversal safe.
 export async function GET(req: NextRequest, { params }: Params) {
   return serve(req, await params, "GET");
 }
@@ -46,21 +31,16 @@ async function serve(req: NextRequest, { name }: { name: string }, method: "GET"
   }
   if (!s.isFile()) return new NextResponse("not found", { status: 404 });
 
-  const ext = name.slice(name.lastIndexOf(".")).toLowerCase();
-  const type = MIME[ext] ?? "application/octet-stream";
   const lastModified = new Date(s.mtimeMs).toUTCString();
   const etag = `"${s.size.toString(16)}-${Math.floor(s.mtimeMs).toString(16)}"`;
 
-  // Conditional GET: return 304 if the client already has it.
   const ifNoneMatch = req.headers.get("if-none-match");
   const ifModifiedSince = req.headers.get("if-modified-since");
   if (ifNoneMatch === etag || (ifModifiedSince && new Date(ifModifiedSince).getTime() >= s.mtimeMs - 1000)) {
     return new NextResponse(null, { status: 304, headers: { ETag: etag, "Last-Modified": lastModified } });
   }
 
-  // Range request support — iOS Safari/QuickLook sometimes probes with a
-  // Range header even for images, and gets confused when the server replies
-  // with 200 + the full body instead of 206.
+  // iOS Safari/QuickLook probe images with Range and expect 206, not 200.
   const range = req.headers.get("range");
   let start = 0;
   let end = s.size - 1;
@@ -72,20 +52,15 @@ async function serve(req: NextRequest, { name }: { name: string }, method: "GET"
       const b = m[2] ? Number(m[2]) : NaN;
       if (Number.isFinite(a)) {
         start = a;
-        end = Number.isFinite(b) ? Math.min(b, s.size - 1) : s.size - 1;
+        if (Number.isFinite(b)) end = b;
       } else if (Number.isFinite(b)) {
-        start = Math.max(0, s.size - b);
-        end = s.size - 1;
+        start = s.size - b;
       }
-      // Clamp instead of rejecting: clients (and Safari's image probes) ask for
-      // a fixed window past the end of small files, which RFC 9110 allows.
+      // Clamp windows past the end of small files instead of rejecting (RFC 9110).
       start = Math.max(0, start);
       end = Math.min(end, s.size - 1);
       if (start > end) {
-        return new NextResponse(null, {
-          status: 416,
-          headers: { "Content-Range": `bytes */${s.size}`, "Accept-Ranges": "bytes" },
-        });
+        return new NextResponse(null, { status: 416, headers: { "Content-Range": `bytes */${s.size}`, "Accept-Ranges": "bytes" } });
       }
       status = 206;
     }
@@ -93,7 +68,7 @@ async function serve(req: NextRequest, { name }: { name: string }, method: "GET"
 
   const length = end - start + 1;
   const headers: Record<string, string> = {
-    "Content-Type": type,
+    "Content-Type": MIME[name.slice(name.lastIndexOf(".")).toLowerCase()] ?? "application/octet-stream",
     "Content-Length": String(length),
     "Accept-Ranges": "bytes",
     "Cache-Control": "public, max-age=31536000, immutable",
@@ -102,20 +77,11 @@ async function serve(req: NextRequest, { name }: { name: string }, method: "GET"
   };
   if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${s.size}`;
 
-  if (method === "HEAD") {
-    return new NextResponse(null, { status, headers });
-  }
+  if (method === "HEAD") return new NextResponse(null, { status, headers });
 
   const nodeStream = createReadStream(abs, { start, end });
-  // `Readable.toWeb(nodeStream)` is fundamentally racy in current Node:
-  // when the client aborts (iOS Safari range-probing then closing the
-  // socket, tab close mid-download, HTTP/2 RST_STREAM), the web-stream
-  // controller closes, but the adapter still tries to `controller.enqueue`
-  // any buffered chunk the fs.ReadStream emits afterwards and throws
-  // ERR_INVALID_STATE as an uncaughtException. See nodejs/node#46540 and
-  // #49936. Hand-rolling lets us (a) destroy the node stream on cancel,
-  // (b) swallow late enqueue attempts after close, (c) keep `error`
-  // events from escaping to the process.
+  // Hand-rolled instead of `Readable.toWeb`, which throws ERR_INVALID_STATE as an
+  // uncaughtException when a client aborts mid-stream (nodejs/node#46540, #49936).
   const webStream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;

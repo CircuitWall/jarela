@@ -1,8 +1,4 @@
-/**
- * @public — `GET /api/v1/agents/recent-replies`
- *
- * Latest assistant reply per agent, used by the dashboard and agent cards.
- */
+/** @public — `GET /api/v1/agents/recent-replies`: latest assistant reply per agent. */
 import { listLatestAssistantRepliesByAgent } from "@/lib/stores/threads";
 import { noStoreJson } from "@/lib/api/responses";
 

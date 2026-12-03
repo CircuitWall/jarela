@@ -16,9 +16,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
     const refused = localExecutionGuard(_req);
     if (refused) return refused;
   }
-  if (action.status !== "pending") {
-    return errorResponse(`already ${action.status}`, 409);
-  }
+  if (action.status !== "pending") return errorResponse(`already ${action.status}`, 409);
   if (getSystemOperation(`approval:${id}`)?.state === "accepted") {
     return errorResponse("approval application is already in progress; verify its outcome", 409);
   }

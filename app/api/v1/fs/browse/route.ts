@@ -1,14 +1,4 @@
-// Filesystem browse endpoint for the folder-picker UI (Documents panel).
-//
-// Lists immediate subdirectories at a given absolute path so the front-end
-// can render a navigable tree. Returns directories only — picking a file
-// is meaningless for the indexer.
-//
-// Trust model: Jarela is single-user / local, the API surface is reachable
-// only on the loopback or the user's tailnet. We don't sandbox the path —
-// the user could already run `file_list` against anything they have read
-// access to. The endpoint refuses to leak file *contents*, only directory
-// names, so it's strictly less powerful than the existing file_list tool.
+// Folder picker: subdirectory names only (not sandboxed; strictly less than the file_list tool).
 
 import { NextRequest, NextResponse } from "next/server";
 import { promises as fs } from "node:fs";
@@ -19,23 +9,17 @@ import { errorResponse } from "@/lib/api/responses";
 
 export async function GET(req: NextRequest) {
   const raw = req.nextUrl.searchParams.get("path");
-  const target = raw && raw.trim().length > 0
-    ? path.resolve(raw)
-    : os.homedir();
+  const target = raw && raw.trim().length > 0 ? path.resolve(raw) : os.homedir();
 
   try {
-    const st = await fs.stat(target);
-    if (!st.isDirectory()) {
-      return errorResponse("not a directory", 400);
-    }
+    if (!(await fs.stat(target)).isDirectory()) return errorResponse("not a directory", 400);
   } catch {
     return errorResponse("path does not exist or is unreadable", 400);
   }
 
-  let entries: { name: string; path: string }[] = [];
+  let entries: { name: string; path: string }[];
   try {
-    const dirents = await fs.readdir(target, { withFileTypes: true });
-    entries = dirents
+    entries = (await fs.readdir(target, { withFileTypes: true }))
       .filter((d) => d.isDirectory() && !d.name.startsWith("."))
       .map((d) => ({ name: d.name, path: path.join(target, d.name) }))
       .sort((a, b) => a.name.localeCompare(b.name));

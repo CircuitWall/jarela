@@ -1,10 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  getMcpServer,
-  listMcpServers,
-  upsertMcpServer,
-} from "@/lib/stores/mcp-servers";
+import { getMcpServer, listMcpServers, upsertMcpServer } from "@/lib/stores/mcp-servers";
 import { invalidateMcpTools } from "@/lib/mcp/client";
 import { normalizeMcpSpecInput } from "@/lib/mcp/spec-normalize";
 import { mcpServerToResponse } from "@/lib/api/serializers";
@@ -26,20 +22,9 @@ export function GET() {
 export async function POST(req: NextRequest) {
   const body = await validateBody(req, CreateBody);
   if (body instanceof NextResponse) return body;
-  if (getMcpServer(body.name)) {
-    return errorResponse(`MCP server "${body.name}" already exists`, 409);
-  }
-  const normalized = normalizeMcpSpecInput({
-    name: body.name,
-    transport: body.transport,
-    spec: body.spec,
-  });
-  const row = upsertMcpServer({
-    name: body.name,
-    transport: normalized.transport,
-    spec: normalized.spec as never,
-    enabled: body.enabled,
-  });
+  if (getMcpServer(body.name)) return errorResponse(`MCP server "${body.name}" already exists`, 409);
+  const normalized = normalizeMcpSpecInput({ name: body.name, transport: body.transport, spec: body.spec });
+  const row = upsertMcpServer({ name: body.name, transport: normalized.transport, spec: normalized.spec as never, enabled: body.enabled });
   invalidateMcpTools();
   return createdResponse(mcpServerToResponse(row));
 }

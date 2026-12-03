@@ -40,7 +40,6 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const { id } = await params;
-  const ok = deleteScheduledTask(id);
-  if (!ok) return notFoundResponse();
+  if (!deleteScheduledTask(id)) return notFoundResponse();
   return NextResponse.json({ deleted: true });
 }

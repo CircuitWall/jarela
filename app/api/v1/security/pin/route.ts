@@ -1,45 +1,18 @@
 /**
- * @public — `POST /api/v1/security/pin`
- *
- * Enable, change, or disable the at-rest PIN (ADR-0063).
- *
- * Request body:
- *   `{ "action": "enable",  "newPin": "123456" }`
- *   `{ "action": "change",  "currentPin": "123456", "newPin": "654321" }`
- *   `{ "action": "disable", "currentPin": "123456" }`
- *
- * The master key must be unlocked (the user just typed the splash PIN
- * or the keychain/keyfile path is in use). Wrong currentPin returns
- * 401 and counts against the same rate limiter as /unlock.
- *
- * Responses:
- *   200 `{ ok: true, source }`
- *   400 `{ error: "bad-request" | "bad-pin" }`
- *   401 `{ error: "invalid-pin" }`
- *   403 `{ error: "loopback-only" }`
- *   409 `{ error: "wrong-state" }` — e.g. enable when already enabled
- *   423 `{ error: "locked" }`      — master key still locked
- *   429 `{ error: "rate-limited", retry_after_ms }`
+ * @public — `POST /api/v1/security/pin` (ADR-0063): `{ action: "enable", newPin }`,
+ * `{ action: "change", currentPin, newPin }` or `{ action: "disable", currentPin }`. Needs an
+ * unlocked master key; a wrong currentPin is 401 and counts against the /unlock rate limiter.
  */
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import {
-  disablePin,
-  getMasterKeySource,
-  isMasterKeyLocked,
-  setPin,
-  InvalidPinError,
-  MasterKeyLockedError,
-} from "@/lib/crypto/master-key";
+import { disablePin, getMasterKeySource, isMasterKeyLocked, setPin, MasterKeyLockedError } from "@/lib/crypto/master-key";
 import { isLoopbackRequest } from "@/lib/auth/access";
-import {
-  checkPinRateLimit,
-  recordPinFailure,
-  recordPinSuccess,
-} from "@/lib/auth/pin-rate-limit";
-import { errorResponse, errorJson } from "@/lib/api/responses";
+import { recordPinFailure, recordPinSuccess } from "@/lib/auth/pin-rate-limit";
+import { errorResponse } from "@/lib/api/responses";
+import { pinFailureResponse, pinRateLimitResponse, pinRemote } from "@/app/api/v1/security/pin-route";
+import { readJsonBody } from "@/app/api/v1/route-helpers";
 
 const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("enable"), newPin: z.string() }),
@@ -48,78 +21,38 @@ const Body = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(req: Request) {
-  if (!isLoopbackRequest(req)) {
-    return errorResponse("loopback-only", 403);
-  }
+  if (!isLoopbackRequest(req)) return errorResponse("loopback-only", 403);
 
   getDb();
-  if (isMasterKeyLocked()) {
-    return errorResponse("locked", 423);
+  if (isMasterKeyLocked()) return errorResponse("locked", 423);
+
+  const body = await readJsonBody(req, Body, { json: "bad-request", shape: "bad-request" });
+  if (body instanceof NextResponse) return body;
+
+  const remote = pinRemote(req);
+  // Only flows taking a currentPin are brute-forceable, so enable bypasses the limiter.
+  if (body.action !== "enable") {
+    const limited = pinRateLimitResponse(remote);
+    if (limited) return limited;
   }
 
-  let raw: unknown;
-  try {
-    raw = await req.json();
-  } catch {
-    return errorResponse("bad-request", 400);
-  }
-  const parsed = Body.safeParse(raw);
-  if (!parsed.success) {
-    return errorResponse("bad-request", 400);
-  }
-
-  const remote = req.headers.get("x-forwarded-for") ?? "loopback";
-  // Rate-limit any flow that takes a currentPin — those are the brute-
-  // forceable ones. Enable doesn't require a current PIN so it bypasses.
-  if (parsed.data.action !== "enable") {
-    const rl = checkPinRateLimit(remote);
-    if (!rl.allowed) {
-      return errorJson({ error: "rate-limited", retry_after_ms: rl.retryAfterMs }, { status: 429, headers: { "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)) } });
-    }
-  }
-
-  const currentSource = getMasterKeySource();
-  const pinEnabled = currentSource === "pin-wrapped-keyfile";
+  // Enable requires the PIN to be off; change and disable require it on.
+  const pinEnabled = getMasterKeySource() === "pin-wrapped-keyfile";
+  if (pinEnabled === (body.action === "enable")) return errorResponse("wrong-state", 409);
 
   try {
-    switch (parsed.data.action) {
-      case "enable": {
-        if (pinEnabled) {
-          return errorResponse("wrong-state", 409);
-        }
-        setPin({ newPin: parsed.data.newPin });
-        break;
-      }
-      case "change": {
-        if (!pinEnabled) {
-          return errorResponse("wrong-state", 409);
-        }
-        setPin({ currentPin: parsed.data.currentPin, newPin: parsed.data.newPin });
-        recordPinSuccess(remote);
-        break;
-      }
-      case "disable": {
-        if (!pinEnabled) {
-          return errorResponse("wrong-state", 409);
-        }
-        disablePin(parsed.data.currentPin);
-        recordPinSuccess(remote);
-        break;
-      }
+    if (body.action === "enable") {
+      setPin({ newPin: body.newPin });
+    } else {
+      if (body.action === "change") setPin({ currentPin: body.currentPin, newPin: body.newPin });
+      else disablePin(body.currentPin);
+      recordPinSuccess(remote);
     }
     return NextResponse.json({ ok: true, source: getMasterKeySource() });
   } catch (err) {
-    if (err instanceof InvalidPinError) {
-      if (parsed.data.action !== "enable") recordPinFailure(remote);
-      return errorResponse("invalid-pin", 401);
-    }
-    if (err instanceof MasterKeyLockedError) {
-      return errorResponse("locked", 423);
-    }
-    if (err instanceof Error && /6 digits/.test(err.message)) {
-      return errorResponse("bad-pin", 400);
-    }
-    console.error("[security/pin] unexpected error:", err);
-    return errorResponse("internal", 500);
+    if (err instanceof MasterKeyLockedError) return errorResponse("locked", 423);
+    return pinFailureResponse(err, "pin", () => {
+      if (body.action !== "enable") recordPinFailure(remote);
+    });
   }
 }

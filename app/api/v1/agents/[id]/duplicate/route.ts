@@ -1,9 +1,4 @@
-/**
- * @public — `POST /api/v1/agents/[id]/duplicate`
- *
- * Copy an agent's configuration into a new agent (optionally renamed) so a
- * tuned setup can be reused as a personal template. See `docs/api.md`.
- */
+/** @public — `POST /api/v1/agents/[id]/duplicate`: copy an agent config into a new (optionally renamed) agent. */
 
 import { NextRequest } from "next/server";
 import { z } from "zod";
@@ -14,9 +9,7 @@ import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
 type Params = { params: Promise<{ id: string }> };
 
-const DuplicateBody = z.object({
-  name: z.string().trim().min(1, "name must not be blank").max(200).optional(),
-});
+const DuplicateBody = z.object({ name: z.string().trim().min(1, "name must not be blank").max(200).optional() });
 
 export async function POST(req: NextRequest, { params }: Params) {
   const { id } = await params;

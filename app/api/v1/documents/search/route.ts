@@ -13,17 +13,15 @@ const QuerySchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
-  const url = new URL(req.url);
+  const query = new URL(req.url).searchParams;
   const parsed = QuerySchema.safeParse({
-    q: url.searchParams.get("q"),
-    limit: url.searchParams.get("limit") ?? undefined,
-    source_id: url.searchParams.get("source_id") ?? undefined,
-    min_similarity: url.searchParams.get("min_similarity") ?? undefined,
-    include_excluded: url.searchParams.get("include_excluded") ?? undefined,
+    q: query.get("q"),
+    limit: query.get("limit") ?? undefined,
+    source_id: query.get("source_id") ?? undefined,
+    min_similarity: query.get("min_similarity") ?? undefined,
+    include_excluded: query.get("include_excluded") ?? undefined,
   });
-  if (!parsed.success) {
-    return errorResponse(parsed.error.issues[0]?.message ?? "invalid input", 400);
-  }
+  if (!parsed.success) return errorResponse(parsed.error.issues[0]?.message ?? "invalid input", 400);
   let result: Awaited<ReturnType<typeof searchDocumentsWithMeta>>;
   try {
     result = await searchDocumentsWithMeta(parsed.data.q, {
@@ -33,9 +31,7 @@ export async function GET(req: NextRequest) {
       includeExcluded: parsed.data.include_excluded === "true",
     });
   } catch (err) {
-    if (err instanceof DocumentExclusionUnavailableError) {
-      return errorResponse(err.message, 503);
-    }
+    if (err instanceof DocumentExclusionUnavailableError) return errorResponse(err.message, 503);
     throw err;
   }
   return NextResponse.json({

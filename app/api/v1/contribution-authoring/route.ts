@@ -27,9 +27,9 @@ export async function POST(req: NextRequest) {
       case "draft_pr": return noStoreJson(await service.requestDraftPr(body.operation_id, body.agentId));
     }
   } catch (error) {
-    console.warn("[contribution-authoring] request refused", error instanceof z.ZodError || error instanceof SyntaxError
-      ? "Invalid contribution fields" : error instanceof Error ? error.message : "unknown failure");
-    return errorResponse(error instanceof z.ZodError || error instanceof SyntaxError ? "Invalid contribution fields" : "Contribution repository, policy or stage prerequisites refused", 400);
+    const invalid = error instanceof z.ZodError || error instanceof SyntaxError;
+    console.warn("[contribution-authoring] request refused", invalid ? "Invalid contribution fields" : error instanceof Error ? error.message : "unknown failure");
+    return errorResponse(invalid ? "Invalid contribution fields" : "Contribution repository, policy or stage prerequisites refused", 400);
   }
 }
 export async function GET(req: NextRequest) {

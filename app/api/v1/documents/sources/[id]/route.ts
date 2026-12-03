@@ -31,8 +31,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const { id } = await params;
-  const ok = deleteDocumentSource(id);
-  if (!ok) return notFoundResponse();
+  if (!deleteDocumentSource(id)) return notFoundResponse();
   await notifyTriggerHandlers("source_changed");
   return NextResponse.json({ deleted: true });
 }

@@ -7,8 +7,7 @@ const PutBody = z.object({
   name: z.string().optional(),
   icon: z.string().nullable().optional(),
   about: z.string().optional(),
-  // Validated at the boundary so an invalid preset rejects the request
-  // before any part of the profile is written.
+  // Validated here so an invalid preset rejects the request before any write.
   preset: z.enum(["home", "work", "dev", "custom"], {
     message: "preset must be one of: home, work, dev, custom, null",
   }).nullable().optional(),
@@ -25,20 +24,13 @@ export function GET() {
 export async function PUT(req: NextRequest) {
   const body = await validateBody(req, PutBody);
   if (body instanceof NextResponse) return body;
-  // Preset is an opt-in additional field; only touch the column when the
-  // caller explicitly sent it (so older clients that PUT name/icon/about
-  // don't accidentally clear a previously-chosen preset).
-  const hasPreset = "preset" in body;
-
   const existing = getUserProfile();
   const row = upsertUserProfile(
     body.name ?? existing?.name ?? "",
     "icon" in body ? (body.icon ?? null) : (existing?.icon ?? null),
     body.about ?? existing?.about ?? "",
   );
-  if (hasPreset) {
-    return NextResponse.json(setUserPreset(body.preset ?? null));
-  }
-  return NextResponse.json(row);
+  // Only an explicitly sent preset touches the column, so older clients don't clear it.
+  return NextResponse.json("preset" in body ? setUserPreset(body.preset ?? null) : row);
 }
 

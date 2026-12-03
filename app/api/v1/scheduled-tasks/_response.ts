@@ -1,15 +1,8 @@
-// Shared response shape for scheduled-task routes. Lives in `_response.ts`
-// (underscore prefix) so Next's router treats it as a co-located helper
-// instead of a route. Export-from-route.ts breaks the App Router type
-// guard that only allows known HTTP-method exports.
 import type { ScheduledTaskRow } from "@/lib/stores/scheduled-tasks";
+import { parseJsonSafe } from "@/lib/utils/json";
 
 export function rowResponse(r: ScheduledTaskRow) {
-  let scriptArgs: unknown = null;
-  if (r.reaction_script_args) {
-    try { scriptArgs = JSON.parse(r.reaction_script_args); }
-    catch { scriptArgs = null; }
-  }
+  const scriptArgs = r.reaction_script_args ? parseJsonSafe<unknown>(r.reaction_script_args, null) : null;
   return {
     id: r.id,
     agent_id: r.agent_id,

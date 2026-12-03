@@ -1,11 +1,5 @@
-/**
- * @public — `GET` / `PATCH` / `DELETE /api/v1/skills/repos/[id]`
- *
- * Fetch, update, or remove a configured skill repo. Setting `writable: true`
- * clears the flag on every other repo.
- */
-import type { NextRequest } from "next/server";
-import { NextResponse } from "next/server";
+/** @public — `GET` / `PATCH` / `DELETE /api/v1/skills/repos/[id]`; `writable: true` clears it elsewhere. */
+import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { validateBody, notFoundResponse } from "@/lib/api/responses";
 import { deleteSkillRepo, getSkillRepo, updateSkillRepo } from "@/lib/stores/skill-repos";
@@ -37,7 +31,6 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const { id } = await params;
-  const ok = deleteSkillRepo(id);
-  if (!ok) return notFoundResponse();
+  if (!deleteSkillRepo(id)) return notFoundResponse();
   return NextResponse.json({ deleted: true });
 }

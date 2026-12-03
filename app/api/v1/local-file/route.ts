@@ -19,13 +19,8 @@ function isLocalhost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
 
-function stripLineFragment(raw: string): string {
-  const hashIdx = raw.indexOf("#");
-  return hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-}
-
 function normalizeHrefToPath(rawHref: string): string | null {
-  let href = stripLineFragment(rawHref).trim();
+  let href = rawHref.split("#")[0].trim();
   if (!href) return null;
   let fromLocalhostUrl = false;
 
@@ -62,10 +57,6 @@ function resolveLocalPath(rawHref: string, threadId?: string | null): string | n
   return path.resolve(workspace?.root ?? process.cwd(), localPath);
 }
 
-function isTextLike(name: string): boolean {
-  return TEXT_EXTENSIONS.has(path.extname(name).toLowerCase());
-}
-
 function looksBinary(buffer: Buffer): boolean {
   if (buffer.includes(0)) return true;
   let suspicious = 0;
@@ -92,24 +83,14 @@ export async function GET(req: NextRequest) {
   if (!stat.isFile()) return errorJson({ error: "path is not a file", path: abs }, { status: 400 });
 
   const name = path.basename(abs);
-  const shouldRead = isTextLike(name) || stat.size <= MAX_SNIPPET_BYTES;
-  if (!shouldRead) {
-    return NextResponse.json({ path: abs, name, size: stat.size, renderable: false, truncated: false });
-  }
+  const unrenderable = () => NextResponse.json({ path: abs, name, size: stat.size, renderable: false, truncated: false });
+  if (!TEXT_EXTENSIONS.has(path.extname(name).toLowerCase()) && stat.size > MAX_SNIPPET_BYTES) return unrenderable();
 
   const buffer = await fs.readFile(abs).then((b) => b.subarray(0, MAX_SNIPPET_BYTES));
-  if (looksBinary(buffer)) {
-    return NextResponse.json({ path: abs, name, size: stat.size, renderable: false, truncated: false });
-  }
+  if (looksBinary(buffer)) return unrenderable();
 
-  return NextResponse.json({
-    path: abs,
-    name,
-    size: stat.size,
-    renderable: true,
-    snippet: buffer.toString("utf8"),
-    truncated: stat.size > buffer.length,
-  });
+  const snippet = buffer.toString("utf8");
+  return NextResponse.json({ path: abs, name, size: stat.size, renderable: true, snippet, truncated: stat.size > buffer.length });
 }
 
 export async function POST(req: NextRequest) {

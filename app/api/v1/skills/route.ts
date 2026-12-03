@@ -1,19 +1,11 @@
-/**
- * @public — `GET /api/v1/skills` (list), `POST /api/v1/skills` (create/overwrite)
- *
- * Skill content is served from the writable skill repo; reads include
- * built-ins and every configured repo in layering order.
- */
+/** @public — `GET /api/v1/skills` (list, all repos in layering order), `POST` (create in the writable repo). */
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { cachedJson, createdResponse, validateBody, errorResponse } from "@/lib/api/responses";
 import { listSkills, writeSkill, getSkillsDir, getSkillsDirs } from "@/lib/skills";
 
 const createSchema = z.object({
-  id: z
-    .string()
-    .regex(/^[\w-]+$/, "Letters, digits, and hyphens only")
-    .max(80),
+  id: z.string().regex(/^[\w-]+$/, "Letters, digits, and hyphens only").max(80),
   content: z.string().min(1).max(200_000),
 });
 

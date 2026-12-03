@@ -1,16 +1,8 @@
-// GET  /api/v1/voice/whisper — local Whisper engine readiness
-// POST /api/v1/voice/whisper — start (or retry) the one-time model download
-//
-// ADR-0123. The model (~45 MB, hash-pinned) is fetched into the data
-// directory on demand; the download runs in the background so the status
-// poll never holds a request open.
+// ADR-0123. GET: local Whisper readiness. POST: start (or retry) the background model download.
 import { NextResponse } from "next/server";
+import { noStoreJson } from "@/lib/api/responses";
 import { isRuntimePackageInstalled } from "@/lib/dependencies/runtime-package";
-import {
-  WHISPER_DOWNLOAD_ENV,
-  getWhisperModelStatus,
-  startWhisperModelDownload,
-} from "@/lib/voice/whisper-model";
+import { WHISPER_DOWNLOAD_ENV, getWhisperModelStatus, startWhisperModelDownload } from "@/lib/voice/whisper-model";
 
 const RUNTIME_PACKAGE = "@huggingface/transformers";
 
@@ -25,17 +17,13 @@ function statusBody() {
 }
 
 export function GET() {
-  return NextResponse.json(statusBody(), { headers: { "Cache-Control": "no-store" } });
+  return noStoreJson(statusBody());
 }
 
 export function POST() {
   if (getWhisperModelStatus().state !== "ready") {
-    startWhisperModelDownload({ force: true }).catch(() => {
-      // The failure surfaces through the next GET; there is no caller waiting.
-    });
+    // A failure surfaces through the next GET.
+    startWhisperModelDownload({ force: true }).catch(() => {});
   }
-  return NextResponse.json(statusBody(), {
-    status: 202,
-    headers: { "Cache-Control": "no-store" },
-  });
+  return NextResponse.json(statusBody(), { status: 202, headers: { "Cache-Control": "no-store" } });
 }

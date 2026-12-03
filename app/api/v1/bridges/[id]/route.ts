@@ -19,12 +19,10 @@ export async function GET(_req: NextRequest, { params }: Params) {
 const PatchSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   enabled: z.boolean().optional(),
-  event_subscriptions: z
-    .object({
-      group_profile_updates: z.boolean().optional(),
-      group_participants_updates: z.boolean().optional(),
-    })
-    .optional(),
+  event_subscriptions: z.object({
+    group_profile_updates: z.boolean().optional(),
+    group_participants_updates: z.boolean().optional(),
+  }).optional(),
 });
 
 export async function PATCH(req: NextRequest, { params }: Params) {
@@ -48,10 +46,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const updated = updateBridge(id, patch);
     if (!updated) return errorResponse("update failed", 500);
 
-    // Toggle adapter lifecycle when enabled changed. Fire-and-forget: HTTP
-    // shouldn't block on a long channel connect; the UI polls /status for
-    // live state. Any start error is surfaced via the bridge row's status/
-    // last_error fields (set inside runtime.ts).
+    // Fire-and-forget adapter toggle; start errors land on the row's status/last_error.
     if (parsed.enabled !== undefined && parsed.enabled !== (existing.enabled === 1)) {
       if (parsed.enabled) {
         void startBridge(id).catch((err) => {
@@ -69,11 +64,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const { id } = await params;
   return withKeyedMutation(`bridge:${id}`, async () => {
-    const existing = getBridge(id);
-    if (!existing) return NextResponse.json({ deleted: false }, { status: 404 });
+    if (!getBridge(id)) return NextResponse.json({ deleted: false }, { status: 404 });
     try { await stopBridge(id); } catch { /* logged inside */ }
     await removeBridgeAuth(id);
-    const ok = deleteBridge(id);
-    return NextResponse.json({ deleted: ok });
+    return NextResponse.json({ deleted: deleteBridge(id) });
   });
 }

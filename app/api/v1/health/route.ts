@@ -1,9 +1,4 @@
-/**
- * @public — `GET /api/v1/health`
- *
- * Runtime readiness diagnostics. Fast process liveness is available at
- * `/api/v1/health/liveness`.
- */
+/** @public — `GET /api/v1/health`: runtime readiness diagnostics. */
 
 import { NextResponse } from "next/server";
 import { listAgentConfigs } from "@/lib/stores/agent-configs";
