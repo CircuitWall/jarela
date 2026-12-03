@@ -5,6 +5,7 @@ import { resolveProviderApiKey } from "./credentials";
 import type {
   ModelProvider,
   ProviderParams,
+  ProviderMessage,
   ProviderStreamResult,
   ProviderStreamEvent,
   InvokeMessage,
@@ -18,7 +19,7 @@ import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-argument
 // without importing from openai/helpers/zod directly.
 export { zodResponseFormat };
 
-function pickOpenAICompatOptions(params: ProviderParams): Record<string, unknown> {
+export function pickOpenAICompatOptions(params: ProviderParams): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const p = params as Record<string, unknown>;
   const keys = [
@@ -307,6 +308,62 @@ async function streamOpenAIText(
   };
 }
 
+// Shared by every OpenAI-compatible adapter (OpenAI, Gemini compat, DeepSeek,
+// Copilot): same request shape, same lazy text-only streaming.
+export async function openAIChatStream(
+  client: OpenAI,
+  model_id: string,
+  messages: ProviderMessage[],
+  params: ProviderParams,
+  signal?: AbortSignal,
+): Promise<ProviderStreamResult> {
+  const stream = await client.chat.completions.create({
+    model: model_id,
+    messages: toOpenAIMessages(messages.map((m): InvokeMessage => ({ role: m.role, content: m.content }))),
+    stream: true,
+    temperature: params.temperature,
+    ...openaiTokenLimitParams(model_id, params),
+    ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
+  }, { signal });
+  return streamOpenAIText(stream);
+}
+
+// Shared non-streaming path. `allowWebSearch` is false for compatible
+// proxies (Copilot, DeepSeek, …) that do not accept OpenAI's hosted-search
+// option; the request body is otherwise identical.
+export async function openAIInvoke(
+  client: OpenAI,
+  model_id: string,
+  messages: InvokeMessage[],
+  params: ProviderParams,
+  tools: OpenAITool[],
+  signal: AbortSignal | undefined,
+  allowWebSearch: boolean,
+): Promise<InvokeResult> {
+  const body: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming = {
+    model: model_id,
+    messages: toOpenAIMessages(messages),
+    tools: tools as OpenAI.Chat.ChatCompletionTool[],
+    tool_choice: "auto",
+    stream: false,
+    temperature: params.temperature,
+    ...openaiTokenLimitParams(model_id, params),
+    ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
+  };
+  const requestBody = withOpenAIWebSearch(
+    body,
+    allowWebSearch ? params : { ...params, openai_web_search: false },
+  );
+  const { response: resp, fallbackReason } = await createOpenAICompletion(
+    (request) => client.chat.completions.create(request, { signal }),
+    requestBody,
+  );
+  const result = parseOpenAIInvokeChoice(resp.choices[0] as OpenAIInvokeChoice);
+  return fallbackReason
+    ? { ...result, text: `${result.text ?? ""}${OPENAI_WEB_SEARCH_FALLBACK_NOTE}` }
+    : result;
+}
+
 function ollamaOriginFromParams(params: ProviderParams): string | null {
   const raw = typeof params.base_url === "string" ? params.base_url : "";
   if (!raw) return null;
@@ -345,43 +402,11 @@ export const openaiProvider: ModelProvider = {
   name: "openai",
 
   async chat(model_id, messages, params, signal): Promise<ProviderStreamResult> {
-    const client = makeClient(params);
-    const mapped = messages.map((m): InvokeMessage => ({
-      role: m.role,
-      content: m.content,
-    }));
-    const stream = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(mapped),
-      stream: true,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-    }, { signal });
-    return streamOpenAIText(stream);
+    return openAIChatStream(makeClient(params), model_id, messages, params, signal);
   },
 
   async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
-    const client = makeClient(params);
-    const body: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming = {
-      model: model_id,
-      messages: toOpenAIMessages(messages),
-      tools: tools as OpenAI.Chat.ChatCompletionTool[],
-      tool_choice: "auto",
-      stream: false,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-    };
-    const requestBody = withOpenAIWebSearch(body, params);
-    const { response: resp, fallbackReason } = await createOpenAICompletion(
-      (request) => client.chat.completions.create(request, { signal }),
-      requestBody,
-    );
-    const result = parseOpenAIInvokeChoice(resp.choices[0] as OpenAIInvokeChoice);
-    return fallbackReason
-      ? { ...result, text: `${result.text ?? ""}${OPENAI_WEB_SEARCH_FALLBACK_NOTE}` }
-      : result;
+    return openAIInvoke(makeClient(params), model_id, messages, params, tools, signal, true);
   },
 
   streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
@@ -414,7 +439,7 @@ async function openaiEmbed(
   }
 }
 
-async function* openaiStreamInvoke(
+export async function* openaiStreamInvoke(
   client: OpenAI,
   model_id: string,
   messages: InvokeMessage[],
@@ -422,6 +447,7 @@ async function* openaiStreamInvoke(
   tools: OpenAITool[],
   signal?: AbortSignal,
   allowWebSearch = true,
+  sendEmptyTools = false,
 ): AsyncIterable<ProviderStreamEvent> {
   const compatOptions = pickOpenAICompatOptions(params) as Record<string, unknown>;
   const body: OpenAI.Chat.ChatCompletionCreateParamsStreaming = {
@@ -433,7 +459,7 @@ async function* openaiStreamInvoke(
     ...compatOptions,
     stream_options: { include_usage: true, ...(compatOptions.stream_options as object | undefined) },
   };
-  if (tools.length > 0) {
+  if (tools.length > 0 || sendEmptyTools) {
     body.tools = tools as OpenAI.Chat.ChatCompletionTool[];
     body.tool_choice = "auto";
   }
@@ -467,35 +493,11 @@ export function makeOpenAICompatProvider(
     name: providerName,
 
     async chat(model_id, messages, params, signal): Promise<ProviderStreamResult> {
-      const client = makeClient(params, defaultBaseURL, fixedHeaders, providerName);
-      const mapped = messages.map((m): InvokeMessage => ({
-        role: m.role,
-        content: m.content,
-      }));
-      const stream = await client.chat.completions.create({
-        model: model_id,
-        messages: toOpenAIMessages(mapped),
-        stream: true,
-        temperature: params.temperature,
-        ...openaiTokenLimitParams(model_id, params),
-        ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-      }, { signal });
-      return streamOpenAIText(stream);
+      return openAIChatStream(makeClient(params, defaultBaseURL, fixedHeaders, providerName), model_id, messages, params, signal);
     },
 
     async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
-      const client = makeClient(params, defaultBaseURL, fixedHeaders, providerName);
-      const resp = await client.chat.completions.create({
-        model: model_id,
-        messages: toOpenAIMessages(messages),
-        tools: tools as OpenAI.Chat.ChatCompletionTool[],
-        tool_choice: "auto",
-        stream: false,
-        temperature: params.temperature,
-        ...openaiTokenLimitParams(model_id, params),
-        ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-      }, { signal });
-      return parseOpenAIInvokeChoice(resp.choices[0] as OpenAIInvokeChoice);
+      return openAIInvoke(makeClient(params, defaultBaseURL, fixedHeaders, providerName), model_id, messages, params, tools, signal, false);
     },
 
     streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {

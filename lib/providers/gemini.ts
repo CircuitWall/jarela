@@ -271,6 +271,51 @@ function toGenerationConfig(params: ProviderParams): Record<string, unknown> | u
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
+function nativePayload(
+  contents: unknown[],
+  systemInstruction: { parts: GeminiPart[] } | undefined,
+  params: ProviderParams,
+  tools?: OpenAITool[],
+  includeToolConfig = false,
+): Record<string, unknown> {
+  const p = params as Record<string, unknown>;
+  const toolsPayload = tools ? toGeminiTools(tools, params) : undefined;
+  const generationConfig = toGenerationConfig(params);
+  const body: Record<string, unknown> = {
+    contents,
+    ...(systemInstruction ? { systemInstruction } : {}),
+    ...(toolsPayload ? { tools: toolsPayload } : {}),
+    ...(generationConfig ? { generationConfig } : {}),
+  };
+  if (includeToolConfig && p.gemini_tool_config && typeof p.gemini_tool_config === "object") {
+    body.toolConfig = p.gemini_tool_config;
+  }
+  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
+  return body;
+}
+
+async function assertGeminiOk(res: Response, label: string, requireBody = false): Promise<void> {
+  if (res.ok && (!requireBody || res.body)) return;
+  const msg = await res.text().catch(() => res.statusText);
+  // 400 with API_KEY_INVALID is the Google-specific auth-fail shape; the
+  // rest of the auth status set is the standard 401/403.
+  if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
+    throw new ProviderAuthError("gemini", `${label} auth error: ${res.status} ${msg}`, res.status);
+  }
+  throw new Error(`${label} error: ${res.status} ${msg}`);
+}
+
+async function* geminiSSE(body: ReadableStream<Uint8Array>): AsyncIterable<Record<string, unknown>> {
+  for await (const line of readSSELines(body)) {
+    if (!line || line === "[DONE]") continue;
+    try {
+      yield JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+  }
+}
+
 async function geminiNativeGenerate(
   model_id: string,
   body: Record<string, unknown>,
@@ -287,15 +332,7 @@ async function geminiNativeGenerate(
       signal: nativeFetchSignal(signal),
     },
   );
-  if (!res.ok) {
-    const msg = await res.text().catch(() => res.statusText);
-    // 400 with API_KEY_INVALID is the Google-specific auth-fail shape; the
-    // rest of the auth status set is the standard 401/403.
-    if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
-      throw new ProviderAuthError("gemini", `Gemini generateContent auth error: ${res.status} ${msg}`, res.status);
-    }
-    throw new Error(`Gemini generateContent error: ${res.status} ${msg}`);
-  }
+  await assertGeminiOk(res, "Gemini generateContent");
   return await res.json() as Record<string, unknown>;
 }
 
@@ -350,15 +387,7 @@ async function* geminiNativeStreamInvoke(
   signal?: AbortSignal,
 ): AsyncIterable<ProviderStreamEvent> {
   const { systemInstruction, contents } = invokeMessagesToGemini(messages);
-  const body: Record<string, unknown> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(toGeminiTools(tools, params) ? { tools: toGeminiTools(tools, params) } : {}),
-    ...(toGenerationConfig(params) ? { generationConfig: toGenerationConfig(params) } : {}),
-  };
-  const p = params as Record<string, unknown>;
-  if (p.gemini_tool_config && typeof p.gemini_tool_config === "object") body.toolConfig = p.gemini_tool_config;
-  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
+  const body = nativePayload(contents, systemInstruction, params, tools, true);
 
   const apiKey = geminiApiKey(params);
   const res = await fetch(
@@ -370,13 +399,7 @@ async function* geminiNativeStreamInvoke(
       signal: nativeFetchSignal(signal),
     },
   );
-  if (!res.ok || !res.body) {
-    const msg = await res.text().catch(() => res.statusText);
-    if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
-      throw new ProviderAuthError("gemini", `Gemini streamGenerateContent auth error: ${res.status} ${msg}`, res.status);
-    }
-    throw new Error(`Gemini streamGenerateContent error: ${res.status} ${msg}`);
-  }
+  await assertGeminiOk(res, "Gemini streamGenerateContent", true);
 
   let functionCallIndex = 0;
   // Gemini attaches `thoughtSignature` to the thinking-summary part, and
@@ -388,14 +411,7 @@ async function* geminiNativeStreamInvoke(
   // usageMetadata in each SSE chunk is a running total, not a delta —
   // capture only the last value and emit it once after the stream ends.
   let lastUsageMetadata: Record<string, number> | null = null;
-  for await (const line of readSSELines(res.body)) {
-    if (!line || line === "[DONE]") continue;
-    let data: Record<string, unknown>;
-    try {
-      data = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
+  for await (const data of geminiSSE(res.body!)) {
     const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
     const first = candidates[0] ?? {};
     const content = (first.content as Record<string, unknown> | undefined) ?? {};
@@ -459,15 +475,7 @@ async function geminiNativeInvoke(
   signal?: AbortSignal,
 ): Promise<InvokeResult> {
   const { systemInstruction, contents } = invokeMessagesToGemini(messages);
-  const body: Record<string, unknown> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(toGeminiTools(tools, params) ? { tools: toGeminiTools(tools, params) } : {}),
-    ...(toGenerationConfig(params) ? { generationConfig: toGenerationConfig(params) } : {}),
-  };
-  const p = params as Record<string, unknown>;
-  if (p.gemini_tool_config && typeof p.gemini_tool_config === "object") body.toolConfig = p.gemini_tool_config;
-  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
+  const body = nativePayload(contents, systemInstruction, params, tools, true);
   const data = await geminiNativeGenerate(model_id, body, params, signal);
   return extractGeminiInvokeResult(data);
 }
@@ -479,13 +487,7 @@ async function geminiNativeChat(
   signal?: AbortSignal,
 ): Promise<ProviderStreamResult> {
   const { systemInstruction, contents } = providerMessagesToGemini(messages);
-  const body: Record<string, unknown> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(toGenerationConfig(params) ? { generationConfig: toGenerationConfig(params) } : {}),
-  };
-  const p = params as Record<string, unknown>;
-  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
+  const body = nativePayload(contents, systemInstruction, params);
 
   const apiKey = geminiApiKey(params);
   const res = await fetch(
@@ -497,24 +499,11 @@ async function geminiNativeChat(
       signal: nativeFetchSignal(signal),
     },
   );
-  if (!res.ok || !res.body) {
-    const msg = await res.text().catch(() => res.statusText);
-    if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
-      throw new ProviderAuthError("gemini", `Gemini chat stream auth error: ${res.status} ${msg}`, res.status);
-    }
-    throw new Error(`Gemini chat stream error: ${res.status} ${msg}`);
-  }
+  await assertGeminiOk(res, "Gemini chat stream", true);
 
   return {
     stream: (async function* () {
-      for await (const line of readSSELines(res.body!)) {
-        if (!line || line === "[DONE]") continue;
-        let data: Record<string, unknown>;
-        try {
-          data = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
+      for await (const data of geminiSSE(res.body!)) {
         const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
         const first = candidates[0] ?? {};
         const content = (first.content as Record<string, unknown> | undefined) ?? {};

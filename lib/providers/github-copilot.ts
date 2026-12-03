@@ -9,7 +9,7 @@ import type {
 } from "./types";
 import { getStoredOAuthToken } from "./github-copilot-auth";
 import { readErrorBody } from "@/lib/utils/error";
-import { openaiTokenLimitParams, parseOpenAIInvokeChoice, streamOpenAIEvents, toOpenAIMessages } from "./openai";
+import { openAIChatStream, openAIInvoke, openaiStreamInvoke } from "./openai";
 import {
   ANTHROPIC_API_VERSION,
   buildAnthropicMessageBody,
@@ -24,29 +24,6 @@ export function isCopilotClaudeModel(model_id: string): boolean {
   if (!model_id) return false;
   const n = model_id.replace(/^(?:Github-|copilot-)/i, "").toLowerCase();
   return n.startsWith("claude") || n.startsWith("opus") || n.startsWith("sonnet") || n.startsWith("haiku");
-}
-
-function pickGitHubCompatOptions(params: ProviderParams): Record<string, unknown> {
-  const p = params as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  const keys = [
-    "top_p",
-    "presence_penalty",
-    "frequency_penalty",
-    "stop",
-    "response_format",
-    "logprobs",
-    "top_logprobs",
-    "reasoning_effort",
-    "thinking",
-    "stream_options",
-    "user",
-    "user_id",
-  ];
-  for (const k of keys) {
-    if (p[k] !== undefined) out[k] = p[k];
-  }
-  return out;
 }
 
 interface SessionToken {
@@ -201,23 +178,7 @@ export const githubCopilotProvider: ModelProvider = {
         })(),
       };
     }
-    const client = await resolvedClient(params);
-    const stream = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(messages),
-      stream: true,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickGitHubCompatOptions(params) as Record<string, unknown>),
-    }, { signal });
-    return {
-      stream: (async function* () {
-        for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content;
-          if (delta) yield delta;
-        }
-      })(),
-    };
+    return openAIChatStream(await resolvedClient(params), model_id, messages, params, signal);
   },
 
   async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
@@ -238,18 +199,7 @@ export const githubCopilotProvider: ModelProvider = {
         stop_reason: resp.stop_reason === "tool_use" ? "tool_use" : resp.stop_reason === "max_tokens" ? "length" : "stop",
       };
     }
-    const client = await resolvedClient(params);
-    const resp = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(messages),
-      tools: tools as OpenAI.Chat.ChatCompletionTool[],
-      tool_choice: "auto",
-      stream: false,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickGitHubCompatOptions(params) as Record<string, unknown>),
-    }, { signal });
-    return parseOpenAIInvokeChoice(resp.choices[0]);
+    return openAIInvoke(await resolvedClient(params), model_id, messages, params, tools, signal, false);
   },
 
   async *streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
@@ -260,33 +210,7 @@ export const githubCopilotProvider: ModelProvider = {
       yield* translateAnthropicStreamEvents(stream);
       return;
     }
-    const client = await resolvedClient(params);
-    const compat = pickGitHubCompatOptions(params) as Record<string, unknown>;
-    const stream = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(messages),
-      tools: tools as OpenAI.Chat.ChatCompletionTool[],
-      tool_choice: "auto",
-      stream: true,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...compat,
-      stream_options: { include_usage: true, ...(compat.stream_options as object | undefined) },
-    }, { signal });
-
-    yield* streamOpenAIEvents(
-      stream as AsyncIterable<{
-        choices?: Array<{
-          delta?: {
-            content?: string | null;
-            reasoning_content?: string | null;
-            tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
-          };
-          finish_reason?: string | null;
-        }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
-      }>,
-    );
+    yield* openaiStreamInvoke(await resolvedClient(params), model_id, messages, params, tools, signal, false, true);
   },
 
   async embed(model_id, inputs, params): Promise<number[][]> {

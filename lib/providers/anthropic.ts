@@ -116,23 +116,16 @@ function splitSystemContent(text: string, modelId: string): {
 } {
   if (!text) return { systemParam: undefined, dynamicText: "" };
   const splitIdx = text.indexOf(CACHE_SPLIT_SENTINEL);
-  if (splitIdx !== -1 && supportsMidConvSystem(modelId)) {
-    const stable = text.slice(0, splitIdx).trimEnd();
-    const dynamic = text.slice(splitIdx + CACHE_SPLIT_SENTINEL.length).trimStart();
-    return {
-      systemParam: buildSystemCacheBlocks(stable),
-      dynamicText: dynamic,
-    };
+  if (splitIdx === -1) return { systemParam: buildSystemCacheBlocks(text, EPHEMERAL), dynamicText: "" };
+  const stable = text.slice(0, splitIdx).trimEnd();
+  const dynamic = text.slice(splitIdx + CACHE_SPLIT_SENTINEL.length).trimStart();
+  if (supportsMidConvSystem(modelId)) {
+    return { systemParam: buildSystemCacheBlocks(stable), dynamicText: dynamic };
   }
-  // Fallback: legacy single-block path (unsupported model or no sentinel).
-  if (splitIdx !== -1) {
-    const stable = text.slice(0, splitIdx).trimEnd();
-    const dynamic = text.slice(splitIdx + CACHE_SPLIT_SENTINEL.length).trimStart();
-    const blocks: Anthropic.TextBlockParam[] = buildSystemCacheBlocks(stable) ?? [];
-    if (dynamic) blocks.push({ type: "text", text: dynamic });
-    return { systemParam: blocks.length > 0 ? blocks : undefined, dynamicText: "" };
-  }
-  return { systemParam: buildSystemCacheBlocks(text, EPHEMERAL), dynamicText: "" };
+  // Fallback: legacy single-block path (unsupported model).
+  const blocks: Anthropic.TextBlockParam[] = buildSystemCacheBlocks(stable) ?? [];
+  if (dynamic) blocks.push({ type: "text", text: dynamic });
+  return { systemParam: blocks.length > 0 ? blocks : undefined, dynamicText: "" };
 }
 
 function buildSystemCacheBlocks(
@@ -155,16 +148,8 @@ function buildSystemCacheBlocks(
 export function withSystemCacheControl(text: string): Anthropic.TextBlockParam[] | undefined {
   // Used only by the chat() path which doesn't participate in the
   // mid-conv system injection (no tool ReAct loop, no caching needed there).
-  if (!text) return undefined;
-  const splitIdx = text.indexOf(CACHE_SPLIT_SENTINEL);
-  if (splitIdx !== -1) {
-    const stable = text.slice(0, splitIdx).trimEnd();
-    const dynamic = text.slice(splitIdx + CACHE_SPLIT_SENTINEL.length).trimStart();
-    const blocks: Anthropic.TextBlockParam[] = buildSystemCacheBlocks(stable) ?? [];
-    if (dynamic) blocks.push({ type: "text", text: dynamic });
-    return blocks.length > 0 ? blocks : undefined;
-  }
-  return buildSystemCacheBlocks(text, EPHEMERAL);
+  // An empty model id never selects the mid-conv branch.
+  return splitSystemContent(text, "").systemParam;
 }
 
 export function withToolsCacheControl(tools: Anthropic.Tool[]): Anthropic.Tool[] {
@@ -380,25 +365,13 @@ export const anthropicProvider: ModelProvider = {
   },
 
   async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
-    const client = createAnthropicClient(params);
-
-    const systemMsg = messages.find((m) => m.role === "system");
-    const systemText = typeof systemMsg?.content === "string" ? systemMsg.content : "";
-    const { systemParam, dynamicText } = splitSystemContent(systemText, model_id);
-    const anthropicTools = withToolsCacheControl(
-      appendServerTools(toAnthropicTools(tools), params),
+    const body = buildAnthropicMessageBody(model_id, messages, params, tools);
+    // The old invoke() always sent an explicit tools array; keep that shape.
+    if (tools.length === 0) body.tools = [];
+    const resp = await createAnthropicClient(params).messages.create(
+      body as Anthropic.Messages.MessageCreateParamsNonStreaming,
+      { signal },
     );
-    const msgList = withBudgetedMessageCacheControl(messages, dynamicText, systemParam, anthropicTools);
-
-    const resp = await client.messages.create({
-      model: model_id,
-      max_tokens: params.max_tokens ?? 4096,
-      system: systemParam,
-      messages: msgList,
-      tools: anthropicTools,
-      ...(params.thinking ? { thinking: resolveThinkingParam(params.thinking, model_id) } : {}),
-      ...(pickAnthropicOptions(params, model_id) as Record<string, unknown>),
-    }, { signal });
 
     const textContent = resp.content
       .filter((b): b is Anthropic.TextBlock => b.type === "text")
@@ -418,67 +391,11 @@ export const anthropicProvider: ModelProvider = {
 
   streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
     return (async function* () {
-      const client = createAnthropicClient(params);
-
-      const systemMsg = messages.find((m) => m.role === "system");
-      const systemText = typeof systemMsg?.content === "string" ? systemMsg.content : "";
-      const { systemParam, dynamicText } = splitSystemContent(systemText, model_id);
-      const anthropicTools = withToolsCacheControl(
-        appendServerTools(toAnthropicTools(tools), params),
+      const stream = createAnthropicClient(params).messages.stream(
+        buildAnthropicMessageBody(model_id, messages, params, tools),
+        { signal },
       );
-      const msgList = withBudgetedMessageCacheControl(messages, dynamicText, systemParam, anthropicTools);
-
-      const body: Anthropic.Messages.MessageStreamParams = {
-        model: model_id,
-        max_tokens: params.max_tokens ?? 4096,
-        messages: msgList,
-        ...(pickAnthropicOptions(params, model_id) as Record<string, unknown>),
-      };
-      if (systemParam) body.system = systemParam;
-      if (anthropicTools.length > 0) body.tools = anthropicTools;
-      if (params.thinking) {
-        (body as unknown as Record<string, unknown>).thinking = resolveThinkingParam(params.thinking, model_id);
-      }
-
-      const stream = client.messages.stream(body, { signal });
-      const blockType = new Map<number, "text" | "thinking" | "tool_use">();
-
-      for await (const event of stream) {
-        if (event.type === "message_start") {
-          const ev = event as unknown as AnthropicMessageStartEvent;
-          const u = usageEventFromStart(ev.message?.usage);
-          if (u) yield u;
-          continue;
-        }
-        if (event.type === "content_block_start") {
-          const cb = event.content_block;
-          if (cb.type === "tool_use") {
-            blockType.set(event.index, "tool_use");
-            yield { type: "tool_call_chunk", index: event.index, id: cb.id, name: cb.name };
-          } else if (cb.type === "thinking") {
-            blockType.set(event.index, "thinking");
-          } else if (cb.type === "text") {
-            blockType.set(event.index, "text");
-          }
-        } else if (event.type === "content_block_delta") {
-          const d = event.delta as { type: string; text?: string; thinking?: string; partial_json?: string };
-          if (d.type === "text_delta" && d.text) {
-            yield { type: "text", delta: d.text };
-          } else if (d.type === "thinking_delta" && d.thinking) {
-            yield { type: "thinking", delta: d.thinking };
-          } else if (d.type === "input_json_delta" && d.partial_json !== undefined) {
-            yield { type: "tool_call_chunk", index: event.index, args_delta: d.partial_json };
-          }
-        } else if (event.type === "message_delta") {
-          const delta = event as unknown as AnthropicMessageDeltaEvent;
-          const u = usageEventFromDelta(delta.usage);
-          if (u) yield u;
-          if (event.delta?.stop_reason) {
-            const reason = event.delta.stop_reason;
-            yield { type: "stop", reason: reason === "tool_use" ? "tool_use" : reason === "max_tokens" ? "length" : "stop" };
-          }
-        }
-      }
+      yield* translateAnthropicStreamEvents(stream);
     })();
   },
 };
