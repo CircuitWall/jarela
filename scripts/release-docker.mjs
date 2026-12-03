@@ -15,10 +15,7 @@
 //   node scripts/release-docker.mjs --no-latest           # skip the :latest tag
 //   node scripts/release-docker.mjs --platforms linux/amd64
 //
-// Auth:
-//   You must `docker login` (or `docker login -u $DOCKERHUB_USERNAME -p $DOCKERHUB_TOKEN`)
-//   before running this. CI uses docker/login-action; see .github/workflows/release.yml.
-//
+// Requires `docker login` first (CI uses docker/login-action in .github/workflows/release.yml).
 // Default repo: `andrewgewu/jarela` (override with --repo or JARELA_DOCKER_REPO env).
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -31,9 +28,7 @@ const repoRoot = join(__dirname, "..");
 
 // ---------- args ----------
 const args = process.argv.slice(2);
-function flag(name) {
-  return args.includes(`--${name}`);
-}
+const flag = (name) => args.includes(`--${name}`);
 function opt(name, fallback) {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback;
@@ -55,11 +50,8 @@ if (!/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version)) {
 // ---------- tags ----------
 const [major, minor] = version.split(".");
 const tags = [`${repo}:${version}`];
-if (!noMoving && !version.includes("-")) {
-  // Skip moving tags for prereleases like 0.1.0-rc.1.
-  tags.push(`${repo}:${major}.${minor}`);
-  tags.push(`${repo}:${major}`);
-}
+// Prereleases like 0.1.0-rc.1 get no moving tags.
+if (!noMoving && !version.includes("-")) tags.push(`${repo}:${major}.${minor}`, `${repo}:${major}`);
 if (!noLatest && !version.includes("-")) tags.push(`${repo}:latest`);
 
 console.log(`[release-docker] repo      : ${repo}`);
@@ -93,12 +85,8 @@ try {
   const out = run("docker", ["buildx", "inspect", "jarela-builder"], { capture: true });
   hasBuilder = /Name:\s+jarela-builder/.test(out);
 } catch { /* not created yet */ }
-if (!hasBuilder) {
-  console.log("[release-docker] creating buildx builder 'jarela-builder'");
-  run("docker", ["buildx", "create", "--name", "jarela-builder", "--use", "--bootstrap"]);
-} else {
-  run("docker", ["buildx", "use", "jarela-builder"]);
-}
+if (!hasBuilder) console.log("[release-docker] creating buildx builder 'jarela-builder'");
+run("docker", hasBuilder ? ["buildx", "use", "jarela-builder"] : ["buildx", "create", "--name", "jarela-builder", "--use", "--bootstrap"]);
 
 // ---------- build + push ----------
 const buildArgs = [
@@ -116,8 +104,7 @@ const buildArgs = [
   ".",
 ];
 
-// Multi-arch + --load is incompatible (Docker can't load multi-arch into local
-// store). For dry runs collapse to the host arch so the build still succeeds.
+// --load cannot import multi-arch images, so dry runs build only the host arch.
 if (dryRun && platforms.includes(",")) {
   const hostArch = process.arch === "arm64" ? "linux/arm64" : "linux/amd64";
   const i = buildArgs.indexOf("--platform");

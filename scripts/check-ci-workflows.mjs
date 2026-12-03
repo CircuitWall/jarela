@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// Workflow container images must match the locked @playwright/test version.
-// The Playwright image bakes in browser builds for exactly one release; a
-// mismatched runner refuses to launch them ("Executable doesn't exist"), and
-// nothing else flags the drift until E2E fails on a PR. Runs as part of
-// `npm run lint`.
+// Workflow Playwright images must match the locked @playwright/test version: each
+// image bakes in one release's browsers, and a mismatch only surfaces when E2E fails.
 
 import fs from "node:fs";
 import path from "node:path";

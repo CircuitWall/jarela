@@ -1,27 +1,12 @@
 #!/usr/bin/env node
-// Production dependency audit with one reviewed exception.
-//
-// `npm audit --omit=dev --audit-level=high` is the gate. The 2026-12-02 tar
-// advisories are only fixed in tar >=8.0.2, while node-gyp@13 requires tar
-// ^7.5.7 and uses the tar 7 stream API; there is no in-range fix. The only
-// tar in the production tree is node-gyp's, and node-gyp itself is an
-// optional dependency of @appthreat/sqlite3 (the read-only SQLite worker
-// pool). @appthreat/sqlite3 ships prebuilt binaries for every supported
-// platform, so node-gyp runs only for source builds; when it does run it
-// verifies downloaded Node headers against SHASUMS256.txt before extracting
-// them.
-//
-// The exception is deliberately narrow and self-invalidating. It applies only
-// while all of these hold:
-//   - the only high/critical vulnerability entries are exactly tar,
-//     node-gyp, and @appthreat/sqlite3;
-//   - the dependency edges are exactly tar -> node-gyp -> @appthreat/sqlite3,
-//     with no other dependents;
-//   - node-gyp and tar remain optional in package-lock.json, and node-gyp is
-//     declared as an optional dependency of @appthreat/sqlite3.
-// Any other advisory, a new dependent, or a chain that stops being optional
-// fails the gate. Moderate and lower advisories are reported but do not fail,
-// matching npm's --audit-level=high behavior.
+// Production dependency audit (`npm audit --omit=dev --audit-level=high`) with one
+// reviewed exception: the 2026-12-02 tar advisories (fixed only in tar >=8, while
+// node-gyp@13 needs tar ^7) reach production solely via the optional
+// @appthreat/sqlite3 -> node-gyp source-build fallback, which runs only when no
+// prebuilt binary exists and verifies Node headers against SHASUMS256.txt.
+// The exception self-invalidates: it holds only while the high/critical entries are
+// exactly tar -> node-gyp -> @appthreat/sqlite3 with no other dependents, and
+// tar/node-gyp stay optional in package-lock.json. Anything else fails the gate.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -46,11 +31,9 @@ export function runProductionAudit(repoRoot = REPO_ROOT) {
   const useCmd = process.platform === "win32";
   const executable = useCmd ? (process.env.ComSpec || "cmd.exe") : "npm";
   const commandArgs = ["audit", "--omit=dev", "--audit-level=high", "--json"];
-  return spawnSync(
-    executable,
-    useCmd ? ["/d", "/s", "/c", "npm", ...commandArgs] : commandArgs,
-    { cwd: repoRoot, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] },
-  );
+  return spawnSync(executable, useCmd ? ["/d", "/s", "/c", "npm", ...commandArgs] : commandArgs, {
+    cwd: repoRoot, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 export function parseAuditJson(stdout) {
@@ -112,19 +95,35 @@ export function evaluateAudit(report, lock) {
     throw new Error(`npm audit error: ${report.error.summary ?? report.error.code ?? "unknown"}`);
   }
   const vulnerabilities = report.vulnerabilities ?? {};
-  const gateEntries = Object.entries(vulnerabilities)
-    .filter(([, entry]) => GATE_SEVERITIES.has(entry.severity));
+  const gateEntries = Object.entries(vulnerabilities).filter(([, entry]) => GATE_SEVERITIES.has(entry.severity));
   const names = new Set(gateEntries.map(([name]) => name));
   const chainAccepted = names.size > 0
     && [...names].every((name) => ACCEPTED_CHAIN.includes(name))
     && chainShapeIsAccepted(Object.fromEntries(gateEntries))
     && isOptionalBuildFallback(lock);
-  const accepted = [];
-  const unexpected = [];
-  for (const [, entry] of gateEntries) {
-    (chainAccepted ? accepted : unexpected).push(entry);
+  const entries = gateEntries.map(([, entry]) => entry);
+  const unexpected = chainAccepted ? [] : entries;
+  return { ok: unexpected.length === 0, accepted: chainAccepted ? entries : [], unexpected };
+}
+
+function attempt(prefix, action) {
+  try {
+    return action();
+  } catch (error) {
+    throw new Error(`${prefix}: ${error.message}`);
   }
-  return { ok: unexpected.length === 0, accepted, unexpected };
+}
+
+function auditResult() {
+  const output = runProductionAudit();
+  if (output.error) throw new Error(`npm audit failed: ${output.error.message}`);
+  if (output.status !== 0 && output.status !== 1) {
+    throw new Error(`npm audit exited ${output.status}: ${String(output.stderr ?? "").trim()}`);
+  }
+  const report = attempt("could not parse npm audit output", () => parseAuditJson(output.stdout));
+  const lockPath = path.join(REPO_ROOT, "package-lock.json");
+  const lock = attempt("could not read package-lock.json", () => JSON.parse(fs.readFileSync(lockPath, "utf8")));
+  return evaluateAudit(report, lock);
 }
 
 export function main() {
@@ -140,39 +139,9 @@ export function main() {
     return;
   }
 
-  const output = runProductionAudit();
-  if (output.error) {
-    console.error(`${TAG} npm audit failed: ${output.error.message}`);
-    process.exitCode = 1;
-    return;
-  }
-  if (output.status !== 0 && output.status !== 1) {
-    console.error(`${TAG} npm audit exited ${output.status}: ${String(output.stderr ?? "").trim()}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  let report;
-  try {
-    report = parseAuditJson(output.stdout);
-  } catch (error) {
-    console.error(`${TAG} could not parse npm audit output: ${error.message}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  let lock;
-  try {
-    lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package-lock.json"), "utf8"));
-  } catch (error) {
-    console.error(`${TAG} could not read package-lock.json: ${error.message}`);
-    process.exitCode = 1;
-    return;
-  }
-
   let result;
   try {
-    result = evaluateAudit(report, lock);
+    result = auditResult();
   } catch (error) {
     console.error(`${TAG} ${error.message}`);
     process.exitCode = 1;
@@ -189,10 +158,7 @@ export function main() {
 
   if (!result.ok) {
     for (const entry of result.unexpected) {
-      const titles = (entry.via ?? [])
-        .filter((value) => typeof value === "object")
-        .map((value) => value.title)
-        .filter(Boolean);
+      const titles = (entry.via ?? []).filter((value) => typeof value === "object").map((value) => value.title).filter(Boolean);
       console.error(`${TAG} ${entry.severity} vulnerability in ${entry.name} (${entry.range})`);
       for (const title of titles) console.error(`${TAG}   ${title}`);
     }

@@ -1,19 +1,8 @@
 #!/usr/bin/env node
 
 import {
-  cpSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
+  cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
+  statSync, symlinkSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -57,29 +46,13 @@ const BRAND_SCHEMA = z.strictObject({
 
 const ALLOWED_ASSET_EXTENSIONS = new Set([".ico", ".jpg", ".jpeg", ".png", ".svg", ".webp"]);
 const REQUIRED_ASSET_EXTENSIONS = Object.freeze({
-  faviconSvg: ".svg",
-  faviconIco: ".ico",
-  icon192: ".png",
-  icon512: ".png",
-  icon192Maskable: ".png",
-  icon512Maskable: ".png",
-  icon192Light: ".png",
-  icon512Light: ".png",
-  icon192MaskableLight: ".png",
-  icon512MaskableLight: ".png",
-  appleTouchIcon: ".png",
+  faviconSvg: ".svg", faviconIco: ".ico", appleTouchIcon: ".png",
+  icon192: ".png", icon512: ".png", icon192Maskable: ".png", icon512Maskable: ".png",
+  icon192Light: ".png", icon512Light: ".png", icon192MaskableLight: ".png", icon512MaskableLight: ".png",
 });
 const MAX_ASSET_BYTES = 10 * 1024 * 1024;
 const PLACEHOLDER_PATTERN = /\{\{([^{}]+)\}\}/g;
-const EXCLUDED_STAGING_DIRS = new Set([
-  ".git",
-  ".next",
-  ".jarela-assets",
-  "coverage",
-  "dist",
-  "node_modules",
-  "test-results",
-]);
+const EXCLUDED_STAGING_DIRS = new Set([".git", ".next", ".jarela-assets", "coverage", "dist", "node_modules", "test-results"]);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..");
@@ -128,8 +101,7 @@ function readAsset(configDirectory, key, value) {
   if (!stat.isFile()) throw new Error(`brand.assets.${key} must be a regular file`);
   if (stat.size > MAX_ASSET_BYTES) throw new Error(`brand.assets.${key} exceeds the 10 MB limit`);
 
-  const destination = `/branding/${key}${extension}`;
-  return { key, source: realSource, destination };
+  return { key, source: realSource, destination: `/branding/${key}${extension}` };
 }
 
 export function resolveBrandConfig(configPath) {
@@ -142,9 +114,7 @@ export function resolveBrandConfig(configPath) {
   }
   const parsed = BRAND_SCHEMA.safeParse(raw);
   if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((issue) => `${issue.path.join(".") || "brand"}: ${issue.message}`)
-      .join("; ");
+    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "brand"}: ${issue.message}`).join("; ");
     throw new Error(`invalid brand config ${absoluteConfigPath}: ${issues}`);
   }
 
@@ -296,31 +266,17 @@ export async function buildBrandedApp({ brandFile, quiet = false } = {}) {
     createNodeModulesOverlay(nodeModulesDirectories, join(stagingDirectory, "node_modules"));
     copyBrandAssets(join(stagingDirectory, "public"), brand.assets);
 
-    const env = {
-      ...process.env,
-      ...brand.env,
-      NODE_ENV: "production",
-    };
-    if (!quiet) {
-      console.log(`[brand] Building ${brand.name} outside node_modules...`);
-    }
-    runBuild(process.execPath, [nextBinary, "build", "--webpack"], {
-      cwd: stagingDirectory,
-      env,
-    });
-    runBuild(process.execPath, [join(stagingDirectory, "scripts", "postbuild.mjs")], {
-      cwd: stagingDirectory,
-      env,
-    });
+    const options = { cwd: stagingDirectory, env: { ...process.env, ...brand.env, NODE_ENV: "production" } };
+    if (!quiet) console.log(`[brand] Building ${brand.name} outside node_modules...`);
+    runBuild(process.execPath, [nextBinary, "build", "--webpack"], options);
+    runBuild(process.execPath, [join(stagingDirectory, "scripts", "postbuild.mjs")], options);
 
     const builtStandalone = join(stagingDirectory, ".next", "standalone");
     if (!existsSync(join(builtStandalone, "server.js"))) {
       throw new Error("Next.js build completed without producing a standalone server");
     }
     replaceStandalone(builtStandalone);
-    if (!quiet) {
-      console.log(`[brand] Built ${brand.name}. Run \`jarela start\` to launch it.`);
-    }
+    if (!quiet) console.log(`[brand] Built ${brand.name}. Run \`jarela start\` to launch it.`);
     return { name: brand.name, standalone: join(packageRoot, ".next", "standalone") };
   } finally {
     rmSync(stagingDirectory, { recursive: true, force: true });

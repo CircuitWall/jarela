@@ -10,11 +10,7 @@
 //   - Linux   : ~/.config/systemd/user/jarela.service
 //               + `systemctl --user enable --now jarela`
 //
-// State for generated wrapper files lives under the platform state dir
-// (matches lib/db location):
-//   - Windows : %LOCALAPPDATA%\Jarela\service\
-//   - macOS   : ~/Library/Application Support/Jarela/service/
-//   - Linux   : ~/.config/jarela/service/
+// Generated wrapper files live under the platform state dir (see stateDir()).
 
 import { spawnSync, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync, unlinkSync, rmSync, chmodSync } from "node:fs";
@@ -28,12 +24,13 @@ const NODE_EXE = process.execPath;
 const TASK_NAME = "Jarela";
 const PLIST_LABEL = "com.jarela.app";
 const SYSTEMD_UNIT = "jarela.service";
+const localAppData = () => process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
+const plistFile = () => join(homedir(), "Library", "LaunchAgents", `${PLIST_LABEL}.plist`);
+const unitFile = () => join(homedir(), ".config", "systemd", "user", SYSTEMD_UNIT);
+const appLog = () => join(logDir(), "app.log");
 
-// Env vars worth carrying from the installing shell into the service so
-// corporate-network installs reach the LLM gateway. Services don't inherit
-// the user's shell env, so without this the proxy dispatcher can't see
-// HTTPS_PROXY and outbound fetches fail with bare "fetch failed".
-// Re-run `jarela install-service` after editing your shell's proxy config.
+// Services don't inherit the shell env, so proxy/CA vars are baked in at
+// install time; re-run `jarela install-service` after changing them.
 const PROXY_ENV_KEYS = [
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
   "http_proxy", "https_proxy", "no_proxy",
@@ -41,42 +38,22 @@ const PROXY_ENV_KEYS = [
 ];
 
 function captureProxyEnv() {
-  const out = {};
-  for (const k of PROXY_ENV_KEYS) {
-    const v = process.env[k];
-    if (v && v.length > 0) out[k] = v;
-  }
-  return out;
+  return Object.fromEntries(PROXY_ENV_KEYS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 }
 
-// Resolve the same default data dir the running server uses, so the
-// extracted bundle ends up at ~/.jarela/system-ca.pem (matching the
-// TS-side `getDataDir()` in lib/db/data-dir.ts). We don't run the legacy
-// migrations here — install-service is a fresh-setup tool, the running
-// server handles migrations on first boot.
+// Same default as getDataDir() in lib/db/data-dir.ts (no legacy migrations here).
 function defaultJarelaDataDir() {
   const env = process.env.JARELA_DB_DIR;
-  if (env && env.length > 0) {
-    return env.startsWith("~") ? env.replace(/^~/, homedir()) : env;
-  }
-  if (platform() === "win32") {
-    const local = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
-    return join(local, "Jarela");
-  }
-  return join(homedir(), ".jarela");
+  if (env) return env.startsWith("~") ? env.replace(/^~/, homedir()) : env;
+  return platform() === "win32" ? join(localAppData(), "Jarela") : join(homedir(), ".jarela");
 }
 
-// macOS only: extract the System + login keychain trust stores into a
-// single PEM bundle under <dataDir>/system-ca.pem and inject the path
-// into process.env.NODE_EXTRA_CA_CERTS so captureProxyEnv() picks it
-// up and bakes it into the LaunchAgent plist (ADR-0020).
-//
-// Mirrors the runtime logic in lib/proxy/keychain.ts. We duplicate it
-// here rather than import the TS module because this script runs as a
-// CLI without a TypeScript loader, and the logic is small and stable.
+// ADR-0020 (macOS): bundle keychain trust stores into <dataDir>/system-ca.pem
+// and export NODE_EXTRA_CA_CERTS so the plist carries it. Mirrors
+// lib/proxy/keychain.ts because this CLI has no TypeScript loader.
 function ensureSystemTrustOnDarwin() {
   if (platform() !== "darwin") return;
-  if (process.env.NODE_EXTRA_CA_CERTS && process.env.NODE_EXTRA_CA_CERTS.length > 0) {
+  if (process.env.NODE_EXTRA_CA_CERTS) {
     ok(`NODE_EXTRA_CA_CERTS already set in shell env — leaving as-is`);
     return;
   }
@@ -100,16 +77,13 @@ function ensureSystemTrustOnDarwin() {
     } catch {
       continue;
     }
-    const matches = stdout.match(re) ?? [];
-    let added = 0;
-    for (const raw of matches) {
+    const before = blocks.length;
+    for (const raw of stdout.match(re) ?? []) {
       const norm = raw.replace(/\r\n/g, "\n").trim();
-      if (seen.has(norm)) continue;
+      if (!seen.has(norm)) blocks.push(norm);
       seen.add(norm);
-      blocks.push(norm);
-      added++;
     }
-    if (added > 0) used.push(kc);
+    if (blocks.length > before) used.push(kc);
   }
   if (blocks.length === 0) {
     ok("system trust: no certificates extracted from keychains — skipping");
@@ -133,11 +107,7 @@ function ensureSystemTrustOnDarwin() {
 
 function reportCapturedEnv(env) {
   const keys = Object.keys(env);
-  if (keys.length === 0) {
-    ok("no proxy/CA env vars detected — service will run with direct egress");
-    return;
-  }
-  ok(`captured env: ${keys.join(", ")}`);
+  ok(keys.length === 0 ? "no proxy/CA env vars detected — service will run with direct egress" : `captured env: ${keys.join(", ")}`);
 }
 
 function xmlEscape(s) {
@@ -147,22 +117,14 @@ function xmlEscape(s) {
 }
 
 function stateDir() {
-  if (platform() === "win32") {
-    return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Jarela", "service");
-  }
-  if (platform() === "darwin") {
-    return join(homedir(), "Library", "Application Support", "Jarela", "service");
-  }
+  if (platform() === "win32") return join(localAppData(), "Jarela", "service");
+  if (platform() === "darwin") return join(homedir(), "Library", "Application Support", "Jarela", "service");
   return join(homedir(), ".config", "jarela", "service");
 }
 
 function logDir() {
-  if (platform() === "win32") {
-    return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Jarela", "logs");
-  }
-  if (platform() === "darwin") {
-    return join(homedir(), "Library", "Logs", "Jarela");
-  }
+  if (platform() === "win32") return join(localAppData(), "Jarela", "logs");
+  if (platform() === "darwin") return join(homedir(), "Library", "Logs", "Jarela");
   return join(homedir(), ".local", "state", "jarela", "logs");
 }
 
@@ -173,32 +135,25 @@ function ensureDir(p) {
 function ok(msg) { console.log(`  ${msg}`); }
 function step(msg) { console.log(`==> ${msg}`); }
 
-// macOS / Linux: SIGTERM anything currently listening on `port`. Used
-// before launchd / systemd bootstrap so the new managed process can
-// bind cleanly. We only call this on platforms where `lsof -t` is
-// available (darwin, linux); Windows uses a different mechanism via
-// Stop-ScheduledTask + the wscript shim.
+// macOS / Linux: SIGTERM whatever listens on `port` so launchd/systemd can bind
+// (Windows uses Stop-ScheduledTask instead).
 function freeJarelaPort(port) {
   if (platform() === "win32") return;
-  const r = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], {
-    encoding: "utf8",
-  });
+  const r = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" });
   if (r.status !== 0 || !r.stdout) return;
-  const pids = r.stdout
-    .split("\n")
-    .map((s) => s.trim())
-    .filter((s) => /^\d+$/.test(s));
+  const pids = r.stdout.split("\n").map((s) => s.trim()).filter((s) => /^\d+$/.test(s));
   for (const pid of pids) {
     ok(`stopping process ${pid} holding port ${port}`);
     try { process.kill(Number(pid), "SIGTERM"); } catch { /* gone already */ }
   }
-  if (pids.length > 0) {
-    // Brief settle so launchd doesn't see the socket in TIME_WAIT.
-    spawnSync("sleep", ["1"]);
-  }
+  // Brief settle so launchd doesn't see the socket in TIME_WAIT.
+  if (pids.length > 0) spawnSync("sleep", ["1"]);
 }
 
 // ─── Windows ───────────────────────────────────────────────────────────────
+const runPowerShell = (command) =>
+  spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], { stdio: "inherit" });
+
 function installWindows() {
   if (!existsSync(JARELA_BIN)) throw new Error(`jarela-bin.mjs not found at ${JARELA_BIN}`);
 
@@ -207,15 +162,13 @@ function installWindows() {
   ensureDir(logDir());
 
   const proxyEnv = captureProxyEnv();
-  // Set vars on the wscript PROCESS env so the spawned node inherits them.
-  // VBS string literals double-up `"` to escape; we refuse `"` in values.
+  // Set on the wscript PROCESS env so node inherits them; `"` is refused rather than VBS-escaped.
   const envLines = Object.entries(proxyEnv).map(([k, v]) => {
     if (v.includes("\"")) throw new Error(`refusing to write env var ${k}: contains '"'`);
     return `env("${k}") = "${v}"`;
   });
 
-  // VBS shim — wscript.exe + intWindowStyle=0 gives zero console flash at
-  // logon, unlike `powershell -WindowStyle Hidden` which can flicker.
+  // wscript + intWindowStyle=0 avoids the console flash of `powershell -WindowStyle Hidden`.
   const vbsPath = join(dir, "launcher.vbs");
   const vbs = [
     `' Generated by 'jarela install-service'. Re-run that command to refresh.`,
@@ -224,8 +177,7 @@ function installWindows() {
     `Set sh = CreateObject("WScript.Shell")`,
     `Set env = sh.Environment("PROCESS")`,
     ...envLines,
-    // 0 = hidden window, True = block until the child exits so Task
-    // Scheduler's MultipleInstances=IgnoreNew bookkeeping stays accurate.
+    // 0 = hidden window; True = block so MultipleInstances=IgnoreNew stays accurate.
     `sh.Run """${NODE_EXE.replace(/\\/g, "\\\\")}"" ""${JARELA_BIN.replace(/\\/g, "\\\\")}"" start", 0, True`,
   ].join("\r\n");
   writeFileSync(vbsPath, vbs, "utf8");
@@ -244,7 +196,7 @@ function installWindows() {
     `Register-ScheduledTask -TaskName '${TASK_NAME}' -InputObject $task | Out-Null`,
     `Start-ScheduledTask -TaskName '${TASK_NAME}'`,
   ].join("; ");
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], { stdio: "inherit" });
+  const r = runPowerShell(ps);
   if (r.status !== 0) throw new Error(`schtasks registration failed (exit ${r.status})`);
 
   ok(`task '${TASK_NAME}' started`);
@@ -256,7 +208,7 @@ function installWindows() {
 function uninstallWindows() {
   step(`Unregistering Scheduled Task '${TASK_NAME}'`);
   const ps = `if (Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '${TASK_NAME}' -Confirm:$false }`;
-  const r = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], { stdio: "inherit" });
+  const r = runPowerShell(ps);
   if (r.status !== 0) throw new Error(`schtasks unregistration failed (exit ${r.status})`);
 
   const dir = stateDir();
@@ -269,14 +221,11 @@ function uninstallWindows() {
 
 // ─── macOS ────────────────────────────────────────────────────────────────
 function installMacOS() {
-  const plistDir = join(homedir(), "Library", "LaunchAgents");
-  ensureDir(plistDir);
+  const plistPath = plistFile();
+  ensureDir(dirname(plistPath));
   ensureDir(logDir());
-  const plistPath = join(plistDir, `${PLIST_LABEL}.plist`);
 
-  // ADR-0020: pull the macOS keychain trust store into NODE_EXTRA_CA_CERTS
-  // before capturing the env, so the LaunchAgent plist carries it forward
-  // to every restart without manual paste.
+  // ADR-0020: export the keychain trust store before capturing the env.
   ensureSystemTrustOnDarwin();
   const proxyEnv = captureProxyEnv();
   const proxyEntries = Object.entries(proxyEnv)
@@ -296,8 +245,8 @@ function installMacOS() {
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${join(logDir(), "app.log")}</string>
-  <key>StandardErrorPath</key><string>${join(logDir(), "app.log")}</string>
+  <key>StandardOutPath</key><string>${appLog()}</string>
+  <key>StandardErrorPath</key><string>${appLog()}</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
@@ -312,11 +261,9 @@ ${proxyEntries}
 
   const uid = userInfo().uid;
   step(`Loading LaunchAgent ${PLIST_LABEL}`);
-  // Unload first in case a previous version is loaded; ignore errors.
+  // Unload any previous version; ignore errors.
   spawnSync("launchctl", ["bootout", `gui/${uid}/${PLIST_LABEL}`], { stdio: "ignore" });
-  // Free port 4312 if anything else is holding it. With RunAtLoad +
-  // KeepAlive, launchd spawns the child immediately and EADDRINUSE
-  // surfaces as the cryptic "Bootstrap failed: 5: Input/output error".
+  // A held port surfaces as the cryptic "Bootstrap failed: 5: Input/output error".
   freeJarelaPort(4312);
   // Clear any "disabled" mark from a previous failed bootstrap.
   spawnSync("launchctl", ["enable", `gui/${uid}/${PLIST_LABEL}`], { stdio: "ignore" });
@@ -331,11 +278,11 @@ ${proxyEntries}
 
   ok(`URL:   http://127.0.0.1:4312`);
   ok(`Stop:  launchctl bootout gui/${uid}/${PLIST_LABEL}`);
-  ok(`Logs: ${join(logDir(), "app.log")}`);
+  ok(`Logs: ${appLog()}`);
 }
 
 function uninstallMacOS() {
-  const plistPath = join(homedir(), "Library", "LaunchAgents", `${PLIST_LABEL}.plist`);
+  const plistPath = plistFile();
   const uid = userInfo().uid;
   step(`Unloading LaunchAgent ${PLIST_LABEL}`);
   spawnSync("launchctl", ["bootout", `gui/${uid}/${PLIST_LABEL}`], { stdio: "ignore" });
@@ -348,21 +295,15 @@ function uninstallMacOS() {
 
 // ─── Linux ────────────────────────────────────────────────────────────────
 function installLinux() {
-  const unitDir = join(homedir(), ".config", "systemd", "user");
-  ensureDir(unitDir);
+  const unitPath = unitFile();
+  ensureDir(dirname(unitPath));
   ensureDir(logDir());
-  const unitPath = join(unitDir, SYSTEMD_UNIT);
 
   const proxyEnv = captureProxyEnv();
-  // systemd's `Environment="KEY=VALUE"` form quotes the whole pair so values
-  // containing `=`, spaces, or `;` survive the parser. Embedded `"` get
-  // escaped per systemd.exec(5) rules — we just refuse them, since proxy
-  // URLs and CA paths don't contain raw quotes in practice.
+  // `Environment="KEY=VALUE"` survives `=`, spaces, and `;`; quotes/backslashes/newlines are refused.
   const proxyLines = Object.entries(proxyEnv)
     .map(([k, v]) => {
-      if (/["\\\n]/.test(v)) {
-        throw new Error(`refusing to write env var ${k}: contains quote/backslash/newline`);
-      }
+      if (/["\\\n]/.test(v)) throw new Error(`refusing to write env var ${k}: contains quote/backslash/newline`);
       return `Environment="${k}=${v}"`;
     })
     .join("\n");
@@ -377,8 +318,8 @@ Type=simple
 ExecStart=${NODE_EXE} ${JARELA_BIN} start
 Restart=on-failure
 RestartSec=5
-StandardOutput=append:${join(logDir(), "app.log")}
-StandardError=append:${join(logDir(), "app.log")}
+StandardOutput=append:${appLog()}
+StandardError=append:${appLog()}
 Environment=NODE_ENV=production
 ${proxyLines}
 
@@ -389,8 +330,7 @@ WantedBy=default.target
   ok(`wrote ${unitPath}`);
   reportCapturedEnv(proxyEnv);
 
-  // Free port 4312 first so the unit's first start doesn't collide with
-  // a stray dev server / unmanaged install.
+  // Avoid colliding with a stray dev server or unmanaged install.
   freeJarelaPort(4312);
 
   step(`Enabling systemd --user unit ${SYSTEMD_UNIT}`);
@@ -401,7 +341,7 @@ WantedBy=default.target
 
   ok(`URL:   http://127.0.0.1:4312`);
   ok(`Stop:  systemctl --user stop ${SYSTEMD_UNIT}`);
-  ok(`Logs: ${join(logDir(), "app.log")}  (also: journalctl --user -u ${SYSTEMD_UNIT})`);
+  ok(`Logs: ${appLog()}  (also: journalctl --user -u ${SYSTEMD_UNIT})`);
   ok(`Note: run 'loginctl enable-linger ${userInfo().username}' if you want the service to`);
   ok(`      keep running after you log out.`);
 }
@@ -409,7 +349,7 @@ WantedBy=default.target
 function uninstallLinux() {
   step(`Disabling systemd --user unit ${SYSTEMD_UNIT}`);
   spawnSync("systemctl", ["--user", "disable", "--now", SYSTEMD_UNIT], { stdio: "ignore" });
-  const unitPath = join(homedir(), ".config", "systemd", "user", SYSTEMD_UNIT);
+  const unitPath = unitFile();
   if (existsSync(unitPath)) {
     unlinkSync(unitPath);
     ok(`removed ${unitPath}`);
@@ -437,22 +377,13 @@ export function uninstall() {
   throw new Error(`unsupported platform: ${p}`);
 }
 
-// Best-effort probe used by the first-run prompt to skip pestering users who
-// have already registered autostart. Never throws — any unexpected platform
-// or tooling failure returns false (worst case: we show the prompt once more).
+// Best-effort probe for the first-run prompt. Never throws; failures return false.
 export function isInstalled() {
   try {
     const p = platform();
-    if (p === "darwin") {
-      return existsSync(join(homedir(), "Library", "LaunchAgents", `${PLIST_LABEL}.plist`));
-    }
-    if (p === "linux") {
-      return existsSync(join(homedir(), ".config", "systemd", "user", SYSTEMD_UNIT));
-    }
-    if (p === "win32") {
-      const r = spawnSync("schtasks.exe", ["/Query", "/TN", TASK_NAME], { stdio: "ignore" });
-      return r.status === 0;
-    }
+    if (p === "darwin") return existsSync(plistFile());
+    if (p === "linux") return existsSync(unitFile());
+    if (p === "win32") return spawnSync("schtasks.exe", ["/Query", "/TN", TASK_NAME], { stdio: "ignore" }).status === 0;
     return false;
   } catch {
     return false;

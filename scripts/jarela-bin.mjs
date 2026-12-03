@@ -77,17 +77,22 @@ if (cmd === "--version" || cmd === "-v" || cmd === "version") {
   }
 }
 
+// Runs a subcommand and returns its exit status; failures print `<label> failed` and return 1.
+async function runSubcommand(label, action) {
+  try {
+    return await action();
+  } catch (e) {
+    console.error(`[jarela] ${label} failed: ${e?.message ?? e}`);
+    return 1;
+  }
+}
+
 if (cmd === "update") {
-  const { runUpdate } = await import("./update.mjs");
-  try { const code = await runUpdate({ root }); process.exit(code); }
-  catch (e) { console.error(`[jarela] update failed: ${e?.message ?? e}`); process.exit(1); }
+  process.exit(await runSubcommand("update", async () => (await import("./update.mjs")).runUpdate({ root })));
 }
 
 if (cmd === "build-branded") {
-  const result = spawnSync(process.execPath, [
-    join(here, "build-branded-app.mjs"),
-    ...process.argv.slice(3),
-  ], {
+  const result = spawnSync(process.execPath, [join(here, "build-branded-app.mjs"), ...process.argv.slice(3)], {
     cwd: process.cwd(),
     stdio: "inherit",
   });
@@ -99,21 +104,15 @@ if (cmd === "build-branded") {
 }
 
 if (cmd === "backup") {
-  const { runBackup } = await import("./backup.mjs");
-  try { process.exit(runBackup({ dest: process.argv[3] })); }
-  catch (e) { console.error(`[jarela] backup failed: ${e?.message ?? e}`); process.exit(1); }
+  process.exit(await runSubcommand("backup", async () => (await import("./backup.mjs")).runBackup({ dest: process.argv[3] })));
 }
 
-if (cmd === "install-service") {
-  const { install } = await import("./service-install.mjs");
-  try { install(); process.exit(0); }
-  catch (e) { console.error(`[jarela] install-service failed: ${e?.message ?? e}`); process.exit(1); }
-}
-
-if (cmd === "uninstall-service") {
-  const { uninstall } = await import("./service-install.mjs");
-  try { uninstall(); process.exit(0); }
-  catch (e) { console.error(`[jarela] uninstall-service failed: ${e?.message ?? e}`); process.exit(1); }
+if (cmd === "install-service" || cmd === "uninstall-service") {
+  const service = await import("./service-install.mjs");
+  process.exit(await runSubcommand(cmd, () => {
+    (cmd === "install-service" ? service.install : service.uninstall)();
+    return 0;
+  }));
 }
 
 if (cmd && cmd !== "start") {
@@ -122,8 +121,7 @@ if (cmd && cmd !== "start") {
   process.exit(2);
 }
 
-// Best-effort update check (non-blocking, short timeout). Disable with
-// JARELA_DISABLE_UPDATE_CHECK=1.
+// Best-effort update check (short timeout); JARELA_DISABLE_UPDATE_CHECK=1 disables it.
 if (process.env.JARELA_DISABLE_UPDATE_CHECK !== "1") {
   try {
     const { notifyIfBehind } = await import("./update.mjs");
@@ -131,47 +129,33 @@ if (process.env.JARELA_DISABLE_UPDATE_CHECK !== "1") {
   } catch { /* never block boot on an update check */ }
 }
 
-// First-run convenience: if autostart isn't registered yet and the shell is
-// interactive, offer to register it now. Inert in CI / non-TTY / sudo / when
-// JARELA_NO_FIRST_RUN_PROMPT=1. If the user accepts, the autostart unit takes
-// over the service port and the foreground process exits to avoid a collision.
+// First-run offer to register autostart (inert in CI / non-TTY / sudo / JARELA_NO_FIRST_RUN_PROMPT=1).
+// On accept the autostart unit owns the port, so the foreground process exits.
 try {
   const { maybePromptServiceInstall } = await import("./first-run-prompt.mjs");
   const installed = await maybePromptServiceInstall();
   if (installed) process.exit(0);
 } catch { /* never block boot on the prompt */ }
 
-// Default: start the bundled standalone server. Source checkouts can still
-// build on demand; globally-installed npm packages must *not* try to run a
-// Next build from inside node_modules because webpack excludes that path.
+// Start the standalone server. Only source checkouts build on demand: webpack excludes node_modules.
 if (!existsSync(standalone)) {
   if (installedUnderNodeModules) {
-    console.error(
-      "[jarela] packaged standalone bundle missing. This npm install cannot build in-place from node_modules. Update to a release that ships the prebuilt standalone output.",
-    );
+    console.error("[jarela] packaged standalone bundle missing. This npm install cannot build in-place from node_modules. Update to a release that ships the prebuilt standalone output.");
     process.exit(1);
   }
   console.log("[jarela] first run — building production bundle (one-time, ~30–60 s)…");
-  const r = spawnSync("npm", ["run", "build"], {
-    cwd: root,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  });
+  const r = spawnSync("npm", ["run", "build"], { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
   if (r.status !== 0) {
     console.error("[jarela] build failed; refusing to start.");
     process.exit(r.status ?? 1);
   }
 }
 
-// Honour JARELA_PORT / JARELA_HOSTNAME (start-prod.mjs does the same; we
-// also set PORT/HOSTNAME here so the build step and any pre-server probes
-// see the same values).
+// Mirror start-prod.mjs so pre-server probes see the same PORT/HOSTNAME.
 if (process.env.JARELA_PORT) process.env.PORT = process.env.JARELA_PORT;
 if (process.env.JARELA_HOSTNAME) process.env.HOSTNAME = process.env.JARELA_HOSTNAME;
 process.env.PORT ||= "4312";
 process.env.HOSTNAME ||= "127.0.0.1";
-if (installedUnderNodeModules) {
-  process.env.JARELA_PREFLIGHT_OPTIMIZE_CLIENT ||= "1";
-}
+if (installedUnderNodeModules) process.env.JARELA_PREFLIGHT_OPTIMIZE_CLIENT ||= "1";
 process.chdir(root);
 await import(new URL("./start-prod.mjs", import.meta.url).href);

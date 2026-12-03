@@ -1,14 +1,7 @@
 #!/usr/bin/env node
-// Clock-driven review for code that event-driven checks cannot see.
-//
-// CI, lint, and the pre-commit hook all run because something changed. A module
-// nobody has committed to in months therefore has zero verification: its
-// Agent.md may contradict the code, an ADR may point at a moved file, or a
-// dependency may have acquired a high-severity advisory. This script audits
-// those blind spots deterministically and prints a ranked decision list.
-//
-// Detection is local and code-only. The dependency audit is opt-in (`--audit`)
-// because it queries the npm registry. There are no model calls.
+// Clock-driven review for code that event-driven checks (CI, lint, hooks) cannot
+// see: idle modules, rotting ADRs, and vulnerable dependencies. Detection is
+// local and deterministic; the npm registry audit is opt-in (`--audit`). No model calls.
 //
 // Usage:
 //   node scripts/cadence-audit.mjs
@@ -48,10 +41,6 @@ const GENERATED_FILES = new Set(["docs/CHANGELOG.md", "docs/assets/project-histo
 
 class UsageError extends Error {}
 
-function write(stream, text) {
-  stream.write(text);
-}
-
 function compareText(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
@@ -90,15 +79,7 @@ milestone slippage. See docs/CADENCE.md for the escalation policy.
 
 export function parseArgs(argv) {
   if (argv.includes("--help") || argv.includes("-h")) return { help: true };
-  const args = {
-    format: "human",
-    report: null,
-    check: false,
-    audit: false,
-    idleDays: 90,
-    adrAgeDays: 30,
-    help: false,
-  };
+  const args = { format: "human", report: null, check: false, audit: false, idleDays: 90, adrAgeDays: 30, help: false };
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -114,17 +95,12 @@ export function parseArgs(argv) {
       if (!value || value.startsWith("-")) throw new UsageError("--report needs a path");
       args.report = value;
       index += 1;
-    } else if (token === "--check") {
-      args.check = true;
-    } else if (token === "--audit") {
-      args.audit = true;
+    } else if (token === "--check" || token === "--audit") {
+      args[token.slice(2)] = true;
     } else if (token === "--idle-days" || token === "--adr-age-days") {
       const value = argv[index + 1];
-      if (!/^\d+$/.test(value ?? "") || Number(value) < 1) {
-        throw new UsageError(`${token} needs a positive integer`);
-      }
-      if (token === "--idle-days") args.idleDays = Number(value);
-      else args.adrAgeDays = Number(value);
+      if (!/^\d+$/.test(value ?? "") || Number(value) < 1) throw new UsageError(`${token} needs a positive integer`);
+      args[token === "--idle-days" ? "idleDays" : "adrAgeDays"] = Number(value);
       index += 1;
     } else {
       throw new UsageError(`unknown argument: ${token}`);
@@ -144,11 +120,9 @@ function resolveReportPath(repoRoot, input) {
 }
 
 export function gitLastCommit(repoRoot, scope) {
-  const result = spawnSync(
-    "git",
-    ["-c", "log.showSignature=false", "log", "-1", "--format=%ct", "--", scope],
-    { cwd: repoRoot, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const result = spawnSync("git", ["-c", "log.showSignature=false", "log", "-1", "--format=%ct", "--", scope], {
+    cwd: repoRoot, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
+  });
   if (result.error) return { ok: false, reason: result.error.message };
   if (result.status !== 0) {
     return { ok: false, reason: (result.stderr || `git log exited ${result.status}`).trim() };
@@ -162,13 +136,11 @@ export function gitLastCommit(repoRoot, scope) {
 }
 
 function doctrineItem(scope, guide, ageDays, idleDays, lastCommitEpoch) {
-  const severity = ageDays >= idleDays * 2 ? "P1" : "P2";
-  // Keep the date, not a daily-changing age, so an unchanged report stays
-  // byte-identical across ticks.
+  // Report the date, not a daily-changing age, so an unchanged report stays byte-identical.
   return {
     id: `doctrine-drift:${scope}`,
     class: "doctrine-drift",
-    severity,
+    severity: ageDays >= idleDays * 2 ? "P1" : "P2",
     title: `Module ${scope} is idle beyond ${idleDays} days`,
     detail: `The last commit touching ${scope} was ${isoDay(lastCommitEpoch)}. Its guide is ${guide}.`,
     owner: `${scope} module owner`,
@@ -180,10 +152,8 @@ function doctrineItem(scope, guide, ageDays, idleDays, lastCommitEpoch) {
 export function auditDoctrineDrift({ repoRoot, now, idleDays, lastCommit }) {
   const items = [];
   const skipped = [];
-  const modules = GUIDES.filter((guide) => guide.format !== "instructions").sort((left, right) =>
-    compareText(left.scope, right.scope));
-
-  for (const { scope, guide } of modules) {
+  const modules = GUIDES.filter((guide) => guide.format !== "instructions");
+  for (const { scope, guide } of modules.sort((left, right) => compareText(left.scope, right.scope))) {
     if (!fs.existsSync(path.join(repoRoot, scope))) continue;
     const result = lastCommit(repoRoot, scope);
     if (!result?.ok) {
@@ -235,9 +205,7 @@ function supersederId(statusRaw) {
 
 function supersedeClaims(fields, body) {
   const claims = new Set();
-  for (const match of String(fields.supersedes ?? "").matchAll(/ADR-(\d{4})/g)) {
-    claims.add(match[1]);
-  }
+  for (const match of String(fields.supersedes ?? "").matchAll(/ADR-(\d{4})/g)) claims.add(match[1]);
   for (const line of body.split(/\r?\n/)) {
     const normalized = line
       .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -286,10 +254,7 @@ export function isLikelyRepoPath(token) {
   if (GENERATED_FILES.has(token) || GENERATED_PATH.test(token)) return false;
   if (!token.includes("/")) return ROOT_FILE.test(token);
   if (!REPO_PATH_TOKEN.test(token)) return false;
-  // A proportion such as `6/2.5/1.5` is arithmetic, not a path: every segment
-  // is a bare number. Require at least one named segment so ratios in ADR
-  // prose are not reported as missing repository paths. A numeric directory
-  // path that ends in `/` is still a path.
+  // An all-numeric token such as `6/2.5/1.5` is a ratio, not a path (unless it ends in `/`).
   if (!token.endsWith("/")
     && token.split("/").filter(Boolean).every((segment) => NUMERIC_SEGMENT.test(segment))) {
     return false;
@@ -317,51 +282,40 @@ function referenceExists(repoRoot, adrDirectory, target) {
   const candidates = path.isAbsolute(normalized)
     ? [path.resolve(normalized)]
     : [path.resolve(repoRoot, normalized), path.resolve(adrDirectory, normalized)];
-  return candidates.some((candidate) => {
-    if (candidate !== repoRoot && !candidate.startsWith(rootPrefix)) return false;
-    return fs.existsSync(candidate);
-  });
+  return candidates.some((candidate) =>
+    (candidate === repoRoot || candidate.startsWith(rootPrefix)) && fs.existsSync(candidate));
 }
+
+const adrItem = (id, title, detail, action) =>
+  ({ id, class: "adr-rot", severity: "P1", title, detail, owner: "docs/adr maintainer", action, autoFixable: false });
 
 function adrPathItem(adr, missing) {
   const shown = missing.slice(0, 6).map((target) => `\`${target}\``).join(", ");
   const suffix = missing.length > 6 ? ` and ${missing.length - 6} more` : "";
-  return {
-    id: `adr-rot:${adr.number}`,
-    class: "adr-rot",
-    severity: "P1",
-    title: `ADR-${adr.number} references ${missing.length} missing path(s)`,
-    detail: `docs/adr/${adr.file} (status: ${adr.status}) references ${shown}${suffix}, which do not exist in the repository.`,
-    owner: "docs/adr maintainer",
-    action: "Update the reference or record that the path was intentionally removed; do not rewrite the decision.",
-    autoFixable: false,
-  };
+  return adrItem(
+    `adr-rot:${adr.number}`,
+    `ADR-${adr.number} references ${missing.length} missing path(s)`,
+    `docs/adr/${adr.file} (status: ${adr.status}) references ${shown}${suffix}, which do not exist in the repository.`,
+    "Update the reference or record that the path was intentionally removed; do not rewrite the decision.",
+  );
 }
 
 function adrContradictionItem(adr, newerNumber) {
-  return {
-    id: `adr-rot:${adr.number}:status`,
-    class: "adr-rot",
-    severity: "P1",
-    title: `ADR-${adr.number} still says accepted; ADR-${newerNumber} supersedes it`,
-    detail: `ADR-${adr.number} (dated ${adr.date.toISOString().slice(0, 10)}) still records status "accepted"; ADR-${newerNumber} claims to supersede it.`,
-    owner: "docs/adr maintainer",
-    action: `Record the supersession in ADR-${adr.number}; this audit reports and never rewrites.`,
-    autoFixable: false,
-  };
+  return adrItem(
+    `adr-rot:${adr.number}:status`,
+    `ADR-${adr.number} still says accepted; ADR-${newerNumber} supersedes it`,
+    `ADR-${adr.number} (dated ${adr.date.toISOString().slice(0, 10)}) still records status "accepted"; ADR-${newerNumber} claims to supersede it.`,
+    `Record the supersession in ADR-${adr.number}; this audit reports and never rewrites.`,
+  );
 }
 
 function adrMissingSupersederItem(adr) {
-  return {
-    id: `adr-rot:${adr.number}:superseder`,
-    class: "adr-rot",
-    severity: "P1",
-    title: `ADR-${adr.number} claims supersession by ADR-${adr.supersederId}, which is missing`,
-    detail: `docs/adr/${adr.file} records status "${adr.statusRaw}", but docs/adr/${adr.supersederId}-*.md does not exist.`,
-    owner: "docs/adr maintainer",
-    action: "Correct the supersession pointer or restore the missing record.",
-    autoFixable: false,
-  };
+  return adrItem(
+    `adr-rot:${adr.number}:superseder`,
+    `ADR-${adr.number} claims supersession by ADR-${adr.supersederId}, which is missing`,
+    `docs/adr/${adr.file} records status "${adr.statusRaw}", but docs/adr/${adr.supersederId}-*.md does not exist.`,
+    "Correct the supersession pointer or restore the missing record.",
+  );
 }
 
 export function auditAdrRot({ repoRoot, now, adrAgeDays }) {
@@ -374,46 +328,34 @@ export function auditAdrRot({ repoRoot, now, adrAgeDays }) {
     return { items, skipped };
   }
 
-  const files = fs
+  const adrs = fs
     .readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && /^\d{4}-.*\.md$/.test(entry.name) && !entry.name.startsWith("0000-"))
     .map((entry) => entry.name)
-    .sort();
-  const adrs = files.map((file) => {
-    const source = fs.readFileSync(path.join(directory, file), "utf8");
-    return parseAdrSource(source, file);
-  });
+    .sort()
+    .map((file) => parseAdrSource(fs.readFileSync(path.join(directory, file), "utf8"), file));
   const byNumber = new Map(adrs.map((adr) => [adr.number, adr]));
 
   for (const adr of adrs) {
     if (adr.status !== "accepted" && adr.status !== "superseded") continue;
-    const missing = extractAdrPathReferences(adr.body)
-      .filter((target) => !referenceExists(repoRoot, directory, target));
+    const missing = extractAdrPathReferences(adr.body).filter((target) => !referenceExists(repoRoot, directory, target));
     if (missing.length > 0) items.push(adrPathItem(adr, missing));
-    if (adr.supersederId && !byNumber.has(adr.supersederId)) {
-      items.push(adrMissingSupersederItem(adr));
-    }
+    if (adr.supersederId && !byNumber.has(adr.supersederId)) items.push(adrMissingSupersederItem(adr));
   }
 
   const claims = new Map();
   for (const adr of adrs) {
-    // A proposed ADR does not supersede anything yet. Only an accepted record
-    // can contradict another accepted record.
+    // Only an accepted record can contradict another accepted record.
     if (adr.status !== "accepted") continue;
-    for (const target of adr.supersedeClaims) {
-      const claimants = claims.get(target) ?? [];
-      claimants.push(adr.number);
-      claims.set(target, claimants);
-    }
+    for (const target of adr.supersedeClaims) claims.set(target, [...(claims.get(target) ?? []), adr.number]);
   }
   for (const [targetId, newerIds] of claims) {
     const target = byNumber.get(targetId);
     if (!target || target.status !== "accepted" || !target.date) continue;
     const newerNumber = [...newerIds].sort().at(-1);
-    if (Number(newerNumber) <= Number(targetId)) continue;
-    const ageDays = ageInDays(now, target.date);
-    if (ageDays <= adrAgeDays) continue;
-    items.push(adrContradictionItem(target, newerNumber));
+    if (Number(newerNumber) > Number(targetId) && ageInDays(now, target.date) > adrAgeDays) {
+      items.push(adrContradictionItem(target, newerNumber));
+    }
   }
 
   return { items, skipped };
@@ -423,17 +365,10 @@ export function defaultRunAudit(repoRoot) {
   const useCmd = process.platform === "win32";
   const executable = useCmd ? (process.env.ComSpec || "cmd.exe") : "npm";
   const commandArgs = ["audit", "--omit=dev", "--audit-level=high", "--json"];
-  const result = spawnSync(
-    executable,
-    useCmd ? ["/d", "/s", "/c", "npm", ...commandArgs] : commandArgs,
-    { cwd: repoRoot, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  return {
-    status: result.status,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-    error: result.error,
-  };
+  const result = spawnSync(executable, useCmd ? ["/d", "/s", "/c", "npm", ...commandArgs] : commandArgs, {
+    cwd: repoRoot, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
+  });
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", error: result.error };
 }
 
 function parseAuditJson(output) {
@@ -468,40 +403,27 @@ function dependencyItem(entry) {
   };
 }
 
+const skipDependencies = (reason) => ({ items: [], skipped: [{ id: "dependency-staleness", reason }] });
+
 export function auditDependencies({ repoRoot, audit, runAudit }) {
-  if (!audit) {
-    return {
-      items: [],
-      skipped: [{ id: "dependency-staleness", reason: "not requested; pass --audit to query the npm registry" }],
-    };
-  }
+  if (!audit) return skipDependencies("not requested; pass --audit to query the npm registry");
   let output = null;
   try {
     output = runAudit(repoRoot);
   } catch (error) {
-    return {
-      items: [],
-      skipped: [{ id: "dependency-staleness", reason: `npm audit failed: ${error.message}` }],
-    };
+    return skipDependencies(`npm audit failed: ${error.message}`);
   }
   if (output.error || (output.status !== 0 && output.status !== 1)) {
-    const reason = output.error?.message ?? `npm audit exited ${output.status}: ${(output.stderr ?? "").trim()}`;
-    return { items: [], skipped: [{ id: "dependency-staleness", reason }] };
+    return skipDependencies(output.error?.message ?? `npm audit exited ${output.status}: ${(output.stderr ?? "").trim()}`);
   }
   let report = null;
   try {
     report = parseAuditJson(output);
   } catch (error) {
-    return {
-      items: [],
-      skipped: [{ id: "dependency-staleness", reason: `could not parse npm audit output: ${error.message}` }],
-    };
+    return skipDependencies(`could not parse npm audit output: ${error.message}`);
   }
   if (report.error) {
-    return {
-      items: [],
-      skipped: [{ id: "dependency-staleness", reason: `npm audit error: ${report.error.summary ?? report.error.code ?? "unknown"}` }],
-    };
+    return skipDependencies(`npm audit error: ${report.error.summary ?? report.error.code ?? "unknown"}`);
   }
   const items = Object.values(report.vulnerabilities ?? {})
     .filter((entry) => entry.severity === "high" || entry.severity === "critical")
@@ -511,19 +433,14 @@ export function auditDependencies({ repoRoot, audit, runAudit }) {
 
 export function auditMilestones({ repoRoot }) {
   const docs = path.join(repoRoot, "docs");
-  const docsInfo = fs.existsSync(docs) ? fs.statSync(docs) : null;
-  let candidates = [];
-  if (docsInfo?.isDirectory()) {
-    candidates = fs
-      .readdirSync(docs, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /\.json$/i.test(entry.name) && /(milestone|roadmap|phase)/i.test(entry.name))
-      .map((entry) => `docs/${entry.name}`)
-      .sort();
-  }
-  const post3 = path.join(docs, "POST_3_DIRECTION.md");
+  const candidates = !(fs.existsSync(docs) && fs.statSync(docs).isDirectory()) ? [] : fs
+    .readdirSync(docs, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.json$/i.test(entry.name) && /(milestone|roadmap|phase)/i.test(entry.name))
+    .map((entry) => `docs/${entry.name}`)
+    .sort();
   const naming = candidates.length > 0
     ? `${candidates.join(", ")} exists, but this audit has no schema contract for it`
-    : fs.existsSync(post3)
+    : fs.existsSync(path.join(docs, "POST_3_DIRECTION.md"))
       ? "docs/POST_3_DIRECTION.md tracks planned minor upgrades as prose and tables"
       : "no milestone or phase file was found under docs/";
   return {
@@ -562,8 +479,7 @@ export function buildResult({ repoRoot, now, idleDays, adrAgeDays, audit, deps =
     auditMilestones({ repoRoot }),
   ];
   const items = rankItems(parts.flatMap((part) => part.items));
-  const skipped = [...parts.flatMap((part) => part.skipped)]
-    .sort((left, right) => compareText(left.id, right.id));
+  const skipped = parts.flatMap((part) => part.skipped).sort((left, right) => compareText(left.id, right.id));
   return { generatedAt: now.toISOString(), items, skipped };
 }
 
@@ -577,18 +493,13 @@ function formatItem(item) {
   ].join("\n");
 }
 
-function cleanReason(classId, options) {
-  if (classId === "doctrine-drift") {
-    return `no module has exceeded the ${options.idleDays}-day idle threshold`;
-  }
-  if (classId === "adr-rot") {
-    return "no accepted or superseded ADR references a missing in-repo path, and no newer ADR contradicts an accepted status";
-  }
-  if (classId === "dependency-staleness") {
-    return "npm audit reported no high or critical production vulnerabilities";
-  }
-  return "no open milestone decision";
-}
+const CLEAN_REASONS = {
+  "doctrine-drift": (options) => `no module has exceeded the ${options.idleDays}-day idle threshold`,
+  "adr-rot": () =>
+    "no accepted or superseded ADR references a missing in-repo path, and no newer ADR contradicts an accepted status",
+  "dependency-staleness": () => "npm audit reported no high or critical production vulnerabilities",
+  "milestone-slippage": () => "no open milestone decision",
+};
 
 export function renderMarkdown(result, options) {
   const lines = [
@@ -605,27 +516,17 @@ export function renderMarkdown(result, options) {
     "## Ranked decisions",
     "",
   ];
-  lines.push(result.items.length > 0
-    ? result.items.map(formatItem).join("\n")
-    : "No open decisions in this run.");
+  lines.push(result.items.length > 0 ? result.items.map(formatItem).join("\n") : "No open decisions in this run.");
   lines.push("", "## No change recorded", "");
 
   const openClasses = new Set(result.items.map((item) => item.class));
   const skippedClasses = new Set(result.skipped.map((entry) => entry.id.split(":")[0]));
-  const clean = CLASS_ORDER.filter((classId) =>
-    !openClasses.has(classId) && !skippedClasses.has(classId));
-  if (clean.length === 0) {
-    lines.push("None; every checked class produced a decision or was skipped.");
-  } else {
-    for (const classId of clean) {
-      lines.push(`- ${CLASS_LABELS[classId]}: ${cleanReason(classId, options)}.`);
-    }
-  }
+  const clean = CLASS_ORDER.filter((classId) => !openClasses.has(classId) && !skippedClasses.has(classId));
+  if (clean.length === 0) lines.push("None; every checked class produced a decision or was skipped.");
+  for (const classId of clean) lines.push(`- ${CLASS_LABELS[classId]}: ${CLEAN_REASONS[classId](options)}.`);
 
   lines.push("", "## Skipped", "");
-  lines.push(result.skipped.length > 0
-    ? result.skipped.map((entry) => `- ${entry.id}: ${entry.reason}.`).join("\n")
-    : "None.");
+  lines.push(result.skipped.length > 0 ? result.skipped.map((entry) => `- ${entry.id}: ${entry.reason}.`).join("\n") : "None.");
   lines.push("");
   return lines.join("\n");
 }
@@ -639,7 +540,7 @@ export function writeReport(reportPath, markdown) {
   try {
     existing = fs.readFileSync(reportPath, "utf8");
   } catch {
-    existing = null;
+    // A missing report is written fresh.
   }
   if (existing !== null && normalizeReport(existing) === normalizeReport(markdown)) {
     return { changed: false };
@@ -652,13 +553,9 @@ export function writeReport(reportPath, markdown) {
 function humanOutput(result) {
   const lines = [`${TAG} ${result.items.length} decision(s), ${result.skipped.length} skipped`];
   for (const item of result.items) {
-    lines.push(`${TAG} ${item.severity} ${item.class} ${item.id}`);
-    lines.push(`${TAG}   ${item.title}`);
-    lines.push(`${TAG}   action: ${item.action}`);
+    lines.push(`${TAG} ${item.severity} ${item.class} ${item.id}`, `${TAG}   ${item.title}`, `${TAG}   action: ${item.action}`);
   }
-  for (const entry of result.skipped) {
-    lines.push(`${TAG} SKIP ${entry.id}: ${entry.reason}`);
-  }
+  for (const entry of result.skipped) lines.push(`${TAG} SKIP ${entry.id}: ${entry.reason}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -671,47 +568,31 @@ export function main(argv = process.argv.slice(2), options = {}) {
   try {
     const args = parseArgs(argv);
     if (args.help) {
-      write(stdout, usage());
+      stdout.write(usage());
       return 0;
     }
     const reportPath = args.report ? resolveReportPath(repoRoot, args.report) : null;
-    const result = buildResult({
-      repoRoot,
-      now,
-      idleDays: args.idleDays,
-      adrAgeDays: args.adrAgeDays,
-      audit: args.audit,
-      deps: options.deps,
-    });
+    const { idleDays, adrAgeDays, audit } = args;
+    const result = buildResult({ repoRoot, now, idleDays, adrAgeDays, audit, deps: options.deps });
 
     if (reportPath) {
       const report = writeReport(reportPath, renderMarkdown(result, args));
       const relative = path.relative(repoRoot, reportPath).replace(/\\/g, "/");
-      write(stderr, `${TAG} report ${report.changed ? "written" : "unchanged"}: ${relative}\n`);
+      stderr.write(`${TAG} report ${report.changed ? "written" : "unchanged"}: ${relative}\n`);
     }
 
-    if (args.format === "json") {
-      write(stdout, `${JSON.stringify(result, null, 2)}\n`);
-    } else {
-      write(stdout, humanOutput(result));
-    }
-
-    if (args.check) {
-      const code = exitCodeFor(result);
-      if (code !== 0) {
-        write(stderr, `${TAG} check failed: ${result.items.filter((item) => item.severity === "P0").length} P0 finding(s)\n`);
-      } else {
-        write(stderr, `${TAG} check passed: no P0 findings\n`);
-      }
-      return code;
-    }
-    return 0;
+    stdout.write(args.format === "json" ? `${JSON.stringify(result, null, 2)}\n` : humanOutput(result));
+    if (!args.check) return 0;
+    const code = exitCodeFor(result);
+    const p0 = result.items.filter((item) => item.severity === "P0").length;
+    stderr.write(code !== 0 ? `${TAG} check failed: ${p0} P0 finding(s)\n` : `${TAG} check passed: no P0 findings\n`);
+    return code;
   } catch (error) {
     if (error instanceof UsageError) {
-      write(stderr, `${TAG} usage: ${error.message}\n${usage()}`);
+      stderr.write(`${TAG} usage: ${error.message}\n${usage()}`);
       return 2;
     }
-    write(stderr, `${TAG} error: ${error?.stack ?? error}\n`);
+    stderr.write(`${TAG} error: ${error?.stack ?? error}\n`);
     return 1;
   }
 }

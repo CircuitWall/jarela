@@ -15,9 +15,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-// Brand entries use the same lowercase slug shape as the simple-icons-backed
-// provider logo catalog. Keep only fingerprints here so this scanner is not
-// itself a public fixture listing sensitive organization names.
+// Lowercase brand-slug fingerprints only, so the scanner never lists the sensitive names itself.
 const BLOCKED_FINGERPRINTS = [
   { name: "blocked brand slug", sha256: "e759968ca9278b8dde9f515ff1957813343dc35dbd2e5f68b38b5a17e29fe541" },
   { name: "blocked brand slug", sha256: "07863e7a6a2154ba864a71b0818c5ed32f78999430254b2e272d461fcd0d34eb" },
@@ -49,14 +47,8 @@ const SKIP_DIRS = new Set([
   ".turbo", ".cache", "frontend/dist", "frontend/.vite",
 ]);
 
-const ALLOW_PATHS = new Set([
-  "scripts/scan-sensitive-terms.mjs",
-  "package.json",
-  "package-lock.json",
-]);
-
+const ALLOW_PATHS = new Set(["scripts/scan-sensitive-terms.mjs", "package.json", "package-lock.json"]);
 const PACKAGE_MANIFEST_RE = /^packages\/[^/]+\/package\.json$/;
-
 const SAFE_LINE_MARKERS = /(jarela-sensitive-ok|nosecret)/i;
 
 function fingerprint(value) {
@@ -68,53 +60,35 @@ function candidateTerms(line) {
   for (const match of line.matchAll(TOKEN_RE)) {
     const token = match[0].toLowerCase();
     terms.add(token);
-    for (const part of token.split(/[-_]+/)) {
-      if (part) terms.add(part);
-    }
+    for (const part of token.split(/[-_]+/)) if (part) terms.add(part);
   }
   return terms;
 }
 
 function listFiles(mode, explicit) {
-  if (mode === "staged") {
-    const out = execFileSync("git", [
-      "diff", "--cached", "--name-only", "--diff-filter=ACMR",
-    ]).toString();
-    return out.split(/\r?\n/).filter(Boolean);
-  }
-  if (mode === "all") {
-    const out = execFileSync("git", ["ls-files"]).toString();
-    return out.split(/\r?\n/).filter(Boolean);
-  }
-  return explicit;
+  if (mode === "explicit") return explicit;
+  const args = mode === "staged" ? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"] : ["ls-files"];
+  return execFileSync("git", args).toString().split(/\r?\n/).filter(Boolean);
 }
 
 function shouldSkip(path) {
-  if (ALLOW_PATHS.has(path)) return true;
-  if (PACKAGE_MANIFEST_RE.test(path)) return true;
-  const parts = path.split(/[\\/]/);
-  return parts.some((part) => SKIP_DIRS.has(part));
+  return ALLOW_PATHS.has(path) || PACKAGE_MANIFEST_RE.test(path) || path.split(/[\\/]/).some((part) => SKIP_DIRS.has(part));
 }
 
-function isProbablyBinary(buf) {
-  const slice = buf.subarray(0, Math.min(buf.length, 8192));
-  return slice.includes(0);
-}
+const isProbablyBinary = (buf) => buf.subarray(0, Math.min(buf.length, 8192)).includes(0);
 
 function scanFile(path) {
   let buf;
   try {
     const st = statSync(path);
-    if (!st.isFile()) return [];
-    if (st.size > 2 * 1024 * 1024) return [];
+    if (!st.isFile() || st.size > 2 * 1024 * 1024) return [];
     buf = readFileSync(path);
   } catch {
     return [];
   }
   if (isProbablyBinary(buf)) return [];
 
-  const text = buf.toString("utf8");
-  const lines = text.split(/\r?\n/);
+  const lines = buf.toString("utf8").split(/\r?\n/);
   const hits = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -138,10 +112,7 @@ function main() {
   else explicit = args;
 
   const files = listFiles(mode, explicit).filter((path) => !shouldSkip(path));
-  let hits = [];
-  for (const file of files) {
-    hits = hits.concat(scanFile(resolve(process.cwd(), file)));
-  }
+  const hits = files.flatMap((file) => scanFile(resolve(process.cwd(), file)));
 
   if (hits.length === 0) {
     if (mode !== "staged") console.log(`scan-sensitive-terms: clean (${files.length} files)`);

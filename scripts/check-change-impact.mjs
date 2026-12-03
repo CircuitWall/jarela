@@ -26,9 +26,7 @@ const RULES = [
     id: "tool-surface",
     title: "Tool surface changed",
     patterns: [
-      /^lib\/tools\/.+\.ts$/,
-      /^packages\/[^/]+-langchain\/src\/.+\.ts$/,
-      /^lib\/integrations\/.+\/manifest\.ts$/,
+      /^lib\/tools\/.+\.ts$/, /^packages\/[^/]+-langchain\/src\/.+\.ts$/, /^lib\/integrations\/.+\/manifest\.ts$/,
     ],
     followUps: [
       "Update or verify tool descriptions so agents choose the most specific typed tool before shell commands.",
@@ -41,11 +39,7 @@ const RULES = [
   {
     id: "scheduler-trigger",
     title: "Scheduler or trigger behavior changed",
-    patterns: [
-      /^lib\/scheduler\//,
-      /^lib\/triggers\//,
-      /^lib\/tools\/(schedule|watcher)\.ts$/,
-    ],
+    patterns: [/^lib\/scheduler\//, /^lib\/triggers\//, /^lib\/tools\/(schedule|watcher)\.ts$/],
     followUps: [
       "Check scheduled-task and watcher tests for duplicate, retry, idempotency, and missed-event behavior.",
       "Update agent instructions or skills if agents need a different scheduling workflow.",
@@ -55,11 +49,7 @@ const RULES = [
   {
     id: "agent-prompt",
     title: "Agent prompt or runtime policy changed",
-    patterns: [
-      /^lib\/agents\//,
-      /^lib\/agents\/prepare\/system-prompt\.ts$/,
-      /^lib\/agents\/harness\//,
-    ],
+    patterns: [/^lib\/agents\//, /^lib\/agents\/prepare\/system-prompt\.ts$/, /^lib\/agents\/harness\//],
     followUps: [
       "Run focused agent tests for prompt, retry, validation, and history behavior.",
       "Check whether built-in skills or harness presets need matching wording.",
@@ -71,12 +61,8 @@ const RULES = [
     id: "skills-instructions",
     title: "Skills or instruction files changed",
     patterns: [
-      /^\.github\/skills\//,
-      /^\.github\/instructions\//,
-      /^\.github\/copilot-instructions\.md$/,
-      /^\.agents\//,
-      /^\.claude\//,
-      /^lib\/skills\//,
+      /^\.github\/skills\//, /^\.github\/instructions\//, /^\.github\/copilot-instructions\.md$/, /^\.agents\//,
+      /^\.claude\//, /^lib\/skills\//,
     ],
     followUps: [
       "Validate skill frontmatter: name matches folder, description is specific, YAML is quoted when needed.",
@@ -87,10 +73,7 @@ const RULES = [
   {
     id: "persistence",
     title: "Persistence or schema changed",
-    patterns: [
-      /^lib\/db\//,
-      /^lib\/stores\//,
-    ],
+    patterns: [/^lib\/db\//, /^lib\/stores\//],
     followUps: [
       "Add or update migration/store tests and verify idempotent re-runs.",
       "Open or update an ADR before changing persistence schema or directory layout.",
@@ -101,11 +84,7 @@ const RULES = [
   {
     id: "api-contract",
     title: "API contract changed",
-    patterns: [
-      /^app\/api\//,
-      /^api\//,
-      /^lib\/api\//,
-    ],
+    patterns: [/^app\/api\//, /^api\//, /^lib\/api\//],
     followUps: [
       "Verify zod validation at the boundary and update shared api/types when payloads change.",
       "Run route/client tests for the touched endpoint.",
@@ -117,12 +96,7 @@ const RULES = [
   {
     id: "architecture-decisions",
     title: "Architecture decision or contract document changed",
-    patterns: [
-      /^docs\/adr\//,
-      /^docs\/api\.md$/,
-      /^docs\/ARCHITECTURE\.md$/,
-      /^docs\/architecture-patterns\.json$/,
-    ],
+    patterns: [/^docs\/adr\//, /^docs\/api\.md$/, /^docs\/ARCHITECTURE\.md$/, /^docs\/architecture-patterns\.json$/],
     followUps: [
       "Run npm run adr:check and npm run api-docs:check; ADR ids, citations, and public route docs are enforced.",
       "Update ADR-NNNN citations in docs and code comments when an identifier changes.",
@@ -133,11 +107,8 @@ const RULES = [
     id: "release-package",
     title: "Release or package metadata changed",
     patterns: [
-      /^package\.json$/,
-      /^package-lock\.json$/,
-      /^CHANGELOG\.md$/,
-      /^scripts\/(check-npm-package|rewrite-workspace-deps|release-docker)\.mjs$/,
-      /^packages\/[^/]+\/package\.json$/,
+      /^package\.json$/, /^package-lock\.json$/, /^CHANGELOG\.md$/,
+      /^scripts\/(check-npm-package|rewrite-workspace-deps|release-docker)\.mjs$/, /^packages\/[^/]+\/package\.json$/,
       /^packages\/[^/]+\/CHANGELOG\.md$/,
     ],
     followUps: [
@@ -150,11 +121,8 @@ const RULES = [
     id: "repo-automation",
     title: "Repository automation changed",
     patterns: [
-      /^scripts\/.+\.(mjs|js|ps1|sh|cmd)$/,
-      /^\.github\/workflows\/.+\.ya?ml$/,
-      /^eslint\.config\.mjs$/,
-      /^vitest\.config\.mts$/,
-      /^playwright\.config\.ts$/,
+      /^scripts\/.+\.(mjs|js|ps1|sh|cmd)$/, /^\.github\/workflows\/.+\.ya?ml$/, /^eslint\.config\.mjs$/,
+      /^vitest\.config\.mts$/, /^playwright\.config\.ts$/,
     ],
     followUps: [
       "Run the changed script directly with representative arguments before relying on it.",
@@ -166,13 +134,7 @@ const RULES = [
   {
     id: "module-guidance",
     title: "Module guidance or uncovered module source changed",
-    patterns: [
-      /^components\//,
-      /^hooks\//,
-      /^lib\/mcp\//,
-      /^tests\//,
-      /(^|\/)Agent\.md$/,
-    ],
+    patterns: [/^components\//, /^hooks\//, /^lib\/mcp\//, /^tests\//, /(^|\/)Agent\.md$/],
     followUps: [
       "Check the owning Agent.md still matches the changed pattern, canonical files, and test references.",
       "Run node scripts/check-agent-docs.mjs; broken guide links or undeclared module docs fail npm run lint.",
@@ -184,12 +146,8 @@ const RULES = [
     id: "security-sensitive",
     title: "Security-sensitive surface changed",
     patterns: [
-      /^lib\/redaction\//,
-      /^lib\/crypto\//,
-      /^lib\/tools\/safety\.ts$/,
-      /^scripts\/scan-(secrets|sensitive-terms)\.mjs$/,
-      /^lib\/integrations\/.+oauth/i,
-      /^lib\/stores\/credentials\./,
+      /^lib\/redaction\//, /^lib\/crypto\//, /^lib\/tools\/safety\.ts$/,
+      /^scripts\/scan-(secrets|sensitive-terms)\.mjs$/, /^lib\/integrations\/.+oauth/i, /^lib\/stores\/credentials\./,
     ],
     followUps: [
       "Run security scanners for staged or full-tree changes.",
@@ -237,55 +195,28 @@ function defaultBaseRef() {
 }
 
 function parseArgs(argv) {
-  const out = {
-    base: "",
-    head: "HEAD",
-    staged: false,
-    worktree: false,
-    json: false,
-    failOnWarnings: false,
-    help: false,
-  };
+  const out = { base: "", head: "HEAD", staged: false, worktree: false, json: false, failOnWarnings: false, help: false };
+  const flags = { "--staged": "staged", "--worktree": "worktree", "--json": "json", "--fail-on-warnings": "failOnWarnings" };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") {
       out.help = true;
       return out;
     }
-    if (arg === "--staged") {
-      out.staged = true;
-    } else if (arg === "--worktree") {
-      out.worktree = true;
-    } else if (arg === "--json") {
-      out.json = true;
-    } else if (arg === "--fail-on-warnings") {
-      out.failOnWarnings = true;
-    } else if (arg === "--base") {
-      out.base = argv[++index] ?? "";
-    } else if (arg === "--head") {
-      out.head = argv[++index] ?? "";
-    } else {
-      throw new Error(`unknown argument: ${arg}\n${usage()}`);
-    }
+    if (Object.hasOwn(flags, arg)) out[flags[arg]] = true;
+    else if (arg === "--base" || arg === "--head") out[arg.slice(2)] = argv[++index] ?? "";
+    else throw new Error(`unknown argument: ${arg}\n${usage()}`);
   }
-  if (out.worktree && out.staged) {
-    throw new Error("--worktree cannot be combined with --staged");
-  }
-  if (out.worktree && (out.base || out.head !== "HEAD")) {
-    throw new Error("--worktree cannot be combined with --base/--head");
-  }
-  if (out.staged && (out.base || out.head !== "HEAD")) {
-    throw new Error("--staged cannot be combined with --base/--head");
-  }
+  if (out.worktree && out.staged) throw new Error("--worktree cannot be combined with --staged");
+  const ranged = out.base || out.head !== "HEAD";
+  if (out.worktree && ranged) throw new Error("--worktree cannot be combined with --base/--head");
+  if (out.staged && ranged) throw new Error("--staged cannot be combined with --base/--head");
   if (!out.staged && !out.worktree && !out.base) out.base = defaultBaseRef();
   return out;
 }
 
 function normalizePaths(raw) {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim().replace(/\\/g, "/"))
-    .filter(Boolean);
+  return raw.split(/\r?\n/).map((line) => line.trim().replace(/\\/g, "/")).filter(Boolean);
 }
 
 function changedFiles(opts) {
@@ -301,14 +232,10 @@ function changedFiles(opts) {
 }
 
 function evaluate(files) {
-  return RULES
-    .map((rule) => {
-      const matchedFiles = files.filter((file) => rule.patterns.some((pattern) => pattern.test(file)));
-      return matchedFiles.length > 0
-        ? { id: rule.id, title: rule.title, files: matchedFiles, follow_ups: rule.followUps }
-        : null;
-    })
-    .filter(Boolean);
+  return RULES.flatMap((rule) => {
+    const matchedFiles = files.filter((file) => rule.patterns.some((pattern) => pattern.test(file)));
+    return matchedFiles.length > 0 ? [{ id: rule.id, title: rule.title, files: matchedFiles, follow_ups: rule.followUps }] : [];
+  });
 }
 
 function rangeLabel(opts, compact = false) {
@@ -318,8 +245,7 @@ function rangeLabel(opts, compact = false) {
 }
 
 function printText(opts, files, findings) {
-  const range = rangeLabel(opts);
-  console.log(`[change-impact] range: ${range}`);
+  console.log(`[change-impact] range: ${rangeLabel(opts)}`);
   console.log(`[change-impact] changed files: ${files.length}`);
   if (findings.length === 0) {
     console.log("[change-impact] PASS: no mapped ripple-impact surfaces detected.");

@@ -17,15 +17,11 @@ console.log(`Isolated Jarela state: ${stateDir}`);
 console.log(`Development server: http://localhost:${port}`);
 console.log("Temporary state is retained after the server exits.");
 
-const child = spawn(
-  process.execPath,
-  [nextBin, "dev", "--webpack", "--port", String(port)],
-  {
-    cwd: repoRoot,
-    env: { ...process.env, JARELA_DB_DIR: stateDir },
-    stdio: "inherit",
-  },
-);
+const child = spawn(process.execPath, [nextBin, "dev", "--webpack", "--port", String(port)], {
+  cwd: repoRoot,
+  env: { ...process.env, JARELA_DB_DIR: stateDir },
+  stdio: "inherit",
+});
 
 child.on("error", (error) => {
   console.error(`Could not start the isolated development server: ${error.message}`);

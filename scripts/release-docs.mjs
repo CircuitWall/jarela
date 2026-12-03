@@ -6,11 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA = /^[0-9a-f]{40}$/;
-const GENERATED = new Set([
-  "CHANGELOG.md",
-  "docs/adoption/changesets.json",
-  "docs/adoption/surface-snapshot.json",
-]);
+const GENERATED = new Set(["CHANGELOG.md", "docs/adoption/changesets.json", "docs/adoption/surface-snapshot.json"]);
 
 export function documentationPath(file) {
   if (file.split("/").some((part) => part.startsWith("."))) return false;
@@ -68,10 +64,8 @@ export function repository(cwd = process.cwd()) {
   const jsonAt = (ref, file) => JSON.parse(git("show", `${ref}:${file}`));
   const changed = (base, head) => git("diff", "--name-only", "--no-renames", "-z", base, head).split("\0").filter(Boolean);
   const ancestor = (base, head) => git("merge-base", "--is-ancestor", base, head);
-  const commit = (ref) => {
-    // Resolve only explicit commit-ish arguments, never git options.
-    return git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
-  };
+  // Resolve only explicit commit-ish arguments, never git options.
+  const commit = (ref) => git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
 
   function context(version, ref = "HEAD") {
     reviewPath(version);
@@ -111,8 +105,7 @@ export function repository(cwd = process.cwd()) {
 
   function checkProposal(version, sourceRef) {
     const expected = context(version, sourceRef);
-    const files = git("diff", "--name-only", "--no-renames", "-z", expected.reviewedSha)
-      .split("\0").filter(Boolean);
+    const files = git("diff", "--name-only", "--no-renames", "-z", expected.reviewedSha).split("\0").filter(Boolean);
     const untracked = git("ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
     for (const file of new Set([...files, ...untracked])) {
       if (file !== reviewPath(version) && !documentationPath(file)) {
@@ -129,10 +122,8 @@ export function repository(cwd = process.cwd()) {
   function checkPullRequest(baseRef, headRef = "HEAD") {
     const base = commit(baseRef);
     const head = commit(headRef);
-    const files = changed(base, head);
-    for (const file of files.filter((file) => /^docs\/releases\/.*\.json$/.test(file))) {
-      const version = file.slice("docs/releases/".length, -".json".length);
-      check(version, head);
+    for (const file of changed(base, head).filter((file) => /^docs\/releases\/.*\.json$/.test(file))) {
+      check(file.slice("docs/releases/".length, -".json".length), head);
     }
     const version = jsonAt(head, "package.json").version;
     if (version !== jsonAt(base, "package.json").version) check(version, head);

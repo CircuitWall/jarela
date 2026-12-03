@@ -1,10 +1,7 @@
 #!/usr/bin/env node
-// Rewrites `workspace:` protocol refs in the root package.json to concrete
-// semver ranges resolved from the actual `packages/*` versions. Required
-// because npm only rewrites `workspace:` when publishing FROM a workspace
-// sub-package — when the root itself depends on workspace packages, npm
-// leaves the protocol literal and `npm install @circuitwall/jarela` then
-// fails with EUNSUPPORTEDPROTOCOL.
+// Rewrites `workspace:` refs in the root package.json to semver ranges from the
+// actual `packages/*` versions; npm leaves them literal when publishing the root,
+// which makes `npm install @circuitwall/jarela` fail with EUNSUPPORTEDPROTOCOL.
 //
 // Modes:
 //   (default)  Mutate root package.json in place.
@@ -34,13 +31,9 @@ function loadWorkspaceVersions() {
     const pkgJson = join(packagesDir, entry, "package.json");
     try {
       if (!statSync(pkgJson).isFile()) continue;
-    } catch {
-      continue;
-    }
+    } catch { continue; }
     const parsed = JSON.parse(readFileSync(pkgJson, "utf8"));
-    if (parsed?.name && parsed?.version) {
-      map.set(parsed.name, parsed.version);
-    }
+    if (parsed?.name && parsed?.version) map.set(parsed.name, parsed.version);
   }
   return map;
 }
@@ -48,11 +41,7 @@ function loadWorkspaceVersions() {
 function rewriteRange(name, spec, versions) {
   if (!spec.startsWith("workspace:")) return spec;
   const version = versions.get(name);
-  if (!version) {
-    throw new Error(
-      `dependency ${name} uses ${spec} but no matching workspace package was found under packages/*`,
-    );
-  }
+  if (!version) throw new Error(`dependency ${name} uses ${spec} but no matching workspace package was found under packages/*`);
   const tail = spec.slice("workspace:".length);
   if (tail === "" || tail === "*") return version;
   if (tail === "^" || tail === "~") return `${tail}${version}`;
@@ -64,8 +53,7 @@ function rewriteSection(section, versions, changes) {
   if (!section) return section;
   const out = { ...section };
   for (const [name, spec] of Object.entries(section)) {
-    if (typeof spec !== "string") continue;
-    if (!spec.startsWith("workspace:")) continue;
+    if (typeof spec !== "string" || !spec.startsWith("workspace:")) continue;
     const next = rewriteRange(name, spec, versions);
     out[name] = next;
     changes.push(`${name}: ${spec} → ${next}`);
@@ -78,8 +66,7 @@ const pkg = JSON.parse(raw);
 const versions = loadWorkspaceVersions();
 const changes = [];
 
-const sections = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"];
-for (const key of sections) {
+for (const key of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
   if (pkg[key]) pkg[key] = rewriteSection(pkg[key], versions, changes);
 }
 

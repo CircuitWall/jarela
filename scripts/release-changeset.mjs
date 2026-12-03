@@ -47,11 +47,10 @@ if (args.includes("--check")) {
 }
 
 function runCollector(env) {
-  const result = spawnSync(
-    process.execPath,
-    ["node_modules/vitest/vitest.mjs", "run", COLLECTOR_TEST],
-    { stdio: "inherit", env: { ...process.env, ...env } },
-  );
+  const result = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run", COLLECTOR_TEST], {
+    stdio: "inherit",
+    env: { ...process.env, ...env },
+  });
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 

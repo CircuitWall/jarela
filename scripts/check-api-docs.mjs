@@ -6,8 +6,7 @@
 //   @public-internal  — stable for the paired browser extension, documented here
 //   (none)            — UI-internal, may change without notice
 //
-// This script verifies both directions so the page and the route files cannot
-// drift apart again:
+// Both directions are verified:
 //   1. Every @public / @public-internal route appears in docs/api.md.
 //   2. Every documented endpoint heading resolves to a route file and that
 //      file carries one of the two public markers.
@@ -22,10 +21,6 @@ export const REPO_ROOT = path.resolve(path.dirname(SELF_PATH), "..");
 
 const PATH_TOKEN = /\/api\/v1\/[A-Za-z0-9_\[\]{}<>?=&|.\/-]*/g;
 
-function fail(problems, message) {
-  problems.push(message);
-}
-
 export function classifyRoute(source) {
   if (/@public-internal\b/.test(source)) return "public-internal";
   if (/@public(?!-)\b/.test(source)) return "public";
@@ -33,19 +28,11 @@ export function classifyRoute(source) {
 }
 
 export function normalizeApiPath(value) {
-  return value
-    .split("?")[0]
-    .split("#")[0]
-    .replace(/\{[^}]+\}/g, (match) => `[${match.slice(1, -1)}]`)
-    .replace(/\/$/, "");
+  return value.split("?")[0].split("#")[0].replace(/\{[^}]+\}/g, (match) => `[${match.slice(1, -1)}]`).replace(/\/$/, "");
 }
 
 export function routePathForFile(repoRoot, file) {
-  return `/${path
-    .relative(repoRoot, file)
-    .replace(/\\/g, "/")
-    .replace(/^app\//, "")
-    .replace(/\/route\.ts$/, "")}`;
+  return `/${path.relative(repoRoot, file).replace(/\\/g, "/").replace(/^app\//, "").replace(/\/route\.ts$/, "")}`;
 }
 
 export function extractApiPaths(source) {
@@ -79,7 +66,7 @@ export function validateApiDocs(repoRoot = REPO_ROOT) {
   const docsPath = path.join(repoRoot, "docs", "api.md");
   const apiDir = path.join(repoRoot, "app", "api");
   if (!fs.existsSync(docsPath)) {
-    fail(problems, "docs/api.md is missing");
+    problems.push("docs/api.md is missing");
     return problems;
   }
   const doc = fs.readFileSync(docsPath, "utf8");
@@ -95,26 +82,22 @@ export function validateApiDocs(repoRoot = REPO_ROOT) {
   }
 
   for (const [apiPath, route] of routes) {
-    if (route.marker === "internal") continue;
-    if (!docPaths.has(apiPath)) {
-      fail(problems, `${route.file}: @${route.marker} route is not documented in docs/api.md -> ${apiPath}`);
+    if (route.marker !== "internal" && !docPaths.has(apiPath)) {
+      problems.push(`${route.file}: @${route.marker} route is not documented in docs/api.md -> ${apiPath}`);
     }
   }
 
   for (const { line, apiPath } of documentedHeadings(doc)) {
     const route = routes.get(apiPath);
-    if (!route) {
-      fail(problems, `docs/api.md: documented endpoint has no route file -> ${apiPath} (${line.trim()})`);
-      continue;
-    }
-    if (route.marker === "internal") {
-      fail(problems, `docs/api.md: documented endpoint has no public marker -> ${apiPath} (${route.file})`);
+    if (!route) problems.push(`docs/api.md: documented endpoint has no route file -> ${apiPath} (${line.trim()})`);
+    else if (route.marker === "internal") {
+      problems.push(`docs/api.md: documented endpoint has no public marker -> ${apiPath} (${route.file})`);
     }
   }
 
   for (const apiPath of outOfScope) {
     if (routes.get(apiPath)?.marker === "public") {
-      fail(problems, `docs/api.md: @public route is also listed as out-of-scope -> ${apiPath}`);
+      problems.push(`docs/api.md: @public route is also listed as out-of-scope -> ${apiPath}`);
     }
   }
 

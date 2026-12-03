@@ -26,19 +26,9 @@ const RECORD_FILE = "install.json";
 const TEMP_FILE = "install.json.tmp";
 const TAG = "[install-record]";
 
-function recordPath(installDir) {
-  return join(installDir, RECORD_FILE);
-}
-
-function timestamp() {
-  return new Date().toISOString();
-}
-
-function normalizeId(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
+const recordPath = (installDir) => join(installDir, RECORD_FILE);
+const timestamp = () => new Date().toISOString();
+const normalizeId = (value) => (typeof value === "string" && value.trim()) || null;
 
 /** Read install.json. Returns null when absent or malformed. */
 export function readRecord(installDir) {
@@ -50,30 +40,21 @@ export function readRecord(installDir) {
   }
 }
 
-function stripPrevious(record) {
-  if (!record) return null;
-  const { previous, ...rest } = record;
-  return rest;
-}
-
 function writeRecord(installDir, record) {
-  const target = recordPath(installDir);
   const temp = join(installDir, TEMP_FILE);
   writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
-  renameSync(temp, target); // replaces the old record atomically
+  renameSync(temp, recordPath(installDir)); // replaces the old record atomically
   return record;
 }
 
-function carried(existing, key) {
-  return existing && existing[key] !== undefined ? existing[key] : null;
-}
+const carried = (existing, key) => (existing && existing[key] !== undefined ? existing[key] : null);
 
 function priorRecord(existing) {
   if (!existing) return null;
   // A handoff re-runs begin; keep the record the first begin displaced.
-  return existing.state === "installing"
-    ? (existing.previous ?? null)
-    : stripPrevious(existing);
+  if (existing.state === "installing") return existing.previous ?? null;
+  const { previous, ...rest } = existing;
+  return rest;
 }
 
 function baseRecord(existing, fields) {
@@ -95,58 +76,33 @@ function baseRecord(existing, fields) {
 }
 
 /** Mark an install attempt started. Idempotent across a detached handoff. */
-export function beginRecord({
-  installDir,
-  commit = null,
-  sourceRepo = null,
-  node = null,
-  port = null,
-  dbDir = null,
-  handedOff = false,
-}) {
-  const existing = readRecord(installDir);
-  const record = baseRecord(existing, {
-    state: "installing",
-    commit,
-    sourceRepo,
-    node,
-    port,
-    dbDir,
-  });
+export function beginRecord({ installDir, commit = null, sourceRepo = null, node = null, port = null, dbDir = null, handedOff = false }) {
+  const record = baseRecord(readRecord(installDir), { state: "installing", commit, sourceRepo, node, port, dbDir });
   if (handedOff) record.handedOff = true;
   return writeRecord(installDir, record);
 }
 
 /** Mark the install complete with the build id actually copied to disk. */
 export function completeRecord({ installDir, commit = null, buildId = null, sourceBuildId = null }) {
-  const existing = readRecord(installDir);
   const finishedAt = timestamp();
-  return writeRecord(
-    installDir,
-    baseRecord(existing, {
-      state: "complete",
-      commit,
-      buildId: normalizeId(buildId),
-      sourceBuildId: normalizeId(sourceBuildId),
-      installedAt: finishedAt,
-      finishedAt,
-    }),
-  );
+  return writeRecord(installDir, baseRecord(readRecord(installDir), {
+    state: "complete",
+    commit,
+    buildId: normalizeId(buildId),
+    sourceBuildId: normalizeId(sourceBuildId),
+    installedAt: finishedAt,
+    finishedAt,
+  }));
 }
 
 /** Mark the attempt failed; the installed identity is unknown, not stale. */
 export function failRecord({ installDir, error, commit = null }) {
-  const existing = readRecord(installDir);
-  const finishedAt = timestamp();
-  return writeRecord(
-    installDir,
-    baseRecord(existing, {
-      state: "failed",
-      commit,
-      error: typeof error === "string" && error.trim() ? error.trim() : "install failed",
-      finishedAt,
-    }),
-  );
+  return writeRecord(installDir, baseRecord(readRecord(installDir), {
+    state: "failed",
+    commit,
+    error: typeof error === "string" && error.trim() ? error.trim() : "install failed",
+    finishedAt: timestamp(),
+  }));
 }
 
 /** Compare the built tree's BUILD_ID with the one that landed on disk. */
@@ -173,19 +129,16 @@ function usage() {
 Exit codes: 0 success, 1 verification failure, 2 usage/precondition.`;
 }
 
+const VALUE_FLAGS = {
+  "--install-dir": "installDir", "--commit": "commit", "--build-id": "buildId", "--installed-build-id": "installedBuildId",
+  "--source-build-id": "sourceBuildId", "--error": "error", "--source-repo": "sourceRepo", "--node": "node", "--db-dir": "dbDir",
+};
+
 function parseArgs(argv) {
   const options = { handedOff: false };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
-    if (flag === "--install-dir") options.installDir = argv[++i];
-    else if (flag === "--commit") options.commit = argv[++i];
-    else if (flag === "--build-id") options.buildId = argv[++i];
-    else if (flag === "--installed-build-id") options.installedBuildId = argv[++i];
-    else if (flag === "--source-build-id") options.sourceBuildId = argv[++i];
-    else if (flag === "--error") options.error = argv[++i];
-    else if (flag === "--source-repo") options.sourceRepo = argv[++i];
-    else if (flag === "--node") options.node = argv[++i];
-    else if (flag === "--db-dir") options.dbDir = argv[++i];
+    if (Object.hasOwn(VALUE_FLAGS, flag)) options[VALUE_FLAGS[flag]] = argv[++i];
     else if (flag === "--port") options.port = Number(argv[++i]);
     else if (flag === "--handed-off") options.handedOff = true;
     else throw new Error(`unknown argument: ${flag}`);
@@ -204,10 +157,8 @@ export function run(argv) {
     process.stderr.write(`${usage()}\n`);
     return 0;
   }
-  const args = argv.slice(1);
-  let options;
   try {
-    options = parseArgs(args);
+    const options = parseArgs(argv.slice(1));
     switch (command) {
       case "begin": {
         const record = beginRecord({

@@ -1,17 +1,8 @@
 #!/usr/bin/env node
-// Lint check for the ADR registry.
-//
-// ADR numbers are citation keys: code comments and architecture docs refer to
-// "ADR-0123" without a filename. Two files sharing a number make that
-// reference ambiguous, and a reference to a missing number is a dead link.
-//
-// Verifies:
+// Lint check for the ADR registry (ADR numbers are citation keys):
 //   1. Every docs/adr/<NNNN>-*.md prefix is unique.
-//   2. Every ADR-NNNN reference in project documentation resolves to a file.
-//   3. Every relative link inside an ADR resolves.
-//
-// The CHANGELOG is excluded: generated release notes are historical records and
-// may cite the identifier that was current at the time.
+//   2. Every ADR-NNNN reference in project documentation resolves (CHANGELOG is historical, so excluded).
+//   3. Every relative link inside an ADR resolves to a checked-in file.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -23,10 +14,6 @@ const SELF_PATH = url.fileURLToPath(import.meta.url);
 export const REPO_ROOT = path.resolve(path.dirname(SELF_PATH), "..");
 const REFERENCE_DOCS = ["AGENTS.md", "README.md", "CONTRIBUTING.md", "docs"];
 const ADR_ID = /ADR-(\d{4})/g;
-
-function fail(problems, message) {
-  problems.push(message);
-}
 
 function walkMarkdown(directory) {
   if (!fs.existsSync(directory)) return [];
@@ -43,11 +30,7 @@ export function collectAdrFiles(repoRoot) {
   return fs
     .readdirSync(directory)
     .filter((name) => /^\d{4}-.*\.md$/.test(name))
-    .map((name) => ({
-      name,
-      number: name.slice(0, 4),
-      file: `docs/adr/${name}`,
-    }));
+    .map((name) => ({ name, number: name.slice(0, 4), file: `docs/adr/${name}` }));
 }
 
 export function referenceDocuments(repoRoot) {
@@ -55,29 +38,16 @@ export function referenceDocuments(repoRoot) {
   for (const entry of REFERENCE_DOCS) {
     const absolute = path.join(repoRoot, entry);
     if (!fs.existsSync(absolute)) continue;
-    if (fs.statSync(absolute).isDirectory()) {
-      files.push(...walkMarkdown(absolute));
-    } else {
-      files.push(absolute);
-    }
+    files.push(...(fs.statSync(absolute).isDirectory() ? walkMarkdown(absolute) : [absolute]));
   }
   return files.filter((file) => !file.endsWith("CHANGELOG.md"));
 }
 
 function ignoredPaths(repoRoot, targets) {
   if (targets.length === 0) return new Set();
-  const result = spawnSync("git", ["check-ignore", "--stdin"], {
-    cwd: repoRoot,
-    input: targets.join("\n"),
-    encoding: "utf8",
-  });
+  const result = spawnSync("git", ["check-ignore", "--stdin"], { cwd: repoRoot, input: targets.join("\n"), encoding: "utf8" });
   if (result.error || result.status === 128) return new Set();
-  return new Set(
-    (result.stdout ?? "")
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((target) => target.split(path.sep).join("/")),
-  );
+  return new Set((result.stdout ?? "").split(/\r?\n/).filter(Boolean).map((target) => target.split(path.sep).join("/")));
 }
 
 export function validateAdrLinks(repoRoot) {
@@ -104,14 +74,13 @@ export function validateAdrLinks(repoRoot) {
 
   for (const { adr, link, absolute } of references) {
     if (!fs.existsSync(absolute)) {
-      fail(problems, `${adr.file}: broken markdown link -> ${link}`);
+      problems.push(`${adr.file}: broken markdown link -> ${link}`);
       continue;
     }
-    // A generated file can exist locally while absent from a clean CI
-    // checkout, so a link to it is not a durable reference.
+    // A generated file may exist locally but not in a clean CI checkout.
     const relative = path.relative(repoRoot, absolute).split(path.sep).join("/");
     if (ignored.has(relative)) {
-      fail(problems, `${adr.file}: link target is generated and not checked in -> ${link}`);
+      problems.push(`${adr.file}: link target is generated and not checked in -> ${link}`);
     }
   }
   return problems;
@@ -121,23 +90,16 @@ export function validateAdrRegistry(repoRoot = REPO_ROOT) {
   const problems = [];
   const adrs = collectAdrFiles(repoRoot);
   const byNumber = new Map();
-  for (const adr of adrs) {
-    byNumber.set(adr.number, [...(byNumber.get(adr.number) ?? []), adr.file]);
-  }
+  for (const adr of adrs) byNumber.set(adr.number, [...(byNumber.get(adr.number) ?? []), adr.file]);
   for (const [number, files] of byNumber) {
-    if (files.length > 1) {
-      fail(problems, `ADR-${number} is duplicated by ${files.join(" and ")}`);
-    }
+    if (files.length > 1) problems.push(`ADR-${number} is duplicated by ${files.join(" and ")}`);
   }
 
   for (const file of referenceDocuments(repoRoot)) {
-    const source = fs.readFileSync(file, "utf8");
-    for (const match of source.matchAll(ADR_ID)) {
-      const number = match[1];
-      const files = byNumber.get(number);
-      const label = path.relative(repoRoot, file).replace(/\\/g, "/");
-      if (!files || files.length === 0) {
-        fail(problems, `${label}: references ADR-${number}, but no docs/adr/${number}-*.md exists`);
+    const label = path.relative(repoRoot, file).replace(/\\/g, "/");
+    for (const [, number] of fs.readFileSync(file, "utf8").matchAll(ADR_ID)) {
+      if (!byNumber.get(number)?.length) {
+        problems.push(`${label}: references ADR-${number}, but no docs/adr/${number}-*.md exists`);
       }
     }
   }
@@ -154,9 +116,7 @@ export function main() {
     process.exitCode = 1;
     return;
   }
-  console.log(
-    `[adr-registry] ${collectAdrFiles(REPO_ROOT).length} ADRs with unique identifiers and resolvable links`,
-  );
+  console.log(`[adr-registry] ${collectAdrFiles(REPO_ROOT).length} ADRs with unique identifiers and resolvable links`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === SELF_PATH) {

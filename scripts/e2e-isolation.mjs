@@ -17,9 +17,7 @@ export async function verifyE2EIsolation(urls, createContext, namespace) {
     for (const url of urls) contexts.push(await createContext(url));
     for (const [index, context] of contexts.entries()) {
       const name = `${namespace}-${index}`;
-      const response = await context.post("/api/v1/harnesses", {
-        data: { name },
-      });
+      const response = await context.post("/api/v1/harnesses", { data: { name } });
       if (!response.ok()) throw new Error(`E2E isolation probe write failed on worker ${index}: ${response.status()}`);
       const body = await response.json();
       if (typeof body?.id !== "string" || !body.id || body.name !== name) {

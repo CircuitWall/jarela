@@ -1,11 +1,7 @@
 #!/usr/bin/env node
-// Ratchet for UI data-access debt.
-//
-// components/, hooks/, and contexts/ should call the typed api/client (and the
-// documented lib/ui/browser-store exception) instead of fetch/localStorage directly.
-// Existing call sites are recorded in ui-data-access-baseline.json; counts may
-// only decrease. A new file or a higher count fails lint, so the debt cannot
-// grow while it is migrated incrementally.
+// Ratchet for UI data-access debt: components/, hooks/, and contexts/ should use
+// api/client (or lib/ui/browser-store) instead of fetch/localStorage. Counts in
+// ui-data-access-baseline.json may only decrease; a new file or higher count fails.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,10 +13,6 @@ const SCAN_DIRS = ["components", "hooks", "contexts"];
 const DIRECT_FETCH = /\bfetch\s*\(/g;
 const DIRECT_STORAGE = /\blocalStorage\s*\./g;
 
-function fail(problems, message) {
-  problems.push(message);
-}
-
 function walkFiles(directory) {
   if (!fs.existsSync(directory)) return [];
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -31,9 +23,7 @@ function walkFiles(directory) {
   });
 }
 
-function count(source, pattern) {
-  return [...source.matchAll(pattern)].length;
-}
+const count = (source, pattern) => [...source.matchAll(pattern)].length;
 
 export function currentUsage(repoRoot) {
   const usage = { fetch: {}, localStorage: {} };
@@ -54,7 +44,7 @@ export function validateUiDataAccess(repoRoot = REPO_ROOT) {
   const problems = [];
   const baselinePath = path.join(repoRoot, "scripts", "ui-data-access-baseline.json");
   if (!fs.existsSync(baselinePath)) {
-    fail(problems, "scripts/ui-data-access-baseline.json is missing");
+    problems.push("scripts/ui-data-access-baseline.json is missing");
     return problems;
   }
   const baseline = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
@@ -65,15 +55,14 @@ export function validateUiDataAccess(repoRoot = REPO_ROOT) {
     for (const [file, count] of Object.entries(usage[category])) {
       const limit = allowed[file] ?? 0;
       if (count > limit) {
-        fail(
-          problems,
+        problems.push(
           `${file}: ${count} direct ${category} call(s), baseline allows ${limit}; add a typed api/client or lib/ui/browser-store path instead`,
         );
       }
     }
     for (const file of Object.keys(allowed)) {
       if (!usage[category][file]) {
-        fail(problems, `scripts/ui-data-access-baseline.json: stale ${category} entry for ${file}; remove or lower it`);
+        problems.push(`scripts/ui-data-access-baseline.json: stale ${category} entry for ${file}; remove or lower it`);
       }
     }
   }

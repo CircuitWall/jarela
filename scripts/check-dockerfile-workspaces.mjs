@@ -1,13 +1,8 @@
 #!/usr/bin/env node
-// Every `packages/*` workspace MUST have its package.json COPYed into the
-// Docker builder stage before `npm ci`. npm reads each manifest from disk
-// to materialize the workspace symlinks under node_modules; a workspace
-// whose manifest is absent is simply never linked, and the later
-// `next build` fails with "Module not found" for that package.
-//
-// Nothing else catches this: local builds have all workspaces on disk, and
-// the docker build only runs in the release workflow, on a tag — after the
-// tag is immutable. Runs as part of `npm run lint`.
+// Every `packages/*` workspace MUST have its package.json COPYed into the Docker
+// builder stage before `npm ci`; otherwise npm never links it and `next build`
+// fails with "Module not found". The docker build only runs on an (immutable)
+// release tag, so this lint is the only early check.
 
 import fs from "node:fs";
 import path from "node:path";
