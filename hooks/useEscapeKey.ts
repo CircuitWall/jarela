@@ -1,12 +1,6 @@
 import { useEffect } from "react";
 
-/**
- * Listen for the Escape key at window scope and invoke `onEscape`.
- *
- * Used by modal/dialog editors that need a "press Escape to close" affordance.
- * Skip this when the dismiss should be focus-scoped — wire a local
- * `onKeyDown` on the element instead.
- */
+/** Window-scoped Escape handler for dialogs; use a local `onKeyDown` for focus-scoped dismissal. */
 export function useEscapeKey(onEscape: () => void, enabled: boolean = true): void {
   useEffect(() => {
     if (!enabled) return;

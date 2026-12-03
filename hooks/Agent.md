@@ -115,9 +115,9 @@ cancellation, and compatibility obligations; component-local controllers do not.
 
 ### 8. Options and return contract
 
-- Stateful hooks return `{ state, commands }` plus flat compatibility fields.
-  New hooks spread `...state, ...commands`; preserve each existing hook's flat
-  contract until a deprecation cycle.
+- Stateful hooks return `{ state, commands }` plus flat compatibility fields,
+  built with `unified(state, commands)` from [hookUtils.ts](./hookUtils.ts);
+  preserve each existing hook's flat contract until a deprecation cycle.
 - Never return JSX or DOM nodes. A hook exposes data, flags, and commands only.
 - Prefer one options object with stable names when a hook takes more than one
   argument, and document defaults. Keep type-only imports from components as
@@ -133,7 +133,8 @@ cancellation, and compatibility obligations; component-local controllers do not.
 
 - One refresh/invalidation path per resource. Cross-panel invalidation uses the
   `jarela:<resource>-changed` window events, dispatched and consumed through the
-  hook rather than ad-hoc listeners.
+  hook (`useWindowEvents` in [hookUtils.ts](./hookUtils.ts)) rather than ad-hoc
+  listeners. Mutations that reload use `thenRefresh` from the same file.
 - Every effect that starts async work returns cleanup and drops late results
   with a request id, session token, or active flag. One request in flight per
   identity where the API allows.
@@ -189,7 +190,7 @@ cancellation, and compatibility obligations; component-local controllers do not.
 
 | Area | Files |
 | --- | --- |
-| List/CRUD | `useAgents.ts`, `useMemory.ts`, `useModels.ts`, `useTools.ts`, `usePackages.ts`, `useBridges.ts`, `useListState.ts` |
+| List/CRUD | `useAgents.ts`, `useMemory.ts`, `useModels.ts`, `useTools.ts`, `usePackages.ts`, `useBridges.ts`, `useListState.ts`, `hookUtils.ts` |
 | Agent session | `useAgentSession.ts` |
 | Streaming/events | `useSSE.ts`, `useEventNotifications.ts` |
 | Credentials/integrations | `useIntegrationCredential.ts`, `useIntegrationOAuth.ts`, `useCredentialProbes.ts` |
@@ -198,8 +199,8 @@ cancellation, and compatibility obligations; component-local controllers do not.
 
 Stateful hooks return `{ state, commands }` plus flat compatibility fields;
 utility hooks return a bare value or object. All exports are named; no default
-exports. Newer hooks spread `...state, ...commands`, while older hooks list flat
-fields explicitly — preserve the module's existing contract per hook.
+exports. Stateful hooks build the flat fields with `unified()`; preserve each
+module's existing field names per hook.
 
 ## Testing requirements
 
@@ -239,6 +240,7 @@ fields explicitly — preserve the module's existing contract per hook.
   independent implementation matches.
 - **`useSyncExternalStore`** ([useReducedMotion.ts](./useReducedMotion.ts)):
   single use; not yet the standard for external-store hooks.
-- **Private sub-hook composition** ([useSSE.ts](./useSSE.ts)): one file owns
-  five private controllers. This is a single-module innovation, not yet a
-  cross-module pattern.
+- **Lazily created run controller** ([useSSE.ts](./useSSE.ts)): one
+  `useState(() => createRunController(...))` object owns the stream lifecycle,
+  so commands are stable for the hook's lifetime; each run keeps the `onDone`
+  current at its start. Single-module, not yet a cross-module pattern.

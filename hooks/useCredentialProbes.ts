@@ -3,11 +3,8 @@ import { useEffect, useState } from "react";
 import { api } from "@/api/client";
 import type { Credential } from "@/api/types";
 
-// Cached probe outcome per credential. The Credentials list mounts this
-// hook once and fires a probe for every saved row in parallel — but we
-// don't want every panel re-mount or React re-render to hammer the
-// upstream APIs again, so the result lives in a module-level Map until
-// a credentials-changed event invalidates it.
+// Probe outcomes live in a module-level cache so re-mounts don't re-hit upstream APIs;
+// `jarela:credentials-changed` invalidates it.
 export type CredentialProbeState = "idle" | "running" | "ok" | "error" | "unsupported";
 
 export interface CredentialProbeResult {
@@ -22,9 +19,6 @@ function cacheKey(c: Pick<Credential, "provider" | "id">): string {
   return `${c.provider}::${c.id}`;
 }
 
-// Drains the cache when the user mutates credentials anywhere. The
-// CredentialsListPanel already re-fetches the list on this same event,
-// so the next render will trigger a fresh probe sweep.
 if (typeof window !== "undefined") {
   window.addEventListener("jarela:credentials-changed", () => {
     cache.clear();
@@ -39,35 +33,18 @@ async function runProbe(c: Credential): Promise<CredentialProbeResult> {
       : { state: "error", message: res.error ?? "Probe failed", testedAt: Date.now() };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    // 404 — provider has no health probe registered. Treat as
-    // "no opinion" rather than a failure so we don't paint every
-    // non-LLM credential red.
-    if (/^404\b/.test(msg)) {
-      return { state: "unsupported", testedAt: Date.now() };
-    }
-    // 400 — unconfigured. Surfaces as red so the user knows the row is
-    // saved but unusable (e.g. partial fields).
+    // 404 = no probe registered for this provider ("no opinion"); anything else is red.
+    if (/^404\b/.test(msg)) return { state: "unsupported", testedAt: Date.now() };
     return { state: "error", message: msg, testedAt: Date.now() };
   }
 }
 
-// Fan out probes across every credential the panel currently shows and
-// return a stable Map by credential id. Re-runs only when the set of
-// credential ids actually changes, NOT on every reference update.
+// Probes every shown credential in parallel; re-runs only when the set of ids changes.
 export function useCredentialProbes(credentials: Credential[]): Map<string, CredentialProbeResult> {
-  const [results, setResults] = useState<Map<string, CredentialProbeResult>>(() => {
-    const m = new Map<string, CredentialProbeResult>();
-    for (const c of credentials) {
-      const cached = cache.get(cacheKey(c));
-      if (cached) m.set(c.id, cached);
-      else m.set(c.id, { state: "idle" });
-    }
-    return m;
-  });
+  const [results, setResults] = useState(() => new Map<string, CredentialProbeResult>(
+    credentials.map((c) => [c.id, cache.get(cacheKey(c)) ?? { state: "idle" }]),
+  ));
 
-  // Build a stable join key so we only re-run when the set of credential
-  // ids actually changes — the array reference flips on every refresh()
-  // but the underlying ids usually don't.
   const idsKey = credentials.map((c) => c.id).sort().join("|");
 
   useEffect(() => {
@@ -93,12 +70,7 @@ export function useCredentialProbes(credentials: Credential[]): Map<string, Cred
       pending.map(async (c) => {
         const r = await runProbe(c);
         cache.set(cacheKey(c), r);
-        if (cancelled) return;
-        setResults((prev) => {
-          const next = new Map(prev);
-          next.set(c.id, r);
-          return next;
-        });
+        if (!cancelled) setResults((prev) => new Map(prev).set(c.id, r));
       }),
     );
 

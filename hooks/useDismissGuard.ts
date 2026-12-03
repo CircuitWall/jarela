@@ -2,10 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { confirmAction } from "@/lib/ui/confirm";
 
 /**
- * Tracks whether `value` differs from its first settled snapshot. Pass
- * `ready=false` while async data is still loading so the snapshot is taken
- * after it arrives rather than before. Change `baselineKey` (e.g. the saved
- * server copy) to re-take the snapshot after a successful save.
+ * Whether `value` differs from its first settled snapshot. The snapshot waits for `ready`;
+ * changing `baselineKey` (e.g. the saved server copy) re-takes it.
  */
 export function useDirty(value: unknown, ready = true, baselineKey?: unknown): boolean {
   const json = JSON.stringify(value);
@@ -18,10 +16,8 @@ export function useDirty(value: unknown, ready = true, baselineKey?: unknown): b
 }
 
 /**
- * The one dismissal rule for modal editors. Backdrop click, Escape, the X
- * button and Cancel must all call the returned function: it ignores the
- * request while saving, closes immediately when clean, and asks before
- * discarding unsaved edits.
+ * The one dismissal rule for modal editors (backdrop, Escape, X, Cancel): ignored while
+ * saving, immediate when clean, confirmed before discarding unsaved edits.
  */
 export function useDismissGuard({ dirty, busy = false, onClose }: { dirty: boolean; busy?: boolean; onClose: () => void }): (after?: unknown) => void {
   return useCallback((after?: unknown) => {

@@ -2,24 +2,13 @@
 import { useCallback } from "react";
 import { api } from "@/api/client";
 import type { MemoryItem } from "@/api/types";
-import { useListState, type UnifiedHookResult } from "@/hooks/useListState";
+import { unified } from "@/hooks/hookUtils";
+import { useListState } from "@/hooks/useListState";
 
-export function useMemory(namespace?: string, search?: string): UnifiedHookResult<
-  { items: MemoryItem[]; loading: boolean; error: string | null },
-  {
-    refresh: () => Promise<void>;
-    create: (ns: string, key: string, value: unknown) => Promise<MemoryItem>;
-    update: (ns: string, key: string, value: unknown) => Promise<MemoryItem>;
-    remove: (ns: string, key: string) => Promise<void>;
-  }
-> {
-  const {
-    items,
-    setItems,
-    loading,
-    error,
-    refresh,
-  } = useListState<MemoryItem>({
+const matches = (i: MemoryItem, ns: string, key: string) => i.namespace === ns && i.key === key;
+
+export function useMemory(namespace?: string, search?: string) {
+  const { items, setItems, loading, error, refresh } = useListState<MemoryItem>({
     loader: () => api.memory.list(namespace, search),
   });
 
@@ -31,17 +20,14 @@ export function useMemory(namespace?: string, search?: string): UnifiedHookResul
 
   const update = useCallback(async (ns: string, key: string, value: unknown) => {
     const item = await api.memory.update(ns, key, value);
-    setItems((p) => p.map((i) => (i.namespace === ns && i.key === key ? item : i)));
+    setItems((p) => p.map((i) => (matches(i, ns, key) ? item : i)));
     return item;
   }, [setItems]);
 
   const remove = useCallback(async (ns: string, key: string) => {
     await api.memory.delete(ns, key);
-    setItems((p) => p.filter((i) => !(i.namespace === ns && i.key === key)));
+    setItems((p) => p.filter((i) => !matches(i, ns, key)));
   }, [setItems]);
 
-  const state = { items, loading, error };
-  const commands = { refresh, create, update, remove };
-
-  return { state, commands, items, loading, error, refresh, create, update, remove };
+  return unified({ items, loading, error }, { refresh, create, update, remove });
 }

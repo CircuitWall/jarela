@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
 import type { Credential, IntegrationAuthMode, IntegrationDefinition, IntegrationStatus } from "@/api/types";
+import { unified } from "@/hooks/hookUtils";
 import { confirmAction } from "@/lib/ui/confirm";
 import { errorMessage } from "@/lib/utils/error";
 import { isMaskedSecret } from "@/lib/utils/secret-mask";
@@ -41,11 +42,8 @@ function hasValue(raw: unknown): boolean {
   return raw != null && String(raw).trim() !== "";
 }
 
-/**
- * Selected auth mode for a definition with `auth_modes` (ADR-0139); null for flat definitions.
- * Edit: the credential's own mode. Default/create: the stored status mode. Then a saved
- * refresh token implies oauth, then the first declared mode.
- */
+// ADR-0139 auth mode (null for flat definitions): stored mode, else oauth when a refresh
+// token is saved, else the first declared mode.
 function initialAuthMethod(
   def: IntegrationDefinition, mode: CredentialEditorMode, status?: IntegrationStatus,
 ): CredentialAuthModeId | null {
@@ -119,6 +117,7 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef({ active: true });
 
+  // A different integration or credential starts a fresh session and an unpicked auth mode.
   useEffect(() => {
     const session = { active: true };
     sessionRef.current = session;
@@ -126,13 +125,9 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
     setTesting(false);
     setError(null);
     setTestResult(null);
-    return () => { session.active = false; };
-  }, [def.name, mode.kind, credential?.id]);
-
-  useEffect(() => {
-    // A different integration or credential starts a fresh, unpicked selection.
     pickedModeRef.current = false;
     setAuthMethodState(initialAuthMethod(def, mode, status));
+    return () => { session.active = false; };
     // Identity changes only; saved-mask refreshes are handled below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [def.name, mode.kind, credential?.id]);
@@ -232,7 +227,8 @@ export function useIntegrationCredential({ definition: def, mode, status, onChan
     }
   }
 
-  const state = { values, label, authMethod: authMethodValue, saving, testing, testResult, error };
-  const commands = { setValues, setLabel, setAuthMethod, setError, setTestResult, save, test, remove, promoteToDefault };
-  return { state, commands, ...state, ...commands };
+  return unified(
+    { values, label, authMethod: authMethodValue, saving, testing, testResult, error },
+    { setValues, setLabel, setAuthMethod, setError, setTestResult, save, test, remove, promoteToDefault },
+  );
 }
