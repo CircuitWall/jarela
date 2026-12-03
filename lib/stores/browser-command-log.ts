@@ -108,22 +108,9 @@ export function createBrowserCommandLog(cmdId: string, payload: BrowserCommandPa
     `INSERT OR REPLACE INTO browser_command_log
     (cmd_id,type,status,host,tab_id,summary,retryable,retry_payload,risk_level,risk_reasons,last_phase,last_progress_at,error,created_at,updated_at,completed_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    cmdId,
-    payload.type,
-    "queued",
-    sanitized.host,
-    null,
-    sanitized.summary,
-    sanitized.retryable ? 1 : 0,
-    sanitized.retry_payload ? JSON.stringify(sanitized.retry_payload) : null,
-    risk.level,
-    JSON.stringify(risk.reasons),
-    "queued",
-    t,
-    null,
-    t,
-    t,
-    null,
+    cmdId, payload.type, "queued", sanitized.host, null, sanitized.summary,
+    sanitized.retryable ? 1 : 0, sanitized.retry_payload ? JSON.stringify(sanitized.retry_payload) : null,
+    risk.level, JSON.stringify(risk.reasons), "queued", t, null, t, t, null,
   );
 }
 
@@ -214,19 +201,14 @@ function classifySanitizedRisk(payload: BrowserCommandPayload): { level: string 
   if (payload.type === "screenshot") reasons.push("captures visible page pixels");
   if (payload.type === "extract" && !payload.selector) reasons.push("reads the whole page");
   if (payload.type === "extract" && payload.format && payload.format !== "text") reasons.push("reads page markup");
-  if (payload.type === "fill" && SENSITIVE_FIELD_RE.test(`${payload.selector ?? ""} ${payload.name ?? ""}`)) {
-    reasons.push("sensitive field selector");
-  }
+  const sensitive = (field: { selector?: string; name?: string }) => SENSITIVE_FIELD_RE.test(`${field.selector ?? ""} ${field.name ?? ""}`);
+  if (payload.type === "fill" && sensitive(payload)) reasons.push("sensitive field selector");
   if (payload.type === "fill_many") {
     if (payload.fields.length >= 5) reasons.push("batch form fill");
-    if (payload.fields.some((field) => SENSITIVE_FIELD_RE.test(`${field.selector ?? ""} ${field.name ?? ""}`))) {
-      reasons.push("sensitive field in batch fill");
-    }
+    if (payload.fields.some(sensitive)) reasons.push("sensitive field in batch fill");
   }
   if (payload.type === "batch") {
-    if (payload.steps.some((step) => step.action === "fill" || step.action === "fill_many")) {
-      reasons.push("batch writes form state");
-    }
+    if (payload.steps.some((step) => step.action === "fill" || step.action === "fill_many")) reasons.push("batch writes form state");
     if (payload.steps.some((step) => step.action === "navigate")) reasons.push("batch navigates");
   }
   return reasons.length > 0 ? { level: "sensitive", reasons: Array.from(new Set(reasons)) } : { level: null, reasons: [] };
@@ -234,11 +216,6 @@ function classifySanitizedRisk(payload: BrowserCommandPayload): { level: string 
 
 const SENSITIVE_FIELD_RE = /pass|token|secret|otp|card|cvv|cvc|iban|ssn|personnummer|email|phone|address/i;
 
-/**
- * Human-readable target for the ledger and retry UI. Locators are kept
- * opaque-ish on purpose: the ledger stores the selector or an accessible
- * name, never resolved page content.
- */
 function describeLocator(locator: { selector?: string; ref?: number; role?: string; name?: string }): string {
   if (locator.selector) return locator.selector;
   if (locator.role && locator.name) return `${locator.role} "${locator.name}"`;
@@ -254,8 +231,7 @@ function hostFromUrl(value: string): string | null {
 function summarizeUrl(value: string): string {
   try {
     const url = new URL(value);
-    const path = `${url.pathname}${url.search ? "?…" : ""}${url.hash ? "#…" : ""}`;
-    return `${url.hostname}${path}`;
+    return `${url.hostname}${url.pathname}${url.search ? "?…" : ""}${url.hash ? "#…" : ""}`;
   } catch {
     return value;
   }

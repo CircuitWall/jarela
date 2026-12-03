@@ -2,10 +2,6 @@ import { randomUUID } from "node:crypto";
 import { withDbTransaction } from "@/lib/db/transaction";
 import { queryAll, queryOne, runSql } from "./sql";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
 export type BridgeKind = string;
 export type BridgeStatus = "disconnected" | "pairing" | "connected" | "error";
 
@@ -30,38 +26,13 @@ export interface BridgeRouteRow {
   remote_jid: string; // Specific JID, '*' catch-all, or comma-separated filter group
   agent_id: string;
   label: string | null;
-  // 1 = run the agent on inbound messages but suppress the outbound reply.
-  // Per-route so the same agent can auto-reply in one chat and stay silent
-  // in another (e.g. observer in a busy group, replier in a DM). Overrides
-  // `respond_to` — when set, nothing goes out regardless of role match.
   silent_mode: number;
-  // Which inbound sender role triggers an outbound reply on this route.
-  // - 'counterpart': agent answers the user's chat partner / group members
-  //   (the typical "auto-responder on my behalf" case; default).
-  // - 'user': agent only reacts to the user's own messages (expand /
-  //   translate-my-draft assistants).
-  // - 'device': the user talking through a paired device (e.g. a webhook
-  //   bridge) — neither a chat partner nor a message the user typed here.
-  // The agent always RUNS on every inbound message (so it sees the full
-  // conversation context) — this only gates whether the reply is sent.
   respond_to: "user" | "counterpart" | "device";
-  // Catch-up watermark: epoch-ms of the most recent inbound message that
-  // reached the agent on this route. The WhatsApp adapter uses it on
-  // reconnect to (a) skip backlog upserts older than the watermark and
-  // (b) tighten the inbound-id dedupe LRU. NULL = no watermark yet.
   last_seen_ts: number | null;
   created_at: string;
   updated_at: string;
 }
 
-/**
- * Per-bridge chat blocklist row. Independent from routes: when an entry
- * exists for (bridge_id, remote_jid), the router returns `null` for that
- * chat regardless of whether an explicit route or catch-all would match.
- * This is the "listen to everything except these chats" primitive — the
- * agent never sees the message, so no thread history, no memory writes,
- * no tools fire.
- */
 export interface BridgeIgnoreRow {
   id: string;
   bridge_id: string;
@@ -71,10 +42,6 @@ export interface BridgeIgnoreRow {
 }
 
 const now = () => new Date().toISOString();
-
-// ---------------------------------------------------------------------------
-// Bridge CRUD
-// ---------------------------------------------------------------------------
 
 export function listBridges(): BridgeRow[] {
   return queryAll<BridgeRow>("SELECT * FROM bridges ORDER BY created_at ASC");
@@ -104,7 +71,6 @@ export function updateBridge(
 ): BridgeRow | null {
   const existing = getBridge(id);
   if (!existing) return null;
-  // `null` is a meaningful value for the nullable columns, so only `undefined` keeps the stored one.
   const patched = <K extends keyof typeof patch>(key: K) => (patch[key] !== undefined ? patch[key] : existing[key]) as BridgeRow[K];
   const merged: BridgeRow = {
     ...existing,
@@ -122,16 +88,8 @@ export function updateBridge(
     `UPDATE bridges
      SET name=?, enabled=?, status=?, qr=?, last_error=?, paired_id=?, forward_group_profile_updates=?, forward_group_participants_updates=?, updated_at=?
      WHERE id=?`,
-    merged.name,
-    merged.enabled,
-    merged.status,
-    merged.qr,
-    merged.last_error,
-    merged.paired_id,
-    merged.forward_group_profile_updates,
-    merged.forward_group_participants_updates,
-    merged.updated_at,
-    id,
+    merged.name, merged.enabled, merged.status, merged.qr, merged.last_error, merged.paired_id,
+    merged.forward_group_profile_updates, merged.forward_group_participants_updates, merged.updated_at, id,
   );
   return merged;
 }
@@ -143,10 +101,6 @@ export function deleteBridge(id: string): boolean {
     return runSql("DELETE FROM bridges WHERE id=?", id) > 0;
   });
 }
-
-// ---------------------------------------------------------------------------
-// Route CRUD
-// ---------------------------------------------------------------------------
 
 export function listRoutes(bridgeId: string): BridgeRouteRow[] {
   return queryAll<BridgeRouteRow>("SELECT * FROM bridge_routes WHERE bridge_id=? ORDER BY created_at ASC", bridgeId);
@@ -185,13 +139,7 @@ export function createRoute(input: {
 
 export function updateRoute(
   id: string,
-  patch: {
-    remote_jid?: string;
-    agent_id?: string;
-    label?: string | null;
-    silent_mode?: boolean;
-    respond_to?: "user" | "counterpart" | "device";
-  },
+  patch: Partial<Pick<BridgeRouteRow, "remote_jid" | "agent_id" | "label" | "respond_to">> & { silent_mode?: boolean },
 ): BridgeRouteRow | null {
   const existing = getRoute(id);
   if (!existing) return null;
@@ -213,12 +161,6 @@ export function deleteRoute(id: string): boolean {
   return runSql("DELETE FROM bridge_routes WHERE id=?", id) > 0;
 }
 
-// Catch-up watermark. The WhatsApp adapter calls this with the
-// messageTimestamp (epoch ms) of the most recent inbound that reached the
-// agent. Only writes when `ts` is strictly greater than the persisted
-// value so out-of-order replays from the server-side backlog can't roll
-// the watermark backward. No-op when no route exists for the pair
-// (catch-all routing handles those at the dispatcher layer).
 export function bumpRouteLastSeenTs(bridgeId: string, remoteJid: string, ts: number): void {
   if (!Number.isFinite(ts) || ts <= 0) return;
   runSql(
@@ -227,26 +169,12 @@ export function bumpRouteLastSeenTs(bridgeId: string, remoteJid: string, ts: num
   );
 }
 
-// Per-chat watermarks for every explicitly routed chat on a bridge, loaded
-// once per upsert batch. Each chat is gated only by its own progress: a
-// bridge-wide maximum would drop chat B's offline backlog as soon as a newer
-// message from chat A had been delivered.
 export function getRouteLastSeenTsMap(bridgeId: string): Map<string, number> {
   const rows = queryAll<{ remote_jid: string; last_seen_ts: number }>(
     "SELECT remote_jid, last_seen_ts FROM bridge_routes WHERE bridge_id=? AND last_seen_ts IS NOT NULL", bridgeId,
   );
   return new Map(rows.map((r) => [r.remote_jid, r.last_seen_ts]));
 }
-
-// ---------------------------------------------------------------------------
-// Ignore-list CRUD (per-bridge chat blocklist)
-//
-// Independent from routes: an ignore entry short-circuits the router even
-// when an explicit route or catch-all would otherwise match. The intent
-// is "listen to everything EXCEPT these chats" — messages from ignored
-// chats are dropped before any agent runs, so no history, no memory, no
-// tools. Delete the entry to resume forwarding.
-// ---------------------------------------------------------------------------
 
 export function listIgnores(bridgeId: string): BridgeIgnoreRow[] {
   return queryAll<BridgeIgnoreRow>("SELECT * FROM bridge_ignores WHERE bridge_id=? ORDER BY created_at ASC", bridgeId);
@@ -256,17 +184,7 @@ export function isIgnored(bridgeId: string, remoteJid: string): boolean {
   return !!queryOne("SELECT 1 FROM bridge_ignores WHERE bridge_id=? AND remote_jid=? LIMIT 1", bridgeId, remoteJid);
 }
 
-/**
- * Add a chat to the bridge's ignore list. Idempotent — re-adding the
- * same (bridge_id, remote_jid) throws a SQLite UNIQUE violation which
- * the caller can surface as a 409. Callers who want upsert semantics
- * should catch and update the label separately.
- */
-export function addIgnore(input: {
-  bridge_id: string;
-  remote_jid: string;
-  label?: string | null;
-}): BridgeIgnoreRow {
+export function addIgnore(input: { bridge_id: string; remote_jid: string; label?: string | null }): BridgeIgnoreRow {
   const id = randomUUID();
   const t = now();
   runSql("INSERT INTO bridge_ignores (id, bridge_id, remote_jid, label, created_at) VALUES (?, ?, ?, ?, ?)",

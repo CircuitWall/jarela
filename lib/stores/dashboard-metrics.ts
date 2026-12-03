@@ -32,20 +32,15 @@ export interface DashboardTierTokens {
   warm_tokens: number;
   facts_tokens: number;
   overhead_tokens: number;
-  /** Sum of the four tiers — convenience for stacked-bar totals. */
   measured_input_tokens: number;
 }
 
 export interface DashboardDataQuality {
-  /** Assistant turns in the window that have an immutable message_usage snapshot. */
   measured_messages: number;
-  /** Assistant turns falling back to content-length estimates. */
   estimated_messages: number;
-  /** measured / (measured + estimated), 0..1; 1 when no traffic. */
   measured_pct: number;
 }
 
-/** Cost and token totals shared by every per-day and attribution row. */
 export interface DashboardUsageTotals {
   input_tokens_est: number;
   output_tokens_est: number;
@@ -60,10 +55,6 @@ export interface DashboardSeriesPoint extends DashboardUsageTotals {
   tool_errors: number;
   success_rate: number;
   error_rate: number;
-  /** Per-tier breakdown of authoritative snapshot input tokens for the
-   *  day. Zero for legacy rows with no message_usage entry — these are
-   *  surfaced via the `data_quality` chip instead so users know the bar
-   *  reflects only measured traffic. */
   tier_tokens: DashboardTierTokens;
 }
 
@@ -158,8 +149,6 @@ type UsageRow = {
   provider: string | null;
   model_id: string | null;
   model_config_name: string | null;
-  // ADR-0041: when present, these snapshotted values are authoritative
-  // for this assistant turn. Provider/model/agent_name override the JOIN.
   mu_input_tokens: number | null;
   mu_output_tokens: number | null;
   mu_cost_usd: number | null;
@@ -176,12 +165,8 @@ type UsageRow = {
   mu_cache_creation: number | null;
 };
 
-type TierBucket = {
-  hot: number;
-  warm: number;
-  facts: number;
-  overhead: number;
-};
+const TIERS = ["hot", "warm", "facts", "overhead"] as const;
+type TierBucket = Record<(typeof TIERS)[number], number>;
 
 type DayBucket = {
   inputTokens: number;
@@ -241,7 +226,6 @@ export async function getDashboardMetrics(
   const since = new Date(now.getTime() - (boundedDays * 24 * 60 * 60 * 1000)).toISOString();
   const db = getDb();
   const tables = getPricingTables();
-  // total_changes covers this connection; data_version covers other writers.
   const { changes } = db.prepare("SELECT total_changes() AS changes").get() as { changes: number };
   const { data_version: dataVersion } = db.prepare("PRAGMA data_version").get() as { data_version: number };
   if (metricsCache?.db === db && metricsCache.changes === changes
@@ -254,17 +238,18 @@ export async function getDashboardMetrics(
     return metricsCache.metrics;
   }
 
-  const queryStarted = performance.now();
-  const rows = readDashboardUsage(db, since);
-  if (timings) timings.queryMs = performance.now() - queryStarted;
-  const aggregateStarted = performance.now();
-  const dayMap = seedDayBuckets(now, boundedDays);
-  const { totals, attribution, days: dayBreakdowns } = aggregateDashboardUsage(rows, tables, dayMap);
-  const series = buildDashboardSeries(dayMap);
-  if (timings) timings.aggregateMs = performance.now() - aggregateStarted;
-  const toolStatsStarted = performance.now();
-  const topTools = dashboardTopTools();
-  if (timings) timings.toolStatsMs = performance.now() - toolStatsStarted;
+  const timed = <T>(key: "queryMs" | "aggregateMs" | "toolStatsMs", run: () => T): T => {
+    const started = performance.now();
+    const result = run();
+    if (timings) timings[key] = performance.now() - started;
+    return result;
+  };
+  const rows = timed("queryMs", () => readDashboardUsage(db, since));
+  const { totals, attribution, days: dayBreakdowns, series } = timed("aggregateMs", () => {
+    const dayMap = seedDayBuckets(now, boundedDays);
+    return { ...aggregateDashboardUsage(rows, tables, dayMap), series: buildDashboardSeries(dayMap) };
+  });
+  const topTools = timed("toolStatsMs", dashboardTopTools);
   const metrics: DashboardMetrics = {
     generated_at: now.toISOString(),
     days: boundedDays,
@@ -337,7 +322,6 @@ type UsageAttribution = {
 
 function resolveDashboardUsage(row: UsageRow, threadHasSnapshot: boolean, tables: PricingTables) {
   const hasSnapshot = row.mu_input_tokens != null;
-  // Snapshot attribution is authoritative only when a snapshot exists.
   const pick = <T>(snapshot: T | null, joined: T) => (hasSnapshot ? snapshot ?? joined : joined);
   const attribution: UsageAttribution = {
     agentId: pick(row.mu_agent_id, row.agent_id),
@@ -441,7 +425,6 @@ function addDashboardDay(bucket: DayBucket, usage: ResolvedDashboardUsage, tools
 }
 
 function aggregateDashboardUsage(rows: UsageRow[], tables: PricingTables, dayMap: Map<string, DayBucket>) {
-  // Only provider-token snapshots suppress user estimates, not context-only snapshots.
   const snapshotThreadIds = new Set(rows.filter((row) => row.mu_input_tokens != null && row.mu_input_tokens > 0)
     .map((row) => row.thread_id));
   const attribution = createAttributionMaps();
@@ -520,26 +503,13 @@ function dashboardTopTools(): DashboardToolTop[] {
         last_called_at: row.last_called_at,
       } satisfies DashboardToolTop;
     })
-    .sort((a, b) => {
-      if (b.call_count !== a.call_count) return b.call_count - a.call_count;
-      if (b.score !== a.score) return b.score - a.score;
-      return a.name.localeCompare(b.name);
-    })
+    .sort((a, b) => b.call_count - a.call_count || b.score - a.score || a.name.localeCompare(b.name))
     .slice(0, 10);
 }
 
 function toDashboardRate(provider: string, rates: ProviderRates): DashboardProviderRate {
-  return {
-    provider,
-    input_per_1m_usd: rates.inputPer1M,
-    output_per_1m_usd: rates.outputPer1M,
-    source: rates.source,
-    inferred: rates.inferred,
-    confidence: rates.confidence,
-    ok: rates.ok,
-    status: rates.status,
-    error: rates.error,
-  };
+  const { inputPer1M, outputPer1M, source, inferred, confidence, ok, status, error } = rates;
+  return { provider, input_per_1m_usd: inputPer1M, output_per_1m_usd: outputPer1M, source, inferred, confidence, ok, status, error };
 }
 
 function dashboardPricing(tables: PricingTables): DashboardMetrics["pricing"] {
@@ -574,8 +544,6 @@ function emptyDayBucket(): DayBucket {
   };
 }
 
-const TIERS = ["hot", "warm", "facts", "overhead"] as const;
-
 function emptyTierBucket(): TierBucket {
   return { hot: 0, warm: 0, facts: 0, overhead: 0 };
 }
@@ -596,10 +564,7 @@ function addCostBreakdown(target: DashboardCostBreakdown, costs: DashboardCostBr
 
 function tierBucketToTokens(b: TierBucket): DashboardTierTokens {
   return {
-    hot_tokens: b.hot,
-    warm_tokens: b.warm,
-    facts_tokens: b.facts,
-    overhead_tokens: b.overhead,
+    hot_tokens: b.hot, warm_tokens: b.warm, facts_tokens: b.facts, overhead_tokens: b.overhead,
     measured_input_tokens: b.hot + b.warm + b.facts + b.overhead,
   };
 }
@@ -615,33 +580,23 @@ export function computeDataQuality(measured: number, estimated: number): Dashboa
 
 function estimateTokens(text: string): number {
   const trimmed = text.trim();
-  if (!trimmed) return 0;
-  return Math.max(1, Math.ceil(trimmed.length / CHARS_PER_TOKEN));
+  return trimmed ? Math.max(1, Math.ceil(trimmed.length / CHARS_PER_TOKEN)) : 0;
 }
 
 function summarizeEvents(raw: string): { calls: number; successes: number; errors: number } {
   const events = parseJsonArrayColumn(raw) as PersistedToolEvent[];
   const resultById = new Map<string, boolean>();
   for (const ev of events) {
-    if (!ev || ev.phase !== "result") continue;
-    const key = ev.id || `${ev.phase}:${ev.name}`;
-    resultById.set(key, !isErrorPayload(ev.payload));
+    if (ev?.phase === "result") resultById.set(ev.id || `${ev.phase}:${ev.name}`, !isErrorPayload(ev.payload));
   }
-
   let calls = 0;
   let successes = 0;
-  let errors = 0;
-
   for (const ev of events) {
-    if (!ev || ev.phase !== "call") continue;
+    if (ev?.phase !== "call") continue;
     calls += 1;
-    const key = ev.id || `${ev.phase}:${ev.name}`;
-    const ok = resultById.get(key);
-    if (ok === true) successes += 1;
-    else errors += 1;
+    if (resultById.get(ev.id || `${ev.phase}:${ev.name}`) === true) successes += 1;
   }
-
-  return { calls, successes, errors };
+  return { calls, successes, errors: calls - successes };
 }
 
 function isErrorPayload(payload: unknown): boolean {

@@ -44,11 +44,6 @@ export function notifyAdvertisementSourceChanged(agentId: string): void {
     console.warn("[advertisements] config saved but metadata invalidation failed");
   }
 }
-/**
- * Rolling-hour call budget, per agent. A shared ledger let one agent's
- * generation consume the budget that another agent needed after a roster-wide
- * source change, so each agent now has its own key.
- */
 export function reserveAdvertisementCall(agentId: string, timestamp: number, limit: number): boolean {
   return withDbTransaction(() => {
     const key = `agent-advertisement-usage:${agentId}`;

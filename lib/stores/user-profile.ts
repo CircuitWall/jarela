@@ -2,8 +2,6 @@ import { queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
-// Legacy API preference. Migrated once to agent usage profiles (ADR-0105);
-// retained for compatibility, no longer read by credential discovery.
 export type UserPreset = "home" | "work" | "dev" | "custom";
 
 export interface UserProfileRow {
@@ -13,16 +11,12 @@ export interface UserProfileRow {
   about: string;
   created_at: string;
   updated_at: string;
-  // ── Geolocation (opt-in) ─────────────────────────────────────────────
-  // Populated by the client (navigator.geolocation) only when
-  // location_consent === 1. All five fields are null when sharing is off.
   location_lat: number | null;
   location_lng: number | null;
   location_accuracy_m: number | null;
   location_label: string | null;
   location_updated_at: string | null;
   location_consent: number; // 0 | 1
-  // ── Persona ──────────────────────────────────────────────────────────
   preset: UserPreset | null;
 }
 
@@ -30,15 +24,9 @@ export function getUserProfile(): UserProfileRow | null {
   return queryOne<UserProfileRow>("SELECT * FROM user_profile WHERE id='me'");
 }
 
-export function upsertUserProfile(
-  name: string,
-  icon: string | null,
-  about: string,
-): UserProfileRow {
+export function upsertUserProfile(name: string, icon: string | null, about: string): UserProfileRow {
   const t = now();
   const created_at = getUserProfile()?.created_at ?? t;
-  // Preserve location columns on profile edit — we only update them via the
-  // dedicated location endpoints.
   runSql(
     `INSERT INTO user_profile (id, name, icon, about, created_at, updated_at)
      VALUES ('me', ?, ?, ?, ?, ?)
@@ -62,16 +50,8 @@ export function setLocationConsent(consent: boolean): UserProfileRow {
   return getUserProfile()!;
 }
 
-export function updateUserLocation(input: {
-  lat: number;
-  lng: number;
-  accuracy_m?: number | null;
-  label?: string | null;
-}): UserProfileRow {
-  const existing = getUserProfile();
-  if (!existing || existing.location_consent !== 1) {
-    throw new Error("location sharing is not enabled");
-  }
+export function updateUserLocation(input: { lat: number; lng: number; accuracy_m?: number | null; label?: string | null }): UserProfileRow {
+  if (getUserProfile()?.location_consent !== 1) throw new Error("location sharing is not enabled");
   const t = now();
   runSql(
     `UPDATE user_profile SET
@@ -90,7 +70,6 @@ export function setUserPreset(preset: UserPreset | null): UserProfileRow {
   return getUserProfile()!;
 }
 
-/** Ensure the singleton row exists so an UPDATE has something to touch. */
 function ensureUserProfile(): void {
   if (!getUserProfile()) upsertUserProfile("", null, "");
 }

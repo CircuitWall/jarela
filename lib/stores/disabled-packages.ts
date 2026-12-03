@@ -1,13 +1,3 @@
-// Disabled-state for in-tree default LangChain packages.
-//
-// Default packages (Atlassian, GitHub, Jira Align — see
-// lib/tools/packages/default-packages.ts) ship with Jarela and are registered at
-// process boot. Operators may want to silence one without uninstalling
-// the npm dependency: this table records that intent.
-//
-// Missing row = enabled (default-on, matching builtin_tool_categories
-// semantics). Disabled defaults are skipped during boot registration and
-// can be flipped back on at runtime via the packages API.
 import { queryAll, queryOne, runSql } from "./sql";
 
 const now = (): string => new Date().toISOString();

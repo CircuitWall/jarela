@@ -8,27 +8,10 @@ import { decryptIfNeeded, encrypt } from "@/lib/crypto/envelope";
 const now = () => new Date().toISOString();
 
 export type ActionKind =
-  | "install_mcp"
-  | "toggle_mcp"
-  | "update_agent_tools"
-  | "enable_tool_category"
-  | "enable_dropin_tool"
-  | "update_agent"
-  // Added by ADR-0010 (agent-led setup).
-  | "start_oauth"
-  | "set_provider_key"
-  | "enable_integration"
-  // Added by ADR-0036 (agent-driven harness edits).
-  | "upsert_harness"
-  // Browser allow-list: the agent asks once for a host it needs to act on.
-  | "allow_site"
-  | "write_skill"
-  | "ask_choice"
-  | "execute_skill"
-  | "execute_workflow"
-  | "authoring_operation"
-  | "update_scheduled_task_prompt"
-  | "update_watcher_prompt";
+  | "install_mcp" | "toggle_mcp" | "update_agent_tools" | "enable_tool_category" | "enable_dropin_tool"
+  | "update_agent" | "start_oauth" | "set_provider_key" | "enable_integration" | "upsert_harness"
+  | "allow_site" | "write_skill" | "ask_choice" | "execute_skill" | "execute_workflow"
+  | "authoring_operation" | "update_scheduled_task_prompt" | "update_watcher_prompt";
 
 export type ActionStatus = "pending" | "approved" | "denied" | "failed";
 
@@ -107,11 +90,7 @@ export function reservePendingApproval(id: string): PendingActionRow | null {
   });
 }
 
-export function setActionStatus(
-  id: string,
-  status: ActionStatus,
-  result: unknown,
-): PendingActionRow | null {
+export function setActionStatus(id: string, status: ActionStatus, result: unknown): PendingActionRow | null {
   return withSystemSignalTransaction(() => {
     const prior = getPendingAction(id);
     if (prior && prior.status !== "pending") {

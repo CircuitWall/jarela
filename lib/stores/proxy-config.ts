@@ -1,20 +1,3 @@
-// Proxy configuration store (ADR-0009, extended ADR-0012).
-//
-// Single-row table proxy_config. Non-secret columns are plaintext for
-// diagnostics; only `password` is wrapped through lib/crypto/envelope.ts
-// so the on-disk DB cannot reveal the proxy credential. `ca_bundle` is
-// a PEM (public cert) so it stays plaintext as well.
-//
-// Two read shapes:
-//   - getProxyConfigStatus(): UI shape — password masked as SECRET_MASK
-//   - getProxyConfigRaw():    server-only — returns the real password
-//                             so lib/proxy/dispatcher.ts can build a
-//                             ProxyAgent
-//
-// The save handler accepts SECRET_MASK as the sentinel for "keep
-// existing password" so the UI can echo back the masked form without
-// blanking the secret.
-
 import { isIPv6 } from "node:net";
 import { decryptIfNeeded, encrypt } from "@/lib/crypto/envelope";
 import { SECRET_MASK } from "@/lib/stores/integrations";
@@ -57,30 +40,18 @@ interface Row extends Omit<ProxyConfigRaw, "mode" | "scheme"> {
 }
 
 const DEFAULT_STATUS: ProxyConfigStatus = {
-  mode: "off",
-  scheme: "http",
-  host: null,
-  port: null,
-  username: null,
-  password: null,
-  no_proxy: null,
-  ca_bundle: null,
-  updated_at: null,
+  mode: "off", scheme: "http", host: null, port: null, username: null, password: null,
+  no_proxy: null, ca_bundle: null, updated_at: null,
 };
 
 export function getProxyConfigStatus(): ProxyConfigStatus {
   const row = readRow();
-  if (!row) return DEFAULT_STATUS;
-  return fromRow(row, row.password ? SECRET_MASK : null);
+  return row ? fromRow(row, row.password ? SECRET_MASK : null) : DEFAULT_STATUS;
 }
 
-// Server-only. Decrypts the password envelope. Never expose this to the
-// API surface — the dispatcher and any future test endpoint are the only
-// legitimate callers.
 export function getProxyConfigRaw(): ProxyConfigRaw | null {
   const row = readRow();
-  if (!row) return null;
-  return fromRow(row, row.password ? decryptIfNeeded(row.password) : null);
+  return row ? fromRow(row, row.password ? decryptIfNeeded(row.password) : null) : null;
 }
 
 function fromRow(row: Row, password: string | null): ProxyConfigRaw {
@@ -92,14 +63,11 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
 
   const scheme: ProxyScheme = input.scheme === "https" ? "https" : "http";
 
-  // Manual mode requires host + port. system / off don't.
   let host = nullable(input.host);
   if (input.mode === "manual") {
     if (!host) return { error: "host is required in manual mode" };
     const normalisedHost = normaliseProxyHost(host);
-    if (!normalisedHost) {
-      return { error: "host must be a hostname or IP address, without scheme, port, path or credentials" };
-    }
+    if (!normalisedHost) return { error: "host must be a hostname or IP address, without scheme, port, path or credentials" };
     host = normalisedHost;
     if (input.port == null) return { error: "port must be between 1 and 65535" };
   }
@@ -107,7 +75,6 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
     return { error: "port must be between 1 and 65535" };
   }
 
-  // CA bundle: empty/null clears; non-empty must look like PEM.
   let storedCaBundle: string | null = null;
   if (input.ca_bundle != null && input.ca_bundle.trim().length > 0) {
     if (!input.ca_bundle.includes("-----BEGIN CERTIFICATE-----")) {
@@ -116,13 +83,9 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
     storedCaBundle = input.ca_bundle;
   }
 
-  // Preserve existing password when the UI echoes back the masked sentinel.
-  let storedPassword: string | null = null;
-  if (input.password === SECRET_MASK) {
-    storedPassword = readRow()?.password ?? null;
-  } else if (input.password && input.password.length > 0) {
-    storedPassword = encrypt(input.password);
-  }
+  const storedPassword = input.password === SECRET_MASK
+    ? (readRow()?.password ?? null)
+    : input.password ? encrypt(input.password) : null;
 
   runSql(
     `INSERT INTO proxy_config (id, mode, scheme, host, port, username, password, no_proxy, ca_bundle, updated_at)
@@ -137,15 +100,8 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
        no_proxy = excluded.no_proxy,
        ca_bundle = excluded.ca_bundle,
        updated_at = excluded.updated_at`,
-    input.mode,
-    scheme,
-    host,
-    input.port ?? null,
-    nullable(input.username),
-    storedPassword,
-    nullable(input.no_proxy),
-    storedCaBundle,
-    new Date().toISOString(),
+    input.mode, scheme, host, input.port ?? null, nullable(input.username), storedPassword,
+    nullable(input.no_proxy), storedCaBundle, new Date().toISOString(),
   );
 
   return getProxyConfigStatus();
@@ -171,18 +127,11 @@ function normaliseScheme(s: string | null | undefined): ProxyScheme {
   return s === "https" ? "https" : "http";
 }
 
-// The dispatcher builds `${scheme}://${auth}${host}:${port}`, so a pasted URL
-// or host:port would produce an unusable proxy URL. IPv6 is stored unbracketed;
-// the dispatcher adds the brackets.
 function normaliseProxyHost(host: string): string | null {
   const unbracketed = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-  if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(unbracketed)) return unbracketed;
-  if (isIPv6(unbracketed)) return unbracketed;
-  return null;
+  return /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(unbracketed) || isIPv6(unbracketed) ? unbracketed : null;
 }
 
 function nullable(v: string | null | undefined): string | null {
-  if (v == null) return null;
-  const trimmed = v.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return v?.trim() || null;
 }

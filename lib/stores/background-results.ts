@@ -68,8 +68,6 @@ export function readBackgroundResultReference(name: string, threadId: string | u
   const bytes = Buffer.from(contents, "utf8");
   const requestedOffset = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
   const requestedLimit = Number.isFinite(limit) ? Math.min(1024 * 1024, Math.max(1, Math.floor(limit))) : 4096;
-  // Same boundary rule as spilled refs: a caller offset inside a character is
-  // realigned to its lead byte instead of failing the read.
   const window = utf8ByteWindow(bytes, requestedOffset, requestedLimit);
   const start = window.start;
   let end = window.end;
@@ -79,8 +77,6 @@ export function readBackgroundResultReference(name: string, threadId: string | u
   while (Buffer.byteLength(JSON.stringify(response)) > maxEncodedBytes) {
     if (end - start <= 4) return { ok: false, status: "error", error: "Inline output budget is too small for protected result paging" };
     const halved = utf8ByteWindow(bytes, start, Math.floor((end - start) / 2)).end;
-    // A single character wider than the remaining budget cannot be split; the
-    // page would repeat forever if we kept halving it.
     if (halved >= end) return { ok: false, status: "error", error: "Inline output budget is too small for protected result paging" };
     end = halved;
     response = page();

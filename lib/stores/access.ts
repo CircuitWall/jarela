@@ -3,18 +3,12 @@ import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
 const now = () => new Date().toISOString();
 
-// `last_seen_at` is a coarse "still active" marker, but it is written from the
-// auth check that runs on every tailnet request. Each write takes the WAL write
-// lock and fsyncs, and a single-row update was measured at 500ms under load —
-// a 500ms event-loop stall for a display-only timestamp. Record it at most
-// once per window per identity.
 const LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60 * 1000;
 
 function lastSeenWrites(): Map<string, number> {
   return getOrCreateGlobal<Map<string, number>>("__jarela_access_last_seen_writes", () => new Map());
 }
 
-/** Test seam: forget the write throttle so the next call writes again. */
 export function __resetLastSeenThrottleForTests(): void {
   lastSeenWrites().clear();
 }
@@ -59,7 +53,6 @@ export function touchLastSeen(identity: string): void {
   try {
     runSql("UPDATE access_whitelist SET last_seen_at=? WHERE identity=?", now(), identity);
   } catch {
-    // best-effort — never let this fail a request; retry on the next call
     writes.delete(identity);
   }
 }

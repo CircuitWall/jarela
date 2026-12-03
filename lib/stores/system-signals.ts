@@ -204,12 +204,6 @@ export function commitSystemSignalTranscript<Result>(batch: SystemSignalBatch, p
       acknowledged = acknowledgeSystemSignals(batch);
       return persisted;
     });
-    // The transcript is the artifact the turn exists to produce. When the
-    // lease expired while the turn was still running (a long tool call, an
-    // approval wait, a suspended host), the deliveries are no longer ours:
-    // they go back to the outbox and are retried. Discarding a finished reply
-    // over that bookkeeping is the worse outcome, so keep the transcript,
-    // hand back whatever we still own, and leave a diagnostic trail.
     if (!acknowledged) {
       console.warn("[system-signals] delivery lease lost before transcript commit; transcript kept, deliveries retried", {
         agent_id: batch.agentId, thread_id: batch.threadId, signals: batch.signals.length,

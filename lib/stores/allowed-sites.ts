@@ -1,26 +1,7 @@
-// Allowed-sites store. A row represents a host the user has approved the
-// agent to use as them. The single approval grants both:
-//
-//   1. browser-RPC navigation — the extension may drive a tab on this
-//      host on the agent's behalf
-//   2. cookie passthrough — cookies the extension scrapes for this host
-//      (via chrome.cookies.onChanged) get attached to web_fetch requests
-//
-// The two capabilities live on the same row by design: removing a host
-// instantly disables both.
-//
-// Hostname matching is suffix-based: an allow-list entry for `example.com`
-// covers requests to `example.com` and `*.example.com`, but does NOT cover
-// `notexample.com`. The matched entry is what cookies are stored under
-// and what `last_used_at` updates against.
-//
-// Cookie blobs are envelope-encrypted (lib/crypto/envelope.ts) — same
-// scheme as proxy passwords. The UI never receives cookie values; only
-// `has_cookies: boolean` and `cookies_updated_at`.
-
 import { decrypt, encrypt, isEncrypted } from "@/lib/crypto/envelope";
 import { queryAll, queryOne, runSql } from "./sql";
 
+// Cookie blobs are envelope-encrypted; the UI never receives cookie values.
 export interface AllowedSiteStatus {
   hostname: string;
   ssrf_bypass: boolean;
@@ -30,10 +11,6 @@ export interface AllowedSiteStatus {
   cookies_updated_at: string | null;
 }
 
-// Mirror of chrome.cookies.Cookie — only the fields we need to replay a
-// cookie as a request header. The browser handles the actual cookie jar
-// semantics on the client side; we just relay name/value pairs filtered
-// by path/secure/expiry at attach time.
 export interface CookieRecord {
   name: string;
   value: string;
@@ -67,11 +44,8 @@ const ROW_COLS = "hostname, ssrf_bypass, cookies_blob, created_at, last_used_at,
 function normaliseHost(input: string): string | null {
   if (typeof input !== "string") return null;
   const trimmed = input.trim().toLowerCase().replace(/\.+$/, "");
-  if (!trimmed) return null;
-  if (trimmed.length > 253) return null;
-  if (HOSTNAME_RE.test(trimmed)) return trimmed;
-  if (IPV4_RE.test(trimmed)) return trimmed;
-  return null;
+  if (!trimmed || trimmed.length > 253) return null;
+  return HOSTNAME_RE.test(trimmed) || IPV4_RE.test(trimmed) ? trimmed : null;
 }
 
 function rowToStatus(row: Row): AllowedSiteStatus {
@@ -89,9 +63,7 @@ export function listAllowedSites(): AllowedSiteStatus[] {
   return queryAll<Row>(`SELECT ${ROW_COLS} FROM allowed_sites ORDER BY hostname`).map(rowToStatus);
 }
 
-export function addAllowedSite(
-  input: AddAllowedSiteInput,
-): AllowedSiteStatus | { error: string } {
+export function addAllowedSite(input: AddAllowedSiteInput): AllowedSiteStatus | { error: string } {
   const host = normaliseHost(input.hostname);
   if (!host) return { error: "hostname is not a valid DNS host or IPv4 address" };
   const bypass = input.ssrf_bypass === true ? 1 : 0;
@@ -122,31 +94,13 @@ export function setSsrfBypass(hostname: string, bypass: boolean): boolean {
   return runSql("UPDATE allowed_sites SET ssrf_bypass = ? WHERE hostname = ?", bypass ? 1 : 0, host) > 0;
 }
 
-// Returns the first allow-list entry whose hostname is `host` or a parent
-// suffix of `host` (e.g. host=foo.bar.example.com matches an entry of
-// `bar.example.com` or `example.com`). Walking from the most specific
-// suffix outward means a more-specific allow-list entry wins if both
-// happen to be present. Returns null when no entry matches.
 function findMatchingEntry(host: string): Row | null {
-  const lower = host.toLowerCase();
-  // Build the suffix list: foo.bar.example.com, bar.example.com,
-  // example.com, com. We could prepare a single OR-clause query, but
-  // sqlite's planner handles a small IN list cleanly enough.
-  const suffixes: string[] = [];
-  let i = 0;
-  while (i < lower.length) {
-    suffixes.push(lower.slice(i));
-    const dot = lower.indexOf(".", i);
-    if (dot < 0) break;
-    i = dot + 1;
-  }
-  if (suffixes.length === 0) return null;
+  const labels = host.toLowerCase().split(".");
+  const suffixes = labels.map((_, i) => labels.slice(i).join("."));
   const placeholders = suffixes.map(() => "?").join(",");
   const rows = queryAll<Row>(`SELECT ${ROW_COLS} FROM allowed_sites WHERE hostname IN (${placeholders})`, ...suffixes);
-  if (rows.length === 0) return null;
-  // Prefer the most-specific match (longest hostname).
   rows.sort((a, b) => b.hostname.length - a.hostname.length);
-  return rows[0];
+  return rows[0] ?? null;
 }
 
 export interface HostMatch {
@@ -157,22 +111,11 @@ export interface HostMatch {
 
 export function isHostAllowed(host: string): HostMatch {
   const norm = normaliseHost(host);
-  if (!norm) return { allowed: false, matchedHostname: null, ssrfBypass: false };
-  const row = findMatchingEntry(norm);
+  const row = norm ? findMatchingEntry(norm) : null;
   if (!row) return { allowed: false, matchedHostname: null, ssrfBypass: false };
-  return {
-    allowed: true,
-    matchedHostname: row.hostname,
-    ssrfBypass: row.ssrf_bypass === 1,
-  };
+  return { allowed: true, matchedHostname: row.hostname, ssrfBypass: row.ssrf_bypass === 1 };
 }
 
-// Stores cookies for an allow-listed host. Returns false (no write) if
-// the host is not on the allow-list — the API route translates this to
-// 403. The blob is the raw JSON of the cookie array, encrypted as a
-// single string. We do NOT pre-flatten to a Cookie header at write time
-// because per-request filtering (path, secure, expiry) needs the
-// structured form.
 export function putCookies(hostname: string, cookies: CookieRecord[]): boolean {
   const host = normaliseHost(hostname);
   if (!host) return false;
@@ -182,11 +125,6 @@ export function putCookies(hostname: string, cookies: CookieRecord[]): boolean {
   return true;
 }
 
-// Server-only. Resolves the URL's host against the allow-list, filters the
-// stored cookies for the URL's path/secure/expiry, and returns the joined
-// "name=value; …" string. Bumps last_used_at as a side effect so the UI
-// can show when a host was last consulted. Returns null when no allow-list
-// match, no stored cookies, or no cookies pass the filter.
 export function getCookieHeaderForUrl(url: string): string | null {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return null; }
@@ -225,24 +163,12 @@ export function getCookieHeaderForUrl(url: string): string | null {
   return out.join("; ");
 }
 
-// RFC 6265 §5.1.3 domain matching. A cookie with domain "example.com"
-// matches request host "example.com" and "*.example.com". A leading dot
-// on the cookie's domain is legacy syntax and means the same thing.
 function cookieDomainMatches(reqHost: string, cookieDomain: string): boolean {
   const cd = cookieDomain.replace(/^\./, "").toLowerCase();
-  if (!cd) return false;
-  if (reqHost === cd) return true;
-  return reqHost.endsWith("." + cd);
+  return Boolean(cd) && (reqHost === cd || reqHost.endsWith("." + cd));
 }
 
-// RFC 6265 §5.1.4. Cookie path "/" matches everything. Otherwise the
-// request path must equal the cookie path or have it as a directory
-// prefix (e.g. cookie path "/admin" matches "/admin", "/admin/users",
-// but not "/administrator").
 function cookiePathMatches(reqPath: string, cookiePath: string): boolean {
-  if (cookiePath === "/" || !cookiePath) return true;
-  if (reqPath === cookiePath) return true;
-  if (reqPath.startsWith(cookiePath + "/")) return true;
-  if (cookiePath.endsWith("/") && reqPath.startsWith(cookiePath)) return true;
-  return false;
+  return cookiePath === "/" || !cookiePath || reqPath === cookiePath || reqPath.startsWith(cookiePath + "/")
+    || (cookiePath.endsWith("/") && reqPath.startsWith(cookiePath));
 }

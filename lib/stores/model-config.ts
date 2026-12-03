@@ -8,21 +8,14 @@ import { parseJsonObjectColumn, queryAll, queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
-export function withModelConfigMutation<T>(
-  name: string,
-  operation: () => T | Promise<T>,
-): Promise<T> {
+export function withModelConfigMutation<T>(name: string, operation: () => T | Promise<T>): Promise<T> {
   return withKeyedMutation(`model-config:${name}`, operation);
 }
 
 export interface ModelConfigRow {
   name: string; provider: string; model_id: string;
   params: string; is_default: number;
-  // ADR-0102: 0 hides the config from model selection, routing, and the
-  // default fallback without deleting it. Optional for rows built in tests.
   enabled?: number;
-  // NULL until the row is explicitly bound or the one-time 3.0 credential
-  // migration lifts a legacy inline api_key into a credential row.
   credential_id?: string | null;
   created_at: string; updated_at: string;
 }
@@ -37,8 +30,6 @@ export function isModelConfigEnabled(cfg: Pick<ModelConfigRow, "enabled"> | null
   return !!cfg && cfg.enabled !== 0;
 }
 
-// `params` holds the provider API key alongside hyperparameters and is
-// stored encrypted at rest (ADR-0005). Decrypt before returning rows.
 function decryptRow<T extends { params: string }>(row: T): T {
   return { ...row, params: decryptIfNeeded(row.params) };
 }
@@ -47,7 +38,6 @@ export function listModelConfigs(): ModelConfigRow[] {
   return queryAll<ModelConfigRow>("SELECT * FROM model_configs ORDER BY is_default DESC, name ASC").map(decryptRow);
 }
 
-/** Model configs that may be offered for selection or routing. */
 export function listEnabledModelConfigs(): ModelConfigRow[] {
   return listModelConfigs().filter(isModelConfigEnabled);
 }
@@ -63,18 +53,12 @@ export function getDefaultModelConfig(): ModelConfigRow | null {
   return row ? decryptRow(row) : null;
 }
 
-/**
- * Resolve the config a run should use: the named config when it exists and is
- * enabled, otherwise the workspace default. A disabled assignment therefore
- * falls back without being cleared, so re-enabling restores it.
- */
 export function resolveRunnableModelConfig(name: string | null | undefined): ModelConfigRow | null {
   const named = name ? getModelConfig(name) : null;
   if (named && isModelConfigEnabled(named)) return named;
   return getDefaultModelConfig();
 }
 
-/** Atomically make `name` the only default model config. */
 export function setDefaultModelConfig(name: string): ModelConfigRow {
   return withDbTransaction(() => {
     const target = getModelConfig(name);
@@ -89,11 +73,6 @@ export function setDefaultModelConfig(name: string): ModelConfigRow {
   });
 }
 
-/**
- * Enable or disable a model config. Disabling the default promotes the
- * alphabetically-first other enabled config in the same transaction, and the
- * last enabled config cannot be disabled so runs always have a model.
- */
 export function setModelConfigEnabled(name: string, enabled: boolean): ModelConfigRow {
   return withDbTransaction(() => {
     const target = getModelConfig(name);
@@ -105,24 +84,14 @@ export function setModelConfigEnabled(name: string, enabled: boolean): ModelConf
       return getModelConfig(name)!;
     }
     const next = queryOne<{ name?: string }>("SELECT name FROM model_configs WHERE enabled=1 AND name<>? ORDER BY name ASC LIMIT 1", name);
-    if (!next?.name) {
-      throw new ModelConfigStateError("At least one model config must stay enabled", 409);
-    }
+    if (!next?.name) throw new ModelConfigStateError("At least one model config must stay enabled", 409);
     runSql("UPDATE model_configs SET enabled=0, is_default=0, updated_at=? WHERE name=?", t, name);
     if (target.is_default === 1) runSql("UPDATE model_configs SET is_default=1, updated_at=? WHERE name=?", t, next.name);
     return getModelConfig(name)!;
   });
 }
 
-/**
- * Apply the PATCH contract for one model config in a single transaction.
- * Callers must hold `withModelConfigMutation(name)` so this cannot interleave
- * with a concurrent PUT or DELETE.
- */
-export function updateModelConfigState(
-  name: string,
-  patch: { enabled?: boolean; is_default?: true },
-): ModelConfigRow {
+export function updateModelConfigState(name: string, patch: { enabled?: boolean; is_default?: true }): ModelConfigRow {
   return withDbTransaction(() => {
     let row = getModelConfig(name);
     if (!row) throw new ModelConfigStateError(`Model config "${name}" not found`, 404);
@@ -132,11 +101,6 @@ export function updateModelConfigState(
   });
 }
 
-/**
- * Insert or update a model config. `is_default` undefined keeps the current
- * flag (false for new rows); true atomically clears every other default and
- * re-enables the row, because the default must always be selectable.
- */
 export function upsertModelConfig(
   name: string, provider: string, model_id: string,
   params: Record<string, unknown>, is_default: boolean | undefined,
@@ -147,16 +111,7 @@ export function upsertModelConfig(
     const existing = getModelConfig(name);
     const created_at = existing?.created_at ?? t;
     const finalCredId = credential_id ?? existing?.credential_id ?? null;
-    // Merge onto the existing inline params rather than replacing them
-    // wholesale: the Models panel form only round-trips the fields it
-    // renders (api_key, base_url, extra_headers, temperature, max_tokens,
-    // context_window_tokens), so a plain overwrite silently deletes any
-    // other field a custom provider relies on (e.g. custom-provider.js's
-    // username/password auth) on every save.
-    const mergedParams = stripSupersededLimits(provider, model_id, {
-      ...decodeInlineParams(existing),
-      ...params,
-    });
+    const mergedParams = stripSupersededLimits(provider, model_id, { ...decodeInlineParams(existing), ...params });
     const hasOtherEnabledDefault = !!queryOne("SELECT 1 FROM model_configs WHERE is_default=1 AND enabled=1 AND name<>? LIMIT 1", name);
     const finalDefault = (is_default ?? existing?.is_default === 1) || !hasOtherEnabledDefault;
     const finalEnabled = finalDefault || !existing || isModelConfigEnabled(existing);
@@ -173,9 +128,7 @@ export function deleteModelConfig(name: string): boolean {
   return withDbTransaction(() => {
     const wasDefault = !!queryOne<{ is_default?: number }>("SELECT is_default FROM model_configs WHERE name=?", name)?.is_default;
     if (runSql("DELETE FROM model_configs WHERE name=?", name) === 0) return false;
-    // Automatically reset any agent pointing to this deleted model config to NULL (automatic / default model)
     runSql("UPDATE agent_configs SET model_config_name = NULL WHERE model_config_name = ?", name);
-    // Repair legacy no-default states as well as promoting after default deletion.
     const hasEnabledDefault = queryOne("SELECT 1 FROM model_configs WHERE is_default=1 AND enabled=1 LIMIT 1");
     if (wasDefault || !hasEnabledDefault) {
       runSql("UPDATE model_configs SET is_default=0 WHERE is_default=1");
@@ -186,28 +139,13 @@ export function deleteModelConfig(name: string): boolean {
   });
 }
 
-/**
- * Decode the JSON-encoded provider params (api_key, model overrides, etc.).
- * Returns an empty object on NULL/blank/malformed JSON.
- *
- * If the row carries `credential_id`, the credential's params (api_key,
- * base_url, extra_headers, OAuth tokens) are merged UNDER the row's
- * inline params, so per-model overrides still win when both sides
- * define the same key.
- */
 export function getModelParams(cfg: (Pick<ModelConfigRow, "params"> & Partial<Pick<ModelConfigRow, "credential_id" | "provider" | "model_id">>) | null | undefined): ProviderParams {
   const inline = decodeInlineParams(cfg);
   const credId = cfg && "credential_id" in cfg ? cfg.credential_id : null;
   const provider = cfg && "provider" in cfg ? cfg.provider : undefined;
   const modelId = cfg && "model_id" in cfg ? cfg.model_id : undefined;
-  const resolved = (() => {
-    if (!credId) return inline;
-    const cred = getCredential(credId);
-    if (!cred) return inline;
-    return { ...getCredentialParams(cred), ...inline } as ProviderParams;
-  })();
-  // Capacity numbers a previous catalog snapshot wrote must not outlive the
-  // model they were copied from; the runtime re-resolves them per turn.
+  const cred = credId ? getCredential(credId) : null;
+  const resolved = cred ? { ...getCredentialParams(cred), ...inline } as ProviderParams : inline;
   return provider && modelId ? stripSupersededLimits(provider, modelId, resolved) : resolved;
 }
 
