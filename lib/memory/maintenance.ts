@@ -232,15 +232,13 @@ interface NearRecord {
   tokens: Set<string>;
 }
 
-type GroupState = MemoryAuditGroup;
-
 interface AuditState {
   nowMs: number;
   similarity: number;
   enabled: Set<MemoryAuditFinding> | null;
   counts: Record<MemoryAuditFinding, number>;
-  groups: GroupState[];
-  groupIndex: Map<string, GroupState>;
+  groups: MemoryAuditGroup[];
+  groupIndex: Map<string, MemoryAuditGroup>;
   groupCounts: Record<MemoryAuditFinding, number>;
   truncated: boolean;
   scanned: number;
@@ -251,14 +249,18 @@ interface AuditState {
   near: Map<string, NearRecord[]>;
 }
 
+function zeroFindingCounts(): Record<MemoryAuditFinding, number> {
+  return Object.fromEntries(MEMORY_AUDIT_FINDINGS.map((finding) => [finding, 0])) as Record<MemoryAuditFinding, number>;
+}
+
 function createAuditState(options: MemoryAuditOptions): AuditState {
   return {
     nowMs: Date.parse(options.now),
     similarity: options.nearDuplicateSimilarity ?? 0.8,
     enabled: options.findings ? new Set(options.findings) : null,
-    counts: { expired: 0, exact_duplicate: 0, near_duplicate: 0, unstructured: 0, invalid: 0, unembedded: 0 },
+    counts: zeroFindingCounts(),
     groups: [], groupIndex: new Map(),
-    groupCounts: { expired: 0, exact_duplicate: 0, near_duplicate: 0, unstructured: 0, invalid: 0, unembedded: 0 },
+    groupCounts: zeroFindingCounts(),
     truncated: false, scanned: 0, active: 0, archived: 0,
     exact: new Map(), exactTruncated: false, near: new Map(),
   };
@@ -271,8 +273,8 @@ function findingEnabled(state: AuditState, finding: MemoryAuditFinding): boolean
 function pushGroup(state: AuditState, finding: MemoryAuditFinding, groupId: string, seed: {
   kind: string | null;
   subject: string | null;
-}): GroupState {
-  const group: GroupState = {
+}): MemoryAuditGroup {
+  const group: MemoryAuditGroup = {
     group_id: groupId, finding, kind: seed.kind, subject: seed.subject,
     count: 0, records: [], truncated: false,
   };
@@ -280,6 +282,20 @@ function pushGroup(state: AuditState, finding: MemoryAuditFinding, groupId: stri
   state.groupIndex.set(groupId, group);
   state.groupCounts[finding] += 1;
   return group;
+}
+
+/** Add a fully materialized group, honouring the tracked-group cap. */
+function pushCompleteGroup(
+  state: AuditState, finding: MemoryAuditFinding, groupId: string, count: number, records: MemoryAuditRecordRef[],
+): void {
+  if (state.groups.length >= MAX_TRACKED_GROUPS) {
+    state.truncated = true;
+    return;
+  }
+  const group = pushGroup(state, finding, groupId, { kind: records[0]?.kind ?? null, subject: records[0]?.subject ?? null });
+  group.count = count;
+  group.records = records;
+  group.truncated = count > records.length;
 }
 
 function addToGroup(state: AuditState, finding: MemoryAuditFinding, groupId: string, seed: {
@@ -301,15 +317,22 @@ function addToGroup(state: AuditState, finding: MemoryAuditFinding, groupId: str
   else group.truncated = true;
 }
 
-function trackExact(state: AuditState, signature: string, ref: MemoryAuditRecordRef): void {
-  let bucket = state.exact.get(signature);
+/** Get or create a map bucket, returning null (without inserting) once the map is at capacity. */
+function cappedBucket<T>(map: Map<string, T>, key: string, cap: number, create: () => T): T | null {
+  let bucket = map.get(key);
   if (!bucket) {
-    if (state.exact.size >= MAX_TRACKED_GROUPS) {
-      state.exactTruncated = true;
-      return;
-    }
-    bucket = { count: 0, records: [] };
-    state.exact.set(signature, bucket);
+    if (map.size >= cap) return null;
+    bucket = create();
+    map.set(key, bucket);
+  }
+  return bucket;
+}
+
+function trackExact(state: AuditState, signature: string, ref: MemoryAuditRecordRef): void {
+  const bucket = cappedBucket(state.exact, signature, MAX_TRACKED_GROUPS, () => ({ count: 0, records: [] }));
+  if (!bucket) {
+    state.exactTruncated = true;
+    return;
   }
   bucket.count += 1;
   if (bucket.records.length < MAX_RECORDS_PER_GROUP) bucket.records.push(ref);
@@ -320,16 +343,8 @@ function trackNear(state: AuditState, record: StructuredMemoryRecord, ref: Memor
   const tokens = contentTokens(record.content);
   if (tokens.size < 3) return;
   const bucketKey = `${record.kind}\u0000${normalizeText(record.subject)}`;
-  let bucket = state.near.get(bucketKey);
-  if (!bucket) {
-    if (state.near.size >= MAX_NEAR_BUCKETS) {
-      state.truncated = true;
-      return;
-    }
-    bucket = [];
-    state.near.set(bucketKey, bucket);
-  }
-  if (bucket.length >= MAX_NEAR_BUCKET_RECORDS) {
+  const bucket = cappedBucket<NearRecord[]>(state.near, bucketKey, MAX_NEAR_BUCKETS, () => []);
+  if (!bucket || bucket.length >= MAX_NEAR_BUCKET_RECORDS) {
     state.truncated = true;
     return;
   }
@@ -373,17 +388,7 @@ function materializeExactGroups(state: AuditState): void {
     if (bucket.count < 2) continue;
     state.counts.exact_duplicate += bucket.count;
     if (!findingEnabled(state, "exact_duplicate")) continue;
-    if (state.groups.length >= MAX_TRACKED_GROUPS) {
-      state.truncated = true;
-      continue;
-    }
-    const group = pushGroup(state, "exact_duplicate", stableId("exact-group", signature), {
-      kind: bucket.records[0]?.kind ?? null,
-      subject: bucket.records[0]?.subject ?? null,
-    });
-    group.count = bucket.count;
-    group.records = bucket.records;
-    group.truncated = bucket.count > bucket.records.length;
+    pushCompleteGroup(state, "exact_duplicate", stableId("exact-group", signature), bucket.count, bucket.records);
   }
 }
 
@@ -419,24 +424,15 @@ function materializeNearGroups(state: AuditState): void {
   for (const bucket of state.near.values()) {
     for (const cluster of clusterNear(bucket, state.similarity)) {
       state.counts.near_duplicate += cluster.length;
-      if (state.groups.length >= MAX_TRACKED_GROUPS) {
-        state.truncated = true;
-        continue;
-      }
       const records = cluster.map((entry) => entry.ref)
         .sort((a, b) => (a.namespace + "\u0000" + a.key).localeCompare(b.namespace + "\u0000" + b.key));
       const ids = records.map((ref) => stableId("near", ref.namespace, ref.key)).sort();
-      const group = pushGroup(state, "near_duplicate", stableId("near-group", ids.join("|")), {
-        kind: records[0].kind, subject: records[0].subject,
-      });
-      group.count = records.length;
-      group.records = records.slice(0, MAX_RECORDS_PER_GROUP);
-      group.truncated = records.length > group.records.length;
+      pushCompleteGroup(state, "near_duplicate", stableId("near-group", ids.join("|")), records.length, records.slice(0, MAX_RECORDS_PER_GROUP));
     }
   }
 }
 
-function sortGroups(groups: GroupState[]): GroupState[] {
+function sortGroups(groups: MemoryAuditGroup[]): MemoryAuditGroup[] {
   const rank = new Map<string, number>(MEMORY_AUDIT_FINDINGS.map((finding, index) => [finding, index]));
   return [...groups].sort((a, b) => {
     const finding = (rank.get(a.finding) ?? 0) - (rank.get(b.finding) ?? 0);
@@ -453,12 +449,7 @@ function parseCursor(cursor: string | null | undefined): number {
   return Number(match[1]);
 }
 
-function namespaceRows(namespace: string | undefined): {
-  rows: MemoryMaintenanceNamespaceRow[];
-  truncated: boolean;
-  excluded: string[];
-  excludedRows: number;
-} {
+function namespaceRows(namespace: string | undefined) {
   const all = memoryNamespaceCounts().filter((row) => !namespace || row.namespace === namespace);
   const visible = all.filter((row) => isMaintainableMemoryNamespace(row.namespace));
   const excluded = all.filter((row) => !isMaintainableMemoryNamespace(row.namespace));
@@ -500,10 +491,9 @@ export function auditMemory(options: MemoryAuditOptions): MemoryAuditResult {
       excluded_namespaces: namespaces.excluded,
       truncated: state.truncated || state.exactTruncated,
     },
-    findings: MEMORY_AUDIT_FINDINGS.reduce((summary, finding) => {
-      summary[finding] = { records: state.counts[finding], groups: state.groupCounts[finding] };
-      return summary;
-    }, {} as Record<MemoryAuditFinding, { records: number; groups: number }>),
+    findings: Object.fromEntries(MEMORY_AUDIT_FINDINGS.map((finding) => [
+      finding, { records: state.counts[finding], groups: state.groupCounts[finding] },
+    ])) as Record<MemoryAuditFinding, { records: number; groups: number }>,
     groups: page,
     next_cursor: cursor + maxGroups < sorted.length ? `v1:${cursor + maxGroups}` : null,
     limitation:
@@ -598,86 +588,80 @@ function archiveStructured(namespace: string, key: string, record: StructuredMem
   putMemory(namespace, key, { ...withoutHistory(record), status: "archived" });
 }
 
+type WriteOperation = Extract<MemoryMaintenanceOperation, { action: "archive" | "delete" | "upsert" }>;
+type Report = (status: MemoryMaintenanceOutcome["status"], reason?: string) => MemoryMaintenanceOutcome;
+
+function reporter(operation: WriteOperation, index: number): Report {
+  const target = describeTarget(operation.namespace, operation.key);
+  return (status, reason) => ({ index, action: operation.action, target, status, ...(reason ? { reason } : {}) });
+}
+
 function runArchive(
   operation: Extract<MemoryMaintenanceOperation, { action: "archive" }>,
-  index: number,
+  report: Report,
   options: MemoryApplyOptions,
 ): MemoryMaintenanceOutcome {
-  const target = describeTarget(operation.namespace, operation.key);
-  const scope = writeScopeReason(operation.namespace, options.allowNonFactsNamespaces === true);
-  if (scope) {
-    return { index, action: operation.action, target, status: "failed", reason: scope };
-  }
   const resolved = resolveTarget(operation.namespace, operation.key, operation.expected_fingerprint);
-  if (resolved.status === "missing") return { index, action: operation.action, target, status: "skipped", reason: "record_missing" };
-  if (resolved.status === "stale") return { index, action: operation.action, target, status: "stale", reason: "record_changed_since_audit" };
-  if (resolved.classification.status !== "structured") {
-    return { index, action: operation.action, target, status: "failed", reason: "record_is_not_structured_use_upsert_to_convert" };
-  }
-  if (resolved.classification.record.status === "archived") {
-    return { index, action: operation.action, target, status: "skipped", reason: "already_archived" };
-  }
-  if (options.dryRun) return { index, action: operation.action, target, status: "planned" };
+  if (resolved.status === "missing") return report("skipped", "record_missing");
+  if (resolved.status === "stale") return report("stale", "record_changed_since_audit");
+  if (resolved.classification.status !== "structured") return report("failed", "record_is_not_structured_use_upsert_to_convert");
+  if (resolved.classification.record.status === "archived") return report("skipped", "already_archived");
+  if (options.dryRun) return report("planned");
   archiveStructured(operation.namespace, operation.key, resolved.classification.record);
-  return { index, action: operation.action, target, status: "applied" };
+  return report("applied");
 }
 
 function runDelete(
   operation: Extract<MemoryMaintenanceOperation, { action: "delete" }>,
-  index: number,
+  report: Report,
   options: MemoryApplyOptions,
 ): MemoryMaintenanceOutcome {
-  const target = describeTarget(operation.namespace, operation.key);
-  const scope = writeScopeReason(operation.namespace, options.allowNonFactsNamespaces === true);
-  if (scope) {
-    return { index, action: operation.action, target, status: "failed", reason: scope };
-  }
   const resolved = resolveTarget(operation.namespace, operation.key, operation.expected_fingerprint);
-  if (resolved.status === "missing") return { index, action: operation.action, target, status: "skipped", reason: "record_missing" };
-  if (resolved.status === "stale") return { index, action: operation.action, target, status: "stale", reason: "record_changed_since_audit" };
-  if (options.dryRun) return { index, action: operation.action, target, status: "planned" };
-  const removed = deleteMemory(operation.namespace, operation.key);
-  return removed
-    ? { index, action: operation.action, target, status: "applied" }
-    : { index, action: operation.action, target, status: "skipped", reason: "record_missing" };
+  if (resolved.status === "missing") return report("skipped", "record_missing");
+  if (resolved.status === "stale") return report("stale", "record_changed_since_audit");
+  if (options.dryRun) return report("planned");
+  return deleteMemory(operation.namespace, operation.key) ? report("applied") : report("skipped", "record_missing");
 }
 
 function runUpsert(
   operation: Extract<MemoryMaintenanceOperation, { action: "upsert" }>,
-  index: number,
+  report: Report,
   options: MemoryApplyOptions,
 ): MemoryMaintenanceOutcome {
-  const target = describeTarget(operation.namespace, operation.key);
-  const scope = writeScopeReason(operation.namespace, options.allowNonFactsNamespaces === true);
-  if (scope) {
-    return { index, action: operation.action, target, status: "failed", reason: scope };
-  }
   const keyReason = canonicalKeyReason(operation.namespace, operation.key);
-  if (keyReason) return { index, action: operation.action, target, status: "failed", reason: keyReason };
+  if (keyReason) return report("failed", keyReason);
   const parsed = StructuredMemoryInputSchema.safeParse(operation.record);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    return {
-      index, action: operation.action, target, status: "failed",
-      reason: `invalid_record${issue ? `:${issue.path.join(".") || "record"}` : ""}`,
-    };
+    return report("failed", `invalid_record${issue ? `:${issue.path.join(".") || "record"}` : ""}`);
   }
   const stored = getStoredMemoryValue(operation.namespace, operation.key);
   if (operation.expected_fingerprint === null) {
-    if (stored) return { index, action: operation.action, target, status: "failed", reason: "expected_fingerprint_required_for_existing_record" };
+    if (stored) return report("failed", "expected_fingerprint_required_for_existing_record");
   } else if (!stored) {
-    return { index, action: operation.action, target, status: "stale", reason: "record_missing" };
+    return report("stale", "record_missing");
   } else if (memoryFingerprint(stored.updated_at, stored.value) !== operation.expected_fingerprint) {
-    return { index, action: operation.action, target, status: "stale", reason: "record_changed_since_audit" };
+    return report("stale", "record_changed_since_audit");
   }
-  if (options.dryRun) return { index, action: operation.action, target, status: "planned" };
+  if (options.dryRun) return report("planned");
   const record = parsed.data;
   putMemory(operation.namespace, operation.key, {
     version: CURRENT_STRUCTURED_MEMORY_VERSION,
     ...record,
     summary: record.summary === null ? null : truncateText(record.summary, 280),
   });
-  return { index, action: operation.action, target, status: "applied" };
+  return report("applied");
+}
+
+function runWrite(operation: WriteOperation, index: number, options: MemoryApplyOptions): MemoryMaintenanceOutcome {
+  const report = reporter(operation, index);
+  const scope = writeScopeReason(operation.namespace, options.allowNonFactsNamespaces === true);
+  if (scope) return report("failed", scope);
+  switch (operation.action) {
+    case "archive": return runArchive(operation, report, options);
+    case "delete": return runDelete(operation, report, options);
+    case "upsert": return runUpsert(operation, report, options);
+  }
 }
 
 interface BulkCandidate {
@@ -739,17 +723,8 @@ function collectDuplicateTargets(nowMs: number, limit: number, namespace?: strin
     if (classification.status !== "structured") return;
     const record = classification.record;
     if (record.status !== "active" || !isStructuredMemoryActive(record, nowMs)) return;
-    const signature = structuredSignature(record);
-    let bucket = groups.get(signature);
-    if (!bucket) {
-      if (groups.size >= MAX_TRACKED_GROUPS) {
-        truncated = true;
-        return;
-      }
-      bucket = [];
-      groups.set(signature, bucket);
-    }
-    if (bucket.length >= 16) {
+    const bucket = cappedBucket<BulkCandidate[]>(groups, structuredSignature(record), MAX_TRACKED_GROUPS, () => []);
+    if (!bucket || bucket.length >= 16) {
       truncated = true;
       return;
     }
@@ -820,9 +795,9 @@ function runOperation(operation: MemoryMaintenanceOperation, index: number, opti
   const nowMs = Date.parse(options.now);
   const allowNonFacts = options.allowNonFactsNamespaces === true;
   switch (operation.action) {
-    case "archive": return runArchive(operation, index, options);
-    case "delete": return runDelete(operation, index, options);
-    case "upsert": return runUpsert(operation, index, options);
+    case "archive":
+    case "delete":
+    case "upsert": return runWrite(operation, index, options);
     case "archive_expired":
     case "archive_duplicates": return runBulk(operation, index, options.dryRun, nowMs, allowNonFacts);
   }

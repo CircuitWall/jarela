@@ -6,13 +6,13 @@ import {
   updateScheduledTask,
   type ScheduledTaskRow,
 } from "@/lib/stores/scheduled-tasks";
-import { publish as publishNotification } from "@/lib/notifications/bus";
 import { weeklyPricingTaskUpgrade } from "@/lib/pricing/maintenance-task";
 import type {
   TriggerFiring,
   TriggerHandler,
   TriggerOutcome,
 } from "../types";
+import { parseScriptArgs, publishFiringOutcome } from "./outcome";
 
 export const SCHEDULED_TASK_KIND = "scheduled_task";
 
@@ -33,26 +33,22 @@ function buildFiring(task: ScheduledTaskRow): TriggerFiring {
   const expiresAt = task.kind === "cron"
     ? computeNextRun("cron", task.schedule, new Date(task.next_run_at)).getTime()
     : undefined;
+  const meta = {
+    schedule: task.schedule,
+    scheduleKind: task.kind,
+    // Carried so markFired can mark the notification silent when muted.
+    silent: task.silent === 1,
+    description: task.description ?? "Scheduled task",
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+  };
   if (task.reaction_kind === "script" && task.reaction_script) {
-    let userArgs: Record<string, unknown> = {};
-    if (task.reaction_script_args) {
-      try {
-        const parsed = JSON.parse(task.reaction_script_args);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          userArgs = parsed as Record<string, unknown>;
-        }
-      } catch {
-        // Persisted args are validated at write time; a parse error here
-        // means storage corruption. Fall back to empty.
-      }
-    }
     return {
       id: task.id,
       kind: SCHEDULED_TASK_KIND,
       mode: "script",
       script: task.reaction_script,
       args: {
-        ...userArgs,
+        ...parseScriptArgs(task.reaction_script_args),
         task: {
           id: task.id,
           agent_id: task.agent_id,
@@ -61,18 +57,7 @@ function buildFiring(task: ScheduledTaskRow): TriggerFiring {
           schedule_kind: task.kind,
         },
       },
-      meta: {
-        agent_id: task.agent_id,
-        schedule: task.schedule,
-        scheduleKind: task.kind,
-        reaction_kind: "script",
-        reaction_script: task.reaction_script,
-        // Carry silent through so markFired can suppress the
-        // task_completed notification when the user has muted this task.
-        silent: task.silent === 1,
-        description: task.description ?? "Scheduled task",
-        ...(expiresAt === undefined ? {} : { expiresAt }),
-      },
+      meta: { ...meta, agent_id: task.agent_id, reaction_kind: "script", reaction_script: task.reaction_script },
     };
   }
   return {
@@ -84,14 +69,7 @@ function buildFiring(task: ScheduledTaskRow): TriggerFiring {
     silent: task.silent === 1,
     // Preserves the existing message-channel filter behaviour (ADR-0022).
     category: "scheduled_task",
-    meta: {
-      schedule: task.schedule,
-      scheduleKind: task.kind,
-      reaction_kind: "agent_prompt",
-      silent: task.silent === 1,
-      description: task.description ?? "Scheduled task",
-      ...(expiresAt === undefined ? {} : { expiresAt }),
-    },
+    meta: { ...meta, reaction_kind: "agent_prompt" },
   };
 }
 
@@ -110,46 +88,7 @@ export const scheduledTaskHandler: TriggerHandler = {
     markTaskRan(firing.id, scheduleKind, schedule, outcome.error, {
       success: outcome.status === "done",
     });
-
-    // Silent tasks still publish an event so open chats refresh their inline
-    // activity row; the client suppresses its toast/OS-notification layer.
-    const silent = firing.mode === "prompt"
-      ? firing.silent === true
-      : firing.meta?.silent === true;
-    if (firing.mode === "prompt") {
-      publishNotification({
-        type: "task_completed",
-        task_id: firing.id,
-        agent_id: firing.agentId,
-        prompt: firing.prompt,
-        thread_id: outcome.threadId,
-        status: outcome.status,
-        preview: outcome.preview,
-        error: outcome.error,
-        silent,
-        ...(outcome.status === "cancelled"
-          ? { cancel_actor: outcome.cancelActor ?? "system", cancel_reason: outcome.cancelDetail }
-          : {}),
-        ts: Date.now(),
-      });
-      return;
-    }
-    // ADR-0032 — script firings publish a synthesised notification so the
-    // UI event stream still lights up. No thread, so threadId is empty.
-    const meta = (firing.meta ?? {}) as { agent_id?: string; reaction_script?: string };
-    const scriptName = meta.reaction_script ?? firing.script;
-    publishNotification({
-      type: "task_completed",
-      task_id: firing.id,
-      agent_id: meta.agent_id ?? "",
-      prompt: `Scheduled task fired script ${scriptName}`,
-      thread_id: "",
-      status: outcome.status === "skipped" ? "done" : outcome.status,
-      preview: outcome.preview,
-      error: outcome.error,
-      silent,
-      ts: Date.now(),
-    });
+    publishFiringOutcome(firing, outcome, (_meta, scriptName) => `Scheduled task fired script ${scriptName}`);
   },
 };
 

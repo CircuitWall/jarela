@@ -73,8 +73,7 @@ function checkValue(value: SkillJsonValue, schema: ValueSchema): void {
         const length = Array.from(current).length;
         if (rule.minLength !== undefined && length < rule.minLength) issue(path, "String is too short");
         if (rule.maxLength !== undefined && length > rule.maxLength) issue(path, "String is too long");
-        if (rule.enum && !rule.enum.includes(current)) issue(path, "Value is not in the allowed enum");
-        return;
+        break;
       }
       case "number":
       case "integer":
@@ -83,15 +82,16 @@ function checkValue(value: SkillJsonValue, schema: ValueSchema): void {
         }
         if (rule.minimum !== undefined && current < rule.minimum) issue(path, "Number is below minimum");
         if (rule.maximum !== undefined && current > rule.maximum) issue(path, "Number is above maximum");
-        if (rule.enum && !rule.enum.includes(current)) issue(path, "Value is not in the allowed enum");
-        return;
+        break;
       case "boolean":
         if (typeof current !== "boolean") { issue(path, "Expected boolean"); return; }
-        if (rule.enum && !rule.enum.includes(current)) issue(path, "Value is not in the allowed enum");
-        return;
+        break;
       case "null":
         if (current !== null) issue(path, "Expected null");
+        return;
     }
+    const allowed: readonly SkillJsonValue[] | undefined = rule.enum;
+    if (allowed && !allowed.includes(current)) issue(path, "Value is not in the allowed enum");
   }
   visit(value, schema, []);
   if (issues.length > 0) throw new z.ZodError(issues);

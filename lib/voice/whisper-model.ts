@@ -41,10 +41,6 @@ export function downloadedWhisperRoot(): string {
   return installer.downloadedRoot();
 }
 
-export function isWhisperDownloadDisabled(): boolean {
-  return installer.isDownloadDisabled();
-}
-
 export function getWhisperModelStatus(): WhisperModelStatus {
   return installer.getStatus();
 }

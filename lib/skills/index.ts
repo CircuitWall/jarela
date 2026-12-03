@@ -18,8 +18,7 @@
 // synchronous, and skill directories are small enough that readFileSync
 // overhead is negligible per turn.
 
-import { readdirSync, readFileSync, mkdirSync, writeFileSync, rmSync, rmdirSync } from "node:fs";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync, rmSync, rmdirSync, type Dirent } from "node:fs";
 import path from "node:path";
 import { listEnabledSkillRepos, getWritableSkillRepo } from "@/lib/stores/skill-repos";
 import { createKeyedCache } from "@/lib/cache/keyed-cache";
@@ -85,9 +84,6 @@ function parseSkill(id: string, content: string, source: Skill["source"]): Skill
 // Same shape as the drop-in tool cache in lib/tools/runtime/external.ts: a short TTL
 // so hand-edited files still appear promptly, plus explicit invalidation from
 // the in-process write paths so write_skill is visible on the very next turn.
-// listSkills() readdirs every skill repo and reads each SKILL.md, and the
-// system prompt calls it on every turn — measured at 1.85 ms for 3 skills,
-// ~60% of prompt assembly, because the cost is disk rather than row count.
 // The key covers repo enable/disable, which changes the result without
 // touching any skill file; the TTL only bounds hand edits made outside the app.
 const skillsCache = createKeyedCache<Skill[]>({
@@ -95,14 +91,11 @@ const skillsCache = createKeyedCache<Skill[]>({
   key: () => [getBuiltinSkillsDir(), ...getSkillsDirs()].join("|"),
   load: () => {
     const byId = new Map<string, Skill>();
-    for (const skill of readSkillsFromDir(getBuiltinSkillsDir(), "builtin")) {
-      byId.set(skill.id, skill);
-    }
-    for (const dir of getSkillsDirs()) {
-      for (const skill of readSkillsFromDir(dir, "user")) {
-        byId.set(skill.id, skill);
-      }
-    }
+    const skills = [
+      ...readSkillsFromDir(getBuiltinSkillsDir(), "builtin"),
+      ...getSkillsDirs().flatMap((dir) => readSkillsFromDir(dir, "user")),
+    ];
+    for (const skill of skills) byId.set(skill.id, skill);
     return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
   },
 });
@@ -116,38 +109,30 @@ export function listSkills(): Skill[] {
   return skillsCache.get();
 }
 
+// Unreadable or missing files are skipped rather than failing the whole list.
+function readSkillContent(file: string): string | null {
+  if (!existsSync(file)) return null;
+  try { return readFileSync(file, "utf8"); } catch { return null; }
+}
+
 function readSkillsFromDir(dir: string, source: Skill["source"]): Skill[] {
   if (!dir || !existsSync(dir)) return [];
 
-  let entries: { name: string; isDir: boolean }[];
+  let entries: Dirent[];
   try {
-    entries = readdirSync(dir, { withFileTypes: true }).map((e) => ({
-      name: e.name,
-      isDir: e.isDirectory(),
-    }));
+    entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return [];
   }
 
   const skills: Skill[] = [];
-
   for (const entry of entries) {
-    if (entry.isDir) {
-      const skillFile = path.join(dir, entry.name, "SKILL.md");
-      if (!existsSync(skillFile)) continue;
-      try {
-        const content = readFileSync(skillFile, "utf8");
-        skills.push(parseSkill(entry.name, content, source));
-      } catch { /* skip unreadable */ }
-    } else if (entry.name.endsWith(".md")) {
-      const id = entry.name.slice(0, -3);
-      try {
-        const content = readFileSync(path.join(dir, entry.name), "utf8");
-        skills.push(parseSkill(id, content, source));
-      } catch { /* skip unreadable */ }
-    }
+    const isDir = entry.isDirectory();
+    if (!isDir && !entry.name.endsWith(".md")) continue;
+    const id = isDir ? entry.name : entry.name.slice(0, -3);
+    const content = readSkillContent(isDir ? path.join(dir, entry.name, "SKILL.md") : path.join(dir, entry.name));
+    if (content !== null) skills.push(parseSkill(id, content, source));
   }
-
   return skills;
 }
 
@@ -169,25 +154,15 @@ export function resolveSkill(id: string): { skill: SkillWithContent; directory: 
 
 function readSkillFromDir(dir: string, id: string, source: Skill["source"]): ReturnType<typeof resolveSkill> {
   if (!dir) return null;
-
-  // Claude-style first
-  const claudeFile = path.join(dir, id, "SKILL.md");
-  if (existsSync(claudeFile)) {
-    try {
-      const content = readFileSync(claudeFile, "utf8");
-      return { skill: { ...parseSkill(id, content, source), content }, directory: path.join(dir, id) };
-    } catch { /* fall through */ }
+  // Claude-style first, then flat .md.
+  const candidates = [
+    { file: path.join(dir, id, "SKILL.md"), directory: path.join(dir, id) },
+    { file: path.join(dir, `${id}.md`), directory: null },
+  ];
+  for (const { file, directory } of candidates) {
+    const content = readSkillContent(file);
+    if (content !== null) return { skill: { ...parseSkill(id, content, source), content }, directory };
   }
-
-  // Flat .md
-  const flatFile = path.join(dir, `${id}.md`);
-  if (existsSync(flatFile)) {
-    try {
-      const content = readFileSync(flatFile, "utf8");
-      return { skill: { ...parseSkill(id, content, source), content }, directory: null };
-    } catch { /* not found */ }
-  }
-
   return null;
 }
 

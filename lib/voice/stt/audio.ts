@@ -17,10 +17,6 @@ function offlineCtor(): OfflineCtor | null {
   return scope.OfflineAudioContext ?? scope.webkitOfflineAudioContext ?? null;
 }
 
-export function canDecodeAudioLocally(): boolean {
-  return offlineCtor() !== null;
-}
-
 /** Encode mono float samples as a 16-bit PCM WAV. */
 export function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   const bytes = new ArrayBuffer(44 + samples.length * 2);

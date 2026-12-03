@@ -14,12 +14,7 @@ import { registerScript, type ScriptResult } from "@/lib/triggers/scripts";
 import { publish as publishNotification } from "@/lib/notifications/bus";
 
 interface NotifyContext {
-  watcher?: {
-    id?: string;
-    label?: string;
-    tool_name?: string;
-    agent_id?: string;
-  };
+  watcher?: { id?: string; label?: string; tool_name?: string; agent_id?: string };
   previous?: string | null;
   current?: string;
   title?: string;
@@ -30,10 +25,7 @@ function shortPreview(previous: string | null | undefined, current: string | und
   const cur = (current ?? "").replace(/\s+/g, " ").trim();
   const prev = (previous ?? "").replace(/\s+/g, " ").trim();
   if (!prev) return cur.slice(0, 120);
-  // Trivial diff: just show "<prev> → <current>" trimmed at both ends.
-  const left = prev.slice(0, 50);
-  const right = cur.slice(0, 50);
-  return `${left} → ${right}`;
+  return `${prev.slice(0, 50)} → ${cur.slice(0, 50)}`;
 }
 
 registerScript("reaction.notify", async (args: Record<string, unknown>): Promise<ScriptResult> => {

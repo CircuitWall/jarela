@@ -80,10 +80,7 @@ export function speakWithBrowser(
     || document.documentElement?.lang
     || navigator.language
     || "en-US";
-  const prosody = browserProsody(options.style);
-  utterance.rate = prosody.rate;
-  utterance.pitch = prosody.pitch;
-  utterance.volume = prosody.volume;
+  Object.assign(utterance, browserProsody(options.style));
 
   let started = false;
   let settled = false;
@@ -106,9 +103,7 @@ export function speakWithBrowser(
     );
   }, START_TIMEOUT_MS);
 
-  function clearStart() {
-    clearTimeout(startTimer);
-  }
+  const clearStart = () => clearTimeout(startTimer);
 
   utterance.onstart = () => {
     if (settled) return;
@@ -150,12 +145,8 @@ export function speakWithBrowser(
   }
 
   return {
-    pause() {
-      try { synth.pause(); } catch { /* unsupported */ }
-    },
-    resume() {
-      try { synth.resume(); } catch { /* unsupported */ }
-    },
+    pause() { try { synth.pause(); } catch { /* unsupported */ } },
+    resume() { try { synth.resume(); } catch { /* unsupported */ } },
     cancel() {
       cancelled = true;
       settled = true;

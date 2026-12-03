@@ -18,11 +18,7 @@ import { ALLOWED_EXT, SKIP_DIRS, lowerExt } from "@/lib/documents/indexer";
 // Side-effect import: ensures `documents.reindex_local_file` is in the
 // script registry before the first firing dispatches.
 import "@/lib/documents/reindex-local-file";
-import type {
-  ScriptFiring,
-  TriggerFiring,
-  TriggerHandler,
-} from "../types";
+import type { ScriptFiring, TriggerFiring, TriggerHandler } from "../types";
 
 export const FS_WATCH_KIND = "fs_watch";
 
@@ -54,20 +50,12 @@ const state = getOrCreateGlobal<FsWatchState>("__jarela_fs_watch_state", () => (
   unsupportedLogged: new Set(),
 }));
 
-function pendingKey(sourceId: string, abs: string): string {
-  return `${sourceId}:${abs}`;
-}
-
-function enqueuePending(sourceId: string, abs: string): void {
-  state.pending.set(pendingKey(sourceId, abs), { source_id: sourceId, abs });
-}
-
 function scheduleDebounce(w: WatcherState, abs: string): void {
   const existing = w.debounceTimers.get(abs);
   if (existing) clearTimeout(existing);
   const t = setTimeout(() => {
     w.debounceTimers.delete(abs);
-    enqueuePending(w.sourceId, abs);
+    state.pending.set(`${w.sourceId}:${abs}`, { source_id: w.sourceId, abs });
   }, DEBOUNCE_MS);
   // Don't keep the event loop alive just for the debounce.
   if (typeof t.unref === "function") t.unref();
@@ -80,15 +68,9 @@ function handleEvent(w: WatcherState, filename: string | null): void {
   // recursive watcher to honour them.
   const segments = filename.split(/[\\/]+/).filter((s) => s.length > 0);
   if (segments.length === 0) return;
-  for (let i = 0; i < segments.length - 1; i++) {
-    const seg = segments[i];
-    if (SKIP_DIRS.has(seg)) return;
-    if (seg.startsWith(".")) return;
-  }
-  const file = segments[segments.length - 1];
-  if (!ALLOWED_EXT.has(lowerExt(file))) return;
-  const abs = join(w.rootPath, ...segments);
-  scheduleDebounce(w, abs);
+  if (segments.slice(0, -1).some((seg) => SKIP_DIRS.has(seg) || seg.startsWith("."))) return;
+  if (!ALLOWED_EXT.has(lowerExt(segments[segments.length - 1]))) return;
+  scheduleDebounce(w, join(w.rootPath, ...segments));
 }
 
 async function attachWatcher(sourceId: string, rootPath: string): Promise<void> {
@@ -102,26 +84,11 @@ async function attachWatcher(sourceId: string, rootPath: string): Promise<void> 
     return;
   }
 
-  const w: WatcherState = {
-    sourceId,
-    rootPath,
-    watcher: null,
-    debounceTimers: new Map(),
-  };
+  const w: WatcherState = { sourceId, rootPath, watcher: null, debounceTimers: new Map() };
   try {
-    w.watcher = fsWatch(
-      rootPath,
-      { recursive: true, persistent: false },
-      (_event, filename) => {
-        const name: string | null =
-          typeof filename === "string"
-            ? filename
-            : filename
-              ? (filename as Buffer).toString()
-              : null;
-        handleEvent(w, name);
-      },
-    );
+    w.watcher = fsWatch(rootPath, { recursive: true, persistent: false }, (_event, filename) => {
+      handleEvent(w, filename ? String(filename) : null);
+    });
     w.watcher.on("error", (err) => {
       console.warn(`[triggers/fs_watch] watcher error for ${rootPath}:`, err.message);
     });
@@ -131,10 +98,7 @@ async function attachWatcher(sourceId: string, rootPath: string): Promise<void> 
       // Linux: recursive fs.watch isn't supported. Falling back to the
       // 10-min full sweep is fine — log once per source.
       if (!state.unsupportedLogged.has(sourceId)) {
-        console.warn(
-          `[triggers/fs_watch] recursive fs.watch unsupported on this platform; ` +
-            `relying on the full sweep for source "${rootPath}"`,
-        );
+        console.warn(`[triggers/fs_watch] recursive fs.watch unsupported on this platform; relying on the full sweep for source "${rootPath}"`);
         state.unsupportedLogged.add(sourceId);
       }
       return;
@@ -150,68 +114,49 @@ function detachWatcher(sourceId: string): void {
   if (!w) return;
   for (const t of w.debounceTimers.values()) clearTimeout(t);
   w.debounceTimers.clear();
-  if (w.watcher) {
-    try { w.watcher.close(); } catch { /* noop */ }
-  }
+  try { w.watcher?.close(); } catch { /* noop */ }
   state.watchers.delete(sourceId);
 }
 
 async function syncWatchers(): Promise<void> {
   const sources = listEnabledDocumentSources().filter((s) => s.kind === "local_folder");
   const wantSourceIds = new Set(sources.map((s) => s.id));
-
-  // Drop watchers whose source disappeared / disabled.
+  // Drop watchers whose source disappeared or was disabled, then attach new ones.
   for (const sourceId of Array.from(state.watchers.keys())) {
-    if (!wantSourceIds.has(sourceId)) {
-      detachWatcher(sourceId);
-    }
+    if (!wantSourceIds.has(sourceId)) detachWatcher(sourceId);
   }
-
-  // Attach new watchers.
-  for (const s of sources) {
-    if (state.watchers.has(s.id)) continue;
-    await attachWatcher(s.id, s.path);
-  }
+  for (const s of sources) await attachWatcher(s.id, s.path);
 }
 
 function drainPending(): ScriptFiring[] {
-  if (state.pending.size === 0) return [];
   const now = Date.now();
-  const firings: ScriptFiring[] = [];
-  for (const { source_id, abs } of state.pending.values()) {
-    firings.push({
-      id: `${source_id}:${abs}:${now}`,
-      kind: FS_WATCH_KIND,
-      mode: "script",
-      script: "documents.reindex_local_file",
-      args: { source_id, abs },
-    });
-  }
+  const firings = Array.from(state.pending.values(), ({ source_id, abs }): ScriptFiring => ({
+    id: `${source_id}:${abs}:${now}`,
+    kind: FS_WATCH_KIND,
+    mode: "script",
+    script: "documents.reindex_local_file",
+    args: { source_id, abs },
+  }));
   state.pending.clear();
   return firings;
+}
+
+function detachAll(): void {
+  for (const sourceId of Array.from(state.watchers.keys())) detachWatcher(sourceId);
+  state.pending.clear();
 }
 
 export const fsWatchHandler: TriggerHandler = {
   kind: FS_WATCH_KIND,
 
-  async start(): Promise<void> {
-    await syncWatchers();
-  },
-
-  async sync(): Promise<void> {
-    await syncWatchers();
-  },
+  start: syncWatchers,
+  sync: syncWatchers,
 
   async stop(): Promise<void> {
-    for (const sourceId of Array.from(state.watchers.keys())) {
-      detachWatcher(sourceId);
-    }
-    state.pending.clear();
+    detachAll();
   },
 
-  getDueFirings(_asOf: Date): TriggerFiring[] {
-    return drainPending();
-  },
+  getDueFirings: (_asOf: Date): TriggerFiring[] => drainPending(),
 
   markFired(): void {
     // The script writes its own state into `documents`. Nothing extra
@@ -222,10 +167,7 @@ export const fsWatchHandler: TriggerHandler = {
 
 /** Test-only helper. */
 export function __resetFsWatchState(): void {
-  for (const sourceId of Array.from(state.watchers.keys())) {
-    detachWatcher(sourceId);
-  }
-  state.pending.clear();
+  detachAll();
   state.unsupportedLogged.clear();
 }
 

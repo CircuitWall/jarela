@@ -55,12 +55,7 @@ export class SkillExecutionOutput {
     const stdout = this.#stdout!;
     const stderr = this.#stderr!;
     for (const [stream, value] of [["stdout", stdout], ["stderr", stderr]] as const) {
-      try {
-        value.decoder.decode();
-      } catch (error) {
-        if (!(error instanceof TypeError)) throw error;
-        this.#fail("invalid_utf8", stream, `Skill ${stream} must contain valid UTF-8`);
-      }
+      this.#decode(stream, () => value.decoder.decode());
     }
     let output: SkillJsonValue;
     try {
@@ -91,14 +86,18 @@ export class SkillExecutionOutput {
     if (bytes.byteLength > value.bytes.length - value.length) {
       this.#fail("output_limit", stream, `Skill ${stream} exceeds its byte limit`);
     }
+    this.#decode(stream, () => value.decoder.decode(bytes, { stream: true }));
+    value.bytes.set(bytes, value.length);
+    value.length += bytes.byteLength;
+  }
+
+  #decode(stream: OutputStream, decode: () => void): void {
     try {
-      value.decoder.decode(bytes, { stream: true });
+      decode();
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       this.#fail("invalid_utf8", stream, `Skill ${stream} must contain valid UTF-8`);
     }
-    value.bytes.set(bytes, value.length);
-    value.length += bytes.byteLength;
   }
 
   #assertOpen(): void {
