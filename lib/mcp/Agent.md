@@ -173,7 +173,9 @@ them.
 | [upstream-registry.ts](./upstream-registry.ts) | Official registry discovery/import |
 
 Consumers: `lib/tools/runtime/runtime.ts` and
-`lib/tools/runtime/catalog.ts` (merge and policy), `lib/agents/proposals.ts`
+`lib/tools/runtime/catalog.ts` (merge and policy),
+`lib/tools/runtime/mcp-watch-target.ts` (watcher poll-grant resolution; see
+[ADR-0144](../../docs/adr/0144-mcp-backed-watchers.md)), `lib/agents/proposals.ts`
 (install/toggle), `app/api/v1/mcp-servers/route.ts` and the `[name]` route
 (CRUD + invalidation, delete-time tool pruning), `components/mcp/MCPPanel.tsx`
 (editor), and `lib/tools/system/mcp-servers-info.ts` (introspection).

@@ -1,7 +1,9 @@
 // Watcher trigger handler (ADR-0027). Sibling of scheduled-task.ts.
 //
 // Per scheduler tick, for every due watcher row:
-//   1. Resolve the named tool from the built-in registry.
+//   1. Resolve the name from the built-in registry first; if absent, treat
+//      it as an MCP watch target gated by the owning agent's enabled
+//      toolset.
 //   2. Invoke it with the saved JSON args (no agent context — watcher
 //      tools must be context-free).
 //   3. Hash the stringified result and compare to last_fingerprint.
@@ -240,17 +242,35 @@ function recordPollActivity(
 }
 
 async function invokeWatcherTool(watcher: WatcherRow): Promise<string> {
-  const entry = registeredTools().find((t) => t.name === watcher.tool_name);
-  if (!entry) throw new Error(`tool "${watcher.tool_name}" is not registered`);
-  if (registeredCapability(watcher.tool_name) !== "read") {
-    throw new Error(`tool "${watcher.tool_name}" is not read-only; watchers cannot repeat side-effecting calls`);
-  }
   let args: unknown;
   try { args = JSON.parse(watcher.tool_args); }
   catch (e) { throw new Error(`tool_args is not valid JSON: ${errorMessage(e)}`); }
-  // LangChain tools accept the args object directly via .invoke().
-  // Watcher tools must be context-free (no thread_id / agent_id).
-  const result = await entry.invoke(args as Record<string, unknown>);
+
+  const entry = registeredTools().find((t) => t.name === watcher.tool_name);
+  if (entry) {
+    if (registeredCapability(watcher.tool_name) !== "read") {
+      throw new Error(`tool "${watcher.tool_name}" is not read-only; watchers cannot repeat side-effecting calls`);
+    }
+    // LangChain tools accept the args object directly via .invoke().
+    // Watcher tools must be context-free (no thread_id / agent_id).
+    const result = await entry.invoke(args as Record<string, unknown>);
+    return stringifyResult(result);
+  }
+
+  // Not a built-in: the name is an MCP watch target. The frozen helper
+  // resolves the live MCP tool and re-checks that the watcher's owning
+  // agent still has it enabled; on refusal it throws so the poll error
+  // path records last_error and other watchers keep polling. MCP tools
+  // are uniformly `execute`, so there is no read-capability gate here —
+  // the agent's enabled toolset is the grant.
+  //
+  // Loaded lazily on purpose: the tool runtime imports the builtins barrel,
+  // which reaches lib/triggers through lib/scheduler. A static import here
+  // would make this handler part of an eager cycle whose registration reads
+  // `watcherHandler` before it is initialised. The module is cached after
+  // the first MCP poll.
+  const { invokeMcpWatchTarget } = await import("@/lib/tools/runtime/mcp-watch-target");
+  const result = await invokeMcpWatchTarget(watcher.agent_id, watcher.tool_name, args as Record<string, unknown>);
   return stringifyResult(result);
 }
 

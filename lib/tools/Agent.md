@@ -119,6 +119,12 @@ are the only loading surface. Never construct an `MCPAdapter` in a tool module,
 and call `invalidateMcpTools()` from every server CRUD or proposal mutation.
 MCP tools are uniformly `execute`; do not add a tool-local permission path.
 
+MCP tools stay unregistered in the built-in registry. MCP-backed watchers
+(`schedule_mcp_watcher`) reach them through
+[runtime/mcp-watch-target.ts](./runtime/mcp-watch-target.ts), which treats the
+owning agent's enabled toolset as the poll grant and re-checks it on every
+poll; the tool module never reads agent config itself.
+
 ### 5. Let the catalog apply policy
 
 Permissions, capability filtering, hot-load selection, and the tool bind budget
@@ -165,7 +171,7 @@ the same cap as the turn's bound set instead of the global
 | Registry and catalog | [runtime/registry.ts](./runtime/registry.ts), [runtime/catalog.ts](./runtime/catalog.ts), [runtime/runtime.ts](./runtime/runtime.ts), [runtime/categories.ts](./runtime/categories.ts) |
 | Built-in barrel | [runtime/builtins.ts](./runtime/builtins.ts) |
 | Domain tools | [general/](./general/), [filesystem/](./filesystem/), [web/](./web/), [communications/](./communications/), [delegation/](./delegation/), [security/](./security/), [system/](./system/) |
-| Automation activity | [general/automation-activity.ts](./general/automation-activity.ts) (read-only ledger), [general/schedule.ts](./general/schedule.ts), [general/watcher.ts](./general/watcher.ts) |
+| Automation activity | [general/automation-activity.ts](./general/automation-activity.ts) (read-only ledger), [general/schedule.ts](./general/schedule.ts), [general/watcher.ts](./general/watcher.ts), [general/mcp-watcher.ts](./general/mcp-watcher.ts) |
 | Delegation supervision | [delegation/delegation-contract.ts](./delegation/delegation-contract.ts) (preflight, evidence review, cadence), [delegation/chief-of-staff.ts](./delegation/chief-of-staff.ts) (read-only tools) |
 | Programmatic agent sessions | [delegation/agent-session.ts](./delegation/agent-session.ts) (`agent_session` tool and in-memory registry), [delegation/claude-agent-session.ts](./delegation/claude-agent-session.ts), [delegation/codex-agent-session.ts](./delegation/codex-agent-session.ts), [delegation/copilot-agent-session.ts](./delegation/copilot-agent-session.ts) |
 | Packages | [packages/langchain-package.ts](./packages/langchain-package.ts), [packages/langchain-packages.ts](./packages/langchain-packages.ts), [packages/default-packages.ts](./packages/default-packages.ts) |

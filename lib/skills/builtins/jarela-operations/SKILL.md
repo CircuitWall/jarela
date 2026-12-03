@@ -56,7 +56,10 @@ Report unavailable checks rather than inventing a healthy status.
 4. For long conversations or context confusion, use the chat compaction control
    or the compact-current-thread tool when available.
 5. For scheduled or event-driven work, distinguish `schedule_task` for clock
-   time from `schedule_watcher` for changes detected by polling a built-in tool.
+   time from `schedule_watcher` for changes detected by polling a built-in
+   read-only tool, and `schedule_mcp_watcher` for changes in an MCP tool that
+   is enabled for this agent. MCP polling repeats the call every interval, so
+   only watch repeat-safe MCP tools.
 6. For tool errors caused by truncated arguments, inspect the observed provider
    finish reason and validation error before retrying. Adaptive output allocation
    estimates user-text size with headroom but remains bounded by model/context

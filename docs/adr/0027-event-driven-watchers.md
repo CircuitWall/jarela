@@ -6,6 +6,11 @@ deciders: example-user
 
 # ADR-0027: Event-driven watchers (periodic tool poll + diff)
 
+> **Amended by [ADR-0144](./0144-mcp-backed-watchers.md).** Watchers may now
+> poll an MCP tool that is explicitly enabled in the watcher's owning agent
+> tool list, through `schedule_mcp_watcher`. The built-in-only rule below
+> records the original decision.
+
 ## Context and Problem Statement
 
 Scheduled tasks (ADR-0022, ADR-0025 `scheduled_task` handler) fire the
@@ -114,9 +119,12 @@ chat-panel filter toolbar can group/hide them.
 
 ### Trust model
 
-* **Built-in tools only.** Watchers refuse to schedule MCP / external
-  tools — the scheduler has no per-request context, so any tool that
-  needs a thread/agent context can't be polled safely.
+* **Built-in tools only (amended by [ADR-0144](./0144-mcp-backed-watchers.md)).**
+  Watchers refuse external tools. MCP tools are watchable only through
+  `schedule_mcp_watcher` and only when the owning agent explicitly enables
+  them in its tool list; the poller re-checks that grant on every tick.
+  The original rationale — the scheduler has no per-request context — still
+  applies, which is why the grant is the owner's configured toolset.
 * **Read-only tools only.** Every poll repeats the call, so watchers
   refuse write and execute tools on the tool and HTTP surfaces, and the
   poller refuses them for older rows.
