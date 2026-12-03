@@ -1,9 +1,6 @@
 import { z } from "zod";
 
-// Document-index lifecycle (ADR-0133): post-ingestion maintenance over the
-// `documents` / `document_chunks` tables. Settings are install-wide; the
-// inventory and maintenance status are read by the Documents panel and by
-// the scheduler-driven sweep.
+// ADR-0133 document-index lifecycle: install-wide post-ingestion maintenance.
 
 const retentionDays = z.number().int().min(0).max(3650);
 
@@ -16,8 +13,7 @@ export const documentIndexLifecyclePatchSchema = z.object({
   purge_disabled_after_days: retentionDays.optional(),
 });
 
-// Actions the browser may start. The scheduler-only `lifecycle` sweep is
-// deliberately absent from this union: callers cannot request it directly.
+// The scheduler-only `lifecycle` sweep is deliberately not requestable by the browser.
 export const documentIndexMaintenanceActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("purge_source"), source_id: z.string().min(1) }),
   z.object({ action: z.literal("purge_disabled") }),
@@ -53,7 +49,6 @@ export const documentIndexMaintenanceStatusSchema = z.object({
   action: z.enum(DOCUMENT_INDEX_MAINTENANCE_ACTION_NAMES).nullable(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
-  /** Human-readable outcome of the last completed action. */
   summary: z.string().nullable(),
   error: z.string().nullable(),
 });

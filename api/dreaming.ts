@@ -1,8 +1,6 @@
 import { z } from "zod";
 
-// Agent dreaming (ADR-0135): idle light compaction for every agent and weekly
-// deep maintenance of the shared memory/knowledge stores by the default agent.
-// Settings are installation-wide; per-agent opt-out lives in agent_dream_state.
+// ADR-0135: installation-wide settings; per-agent opt-out lives in agent_dream_state.
 
 const idleMinutes = z.number().int().min(15).max(1440);
 const optionalTokenBudget = z.number().int().min(0).max(20_000_000);
@@ -10,9 +8,7 @@ const wallClockMs = z.number().int().min(10_000).max(3_600_000);
 
 export const dreamingSettingsSchema = z.object({
   enabled: z.boolean(),
-  /** Idle time before a light dream. Default 180 minutes (today's 3h hint). */
   light_idle_minutes: idleMinutes,
-  /** Minimum foreground user turns after the current boundary. */
   light_min_user_turns: z.number().int().min(1).max(20),
   /** Executed light dreams per agent per local day, including skip no-ops. */
   light_max_per_day: z.number().int().min(1).max(48),
@@ -22,13 +18,9 @@ export const dreamingSettingsSchema = z.object({
   /** 0 = Sunday … 6 = Saturday, evaluated in the host's local time. */
   deep_weekday: z.number().int().min(0).max(6),
   deep_hour: z.number().int().min(0).max(23),
-  /** Idle time since the newest foreground user turn before deep work. */
   deep_idle_minutes: idleMinutes,
-  /** Total wall-clock ceiling for one deep dream. */
   deep_budget_ms: wallClockMs,
-  /** Ceiling for the legacy-embedding rewrite phase. */
   deep_document_budget_ms: wallClockMs,
-  /** Ceiling for the incremental reclaim phase. */
   deep_reclaim_budget_ms: wallClockMs,
   /** Estimated-token ceiling for deep model work. 0 = no ceiling. */
   deep_weekly_token_budget: optionalTokenBudget,
@@ -36,7 +28,6 @@ export const dreamingSettingsSchema = z.object({
   deep_model_config_name: z.string().trim().min(1).max(200).nullable(),
   /** Allow explicit model calls to merge near-duplicate facts. */
   deep_merge_enabled: z.boolean(),
-  /** Maximum near-duplicate groups to ask the model about per deep dream. */
   deep_merge_max_groups: z.number().int().min(1).max(20),
   /** Allow the short, clearly labelled weekly consolidation note. */
   deep_review_enabled: z.boolean(),
@@ -72,8 +63,6 @@ export const DREAM_RUN_STATUSES = ["running", "completed", "partial", "failed", 
 export const dreamRunStatusSchema = z.enum(DREAM_RUN_STATUSES);
 export type DreamRunStatus = z.infer<typeof dreamRunStatusSchema>;
 
-// Stable machine-readable reasons. The UI renders these; the journal records
-// the reason for executed-but-skipped runs. Adding a reason is additive.
 export const DREAM_SKIP_REASONS = [
   "disabled",
   "agent_disabled",
