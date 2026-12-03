@@ -1,13 +1,11 @@
 "use client";
-import { useState } from "react";
+import { useState, type FC } from "react";
 import { Brain, DatabaseZap, Layers } from "lucide-react";
 import type { MessageUsage } from "@/api/types";
 
 interface Props {
   usage: MessageUsage;
-  // Thread-level cap from ThreadDetail.context_window_tokens. Used as the
-  // bar's 100% baseline when the per-row snapshot doesn't carry its own
-  // (older rows persisted before the tier columns existed).
+  // Thread-level cap, the 100% baseline for rows without their own snapshot.
   fallbackContextWindow: number;
 }
 
@@ -17,22 +15,39 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
+interface Tier {
+  label: string;
+  color: string;
+  fill: string;
+  empty: string;
+  title: string;
+  hint: string;
+  used: number;
+  budget: number;
+}
+
+function usageTiers(usage: MessageUsage): Tier[] | null {
+  const { hot_tokens: hot, warm_tokens: warm, facts_tokens: facts, overhead_tokens: overhead, hot_budget_tokens: hotBudget, warm_budget_tokens: warmBudget, facts_budget_tokens: factsBudget } = usage;
+  if (hot === null || warm === null || facts === null || overhead === null || hotBudget === null || warmBudget === null || factsBudget === null) return null;
+  return [
+    { label: "Hot", color: "text-accent", fill: "bg-accent/70", empty: "bg-accent/15", title: "Hot — recent messages", hint: "Recent messages kept verbatim", used: hot, budget: hotBudget },
+    { label: "Warm", color: "text-amber-500", fill: "bg-amber-500/70", empty: "bg-amber-500/15", title: "Warm — summarised older history", hint: "Older history compressed into rolling summary", used: warm, budget: warmBudget },
+    { label: "Facts", color: "text-teal-500", fill: "bg-teal-500/70", empty: "bg-teal-500/15", title: "Facts — retrieved memory + recall", hint: "Retrieved long-term memory + recall snippets", used: facts, budget: factsBudget },
+    // Overhead has no slider; its "budget" is what it consumed.
+    { label: "Overhead", color: "text-fg-muted", fill: "bg-fg-faint/60", empty: "bg-fg-faint/15", title: "Overhead — system prompt + scaffolding", hint: "System prompt + per-message scaffolding", used: overhead, budget: overhead },
+  ];
+}
+
+function slotTitle(tier: Tier): string {
+  if (tier.label === "Overhead") return `${tier.title}\n${tier.used.toLocaleString()} tokens (no budget — measured after assembly)`;
+  const pct = tier.budget > 0 ? Math.round((tier.used / tier.budget) * 100) : 0;
+  return `${tier.title}\n${tier.used.toLocaleString()} / ${tier.budget.toLocaleString()} tokens used (${pct}%)`;
+}
+
 /**
- * Thin diagnostic bar shown under each assistant turn. The full bar width
- * represents the agent's full context window. Inside it:
- *
- *  - Hot / Warm / Facts / Overhead each get a *slot* whose width = the
- *    budget that tier was allocated at run time.
- *  - Within each slot, the *filled* portion shows the tokens that tier
- *    actually consumed; the unfilled remainder shows headroom.
- *
- * A tier pegged at its slot's right edge (no headroom) is the signal to
- * widen its share on the agent's tier-proportion slider. A tier with a lot
- * of empty space could give some up. Trailing unallocated window space
- * (output-token reserve) is rendered as a dim track.
- *
- * Pre-tier-columns rows have NULL per-tier fields; we fall back to a single
- * grey "total input" segment so the bar still surfaces *something*.
+ * Diagnostic bar under each assistant turn: full width is the context window, each tier's
+ * slot width is its run-time budget and the filled part is what it used. Legacy rows without
+ * tier columns fall back to a single "total input" segment.
  */
 export function ContextUsageBar({ usage, fallbackContextWindow }: Props) {
   const [showDetails, setShowDetails] = useState(false);
@@ -40,16 +55,8 @@ export function ContextUsageBar({ usage, fallbackContextWindow }: Props) {
   const cap = (usage.context_window_tokens ?? fallbackContextWindow) || 0;
   if (cap <= 0) return null;
 
-  const hasTierBreakdown =
-    usage.hot_tokens !== null
-    && usage.warm_tokens !== null
-    && usage.facts_tokens !== null
-    && usage.overhead_tokens !== null
-    && usage.hot_budget_tokens !== null
-    && usage.warm_budget_tokens !== null
-    && usage.facts_budget_tokens !== null;
-
-  if (!hasTierBreakdown) {
+  const tiers = usageTiers(usage);
+  if (!tiers) {
     const usedPct = Math.min(100, (usage.input_tokens / cap) * 100);
     return (
       <div className="w-full">
@@ -63,31 +70,14 @@ export function ContextUsageBar({ usage, fallbackContextWindow }: Props) {
     );
   }
 
-  const hotBudget = usage.hot_budget_tokens!;
-  const warmBudget = usage.warm_budget_tokens!;
-  const factsBudget = usage.facts_budget_tokens!;
-  const hotUsed = usage.hot_tokens!;
-  const warmUsed = usage.warm_tokens!;
-  const factsUsed = usage.facts_tokens!;
-  const overheadUsed = usage.overhead_tokens!;
-  // Anthropic prompt-cache breakdown (ADR-0062). Disjoint from
-  // hot/warm/facts/overhead: those tiers count fresh input, while these
-  // count tokens served from / written to the prompt cache. Surface them
-  // in the tooltip and expanded panel so the user can see when caching
-  // is firing for this turn.
+  // ADR-0062 — prompt-cache tokens are disjoint from the fresh-input tiers.
   const thinkingTokens = usage.thinking_tokens ?? 0;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheCreation = usage.cache_creation_input_tokens ?? 0;
   const cacheActive = cacheRead > 0 || cacheCreation > 0;
-
-  // Overhead's "budget" is whatever it actually consumed — there's no slider
-  // for it. Shown as a fixed-size segment so it doesn't visually compete
-  // with the tunable tiers.
-  const overheadBudget = overheadUsed;
-  const totalBudget = hotBudget + warmBudget + factsBudget + overheadBudget;
-  const trailing = Math.max(0, cap - totalBudget);
-
-  const toPct = (n: number) => (cap > 0 ? (n / cap) * 100 : 0);
+  const promptUsed = tiers.reduce((sum, tier) => sum + tier.used, 0);
+  const trailing = Math.max(0, cap - tiers.reduce((sum, tier) => sum + tier.budget, 0));
+  const toPct = (n: number) => (n / cap) * 100;
 
   return (
     <div className="w-full">
@@ -95,17 +85,13 @@ export function ContextUsageBar({ usage, fallbackContextWindow }: Props) {
         type="button"
         onClick={() => setShowDetails((v) => !v)}
         className="block w-full text-left"
-        aria-label={`Context usage: ${fmtTokens(hotUsed + warmUsed + factsUsed + overheadUsed)} of ${fmtTokens(cap)} tokens`}
+        aria-label={`Context usage: ${fmtTokens(promptUsed)} of ${fmtTokens(cap)} tokens`}
         title={[
           `Context window: ${cap.toLocaleString()} tokens (the model's full capacity)`,
-          `This turn's prompt used ${(hotUsed + warmUsed + factsUsed + overheadUsed).toLocaleString()} tokens`,
+          `This turn's prompt used ${promptUsed.toLocaleString()} tokens`,
           `Reply generated: ${usage.output_tokens.toLocaleString()} tokens`,
           ...(cacheActive
-            ? [
-                "",
-                `Prompt cache: ${cacheRead.toLocaleString()} read · ${cacheCreation.toLocaleString()} written`,
-                "(cache reads bill at 0.1× input, writes at 1.25×)",
-              ]
+            ? ["", `Prompt cache: ${cacheRead.toLocaleString()} read · ${cacheCreation.toLocaleString()} written`, "(cache reads bill at 0.1× input, writes at 1.25×)"]
             : []),
           "",
           "Each coloured slot's width = budget for that tier; filled portion = actually used.",
@@ -114,26 +100,26 @@ export function ContextUsageBar({ usage, fallbackContextWindow }: Props) {
         ].join("\n")}
       >
         <div className="flex h-[3px] w-full overflow-hidden bg-surface-3">
-          <Slot widthPct={toPct(hotBudget)}     usedPct={hotBudget   > 0 ? (hotUsed   / hotBudget)   * 100 : 0} fill="bg-accent/70"    empty="bg-accent/15"    overflow={hotUsed   > hotBudget} title={`Hot — recent messages\n${hotUsed.toLocaleString()} / ${hotBudget.toLocaleString()} tokens used (${hotBudget > 0 ? Math.round((hotUsed/hotBudget)*100) : 0}%)`} />
-          <Slot widthPct={toPct(warmBudget)}    usedPct={warmBudget  > 0 ? (warmUsed  / warmBudget)  * 100 : 0} fill="bg-amber-500/70" empty="bg-amber-500/15" overflow={warmUsed  > warmBudget} title={`Warm — summarised older history\n${warmUsed.toLocaleString()} / ${warmBudget.toLocaleString()} tokens used (${warmBudget > 0 ? Math.round((warmUsed/warmBudget)*100) : 0}%)`} />
-          <Slot widthPct={toPct(factsBudget)}   usedPct={factsBudget > 0 ? (factsUsed / factsBudget) * 100 : 0} fill="bg-teal-500/70"  empty="bg-teal-500/15"  overflow={factsUsed > factsBudget} title={`Facts — retrieved memory + recall\n${factsUsed.toLocaleString()} / ${factsBudget.toLocaleString()} tokens used (${factsBudget > 0 ? Math.round((factsUsed/factsBudget)*100) : 0}%)`} />
-          <Slot widthPct={toPct(overheadBudget)} usedPct={100}                                                  fill="bg-fg-faint/60"  empty="bg-fg-faint/15"  overflow={false} title={`Overhead — system prompt + scaffolding\n${overheadUsed.toLocaleString()} tokens (no budget — measured after assembly)`} />
+          {tiers.map((tier) => (
+            <Slot
+              key={tier.label}
+              widthPct={toPct(tier.budget)}
+              usedPct={tier.label === "Overhead" ? 100 : tier.budget > 0 ? (tier.used / tier.budget) * 100 : 0}
+              fill={tier.fill}
+              empty={tier.empty}
+              overflow={tier.used > tier.budget}
+              title={slotTitle(tier)}
+            />
+          ))}
           {trailing > 0 && <div className="h-full bg-surface-3" style={{ width: `${toPct(trailing)}%` }} aria-hidden title={`Reserved for reply: ${trailing.toLocaleString()} tokens (${Math.round((trailing/cap)*100)}% of window)`} />}
         </div>
       </button>
       {(thinkingTokens > 0 || cacheActive) && !showDetails && (
-        <MetaChipRow
-          thinking={thinkingTokens}
-          cacheRead={cacheRead}
-          cacheCreation={cacheCreation}
-        />
+        <MetaChipRow thinking={thinkingTokens} cacheRead={cacheRead} cacheCreation={cacheCreation} />
       )}
       {showDetails && (
         <div className="mt-1 px-2 pb-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-fg-faint">
-          <Row label="Hot"      color="text-accent"    used={hotUsed}      budget={hotBudget}      hint="Recent messages kept verbatim" />
-          <Row label="Warm"     color="text-amber-500" used={warmUsed}     budget={warmBudget}     hint="Older history compressed into rolling summary" />
-          <Row label="Facts"    color="text-teal-500"  used={factsUsed}    budget={factsBudget}    hint="Retrieved long-term memory + recall snippets" />
-          <Row label="Overhead" color="text-fg-muted"  used={overheadUsed} budget={overheadUsed}   hint="System prompt + per-message scaffolding" />
+          {tiers.map((tier) => <Row key={tier.label} label={tier.label} color={tier.color} used={tier.used} budget={tier.budget} hint={tier.hint} />)}
           {cacheActive && (
             <span
               className="col-span-2 text-violet-500"
@@ -149,10 +135,7 @@ export function ContextUsageBar({ usage, fallbackContextWindow }: Props) {
             </span>
           )}
           {thinkingTokens > 0 && (
-            <span
-              className="col-span-2 text-fg-faint/70"
-              title="Thinking/reasoning tokens — already included in output_tokens for billing."
-            >
+            <span className="col-span-2 text-fg-faint/70" title="Thinking/reasoning tokens — already included in output_tokens for billing.">
               <span>Thinking</span> {fmtTokens(thinkingTokens)}
             </span>
           )}
@@ -173,10 +156,7 @@ function Slot({ widthPct, usedPct, fill, empty, overflow, title }: { widthPct: n
   const filledOfSlot = Math.min(100, Math.max(0, usedPct));
   return (
     <div className={`relative h-full ${empty}`} style={{ width: `${widthPct}%` }} title={title}>
-      <div
-        className={`absolute inset-y-0 left-0 ${overflow ? "bg-rose-500/80" : fill}`}
-        style={{ width: `${filledOfSlot}%` }}
-      />
+      <div className={`absolute inset-y-0 left-0 ${overflow ? "bg-rose-500/80" : fill}`} style={{ width: `${filledOfSlot}%` }} />
     </div>
   );
 }
@@ -191,9 +171,9 @@ function Row({ label, color, used, budget, hint }: { label: string; color: strin
   );
 }
 
-// Shared visual chip — non-interactive, same shape as MetaRow but display-only.
+// Display-only chip shaped like MetaRow.
 function Chip({ icon: Icon, label, title, accent }: {
-  icon: React.FC<{ size?: number; className?: string }>;
+  icon: FC<{ size?: number; className?: string }>;
   label: string;
   title?: string;
   accent?: string;
@@ -209,11 +189,7 @@ function Chip({ icon: Icon, label, title, accent }: {
   );
 }
 
-function MetaChipRow({ thinking, cacheRead, cacheCreation }: {
-  thinking: number;
-  cacheRead: number;
-  cacheCreation: number;
-}) {
+function MetaChipRow({ thinking, cacheRead, cacheCreation }: { thinking: number; cacheRead: number; cacheCreation: number }) {
   if (thinking === 0 && cacheRead === 0 && cacheCreation === 0) return null;
   return (
     <div className="mt-0.5 px-2 flex flex-wrap items-center gap-1">

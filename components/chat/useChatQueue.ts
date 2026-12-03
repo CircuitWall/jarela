@@ -21,23 +21,19 @@ export interface ChatQueueApi {
   retry: (text: string, atts: ContentPart[]) => void;
 }
 
-// Owns the FIFO queue of messages typed while a run was already streaming
-// or the session wasn't ready. The chat input stays unblocked; we drain
-// this queue after each run finishes. Consecutive ordinary user messages
-// merge into one prompt with attachments concatenated; turns with explicit
-// options stay separate to preserve their visibility. The readiness guard
-// makes out-of-band invocations safe no-ops.
+// FIFO of messages typed while a run streamed or the session wasn't ready, drained after each
+// run. Consecutive ordinary messages merge; turns with explicit options stay separate.
+function queuedMessage(text: string, attachments: ContentPart[], options?: ChatRunOptions): QueuedMessage {
+  return { id: makeQueuedId(), text, attachments, ...(options ? { options } : {}) };
+}
+
 export function useChatQueue({ threadId, streaming, compacting, launchRun }: Params): ChatQueueApi {
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const queueRef = useRef<QueuedMessage[]>([]);
   queueRef.current = queue;
 
-  // Mirror readiness state into refs so the drain closure reads the live
-  // values instead of whatever was captured during the render that built
-  // it. handleCompact's finally calls drainQueueRef.current() synchronously
-  // right after setCompacting(false) — at that point React hasn't committed
-  // the new render, so a closure-captured `compacting` would still be true
-  // and the drain would bail out, leaving queued messages stranded.
+  // Live readiness refs: handleCompact drains synchronously after setCompacting(false),
+  // before React commits, so captured values would strand the queue.
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
   const compactingRef = useRef(compacting);
@@ -47,8 +43,6 @@ export function useChatQueue({ threadId, streaming, compacting, launchRun }: Par
 
   const drainQueueRef = useRef<() => void>(() => {});
   const drainingRef = useRef(false);
-  // `launchRun` is plain function re-created each render; read through ref
-  // to keep drain stable.
   const launchRunRef = useRef(launchRun);
   launchRunRef.current = launchRun;
 
@@ -74,13 +68,9 @@ export function useChatQueue({ threadId, streaming, compacting, launchRun }: Par
     });
   };
 
-  // Belt-and-braces: also drain whenever readiness flips back to ready.
-  // Covers paths that change `streaming` / `compacting` without calling
-  // drainQueueRef.current() in a finally (e.g. compact error before the
-  // finally lands, or external state updates from useThreadCrossDeviceSync).
+  // Also drain whenever readiness flips back, for paths that never call the drain.
   useEffect(() => {
-    if (streaming || compacting || !threadId) return;
-    if (queue.length === 0) return;
+    if (streaming || compacting || !threadId || queue.length === 0) return;
     drainQueueRef.current();
   }, [streaming, compacting, threadId, queue.length]);
 
@@ -90,11 +80,11 @@ export function useChatQueue({ threadId, streaming, compacting, launchRun }: Par
   );
 
   const enqueue = useCallback((text: string, atts: ContentPart[], options?: ChatRunOptions) => {
-    setQueue((q) => [...q, { id: makeQueuedId(), text, attachments: atts, ...(options ? { options } : {}) }]);
+    setQueue((q) => [...q, queuedMessage(text, atts, options)]);
   }, []);
 
   const prepend = useCallback((text: string, atts: ContentPart[], options?: ChatRunOptions) => {
-    setQueue((q) => [{ id: makeQueuedId(), text, attachments: atts, ...(options ? { options } : {}) }, ...q]);
+    setQueue((q) => [queuedMessage(text, atts, options), ...q]);
   }, []);
 
   const removeQueued = useCallback((id: string) => {
@@ -107,7 +97,7 @@ export function useChatQueue({ threadId, streaming, compacting, launchRun }: Par
       void launchRunRef.current(text, atts);
       return;
     }
-    setQueue((q) => [...q, { id: makeQueuedId(), text, attachments: atts }]);
+    setQueue((q) => [...q, queuedMessage(text, atts)]);
   }, [threadId, isReady]);
 
   return { queue, queueRef, drainQueueRef, isReady, enqueue, prepend, removeQueued, retry };

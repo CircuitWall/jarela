@@ -13,21 +13,9 @@ interface Params {
   applyMeta: ThreadMetaApplier;
 }
 
-// Cross-device thread sync. When ANOTHER client (iOS PWA, bridge, scheduled
-// task) appends to this thread, the server publishes a notification on the
-// events bus. `useEventNotifications` dispatches a `jarela:thread-updated`
-// window event for every such ping. If it matches the thread we're viewing
-// and we're not currently the source of the run (no local stream in flight),
-// forward-fetch new messages so the chat list updates without a manual
-// page refresh.
-export function useThreadCrossDeviceSync({
-  threadId,
-  streamingRef,
-  messagesRef,
-  setMessages,
-  setHasMore,
-  applyMeta,
-}: Params) {
+// Another client appended to this thread (`jarela:thread-updated` from useEventNotifications):
+// forward-fetch the new messages unless this device's own run is streaming.
+export function useThreadCrossDeviceSync({ threadId, streamingRef, messagesRef, setMessages, setHasMore, applyMeta }: Params) {
   useEffect(() => {
     if (!threadId) return;
     let cancelled = false;
@@ -35,24 +23,15 @@ export function useThreadCrossDeviceSync({
     let appendGeneration = 0;
     let latestReplacement = Promise.resolve();
     function handler(e: Event) {
-      const detail = (e as CustomEvent<{
-        thread_id: string;
-        replace_existing?: boolean;
-      }>).detail;
+      const detail = (e as CustomEvent<{ thread_id: string; replace_existing?: boolean }>).detail;
       if (!detail || detail.thread_id !== threadId) return;
-      // The local run's own handleDone path already refetches — skip to
-      // avoid double-fetching while a turn is mid-stream on this device.
+      // The local run's handleDone already refetches.
       if (streamingRef.current) return;
       const cur = messagesRef.current ?? [];
       const replaceExisting = detail.replace_existing === true;
-      const generation = replaceExisting
-        ? ++replacementGeneration
-        : ++appendGeneration;
-      // Anchor on the last *confirmed* message — an unconfirmed one has no
-      // server-assigned `seq` yet. If the only local messages are still
-      // pending (e.g. our own send is mid-flight), fall through to the
-      // merge branch below rather than the raw-overwrite branch, so this
-      // fetch can never drop an in-flight local bubble.
+      const generation = replaceExisting ? ++replacementGeneration : ++appendGeneration;
+      // Anchor on the last confirmed row (unconfirmed ones have no seq); with only pending
+      // rows, merge rather than overwrite so an in-flight bubble is never dropped.
       const confirmed = cur.filter((m) => !isUnconfirmed(m));
       const anchor = !replaceExisting && confirmed.length > 0
         ? confirmed[confirmed.length - 1].seq
@@ -65,17 +44,10 @@ export function useThreadCrossDeviceSync({
       const precedingReplacement = latestReplacement;
       const refresh = fetchPromise.then(async (d) => {
         if (!replaceExisting) await precedingReplacement;
-        const currentGeneration = replaceExisting
-          ? replacementGeneration
-          : appendGeneration;
+        const currentGeneration = replaceExisting ? replacementGeneration : appendGeneration;
         if (cancelled || generation !== currentGeneration) return;
-        if (replaceExisting) {
-          setMessages(() => d.messages);
-          setHasMore(d.has_more);
-        } else if (anchor !== undefined) {
-          if (d.messages.length === 0) return;
-          setMessages((prev) => appendUnique(prev, d.messages));
-        } else if (cur.length > 0) {
+        if (anchor !== undefined && d.messages.length === 0) return;
+        if (!replaceExisting && (anchor !== undefined || cur.length > 0)) {
           setMessages((prev) => appendUnique(prev, d.messages));
         } else {
           setMessages(() => d.messages);
@@ -90,7 +62,7 @@ export function useThreadCrossDeviceSync({
       cancelled = true;
       window.removeEventListener("jarela:thread-updated", handler);
     };
-    // applyMeta and setters are stable refs from useState/object literal in caller.
+    // applyMeta and the setters are stable in the caller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
 }

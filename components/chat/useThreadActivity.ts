@@ -6,8 +6,7 @@ import { applyThreadMeta, type ThreadMetaApplier } from "./chat-helpers";
 
 const BUSY_POLL_MS = 1_500;
 const IDLE_POLL_MS = 5_000;
-// A run's stream ends a moment before the registry marks it finished; a
-// snapshot inside this window may still report the run that just ended.
+// A snapshot just after a stream settles may still report the finished run.
 const SETTLE_GRACE_MS = 2_000;
 
 interface Params {
@@ -20,12 +19,7 @@ interface Params {
   metaApplier: ThreadMetaApplier;
 }
 
-/**
- * Poll what the thread is doing on the server and keep the chat in step:
- * re-attach to a turn started elsewhere (scheduler, watcher, bridge, another
- * device), restore compaction flags after a remount, and refresh the thread
- * metadata once a compaction finishes.
- */
+/** Polls server activity: re-attaches to runs started elsewhere and tracks compaction flags. */
 export function useThreadActivity({ threadId, attach, isLive, lastSettledAt, metaApplier }: Params): ThreadActivity | null {
   const [activity, setActivity] = useState<ThreadActivity | null>(null);
   const deps = useRef({ attach, isLive, lastSettledAt, metaApplier });
@@ -68,9 +62,7 @@ export function useThreadActivity({ threadId, attach, isLive, lastSettledAt, met
         hadCompaction = true;
       } else if (hadCompaction) {
         hadCompaction = false;
-        // The compaction just finished. Clear the flags from the snapshot
-        // itself so a failed refresh below can't leave the chat locked, then
-        // pull the new boundary and recap.
+        // Clear flags first so a failed refresh can't leave the chat locked.
         d.metaApplier.setCompactionPending?.(false);
         d.metaApplier.setManualCompactionPending?.(false);
         api.threads.metadata(threadId)
@@ -81,8 +73,7 @@ export function useThreadActivity({ threadId, attach, isLive, lastSettledAt, met
       schedule(next.busy ? BUSY_POLL_MS : IDLE_POLL_MS);
     }
 
-    // The thread load attaches to any in-flight run itself; give it a beat
-    // so this poller doesn't race it with a second attach.
+    // Delay the first tick so it doesn't race the thread load's own attach.
     schedule(BUSY_POLL_MS);
     return () => {
       cancelled = true;

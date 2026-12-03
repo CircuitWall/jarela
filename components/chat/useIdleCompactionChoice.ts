@@ -1,12 +1,10 @@
 "use client";
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Message } from "@/api/types";
 
 export const IDLE_COMPACTION_DELAY_MS = 3 * 60 * 60 * 1000;
 
-// Compacting a short exchange buys little and costs a model call, so the idle
-// prompt only appears once the hot window carries a meaningful backlog.
+// Compacting a short exchange costs a model call for little gain.
 export const IDLE_COMPACTION_MIN_HOT_MESSAGES = 10;
 
 interface IdleCandidate {
@@ -48,12 +46,7 @@ function findIdleCandidate(foreground: Message[]): IdleCandidate | null {
   };
 }
 
-export function useIdleCompactionChoice(
-  threadId: string | null,
-  messages: Message[],
-  enabled: boolean,
-  compactionState: IdleCompactionState = {},
-) {
+export function useIdleCompactionChoice(threadId: string | null, messages: Message[], enabled: boolean, compactionState: IdleCompactionState = {}) {
   const { hotSinceSeq, warmSummaryBeforeSeq, warmSummaryComputedAt } = compactionState;
   const foreground = useMemo(() => foregroundMessages(messages), [messages]);
   const candidate = useMemo(() => findIdleCandidate(foreground), [foreground]);
@@ -67,24 +60,16 @@ export function useIdleCompactionChoice(
   const choiceKey = threadId && candidate ? `${threadId}:${candidate.key}` : null;
   const lastActivityAt = candidate?.lastActivityAt;
   const summaryComputedAt = Date.parse(warmSummaryComputedAt ?? "");
-  const freshWarmSummary = hotSinceSeq != null
-    && warmSummaryBeforeSeq === hotSinceSeq;
-  const boundaryCoversCandidate = candidate !== null
-    && hotSinceSeq != null
-    && hotSinceSeq >= candidate.boundarySeq;
+  const freshWarmSummary = hotSinceSeq != null && warmSummaryBeforeSeq === hotSinceSeq;
+  const boundaryCoversCandidate = candidate !== null && hotSinceSeq != null && hotSinceSeq >= candidate.boundarySeq;
   const alreadyCompacted = Boolean(
-    candidate
-    && freshWarmSummary
-    && (
-      boundaryCoversCandidate
-      || (Number.isFinite(summaryComputedAt) && summaryComputedAt >= candidate.lastActivityAt)
-    ),
+    candidate && freshWarmSummary
+    && (boundaryCoversCandidate || (Number.isFinite(summaryComputedAt) && summaryComputedAt >= candidate.lastActivityAt)),
   );
 
   useEffect(() => {
     setReadyKey(null);
     if (!enabled || !choiceKey || lastActivityAt == null || !hasEnoughHotContext) return;
-
     const delay = Math.max(0, lastActivityAt + IDLE_COMPACTION_DELAY_MS - Date.now());
     const timer = window.setTimeout(() => setReadyKey(choiceKey), delay);
     return () => window.clearTimeout(timer);
@@ -104,13 +89,7 @@ export function useIdleCompactionChoice(
   }, [choiceKey]);
 
   return {
-    open: Boolean(
-      choiceKey
-      && readyKey === choiceKey
-      && !resolvedKeys.has(choiceKey)
-      && !alreadyCompacted
-      && hasEnoughHotContext,
-    ),
+    open: Boolean(choiceKey && readyKey === choiceKey && !resolvedKeys.has(choiceKey) && !alreadyCompacted && hasEnoughHotContext),
     choiceKey,
     boundarySeq: candidate?.boundarySeq ?? null,
     hotMessageCount,

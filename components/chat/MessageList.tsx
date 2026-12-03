@@ -1,5 +1,6 @@
 "use client";
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, Dispatch, JSX, MouseEvent, PointerEvent, RefObject, SetStateAction, UIEvent } from "react";
 import { Brain, Hourglass, X, ArrowDown, Eye, EyeOff } from "lucide-react";
 import type { AgentConfig, AutomationActivityMetadata, ContentPart, Message, SummaryTopicSegment, UserProfile, WarmChannelSummary } from "@/api/types";
 import { ToolList, type ToolEvent } from "./ToolList";
@@ -25,6 +26,10 @@ interface SteeredSegment {
   content: string;
 }
 
+type Ref<T> = RefObject<T | null>;
+type SetState<T> = Dispatch<SetStateAction<T>>;
+type Filters = Record<MessageFilterKey, boolean>;
+
 interface Props {
   bottomOverlayHeight?: number;
   threadId?: string | null;
@@ -41,10 +46,7 @@ interface Props {
   onLoadMore?: () => void;
   queuedMessages?: QueuedMessageView[];
   onRemoveQueued?: (id: string) => void;
-  // ADR-0042 — explicit context boundary state. The boundary divider is
-  // rendered in the message stream right after the last message older than
-  // `hotSinceSeq` (or above the first loaded message when the pin sits earlier
-  // than the visible window). The timestamp is display-only.
+  // ADR-0042 — explicit context boundary state; the timestamp is display-only.
   hotSinceSeq?: number | null;
   warmSummary?: string | null;
   warmSummaryBeforeSeq?: number | null;
@@ -59,64 +61,50 @@ interface Props {
   compactionPending?: boolean;
   onSetContextPin?: (hot_since_seq: number | null) => void;
   streaming?: boolean;
-  // Thread-level context window cap, forwarded to each MessageBubble so
-  // the ContextUsageBar has a baseline for rows whose own usage snapshot
-  // predates the per-row column.
   contextWindowTokens?: number | null;
-  // Resend a previously-sent user prompt as a new turn. Forwarded to each
-  // user-role MessageBubble; absent => retry button is hidden.
   onRetryMessage?: (text: string, attachments: ContentPart[], messageId?: string) => void;
-  // Lifted to ChatView (see ADR-0044) so the toolbar's toggle state and the
-  // channel set the next run submits with share one source of truth.
-  // Optional (defaulting to all-shown, no-op toggle) so callers that don't
-  // care about filter behavior — most existing tests — don't need to wire
-  // a hook instance just to render the list.
-  filters?: Record<MessageFilterKey, boolean>;
+  // ADR-0044 — filter state is lifted to ChatView; defaults to all-shown.
+  filters?: Filters;
   hideInternalOperations?: boolean;
   onToggleFilter?: (key: MessageFilterKey) => void;
   onResetFilters?: () => void;
 }
 
-const ALL_FILTERS_SHOWN: Record<MessageFilterKey, boolean> = Object.fromEntries(
-  MESSAGE_FILTER_KEYS.map((k) => [k, true]),
-) as Record<MessageFilterKey, boolean>;
+const ALL_FILTERS_SHOWN = Object.fromEntries(MESSAGE_FILTER_KEYS.map((k) => [k, true])) as Filters;
 const NO_CHANNEL_SUMMARIES: WarmChannelSummary[] = [];
 const NOOP = () => { };
 
 export function MessageList({ bottomOverlayHeight = 0, threadId, messages, steeredSegments, agentConfig, userProfile, streamingContent, thinkingContent, toolEvents, hasMore, loadingMore, loadingMessages = false, onLoadMore, queuedMessages, onRemoveQueued, hotSinceSeq, warmSummary, warmSummaryBeforeSeq, warmSummaryComputedAt, warmSummarySourceMessages, warmSummarySourceChars, warmSummaryTopics, warmChannelSummaries = NO_CHANNEL_SUMMARIES, warmSummaryPending = false, compactionPending = false, onSetContextPin, streaming, contextWindowTokens, onRetryMessage, filters = ALL_FILTERS_SHOWN, hideInternalOperations = false, onToggleFilter: toggle = NOOP, onResetFilters: reset = NOOP }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-
-const maskRegionRef = useRef<HTMLDivElement>(null);
+  const maskRegionRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const visibility = useMessageVisibility({ threadId, reset, hideInternalOperations, agentConfig, streamingContent, thinkingContent, toolEvents, streaming, messages, onRetryMessage, filters });
   const { compactChat, showDiagnostics, summaryPopoverOpen, setSummaryPopoverOpen, hasStreamingContent, displayMessages, retryWorkflowStep, visibleMessages } = visibility;
 
-  const { historyRows } = useHistoryRows({ visibleMessages, steeredSegments, threadId, agentConfig, userProfile, filters, hideInternalOperations, showDiagnostics, contextWindowTokens, hasStreamingContent, onRetryMessage });
+  const historyRows = useHistoryRows({ visibleMessages, steeredSegments, threadId, agentConfig, userProfile, filters, hideInternalOperations, showDiagnostics, contextWindowTokens, hasStreamingContent, onRetryMessage });
 
   const hiddenCount = displayMessages.length - visibleMessages.length;
   const hasTopControls = visibleMessages.length > 0 || compactChat;
   const controls = useMessageControls(hasTopControls);
   const { topControlsRef, topControlsHeight } = controls;
   const effectiveHotSinceSeq = hotSinceSeq ?? null;
-  // The boundary divider only ever renders when a pin is set (see the
-  // `hasBoundary` computation below, which is gated on `effectiveHotSinceSeq`).
-  // Without this check "Locate boundary line" silently no-ops when there's
-  // no pin yet — clicking does nothing and looks like a broken button.
   const hasContextPin = effectiveHotSinceSeq !== null;
 
-  const { atBottomRef, showScrollButton, setShowScrollButton, hasScrollTarget, boundaryAnchorRef, captureBoundaryAnchor, syncScrollButton, scrollTargetIntoView } = useScrollTracking({ displayMessages, streamingContent });
+  const scroll = useScrollTracking({ displayMessages, streamingContent });
 
-  const focus = useConversationFocus({ scrollRef, visibleMessages, effectiveHotSinceSeq, maskRegionRef, topControlsRef, bottomOverlayHeight, atBottomRef, hostRef, streaming, onSetContextPin, setSummaryPopoverOpen, warmSummary, warmSummaryBeforeSeq });
+  const focus = useConversationFocus({ scrollRef, visibleMessages, effectiveHotSinceSeq, maskRegionRef, topControlsRef, bottomOverlayHeight, atBottomRef: scroll.atBottomRef, hostRef, streaming, onSetContextPin, setSummaryPopoverOpen, warmSummary, warmSummaryBeforeSeq });
   const { dragMaskRef, updateBoundaryMask } = focus;
 
-  const { handleScroll } = useScrollAnchors({ scrollRef, atBottomRef, syncScrollButton, displayMessages, streamingContent, updateBoundaryMask, loadingMore, setShowScrollButton, hasScrollTarget, messages, hasMore, onLoadMore, captureBoundaryAnchor, effectiveHotSinceSeq, boundaryAnchorRef });
+  const handleScroll = useScrollAnchors({ ...scroll, scrollRef, displayMessages, streamingContent, updateBoundaryMask, loadingMore, messages, hasMore, onLoadMore, effectiveHotSinceSeq });
 
-  const { scrollToBottom, scrollToBoundaryLine } = useTranscriptNavigation({ scrollRef, scrollTargetIntoView, displayMessages, atBottomRef, setShowScrollButton, effectiveHotSinceSeq });
+  const { scrollToBottom, scrollToBoundaryLine } = useTranscriptNavigation({ ...scroll, scrollRef, displayMessages, effectiveHotSinceSeq });
 
   const overlayStyle: CSSProperties & { "--chat-controls-height": string } = {
     "--chat-controls-height": `${bottomOverlayHeight}px`,
   };
+  const scrollPaddingTop = `calc(3rem + var(--app-safe-top) + ${hasTopControls ? topControlsHeight : 0}px + 1rem)`;
+  const warm = { warmSummary, warmSummaryBeforeSeq, warmSummaryComputedAt, warmSummarySourceMessages, warmSummarySourceChars, warmSummaryTopics, warmChannelSummaries, warmSummaryPending, hasMore, streaming, onSetContextPin };
 
   return (
     <WorkflowStepRetryContext.Provider value={retryWorkflowStep}>
@@ -138,11 +126,10 @@ const maskRegionRef = useRef<HTMLDivElement>(null);
             onScroll={handleScroll}
             className="workspace-gutter chat-message-scroll flex-1 h-full overflow-y-auto overflow-x-hidden panel-scrollbar"
             style={{
-              // Edge padding travels with the turns; the viewport itself extends
-              // behind both overlays so history remains visible through the frost.
-              paddingTop: `calc(3rem + var(--app-safe-top) + ${hasTopControls ? topControlsHeight : 0}px + 1rem)`,
+              // The viewport extends behind both overlays so history stays visible through the frost.
+              paddingTop: scrollPaddingTop,
               paddingBottom: "calc(var(--chat-controls-height) + 1rem)",
-              scrollPaddingTop: `calc(3rem + var(--app-safe-top) + ${hasTopControls ? topControlsHeight : 0}px + 1rem)`,
+              scrollPaddingTop,
               scrollPaddingBottom: "calc(var(--chat-controls-height) + 1rem)",
             }}
           >
@@ -166,17 +153,7 @@ const maskRegionRef = useRef<HTMLDivElement>(null);
               hiddenCount={hiddenCount}
               reset={reset}
             />
-            <FocusedHistoryRows
-              {...focus.boundaryProps}
-              visibleMessages={visibleMessages}
-              warmSummarySourceMessages={warmSummarySourceMessages}
-              warmSummarySourceChars={warmSummarySourceChars}
-              warmSummary={warmSummary}
-              warmSummaryPending={warmSummaryPending}
-              onSetContextPin={onSetContextPin}
-              streaming={streaming}
-              historyRows={historyRows}
-            />
+            <FocusedHistoryRows {...focus.boundaryProps} {...warm} visibleMessages={visibleMessages} historyRows={historyRows} />
             <LiveTurnActivity
               thinkingContent={thinkingContent}
               streamingContent={streamingContent}
@@ -197,37 +174,16 @@ const maskRegionRef = useRef<HTMLDivElement>(null);
           </div>
 
           <WarmHistoryMask dragMaskRef={dragMaskRef} />
-</div>
-        <FocusDragOverlay
-          {...focus.overlayProps}
-          showScrollButton={showScrollButton}
-          scrollToBottom={scrollToBottom}
-        />
-<FocusSummaryDialog
-          {...focus.summaryProps}
-          summaryPopoverOpen={summaryPopoverOpen}
-          setSummaryPopoverOpen={setSummaryPopoverOpen}
-          warmChannelSummaries={warmChannelSummaries}
-          hasMore={hasMore}
-          warmSummary={warmSummary}
-          warmSummaryBeforeSeq={warmSummaryBeforeSeq}
-          warmSummaryComputedAt={warmSummaryComputedAt}
-          streaming={streaming}
-          warmSummaryTopics={warmSummaryTopics}
-        />
-        <FocusMoveDialog
-          {...focus.moveProps}
-
-        />
+        </div>
+        <FocusDragOverlay {...focus.overlayProps} showScrollButton={scroll.showScrollButton} scrollToBottom={scrollToBottom} />
+        <FocusSummaryDialog {...focus.summaryProps} {...warm} summaryPopoverOpen={summaryPopoverOpen} setSummaryPopoverOpen={setSummaryPopoverOpen} />
+        <FocusMoveDialog {...focus.moveProps} />
       </div>
     </WorkflowStepRetryContext.Provider>
   );
 }
 
-// ADR-0044 — the subset of MESSAGE_FILTER_KEYS that also map to a
-// messages.category the model's context is scoped by (see ChatView's
-// activeChannels + lib/agents/prepare/history-window.ts). The rest
-// (extension, page_capture, synthetic, tool_use, thinking) are display-only.
+// ADR-0044 — filter keys that also scope the model's context; the rest are display-only.
 const CHANNEL_SCOPED_FILTER_KEYS = new Set<MessageFilterKey>(["scheduled_task", "watcher", "bridge"]);
 const PROGRAMMATIC_SCROLL_LOCK_MS = 1500;
 
@@ -242,32 +198,20 @@ const CHIP_LABELS: Record<MessageFilterKey, string> = {
   thinking: "thinking",
 };
 
-function LiveTurnActivity({
-  thinkingContent,
-  streamingContent,
-  toolEvents,
-  filters,
-  threadId,
-  agentConfig,
-  showStreamingAvatar,
-  streaming,
-}: {
+function LiveTurnActivity({ thinkingContent, streamingContent, toolEvents, filters, threadId, agentConfig, showStreamingAvatar, streaming }: {
   thinkingContent?: string;
   streamingContent?: string;
   toolEvents?: ToolEvent[];
-  filters: Record<MessageFilterKey, boolean>;
+  filters: Filters;
   threadId: string | null;
   agentConfig: AgentConfig | null;
   showStreamingAvatar: boolean;
   streaming?: boolean;
 }) {
-  // Speak the reply from its first complete sentence while the rest streams.
   useLiveSpeech({ content: streamingContent, streaming: !!streaming, agentConfig });
   const showThinking = !!thinkingContent && filters.thinking;
-  const showTools = !!toolEvents && toolEvents.length > 0 && filters.tool_use;
   const hasTools = !!toolEvents?.length;
-  // Until the first delta lands there is nothing else to render, and the
-  // conversation would otherwise sit empty while the model works.
+  const showTools = hasTools && filters.tool_use;
   const showDots = !!streaming && !showThinking && !streamingContent && !showTools;
   if (!showThinking && !streamingContent && !hasTools && !showDots) return null;
   return (
@@ -275,22 +219,14 @@ function LiveTurnActivity({
       {showDots && <div className="min-w-0 pl-9"><ThinkingDots /></div>}
       {showThinking && <div className="min-w-0 pl-9"><ThinkingLine text={thinkingContent} /></div>}
       {streamingContent && (
-        <StreamingBubble
-          content={streamingContent}
-          threadId={threadId}
-          agentConfig={agentConfig}
-          showAvatar={showStreamingAvatar}
-        />
+        <StreamingBubble content={streamingContent} threadId={threadId} agentConfig={agentConfig} showAvatar={showStreamingAvatar} />
       )}
-      {!!toolEvents?.length && <div className="min-w-0 pl-9"><ToolList events={toolEvents} errorsOnly={!showTools} /></div>}
+      {hasTools && <div className="min-w-0 pl-9"><ToolList events={toolEvents} errorsOnly={!showTools} /></div>}
     </div>
   );
 }
 
-const HistoryRow = memo(function HistoryRow({
-  message, steeredSegment, segmentShowAvatar, attachedActivity, startsTurn, separated,
-  threadId, agentConfig, userProfile, showToolEvents, showDiagnostics, contextWindowTokens, isLatest, onRetry,
-}: {
+const HistoryRow = memo(function HistoryRow({ message, steeredSegment, segmentShowAvatar, attachedActivity, startsTurn, separated, threadId, agentConfig, userProfile, showToolEvents, showDiagnostics, contextWindowTokens, isLatest, onRetry }: {
   message: Message;
   steeredSegment?: SteeredSegment;
   segmentShowAvatar: boolean;
@@ -309,12 +245,7 @@ const HistoryRow = memo(function HistoryRow({
   return (
     <>
       {steeredSegment && (
-        <StreamingBubble
-          content={steeredSegment.content}
-          threadId={threadId}
-          agentConfig={agentConfig ?? null}
-          showAvatar={segmentShowAvatar}
-        />
+        <StreamingBubble content={steeredSegment.content} threadId={threadId} agentConfig={agentConfig ?? null} showAvatar={segmentShowAvatar} />
       )}
       <div
         id={typeof message.seq === "number" ? String(message.seq) : `msg-${message.id}`}
@@ -342,40 +273,20 @@ const HistoryRow = memo(function HistoryRow({
   );
 });
 
-// Keep the synthetic message identity stable when only the parent updates.
-const StreamingBubble = memo(function StreamingBubble({
-  content,
-  threadId,
-  agentConfig,
-  showAvatar,
-}: {
+// Stable synthetic message identity while only the parent updates.
+const StreamingBubble = memo(function StreamingBubble({ content, threadId, agentConfig, showAvatar }: {
   content: string;
   threadId: string | null;
   agentConfig: AgentConfig | null;
   showAvatar: boolean;
 }) {
-  const message = useMemo(
-    () => ({ role: "assistant" as const, content, streaming: true }),
-    [content],
-  );
-  return (
-    <MessageBubble
-      message={message}
-      threadId={threadId}
-      agentConfig={agentConfig}
-      showAvatar={showAvatar}
-    />
-  );
+  const message = useMemo(() => ({ role: "assistant" as const, content, streaming: true }), [content]);
+  return <MessageBubble message={message} threadId={threadId} agentConfig={agentConfig} showAvatar={showAvatar} />;
 });
 
 function ThinkingDots() {
   return (
-    <div
-      data-testid="thinking-dots"
-      role="status"
-      aria-label="Thinking"
-      className="flex items-center gap-1.5 px-1 py-1.5 text-fg-faint"
-    >
+    <div data-testid="thinking-dots" role="status" aria-label="Thinking" className="flex items-center gap-1.5 px-1 py-1.5 text-fg-faint">
       <span className="jarela-thinking-dot" />
       <span className="jarela-thinking-dot" />
       <span className="jarela-thinking-dot" />
@@ -404,16 +315,7 @@ function ThinkingLine({ text }: { text: string }) {
   );
 }
 
-// Ghosted user-bubble shown for messages the user typed while a previous run
-// was still streaming. The chat input doesn't block; submissions stack up here
-// and drain automatically as the agent finishes each turn. Click X to remove
-// before it fires.
-function QueuedBubble({
-  item, onRemove,
-}: {
-  item: { id: string; text: string; attachmentCount: number };
-  onRemove?: (id: string) => void;
-}) {
+function QueuedBubble({ item, onRemove }: { item: QueuedMessageView; onRemove?: (id: string) => void }) {
   return (
     <div className="flex flex-row-reverse gap-2 items-end opacity-60 group">
       <div className="shrink-0 w-7" />
@@ -442,66 +344,10 @@ function QueuedBubble({
   );
 }
 
-function useFocusDragState() {
-  const dragPointerIdRef = useRef<number | null>(null);
-  const dragFrameRef = useRef<number | null>(null);
-  const autoScrollFrameRef = useRef<number | null>(null);
-  const autoScrollLockRef = useRef<-1 | 0 | 1>(0);
-  const autoScrollVelocityRef = useRef(0);
-  const autoScrollPointerYRef = useRef<number | null>(null);
-  const dragYRef = useRef<number | null>(null);
-  const dragStartYRef = useRef<number | null>(null);
-  const dragMovedRef = useRef(false);
-  const suppressBoundaryClickRef = useRef(false);
-  const dragGuideTopRef = useRef<number | null>(null);
-  const dragGuideRef = useRef<HTMLDivElement>(null);
-  const dragGuideStatsRef = useRef<HTMLSpanElement>(null);
-  const dragMaskRef = useRef<HTMLDivElement>(null);
-  const previewHotSinceSeqRef = useRef<number | null>(null);
-  const [isDraggingFocus, setIsDraggingFocus] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pendingHotSinceSeq, setPendingHotSinceSeq] = useState<number | null>(null);
-  useEffect(() => {
-    return () => {
-      for (const frame of [dragFrameRef, autoScrollFrameRef]) {
-        if (frame.current !== null) cancelAnimationFrame(frame.current);
-      }
-    };
-  }, []);
-
-return {
-
-dragPointerIdRef, dragFrameRef, autoScrollFrameRef, autoScrollLockRef,
-
-autoScrollVelocityRef, autoScrollPointerYRef, dragYRef, dragStartYRef,
-
-dragMovedRef, suppressBoundaryClickRef, dragGuideTopRef, dragGuideRef,
-
-dragGuideStatsRef, dragMaskRef, previewHotSinceSeqRef, isDraggingFocus,
-
-setIsDraggingFocus, confirmOpen, setConfirmOpen, pendingHotSinceSeq,
-
-setPendingHotSinceSeq,
-
-};
-}
-
-function useMessageVisibility({
-  threadId, reset, hideInternalOperations, agentConfig,
-  streamingContent, thinkingContent, toolEvents, streaming,
-  messages, onRetryMessage, filters,
-}: {
-  threadId: Props["threadId"];
+function useMessageVisibility({ threadId, reset, hideInternalOperations, agentConfig, streamingContent, thinkingContent, toolEvents, streaming, messages, onRetryMessage, filters }: Pick<Props, "threadId" | "agentConfig" | "streamingContent" | "thinkingContent" | "toolEvents" | "streaming" | "messages" | "onRetryMessage"> & {
   reset: () => void;
   hideInternalOperations: boolean;
-  agentConfig: AgentConfig | null | undefined;
-  streamingContent: string | undefined;
-  thinkingContent: string | undefined;
-  toolEvents: ToolEvent[] | undefined;
-  streaming: boolean | undefined;
-  messages: Message[];
-  onRetryMessage: ((text: string, attachments: ContentPart[], messageId?: string) => void) | undefined;
-  filters: Record<"scheduled_task" | "watcher" | "bridge" | "extension" | "page_capture" | "synthetic" | "tool_use" | "thinking", boolean>;
+  filters: Filters;
 }) {
   const [revealedForAgent, setRevealedForAgent] = useState<string | null>(null);
   const autoRecoveredRef = useRef<string | null>(null);
@@ -524,23 +370,15 @@ function useMessageVisibility({
     [onRetryMessage],
   );
 
-  // Apply category filter. Messages with no `category` (NULL = ordinary
-  // chat) are always shown; tagged messages are gated by their toggle.
-  // The `tool_use` and `thinking` filters do NOT remove whole messages —
-  // they're handled below by gating the inline ToolList / ThinkingLine.
-  const visibleMessages = useMemo(() => {
-    return displayMessages.filter((m) => {
-      if (m.role === "assistant" && m.transcript_status === "in_progress" && hidePersistedDraft) return false;
-      const key = categoryFilterKey(m.category);
-      return key === null || filters[key];
-    });
-  }, [displayMessages, hidePersistedDraft, filters]);
+  // Uncategorised messages always show; tool_use/thinking gate inline rows, not messages.
+  const visibleMessages = useMemo(() => displayMessages.filter((m) => {
+    if (m.role === "assistant" && m.transcript_status === "in_progress" && hidePersistedDraft) return false;
+    const key = categoryFilterKey(m.category);
+    return key === null || filters[key];
+  }), [displayMessages, hidePersistedDraft, filters]);
 
   const hiddenCount = displayMessages.length - visibleMessages.length;
-  // Self-heal stale/accidental filter states that blank an entire thread.
-  // If a thread has persisted messages but every one is filtered out, users
-  // perceive this as "chat is empty". Auto-reset once per thread snapshot so
-  // content remains visible without requiring manual recovery.
+  // Self-heal filter states that blank a whole thread: reset once per thread snapshot.
   useEffect(() => {
     if (displayMessages.length === 0 || hasStreamingContent) return;
     if (visibleMessages.length > 0) return;
@@ -552,12 +390,6 @@ function useMessageVisibility({
     reset();
   }, [threadId, displayMessages, visibleMessages.length, hiddenCount, hasStreamingContent, reset]);
 
-  // Surface a category chip in the toolbar only if it can actually do
-  // something useful right now: scheduled_task/bridge/synthetic chips
-  // appear only when at least one such message exists in the loaded
-  // transcript; tool_use appears when any assistant message has tool
-  // events; thinking appears when there's live thinking content (the
-  // only place it currently surfaces).
   const availableChips = useMemo(() => {
     const set = new Set<MessageFilterKey>();
     for (const m of displayMessages) {
@@ -572,35 +404,17 @@ function useMessageVisibility({
     );
   }, [displayMessages, hasThinkingContent, hasLiveToolEvents, hideInternalOperations]);
 
-return {
-
-availableChips, setRevealedForAgent, compactChat, showDiagnostics,
-
-summaryPopoverOpen, setSummaryPopoverOpen, hasStreamingContent, hasThinkingContent,
-
-hasLiveToolEvents, displayMessages, retryWorkflowStep, visibleMessages,
-
-};
+  return { availableChips, setRevealedForAgent, compactChat, showDiagnostics, summaryPopoverOpen, setSummaryPopoverOpen, hasStreamingContent, displayMessages, retryWorkflowStep, visibleMessages };
 }
 
-function useHistoryRows({
-  visibleMessages, steeredSegments, threadId, agentConfig,
-  userProfile, filters, hideInternalOperations, showDiagnostics,
-  contextWindowTokens, hasStreamingContent, onRetryMessage,
-}: {
+function useHistoryRows({ visibleMessages, steeredSegments, threadId, agentConfig, userProfile, filters, hideInternalOperations, showDiagnostics, contextWindowTokens, hasStreamingContent, onRetryMessage }: Pick<Props, "steeredSegments" | "threadId" | "agentConfig" | "userProfile" | "contextWindowTokens" | "onRetryMessage"> & {
   visibleMessages: Message[];
-  steeredSegments: SteeredSegment[] | undefined;
-  threadId: string | null | undefined;
-  agentConfig: AgentConfig | null | undefined;
-  userProfile: UserProfile | null | undefined;
-  filters: Record<"scheduled_task" | "watcher" | "bridge" | "extension" | "page_capture" | "synthetic" | "tool_use" | "thinking", boolean>;
+  filters: Filters;
   hideInternalOperations: boolean;
   showDiagnostics: boolean;
-  contextWindowTokens: number | null | undefined;
   hasStreamingContent: boolean;
-  onRetryMessage: ((text: string, attachments: ContentPart[], messageId?: string) => void) | undefined;
 }) {
-  const historyRows = useMemo(() => {
+  return useMemo(() => {
     const attachedActivities = new Map<string, AutomationActivityMetadata>();
     const hiddenActivityIds = new Set<string>();
     for (let i = 0; i < visibleMessages.length - 1; i++) {
@@ -610,8 +424,7 @@ function useHistoryRows({
       const related = visibleMessages[i + 1];
       const matches = !related.metadata?.automation_activity && (
         activity.source_kind === "bridge"
-          ? related.role === "user"
-          && related.metadata?.bridge_conversation?.key === activity.source_id
+          ? related.role === "user" && related.metadata?.bridge_conversation?.key === activity.source_id
           : related.role === "assistant" && related.category === activity.source_kind
       );
       if (!matches) continue;
@@ -629,12 +442,11 @@ function useHistoryRows({
     return visibleMessages.map((msg, i) => {
       if (hiddenActivityIds.has(msg.id)) return null;
       const startsTurn = startsTurns.get(msg.id) ?? false;
-      const steeredSegment = segmentsById.get(msg.id);
       return (
         <HistoryRow
           key={msg.id}
           message={msg}
-          steeredSegment={steeredSegment}
+          steeredSegment={segmentsById.get(msg.id)}
           segmentShowAvatar={i === 0 || visibleMessages[i - 1].role !== "assistant"}
           attachedActivity={attachedActivities.get(msg.id)}
           startsTurn={startsTurn}
@@ -651,42 +463,86 @@ function useHistoryRows({
       );
     });
   }, [visibleMessages, steeredSegments, threadId, agentConfig, userProfile, filters, hideInternalOperations, showDiagnostics, contextWindowTokens, hasStreamingContent, onRetryMessage]);
-
-  return { historyRows };
 }
 
-function useFocusGeometry({ scrollRef, visibleMessages, effectiveHotSinceSeq, dragMaskRef, maskRegionRef }: {
-  scrollRef: import("react").RefObject<HTMLDivElement | null>;
+interface DragPointer {
+  pointerId: number | null;
+  frame: number | null;
+  autoScrollFrame: number | null;
+  autoScrollLock: -1 | 0 | 1;
+  autoScrollVelocity: number;
+  autoScrollPointerY: number | null;
+  y: number | null;
+  startY: number | null;
+  moved: boolean;
+  previewHotSinceSeq: number | null;
+}
+
+const IDLE_POINTER: DragPointer = { pointerId: null, frame: null, autoScrollFrame: null, autoScrollLock: 0, autoScrollVelocity: 0, autoScrollPointerY: null, y: null, startY: null, moved: false, previewHotSinceSeq: null };
+
+function cancelPointerFrames(p: DragPointer) {
+  for (const frame of [p.frame, p.autoScrollFrame]) {
+    if (frame !== null) cancelAnimationFrame(frame);
+  }
+}
+
+function useFocusDragState() {
+  const pointerRef = useRef<DragPointer>({ ...IDLE_POINTER });
+  const state = {
+    pointer: pointerRef.current,
+    suppressBoundaryClickRef: useRef(false),
+    dragGuideRef: useRef<HTMLDivElement>(null),
+    dragGuideStatsRef: useRef<HTMLSpanElement>(null),
+    dragMaskRef: useRef<HTMLDivElement>(null),
+  };
+  const [isDraggingFocus, setIsDraggingFocus] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pendingHotSinceSeq, setPendingHotSinceSeq] = useState<number | null>(null);
+  useEffect(() => () => cancelPointerFrames(pointerRef.current), []);
+  return { ...state, isDraggingFocus, setIsDraggingFocus, confirmOpen, setConfirmOpen, pendingHotSinceSeq, setPendingHotSinceSeq };
+}
+
+type FocusDragState = ReturnType<typeof useFocusDragState>;
+
+interface FocusOptions {
+  scrollRef: Ref<HTMLDivElement>;
   visibleMessages: Message[];
   effectiveHotSinceSeq: number | null;
-  dragMaskRef: import("react").RefObject<HTMLDivElement | null>;
-  maskRegionRef: import("react").RefObject<HTMLDivElement | null>;
-}) {
+  maskRegionRef: Ref<HTMLDivElement>;
+  topControlsRef: Ref<HTMLDivElement>;
+  bottomOverlayHeight: number;
+  atBottomRef: RefObject<boolean>;
+  hostRef: Ref<HTMLDivElement>;
+  streaming: boolean | undefined;
+  onSetContextPin: Props["onSetContextPin"];
+  setSummaryPopoverOpen: SetState<boolean>;
+  warmSummary: string | null | undefined;
+  warmSummaryBeforeSeq: number | null | undefined;
+}
+
+function hideMask(mask: HTMLDivElement) {
+  mask.style.opacity = "0";
+  mask.style.height = "0px";
+}
+
+function useFocusGeometry({ scrollRef, visibleMessages, effectiveHotSinceSeq, maskRegionRef }: FocusOptions, dragMaskRef: Ref<HTMLDivElement>) {
   function pickHotSinceSeqFromPointerY(clientY: number): number | null {
     const root = scrollRef.current;
     if (!root || visibleMessages.length === 0) return effectiveHotSinceSeq;
     const candidates = Array.from(root.querySelectorAll<HTMLElement>("[data-hot-candidate='1'][data-message-seq]"));
     if (candidates.length === 0) return effectiveHotSinceSeq;
-
-    // Use on-screen message positions (midpoints between consecutive rows)
-    // so small drags move the boundary locally instead of jumping by a large
-    // ratio across the entire loaded transcript.
     for (let i = 0; i < candidates.length - 1; i++) {
       const currentTop = candidates[i].getBoundingClientRect().top;
       const nextTop = candidates[i + 1].getBoundingClientRect().top;
-      const midpoint = currentTop + (nextTop - currentTop) / 2;
-      if (clientY < midpoint) return Number(candidates[i].dataset.messageSeq);
+      if (clientY < currentTop + (nextTop - currentTop) / 2) return Number(candidates[i].dataset.messageSeq);
     }
-    const lastCandidate = candidates[candidates.length - 1];
-    const lastSeq = Number(lastCandidate?.dataset.messageSeq);
+    const lastSeq = Number(candidates[candidates.length - 1]?.dataset.messageSeq);
     return Number.isFinite(lastSeq) ? lastSeq : effectiveHotSinceSeq;
   }
 
+  // Warm is everything with seq < hot_since_seq; rows without a seq are always hot.
   const boundaryIndexFor = useCallback((seq: number | null = effectiveHotSinceSeq): number => {
     if (seq === null || visibleMessages.length === 0) return -1;
-    // Warm is inclusive: everything with seq < hot_since_seq. The line sits
-    // directly below the last warm message, so anything after it — including
-    // optimistic rows that have no seq yet — is always rendered as hot.
     let lastWarm = -1;
     for (let i = 0; i < visibleMessages.length; i++) {
       const s = visibleMessages[i].seq;
@@ -696,15 +552,30 @@ function useFocusGeometry({ scrollRef, visibleMessages, effectiveHotSinceSeq, dr
   }, [effectiveHotSinceSeq, visibleMessages]);
 
   function countOlderForHotSince(seq: number | null = effectiveHotSinceSeq): number {
-    const index = boundaryIndexFor(seq);
-    return index < 0 ? 0 : index;
+    return Math.max(0, boundaryIndexFor(seq));
   }
 
   function lineStatsForHotSince(seq: number | null = effectiveHotSinceSeq): string {
     const older = countOlderForHotSince(seq);
-    const recent = Math.max(0, visibleMessages.length - older);
-    return `recent ${recent} · warm ${older}`;
+    return `recent ${Math.max(0, visibleMessages.length - older)} · warm ${older}`;
   }
+
+  const boundaryTopFor = useCallback((root: HTMLDivElement, region: HTMLDivElement): number | null => {
+    const regionTop = region.getBoundingClientRect().top;
+    const boundary = root.querySelector<HTMLElement>("[data-focus-boundary='1'] [aria-label='conversation focus boundary']");
+    if (boundary) {
+      const rect = boundary.getBoundingClientRect();
+      return rect.top + (rect.height / 2) - regionTop;
+    }
+    const candidates = Array.from(root.querySelectorAll<HTMLElement>("[data-hot-candidate='1']"));
+    if (candidates.length === 0 || visibleMessages.length === 0) return null;
+    const targetIndex = boundaryIndexFor(effectiveHotSinceSeq);
+    if (effectiveHotSinceSeq === null || targetIndex < 0 || targetIndex >= visibleMessages.length) {
+      return candidates[candidates.length - 1].getBoundingClientRect().bottom - regionTop;
+    }
+    const target = candidates[targetIndex];
+    return target ? target.getBoundingClientRect().top - regionTop : null;
+  }, [boundaryIndexFor, effectiveHotSinceSeq, visibleMessages.length]);
 
   const updateBoundaryMask = useCallback(() => {
     const mask = dragMaskRef.current;
@@ -714,44 +585,17 @@ function useFocusGeometry({ scrollRef, visibleMessages, effectiveHotSinceSeq, dr
     if (!root || !region) return;
     const first = root.querySelector<HTMLElement>("[data-hot-candidate='1']");
     const topStart = first ? first.getBoundingClientRect().top - region.getBoundingClientRect().top : null;
-    const boundary = root.querySelector<HTMLElement>("[data-focus-boundary='1'] [aria-label='conversation focus boundary']");
-    let boundaryTop: number | null = null;
-    if (boundary) {
-      const rect = boundary.getBoundingClientRect();
-      boundaryTop = rect.top + (rect.height / 2) - region.getBoundingClientRect().top;
-    } else {
-      const candidates = Array.from(root.querySelectorAll<HTMLElement>("[data-hot-candidate='1']"));
-      if (candidates.length > 0 && visibleMessages.length > 0) {
-        const regionTop = region.getBoundingClientRect().top;
-        const targetIndex = boundaryIndexFor(effectiveHotSinceSeq);
-        if (effectiveHotSinceSeq === null || targetIndex < 0 || targetIndex >= visibleMessages.length) {
-          boundaryTop = candidates[candidates.length - 1].getBoundingClientRect().bottom - regionTop;
-        } else {
-          const target = candidates[targetIndex];
-          boundaryTop = target ? target.getBoundingClientRect().top - regionTop : null;
-        }
-      }
-    }
-    if (topStart === null || boundaryTop === null) {
-      mask.style.opacity = "0";
-      mask.style.height = "0px";
-      return;
-    }
+    const boundaryTop = boundaryTopFor(root, region);
+    if (topStart === null || boundaryTop === null) return hideMask(mask);
 
     const regionRect = region.getBoundingClientRect();
     const rootRect = root.getBoundingClientRect();
     const viewportTop = Math.max(0, rootRect.top - regionRect.top);
     const viewportBottom = Math.min(regionRect.height, rootRect.bottom - regionRect.top);
-    const rawTop = Math.min(topStart, boundaryTop);
-    const rawBottom = Math.max(topStart, boundaryTop);
-    const top = Math.max(rawTop, viewportTop);
-    const bottom = Math.min(rawBottom, viewportBottom);
+    const top = Math.max(Math.min(topStart, boundaryTop), viewportTop);
+    const bottom = Math.min(Math.max(topStart, boundaryTop), viewportBottom);
     const height = Math.max(0, bottom - top);
-    if (height < 2) {
-      mask.style.opacity = "0";
-      mask.style.height = "0px";
-      return;
-    }
+    if (height < 2) return hideMask(mask);
 
     mask.style.transform = `translateY(${top}px)`;
     mask.style.height = `${height}px`;
@@ -759,26 +603,21 @@ function useFocusGeometry({ scrollRef, visibleMessages, effectiveHotSinceSeq, dr
       ? "1px solid rgba(59,130,246,0.42)"
       : "0";
     mask.style.opacity = "1";
-  }, [boundaryIndexFor, dragMaskRef, effectiveHotSinceSeq, maskRegionRef, scrollRef, visibleMessages.length]);
+  }, [boundaryTopFor, dragMaskRef, maskRegionRef, scrollRef]);
 
   return { pickHotSinceSeqFromPointerY, boundaryIndexFor, countOlderForHotSince, lineStatsForHotSince, updateBoundaryMask };
 }
 
-function useFocusAutoScroll({
-  topControlsRef, bottomOverlayHeight, scrollRef, autoScrollFrameRef,
-  autoScrollVelocityRef, autoScrollPointerYRef, scheduleDragFromPointer, autoScrollLockRef,
-  atBottomRef,
-}: {
-  topControlsRef: import("react").RefObject<HTMLDivElement | null>;
-  bottomOverlayHeight: number;
-  scrollRef: import("react").RefObject<HTMLDivElement | null>;
-  autoScrollFrameRef: import("react").RefObject<number | null>;
-  autoScrollVelocityRef: import("react").RefObject<number>;
-  autoScrollPointerYRef: import("react").RefObject<number | null>;
-  scheduleDragFromPointer: (clientY: number) => void;
-  autoScrollLockRef: import("react").RefObject<0 | 1 | -1>;
-  atBottomRef: import("react").RefObject<boolean>;
-}) {
+type FocusGeometry = ReturnType<typeof useFocusGeometry>;
+
+function autoScrollVelocity(lock: -1 | 0 | 1, clientY: number, rect: { top: number; bottom: number }, edge: number): number {
+  if (lock === 0) return 0;
+  const depth = lock === -1 ? Math.max(0, rect.top + edge - clientY) : Math.max(0, clientY - (rect.bottom - edge));
+  const t = Math.min(1, depth / edge);
+  return lock * (2 + (t * t * 26));
+}
+
+function createFocusAutoScroll({ topControlsRef, bottomOverlayHeight, scrollRef, atBottomRef }: FocusOptions, d: FocusDragState, scheduleDragFromPointer: (clientY: number) => void) {
   function unobscuredScrollBounds(scroller: HTMLDivElement) {
     const rect = scroller.getBoundingClientRect();
     const top = Math.max(rect.top, topControlsRef.current?.getBoundingClientRect().bottom ?? rect.top);
@@ -788,276 +627,223 @@ function useFocusAutoScroll({
 
   function stepAutoScroll() {
     const scroller = scrollRef.current;
-    if (!scroller) {
-      autoScrollFrameRef.current = null;
+    const velocity = d.pointer.autoScrollVelocity;
+    if (!scroller || velocity === 0) {
+      d.pointer.autoScrollFrame = null;
       return;
     }
-    const velocity = autoScrollVelocityRef.current;
-    if (velocity === 0) {
-      autoScrollFrameRef.current = null;
-      return;
-    }
-
     const prevTop = scroller.scrollTop;
     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const nextTop = Math.max(0, Math.min(maxTop, prevTop + velocity));
     scroller.scrollTop = nextTop;
 
-    const pointerY = autoScrollPointerYRef.current;
+    const pointerY = d.pointer.autoScrollPointerY;
     if (pointerY !== null) {
       const rect = unobscuredScrollBounds(scroller);
-      const clampedY = Math.max(rect.top + 1, Math.min(rect.bottom - 1, pointerY));
-      scheduleDragFromPointer(clampedY);
+      scheduleDragFromPointer(Math.max(rect.top + 1, Math.min(rect.bottom - 1, pointerY)));
     }
 
     if (Math.abs(nextTop - prevTop) < 0.1 && (nextTop === 0 || nextTop === maxTop)) {
-      autoScrollFrameRef.current = null;
+      d.pointer.autoScrollFrame = null;
       return;
     }
-    autoScrollFrameRef.current = requestAnimationFrame(stepAutoScroll);
+    d.pointer.autoScrollFrame = requestAnimationFrame(stepAutoScroll);
   }
 
   function updateAutoScrollFromPointer(clientY: number) {
-    autoScrollPointerYRef.current = clientY;
+    d.pointer.autoScrollPointerY = clientY;
     const scroller = scrollRef.current;
     if (!scroller) return;
     const rect = unobscuredScrollBounds(scroller);
     const edge = Math.min(180, Math.max(72, rect.height * 0.24));
     const release = edge + 18;
-    let lock = autoScrollLockRef.current;
-
+    let lock = d.pointer.autoScrollLock;
     if (lock === -1 && clientY > rect.top + release) lock = 0;
     if (lock === 1 && clientY < rect.bottom - release) lock = 0;
     if (lock === 0) {
       if (clientY < rect.top + edge) lock = -1;
       else if (clientY > rect.bottom - edge) lock = 1;
     }
-
-    autoScrollLockRef.current = lock;
-    let velocity = 0;
-
-    if (lock === -1) {
-      const depth = Math.max(0, rect.top + edge - clientY);
-      const t = Math.min(1, depth / edge);
-      velocity = -(2 + (t * t * 26));
-    } else if (lock === 1) {
-      const depth = Math.max(0, clientY - (rect.bottom - edge));
-      const t = Math.min(1, depth / edge);
-      velocity = 2 + (t * t * 26);
-    }
-
-    autoScrollVelocityRef.current = velocity;
-    if (velocity !== 0 && autoScrollFrameRef.current === null) {
+    d.pointer.autoScrollLock = lock;
+    const velocity = autoScrollVelocity(lock, clientY, rect, edge);
+    d.pointer.autoScrollVelocity = velocity;
+    if (velocity !== 0 && d.pointer.autoScrollFrame === null) {
       atBottomRef.current = false;
-      autoScrollFrameRef.current = requestAnimationFrame(stepAutoScroll);
+      d.pointer.autoScrollFrame = requestAnimationFrame(stepAutoScroll);
     }
   }
 
   return { unobscuredScrollBounds, updateAutoScrollFromPointer };
 }
 
-function useFocusDragging({
-  dragFrameRef, autoScrollFrameRef, autoScrollLockRef, autoScrollVelocityRef,
-  autoScrollPointerYRef, dragYRef, dragStartYRef, dragMovedRef,
-  dragPointerIdRef, previewHotSinceSeqRef, dragGuideTopRef, setIsDraggingFocus,
-  dragGuideRef, dragGuideStatsRef, updateBoundaryMask, topControlsRef,
-  bottomOverlayHeight, scrollRef, atBottomRef, hostRef,
-  pickHotSinceSeqFromPointerY, lineStatsForHotSince, effectiveHotSinceSeq, setPendingHotSinceSeq,
-  setConfirmOpen, streaming, onSetContextPin, suppressBoundaryClickRef,
-  setSummaryPopoverOpen,
-}: {
-  dragFrameRef: import("react").RefObject<number | null>;
-  autoScrollFrameRef: import("react").RefObject<number | null>;
-  autoScrollLockRef: import("react").RefObject<0 | 1 | -1>;
-  autoScrollVelocityRef: import("react").RefObject<number>;
-  autoScrollPointerYRef: import("react").RefObject<number | null>;
-  dragYRef: import("react").RefObject<number | null>;
-  dragStartYRef: import("react").RefObject<number | null>;
-  dragMovedRef: import("react").RefObject<boolean>;
-  dragPointerIdRef: import("react").RefObject<number | null>;
-  previewHotSinceSeqRef: import("react").RefObject<number | null>;
-  dragGuideTopRef: import("react").RefObject<number | null>;
-  setIsDraggingFocus: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  dragGuideRef: import("react").RefObject<HTMLDivElement | null>;
-  dragGuideStatsRef: import("react").RefObject<HTMLSpanElement | null>;
-  updateBoundaryMask: () => void;
-  topControlsRef: import("react").RefObject<HTMLDivElement | null>;
-  bottomOverlayHeight: number;
-  scrollRef: import("react").RefObject<HTMLDivElement | null>;
-  atBottomRef: import("react").RefObject<boolean>;
-  hostRef: import("react").RefObject<HTMLDivElement | null>;
-  pickHotSinceSeqFromPointerY: (clientY: number) => number | null;
-  lineStatsForHotSince: (seq?: number | null) => string;
-  effectiveHotSinceSeq: number | null;
-  setPendingHotSinceSeq: import("react").Dispatch<import("react").SetStateAction<number | null>>;
-  setConfirmOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  streaming: boolean | undefined;
-  onSetContextPin: ((hot_since_seq: number | null) => void) | undefined;
-  suppressBoundaryClickRef: import("react").RefObject<boolean>;
-  setSummaryPopoverOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-}) {
+function suppressNextClick(ref: RefObject<boolean>) {
+  ref.current = true;
+  requestAnimationFrame(() => {
+    ref.current = false;
+  });
+}
+
+function releaseCapture(e: PointerEvent<HTMLButtonElement>) {
+  if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+}
+
+function createFocusDragging(opts: FocusOptions, d: FocusDragState, geometry: FocusGeometry) {
+  const { scrollRef, atBottomRef, hostRef, effectiveHotSinceSeq, streaming, onSetContextPin, setSummaryPopoverOpen } = opts;
+  const { pickHotSinceSeqFromPointerY, lineStatsForHotSince, updateBoundaryMask } = geometry;
+
   function clearDragState() {
-    if (dragFrameRef.current !== null) {
-      cancelAnimationFrame(dragFrameRef.current);
-      dragFrameRef.current = null;
-    }
-    if (autoScrollFrameRef.current !== null) {
-      cancelAnimationFrame(autoScrollFrameRef.current);
-      autoScrollFrameRef.current = null;
-    }
-    autoScrollLockRef.current = 0;
-    autoScrollVelocityRef.current = 0;
-    autoScrollPointerYRef.current = null;
-    dragYRef.current = null;
-    dragStartYRef.current = null;
-    dragMovedRef.current = false;
-    dragPointerIdRef.current = null;
-    previewHotSinceSeqRef.current = null;
-    dragGuideTopRef.current = null;
-    setIsDraggingFocus(false);
-    if (dragGuideRef.current) dragGuideRef.current.style.opacity = "0";
-    if (dragGuideStatsRef.current) dragGuideStatsRef.current.textContent = "";
+    cancelPointerFrames(d.pointer);
+    Object.assign(d.pointer, IDLE_POINTER);
+    d.setIsDraggingFocus(false);
+    if (d.dragGuideRef.current) d.dragGuideRef.current.style.opacity = "0";
+    if (d.dragGuideStatsRef.current) d.dragGuideStatsRef.current.textContent = "";
     requestAnimationFrame(() => updateBoundaryMask());
   }
 
-  const { unobscuredScrollBounds, updateAutoScrollFromPointer } = useFocusAutoScroll({ topControlsRef, bottomOverlayHeight, scrollRef, autoScrollFrameRef, autoScrollVelocityRef, autoScrollPointerYRef, scheduleDragFromPointer, autoScrollLockRef, atBottomRef });
+  const { unobscuredScrollBounds, updateAutoScrollFromPointer } = createFocusAutoScroll(opts, d, scheduleDragFromPointer);
 
   function updateDragFromPointer(clientY: number) {
     const scroller = scrollRef.current;
     if (!scroller) return;
     const rect = unobscuredScrollBounds(scroller);
     const clampedY = Math.max(rect.top + 1, Math.min(rect.bottom - 1, clientY));
-
     const hostTop = hostRef.current?.getBoundingClientRect().top;
-    if (hostTop !== undefined && dragGuideRef.current) {
-      const guideTop = clampedY - hostTop;
-      dragGuideTopRef.current = guideTop;
-      dragGuideRef.current.style.transform = `translateY(${guideTop}px)`;
-      dragGuideRef.current.style.opacity = "1";
+    if (hostTop !== undefined && d.dragGuideRef.current) {
+      d.dragGuideRef.current.style.transform = `translateY(${clampedY - hostTop}px)`;
+      d.dragGuideRef.current.style.opacity = "1";
     }
-
     const next = pickHotSinceSeqFromPointerY(clampedY);
-    if (previewHotSinceSeqRef.current !== next) {
-      previewHotSinceSeqRef.current = next;
-      if (dragGuideStatsRef.current) {
-        dragGuideStatsRef.current.textContent = lineStatsForHotSince(next);
-      }
+    if (d.pointer.previewHotSinceSeq !== next) {
+      d.pointer.previewHotSinceSeq = next;
+      if (d.dragGuideStatsRef.current) d.dragGuideStatsRef.current.textContent = lineStatsForHotSince(next);
     }
     updateBoundaryMask();
   }
 
   function scheduleDragFromPointer(clientY: number) {
-    dragYRef.current = clientY;
-    if (dragFrameRef.current !== null) return;
-    dragFrameRef.current = requestAnimationFrame(() => {
-      dragFrameRef.current = null;
-      if (dragYRef.current === null) return;
-      updateDragFromPointer(dragYRef.current);
+    d.pointer.y = clientY;
+    if (d.pointer.frame !== null) return;
+    d.pointer.frame = requestAnimationFrame(() => {
+      d.pointer.frame = null;
+      if (d.pointer.y === null) return;
+      updateDragFromPointer(d.pointer.y);
     });
   }
 
-  function commitDragCandidate(next: number | null) {
-    clearDragState();
-    if (next === null || next === effectiveHotSinceSeq) return;
-    setPendingHotSinceSeq(next);
-    setConfirmOpen(true);
+  function trackPointer(clientY: number) {
+    updateAutoScrollFromPointer(clientY);
+    scheduleDragFromPointer(clientY);
   }
 
-  function handleBoundaryPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
-    if (streaming || !onSetContextPin) return;
-    atBottomRef.current = false;
-    dragPointerIdRef.current = e.pointerId;
-    dragStartYRef.current = e.clientY;
-    dragMovedRef.current = false;
-    previewHotSinceSeqRef.current = effectiveHotSinceSeq;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDraggingFocus(true);
-    updateAutoScrollFromPointer(e.clientY);
-    scheduleDragFromPointer(e.clientY);
-  }
-
-  function handleBoundaryPointerMove(e: React.PointerEvent<HTMLButtonElement>) {
-    if (dragPointerIdRef.current !== e.pointerId) return;
-    if (dragStartYRef.current !== null && Math.abs(e.clientY - dragStartYRef.current) > 3) {
-      dragMovedRef.current = true;
-    }
-    updateAutoScrollFromPointer(e.clientY);
-    scheduleDragFromPointer(e.clientY);
-  }
-
-  function handleBoundaryPointerUp(e: React.PointerEvent<HTMLButtonElement>) {
-    if (dragPointerIdRef.current !== e.pointerId) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    if (!dragMovedRef.current) {
-      suppressBoundaryClickRef.current = true;
-      requestAnimationFrame(() => {
-        suppressBoundaryClickRef.current = false;
-      });
-      setSummaryPopoverOpen((x) => !x);
+  return {
+    handleBoundaryPointerDown(e: PointerEvent<HTMLButtonElement>) {
+      if (streaming || !onSetContextPin) return;
+      atBottomRef.current = false;
+      d.pointer.pointerId = e.pointerId;
+      d.pointer.startY = e.clientY;
+      d.pointer.moved = false;
+      d.pointer.previewHotSinceSeq = effectiveHotSinceSeq;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      d.setIsDraggingFocus(true);
+      trackPointer(e.clientY);
+    },
+    handleBoundaryPointerMove(e: PointerEvent<HTMLButtonElement>) {
+      if (d.pointer.pointerId !== e.pointerId) return;
+      if (d.pointer.startY !== null && Math.abs(e.clientY - d.pointer.startY) > 3) d.pointer.moved = true;
+      trackPointer(e.clientY);
+    },
+    handleBoundaryPointerUp(e: PointerEvent<HTMLButtonElement>) {
+      if (d.pointer.pointerId !== e.pointerId) return;
+      releaseCapture(e);
+      if (!d.pointer.moved) {
+        suppressNextClick(d.suppressBoundaryClickRef);
+        setSummaryPopoverOpen((x) => !x);
+        clearDragState();
+        return;
+      }
+      const next = pickHotSinceSeqFromPointerY(d.pointer.y ?? e.clientY);
+      suppressNextClick(d.suppressBoundaryClickRef);
       clearDragState();
-      return;
-    }
-    const y = dragYRef.current ?? e.clientY;
-    const next = pickHotSinceSeqFromPointerY(y);
-    suppressBoundaryClickRef.current = true;
-    requestAnimationFrame(() => {
-      suppressBoundaryClickRef.current = false;
-    });
-    commitDragCandidate(next);
-  }
-
-  function handleBoundaryPointerCancel(e: React.PointerEvent<HTMLButtonElement>) {
-    if (dragPointerIdRef.current !== e.pointerId) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    clearDragState();
-  }
-
-  function handleBoundaryClick(e: React.MouseEvent<HTMLButtonElement>) {
-    e.preventDefault();
-    if (suppressBoundaryClickRef.current) return;
-    setSummaryPopoverOpen((x) => !x);
-  }
-
-  return { handleBoundaryPointerDown, handleBoundaryPointerMove, handleBoundaryPointerUp, handleBoundaryPointerCancel, handleBoundaryClick };
+      if (next === null || next === effectiveHotSinceSeq) return;
+      d.setPendingHotSinceSeq(next);
+      d.setConfirmOpen(true);
+    },
+    handleBoundaryPointerCancel(e: PointerEvent<HTMLButtonElement>) {
+      if (d.pointer.pointerId !== e.pointerId) return;
+      releaseCapture(e);
+      clearDragState();
+    },
+    handleBoundaryClick(e: MouseEvent<HTMLButtonElement>) {
+      e.preventDefault();
+      if (d.suppressBoundaryClickRef.current) return;
+      setSummaryPopoverOpen((x) => !x);
+    },
+  };
 }
 
-function useScrollTracking({ displayMessages, streamingContent }: {
-  displayMessages: Message[];
-  streamingContent: string | undefined;
-}) {
-  // Tracks whether the user was at the bottom on the most recent scroll event.
-  // After every render, if true, we snap to bottom — which means: while the
-  // user is at the bottom they "follow" automatically; if they scroll away,
-  // they stay where they are; when they scroll back to the bottom they resume
-  // following. No timers, no growth checks, no programmatic-scroll guards —
-  // the only signal is the user's own scroll position. CSS `overflow-anchor`
-  // (browser-default) handles the pagination case (older content prepended
-  // keeps visible content stable).
+function summaryState(warmSummary: string | null | undefined, warmSummaryBeforeSeq: number | null | undefined, effectiveHotSinceSeq: number | null, streaming: boolean | undefined) {
+  const hasWarmSummary = !!warmSummary;
+  const committedAtPin = effectiveHotSinceSeq !== null && warmSummaryBeforeSeq === effectiveHotSinceSeq;
+  // A committed boundary whose chat range had nothing to summarise (e.g. a bridge-only agent).
+  const summaryCommittedEmpty = !hasWarmSummary && committedAtPin;
+  const summaryFresh = hasWarmSummary && committedAtPin;
+  const summaryUpdating = hasWarmSummary && !summaryFresh && !!streaming;
+  return {
+    summaryCommittedEmpty,
+    summaryFresh,
+    summaryReady: summaryFresh || summaryCommittedEmpty,
+    summaryUpdating,
+    summaryStale: hasWarmSummary && !summaryFresh && !summaryUpdating,
+  };
+}
+
+function useConversationFocus(opts: FocusOptions) {
+  const { visibleMessages, effectiveHotSinceSeq, onSetContextPin } = opts;
+  const d = useFocusDragState();
+  const geometry = useFocusGeometry(opts, d.dragMaskRef);
+  const { boundaryIndexFor, countOlderForHotSince, lineStatsForHotSince, updateBoundaryMask } = geometry;
+  const handlers = createFocusDragging(opts, d, geometry);
+  const { isDraggingFocus, dragGuideRef, dragGuideStatsRef, confirmOpen, setConfirmOpen, pendingHotSinceSeq, setPendingHotSinceSeq } = d;
+
+  const hotCountFor = (seq: number | null) => {
+    const index = boundaryIndexFor(seq);
+    return index < 0 ? null : visibleMessages.length - index;
+  };
+  const currentHotCount = hotCountFor(effectiveHotSinceSeq);
+  const nextHotCount = hotCountFor(pendingHotSinceSeq);
+  const removesFromRecent = currentHotCount !== null && nextHotCount !== null && nextHotCount < currentHotCount;
+  const summary = summaryState(opts.warmSummary, opts.warmSummaryBeforeSeq, effectiveHotSinceSeq, opts.streaming);
+
+  useEffect(() => {
+    requestAnimationFrame(() => updateBoundaryMask());
+  }, [isDraggingFocus, updateBoundaryMask]);
+
+  return {
+    dragMaskRef: d.dragMaskRef,
+    updateBoundaryMask,
+    boundaryProps: { ...handlers, effectiveHotSinceSeq, boundaryIndexFor, lineStatsForHotSince, isDraggingFocus, summaryFresh: summary.summaryFresh },
+    summaryProps: { ...summary, countOlderForHotSince, effectiveHotSinceSeq },
+    moveProps: { confirmOpen, setConfirmOpen, pendingHotSinceSeq, setPendingHotSinceSeq, nextHotCount, visibleMessages, removesFromRecent, onSetContextPin },
+    overlayProps: { isDraggingFocus, dragGuideRef, dragGuideStatsRef, lineStatsForHotSince, effectiveHotSinceSeq },
+  };
+}
+
+type ConversationFocus = ReturnType<typeof useConversationFocus>;
+
+// While the user is at the bottom they follow new content; scrolling away stops following.
+function useScrollTracking({ displayMessages, streamingContent }: { displayMessages: Message[]; streamingContent: string | undefined }) {
   const atBottomRef = useRef(true);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const hasScrollTarget = displayMessages.length > 0 || !!streamingContent;
 
-  // Anchor for the warm/hot boundary line relocating. When `hotSince`
-  // moves (manual drag, /compact, or an automatic re-anchor), the inline
-  // `ContextBoundaryDivider` jumps to a different message index — but
-  // total `scrollHeight` doesn't change (it's the same divider, just
-  // relocated), so neither the bottom-follow effect above nor the
-  // pagination anchor below catches it, and a user scrolled up watches
-  // the view appear to shift without touching their scroll. Captured on
-  // every real scroll (handleScroll), consumed by the hotSince-keyed
-  // layout effect further down.
+  // Moving `hotSince` relocates the divider without changing scrollHeight, so the
+  // view is re-anchored on the row the user last scrolled to.
   const boundaryAnchorRef = useRef<{ id: string; top: number } | null>(null);
   const captureBoundaryAnchor = useCallback((el: HTMLDivElement) => {
     if (atBottomRef.current) { boundaryAnchorRef.current = null; return; }
     const containerTop = el.getBoundingClientRect().top;
     const nodes = el.querySelectorAll<HTMLElement>("[data-message-id]");
-    // Rows are in transcript order, so find the first row whose top is in or
-    // below the viewport. A linear scan forced a layout read for every older
-    // row on each scroll event, which became expensive after loading history.
+    // Binary search: rows are in transcript order, and a linear scan forces a layout read per row.
     let low = 0;
     let high = nodes.length;
     while (low < high) {
@@ -1066,20 +852,12 @@ function useScrollTracking({ displayMessages, streamingContent }: {
       else low = mid + 1;
     }
     const node = nodes[low];
-    if (node) {
-      boundaryAnchorRef.current = {
-        id: node.dataset.messageId ?? "",
-        top: node.getBoundingClientRect().top - containerTop,
-      };
-      return;
-    }
-    boundaryAnchorRef.current = null;
+    boundaryAnchorRef.current = node
+      ? { id: node.dataset.messageId ?? "", top: node.getBoundingClientRect().top - containerTop }
+      : null;
   }, []);
 
-  // While a programmatic smooth scroll (locate boundary, deep link) animates
-  // away from the bottom, its first frames are still "near bottom". Without
-  // this lock, scroll sync re-arms bottom-follow and the post-render snap
-  // cancels the animation, so the target is never reached.
+  // A programmatic smooth scroll starts "near bottom"; the lock stops bottom-follow cancelling it.
   const programmaticScrollUntilRef = useRef(0);
   const syncScrollButton = useCallback((el: HTMLDivElement) => {
     const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
@@ -1098,44 +876,17 @@ function useScrollTracking({ displayMessages, streamingContent }: {
     window.setTimeout(() => target.classList.remove("jarela-deep-link-flash"), 1600);
   }, [hasScrollTarget]);
 
-  return {
-
-    atBottomRef, showScrollButton, setShowScrollButton, hasScrollTarget,
-
-    boundaryAnchorRef, captureBoundaryAnchor, syncScrollButton, scrollTargetIntoView,
-
-  };
+  return { atBottomRef, showScrollButton, setShowScrollButton, hasScrollTarget, boundaryAnchorRef, captureBoundaryAnchor, syncScrollButton, scrollTargetIntoView };
 }
 
-function useScrollAnchors({
-  scrollRef, atBottomRef, syncScrollButton, displayMessages,
-  streamingContent, updateBoundaryMask, loadingMore, setShowScrollButton,
-  hasScrollTarget, messages, hasMore, onLoadMore,
-  captureBoundaryAnchor, effectiveHotSinceSeq, boundaryAnchorRef,
-}: {
-  scrollRef: import("react").RefObject<HTMLDivElement | null>;
-  atBottomRef: import("react").RefObject<boolean>;
-  syncScrollButton: (el: HTMLDivElement) => void;
+type ScrollTracking = ReturnType<typeof useScrollTracking>;
+
+function useScrollAnchors({ scrollRef, atBottomRef, syncScrollButton, displayMessages, streamingContent, updateBoundaryMask, loadingMore, setShowScrollButton, hasScrollTarget, messages, hasMore, onLoadMore, captureBoundaryAnchor, effectiveHotSinceSeq, boundaryAnchorRef }: ScrollTracking & Pick<Props, "streamingContent" | "loadingMore" | "messages" | "hasMore" | "onLoadMore"> & {
+  scrollRef: Ref<HTMLDivElement>;
   displayMessages: Message[];
-  streamingContent: string | undefined;
   updateBoundaryMask: () => void;
-  loadingMore: boolean | undefined;
-  setShowScrollButton: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  hasScrollTarget: boolean;
-  messages: Message[];
-  hasMore: boolean | undefined;
-  onLoadMore: (() => void) | undefined;
-  captureBoundaryAnchor: (el: HTMLDivElement) => void;
   effectiveHotSinceSeq: number | null;
-  boundaryAnchorRef: import("react").RefObject<{ id: string; top: number; } | null>;
 }) {
-  // Anchor for older-message pagination. When the user scrolls near the top
-  // and we call onLoadMore, we snapshot the viewport (scrollHeight + scrollTop)
-  // here. After the parent prepends the new messages and React commits, the
-  // layout effect below compensates scrollTop by the height delta so the
-  // content the user was looking at stays at the same on-screen position
-  // instead of remaining pinned to scrollTop=0 (which makes the viewport
-  // "jump" to the very oldest message).
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const pendingScrollTargetRef = useRef<HTMLDivElement | null>(null);
@@ -1145,14 +896,9 @@ function useScrollAnchors({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
-    // Don't snap to bottom while we're in the middle of restoring scroll
-    // after a load-more prepend — the layout effect below owns scrollTop
-    // until the anchor is consumed.
-    if (prependAnchorRef.current) return;
-    if (atBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-    }
+    // The prepend layout effect owns scrollTop until its anchor is consumed.
+    if (!el || prependAnchorRef.current) return;
+    if (atBottomRef.current) el.scrollTop = el.scrollHeight;
   }); // intentionally no deps — runs after every render
 
   useLayoutEffect(() => {
@@ -1161,12 +907,7 @@ function useScrollAnchors({
     syncScrollButton(el);
   }, [atBottomRef, displayMessages.length, scrollRef, streamingContent, syncScrollButton]);
 
-  // Keep the bottom pinned when the scroll container *itself* resizes —
-  // not just when messages change. When the on-screen keyboard opens,
-  // `100dvh` shrinks AppShell, which shrinks this container without
-  // triggering a React render, so the post-render effect above never
-  // fires. Without this observer the latest messages drop below the
-  // visible area and the user has to scroll down to find them.
+  // Keep the bottom pinned when the container itself resizes (e.g. the on-screen keyboard opens).
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -1180,14 +921,10 @@ function useScrollAnchors({
     return () => ro.disconnect();
   }, [atBottomRef, scrollRef, syncScrollButton, updateBoundaryMask]);
 
-  // Restore scroll position after older messages have been prepended.
-  // useLayoutEffect runs synchronously after DOM mutations but before paint,
-  // so the user never sees the intermediate "scrolled to oldest" frame.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const anchor = prependAnchorRef.current;
-    if (!el || !anchor) return;
-    if (loadingMore) return; // wait until the fetch settled
+    if (!el || !anchor || loadingMore) return;
     const delta = el.scrollHeight - anchor.scrollHeight;
     if (delta > 0) {
       el.scrollTop = anchor.scrollTop + delta;
@@ -1197,9 +934,21 @@ function useScrollAnchors({
     prependAnchorRef.current = null;
   }, [messages, loadingMore, hasScrollTarget, scrollRef, atBottomRef, setShowScrollButton]);
 
-  function handleScroll(e: React.UIEvent<HTMLDivElement>) {
-    const el = e.currentTarget;
-    pendingScrollTargetRef.current = el;
+  const prevHotSinceRef = useRef<number | null>(effectiveHotSinceSeq);
+  useLayoutEffect(() => {
+    const prev = prevHotSinceRef.current;
+    prevHotSinceRef.current = effectiveHotSinceSeq;
+    if (prev === effectiveHotSinceSeq) return;
+    const el = scrollRef.current;
+    const anchor = boundaryAnchorRef.current;
+    if (!el || !anchor || atBottomRef.current || prependAnchorRef.current) return;
+    const node = el.querySelector(`[data-message-id="${anchor.id.replace(/"/g, '\\"')}"]`) as HTMLElement | null;
+    if (!node) return;
+    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
+  }, [atBottomRef, boundaryAnchorRef, effectiveHotSinceSeq, scrollRef]);
+
+  return function handleScroll(e: UIEvent<HTMLDivElement>) {
+    pendingScrollTargetRef.current = e.currentTarget;
     if (scrollFrameRef.current !== null) return;
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = null;
@@ -1207,8 +956,6 @@ function useScrollAnchors({
       pendingScrollTargetRef.current = null;
       if (!target) return;
       if (hasMore && !loadingMore && onLoadMore && target.scrollTop < 60) {
-        // Snapshot BEFORE asking the parent to fetch so we can compensate the
-        // scroll position once the new (older) messages arrive in props.
         prependAnchorRef.current = { scrollHeight: target.scrollHeight, scrollTop: target.scrollTop };
         onLoadMore();
       }
@@ -1216,47 +963,14 @@ function useScrollAnchors({
       updateBoundaryMask();
       captureBoundaryAnchor(target);
     });
-  }
-
-  // Correct for the boundary line relocating when `hotSince` changes
-  // (see boundaryAnchorRef above). Re-anchor on the message the user
-  // was last scrolled to, rather than on raw scrollHeight — relocating
-  // the divider doesn't change total height, so the existing
-  // height-delta effects can't catch it.
-  const boundaryIdentity = effectiveHotSinceSeq;
-  const prevHotSinceRef = useRef<number | null>(boundaryIdentity);
-  useLayoutEffect(() => {
-    const next = boundaryIdentity;
-    const prev = prevHotSinceRef.current;
-    prevHotSinceRef.current = next;
-    if (prev === next) return;
-    const el = scrollRef.current;
-    const anchor = boundaryAnchorRef.current;
-    if (!el || !anchor || atBottomRef.current || prependAnchorRef.current) return;
-    const safeId = anchor.id.replace(/"/g, '\\"');
-    const node = el.querySelector(`[data-message-id="${safeId}"]`) as HTMLElement | null;
-    if (!node) return;
-    const containerTop = el.getBoundingClientRect().top;
-    const newTop = node.getBoundingClientRect().top - containerTop;
-    el.scrollTop += newTop - anchor.top;
-  }, [atBottomRef, boundaryAnchorRef, boundaryIdentity, scrollRef]);
-
-  return { handleScroll };
+  };
 }
 
-function useTranscriptNavigation({ scrollRef, scrollTargetIntoView, displayMessages, atBottomRef, setShowScrollButton, effectiveHotSinceSeq }: {
-  scrollRef: import("react").RefObject<HTMLDivElement | null>;
-  scrollTargetIntoView: (target: HTMLElement) => void;
+function useTranscriptNavigation({ scrollRef, scrollTargetIntoView, displayMessages, atBottomRef, setShowScrollButton, effectiveHotSinceSeq }: ScrollTracking & {
+  scrollRef: Ref<HTMLDivElement>;
   displayMessages: Message[];
-  atBottomRef: import("react").RefObject<boolean>;
-  setShowScrollButton: import("react").Dispatch<import("react").SetStateAction<boolean>>;
   effectiveHotSinceSeq: number | null;
 }) {
-  // Resolve `#msg-<id>` deep links: scroll the matching bubble into view and
-  // flash the same highlight ring used by settings deep links. Re-runs when
-  // the message list grows (so a fresh-loaded page that contained the target
-  // resolves once it's in the DOM) and on every `hashchange` so the same
-  // in-thread link can be clicked twice.
   useEffect(() => {
     function scrollToHashTarget() {
       if (typeof window === "undefined") return;
@@ -1266,13 +980,10 @@ function useTranscriptNavigation({ scrollRef, scrollTargetIntoView, displayMessa
       const root = scrollRef.current;
       if (!root) return;
       requestAnimationFrame(() => {
-        const safe = id.replace(/"/g, '\\"');
-        const el = root.querySelector(`[data-message-id="${safe}"]`) as HTMLElement | null;
+        const el = root.querySelector(`[data-message-id="${id.replace(/"/g, '\\"')}"]`) as HTMLElement | null;
         if (!el) return;
         scrollTargetIntoView(el);
-        // Strip the hash so the next streaming message / list-length change
-        // doesn't yank the view back to this anchor. replaceState avoids
-        // triggering a hashchange event (which would re-enter this handler).
+        // Strip the hash without a hashchange so later renders don't yank back to it.
         const { pathname, search } = window.location;
         window.history.replaceState(null, "", pathname + search);
       });
@@ -1282,12 +993,10 @@ function useTranscriptNavigation({ scrollRef, scrollTargetIntoView, displayMessa
     return () => window.removeEventListener("hashchange", scrollToHashTarget);
   }, [displayMessages.length, scrollRef, scrollTargetIntoView]);
 
-  // Handle orientation changes and resizes to maintain scroll position
   useEffect(() => {
     function handleResize() {
       const el = scrollRef.current;
       if (!el || !atBottomRef.current) return;
-      // Re-snap to bottom on resize/orientation change if user was already at bottom
       requestAnimationFrame(() => {
         el.scrollTop = el.scrollHeight;
       });
@@ -1314,233 +1023,171 @@ function useTranscriptNavigation({ scrollRef, scrollTargetIntoView, displayMessa
     const boundary = effectiveHotSinceSeq !== null
       ? document.getElementById(`context-boundary-${effectiveHotSinceSeq}`)
       : root.querySelector("[data-focus-boundary='1']") as HTMLElement | null;
-    if (!boundary) return;
-    scrollTargetIntoView(boundary);
+    if (boundary) scrollTargetIntoView(boundary);
   }
 
   return { scrollToBottom, scrollToBoundaryLine };
 }
 
-function MessageFilterControls({
-  hasTopControls, topControlsRef, setTopControlsOpen, topControlsOpen,
-  topControlsId, compactChat, showDiagnostics, hiddenCount,
-  setRevealedForAgent, agentConfig, availableChips, filters,
-  toggle, onSetContextPin, scrollToBoundaryLine, hasContextPin,
-}: {
-  hasTopControls: boolean;
-  topControlsRef: import("react").RefObject<HTMLDivElement | null>;
-  setTopControlsOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  topControlsOpen: boolean;
-  topControlsId: string;
-  compactChat: boolean;
-  showDiagnostics: boolean;
+const CHIP_BASE = "min-h-11 sm:min-h-8 min-w-0 inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 text-xs leading-4 transition-colors";
+
+function chipTitle(key: MessageFilterKey, on: boolean): string {
+  const label = CHIP_LABELS[key];
+  // ADR-0044 — channel chips also decide whether that history reaches the next turn.
+  if (CHANNEL_SCOPED_FILTER_KEYS.has(key)) {
+    return on ? `Hide + exclude ${label} from the next turn` : `Show + include ${label} in the next turn`;
+  }
+  return on ? `Hide ${label} messages` : `Show ${label} messages`;
+}
+
+function MessageFilterControls({ hasTopControls, topControlsRef, setTopControlsOpen, topControlsOpen, topControlsId, compactChat, showDiagnostics, hiddenCount, setRevealedForAgent, agentConfig, availableChips, filters, toggle, onSetContextPin, scrollToBoundaryLine, hasContextPin }: ReturnType<typeof useMessageVisibility> & ReturnType<typeof useMessageControls> & Pick<Props, "agentConfig" | "onSetContextPin"> & {
   hiddenCount: number;
-  setRevealedForAgent: import("react").Dispatch<import("react").SetStateAction<string | null>>;
-  agentConfig: AgentConfig | null | undefined;
-  availableChips: ("scheduled_task" | "watcher" | "bridge" | "extension" | "page_capture" | "synthetic" | "tool_use" | "thinking")[];
-  filters: Record<"scheduled_task" | "watcher" | "bridge" | "extension" | "page_capture" | "synthetic" | "tool_use" | "thinking", boolean>;
+  filters: Filters;
   toggle: (key: MessageFilterKey) => void;
-  onSetContextPin: ((hot_since_seq: number | null) => void) | undefined;
   scrollToBoundaryLine: () => void;
   hasContextPin: boolean;
 }) {
-  return (<>
-    {hasTopControls && (
-      <div ref={topControlsRef} className="absolute inset-x-0 top-[calc(var(--app-safe-top)+3rem)] z-30">
-        <div className="chat-filter-banner w-full border-b border-border/30 bg-surface/60 backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => setTopControlsOpen((v) => !v)}
-            aria-expanded={topControlsOpen}
-            aria-controls={topControlsOpen ? topControlsId : undefined}
-            className="workspace-gutter min-h-11 sm:min-h-8 w-full flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-left text-xs text-fg-subtle hover:text-fg transition-colors"
-          >
-            <CollapseChevron open={topControlsOpen} size={10} />
-            <span className="font-medium">Filters & focus</span>
-            {compactChat && <span className="text-[11px] text-fg-faint">{showDiagnostics ? "Details on" : "Chat only"}</span>}
-            {hiddenCount > 0 && (
-              <span className="ml-auto text-[11px] text-fg-faint" aria-live="polite">
-                {hiddenCount} hidden
-              </span>
-            )}
-          </button>
-
-          {topControlsOpen && (
-            <div
-              id={topControlsId}
-              role="region"
-              aria-label="Message filters and focus"
-              className="workspace-gutter grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 max-h-[35dvh] overflow-y-auto overscroll-contain pt-1 pb-2"
-            >
-              {compactChat && (
-                <button
-                  type="button"
-                  className={`min-h-11 sm:min-h-8 min-w-0 inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 text-xs leading-4 transition-colors ${showDiagnostics
-                    ? "border-accent/40 bg-accent/10 text-fg"
-                    : "border-border/60 bg-surface-2/70 text-fg-muted hover:text-fg hover:border-accent/40"
-                    }`}
-                  aria-pressed={showDiagnostics}
-                  aria-label={showDiagnostics ? "Hide technical details" : "Show technical details"}
-                  onClick={() => setRevealedForAgent(showDiagnostics ? null : agentConfig?.id ?? null)}
-                >
-                  {showDiagnostics ? <Eye size={10} /> : <EyeOff size={10} />}
-                  Technical details
-                </button>
-              )}
-              {availableChips.filter((key) => showDiagnostics || (key !== "tool_use" && key !== "thinking")).map((key) => {
-                const on = filters[key];
-                const Icon = on ? Eye : EyeOff;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => toggle(key)}
-                    className={[
-                      "min-h-11 sm:min-h-8 min-w-0 inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 text-xs leading-4 transition-colors",
-                      on
-                        ? "border-border/70 bg-surface-2/70 text-fg-muted hover:text-fg"
-                        : "border-border/35 bg-transparent text-fg-faint line-through decoration-fg-faint/60 hover:text-fg-muted",
-                    ].join(" ")}
-                    title={
-                      // ADR-0044 — for the three channels the model's own
-                      // context is scoped by, the chip's meaning is dual:
-                      // it doesn't just show/hide rows here, it also
-                      // decides whether that channel's history is folded
-                      // into the next turn the agent sees.
-                      CHANNEL_SCOPED_FILTER_KEYS.has(key)
-                        ? (on ? `Hide + exclude ${CHIP_LABELS[key]} from the next turn` : `Show + include ${CHIP_LABELS[key]} in the next turn`)
-                        : (on ? `Hide ${CHIP_LABELS[key]} messages` : `Show ${CHIP_LABELS[key]} messages`)
-                    }
-                    aria-pressed={on}
-                  >
-                    <Icon size={10} />
-                    <span>{CHIP_LABELS[key]}</span>
-                  </button>
-                );
-              })}
-              {onSetContextPin && (
-                <button
-                  type="button"
-                  onClick={scrollToBoundaryLine}
-                  disabled={!hasContextPin}
-                  className="min-h-11 sm:min-h-8 min-w-0 col-span-2 sm:ml-auto rounded-md border border-border/60 bg-surface-2/70 px-2 py-1 text-xs leading-4 text-fg-muted transition-colors hover:border-accent/40 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-border/60 disabled:hover:text-fg-muted"
-                  title={hasContextPin ? "Locate the focus boundary in the message list" : "Set a focus boundary first (drag the divider or pin a message) to enable this"}
-                >
-                  Locate boundary line
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    )}
-
-  </>);
-}
-
-function FocusSummaryDialog({
-  summaryPopoverOpen, setSummaryPopoverOpen, summaryUpdating, summaryReady,
-  summaryStale, summaryFresh, summaryCommittedEmpty, warmChannelSummaries,
-  countOlderForHotSince, effectiveHotSinceSeq, hasMore, warmSummary,
-  warmSummaryBeforeSeq, warmSummaryComputedAt, streaming, warmSummaryTopics,
-}: {
-  summaryPopoverOpen: boolean;
-  setSummaryPopoverOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  summaryUpdating: boolean;
-  summaryReady: boolean;
-  summaryStale: boolean;
-  summaryFresh: boolean;
-  summaryCommittedEmpty: boolean;
-  warmChannelSummaries: WarmChannelSummary[];
-  countOlderForHotSince: (seq?: number | null) => number;
-  effectiveHotSinceSeq: number | null;
-  hasMore: boolean | undefined;
-  warmSummary: string | null | undefined;
-  warmSummaryBeforeSeq: number | null | undefined;
-  warmSummaryComputedAt: string | null | undefined;
-  streaming: boolean | undefined;
-  warmSummaryTopics: SummaryTopicSegment[] | null | undefined;
-}) {
-  return (<>
-    {summaryPopoverOpen && (
-      <Dialog
-        open
-        onClose={() => setSummaryPopoverOpen(false)}
-        title="Earlier messages summary"
-        size="xl"
-        align="top"
-        padded={false}
-      >
-        <div className="p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <span
-              className={[
-                "text-[10px] px-1.5 py-px rounded border inline-flex items-center gap-1",
-                summaryUpdating ? "border-accent/40 bg-accent/10 text-accent" :
-                  summaryReady ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" :
-                    summaryStale ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400" :
-                      "border-border bg-surface-2 text-fg-faint",
-              ].join(" ")}
-            >
-              {summaryUpdating && (
-                <span className="h-2 w-2 rounded-full bg-accent animate-pulse" aria-label="Summary updating" />
-              )}
-              <span>
-                {summaryUpdating ? "updating" : summaryReady ? "ready" : summaryStale ? "needs refresh" : "pending"}
-              </span>
+  if (!hasTopControls) return null;
+  return (
+    <div ref={topControlsRef} className="absolute inset-x-0 top-[calc(var(--app-safe-top)+3rem)] z-30">
+      <div className="chat-filter-banner w-full border-b border-border/30 bg-surface/60 backdrop-blur-md">
+        <button
+          type="button"
+          onClick={() => setTopControlsOpen((v) => !v)}
+          aria-expanded={topControlsOpen}
+          aria-controls={topControlsOpen ? topControlsId : undefined}
+          className="workspace-gutter min-h-11 sm:min-h-8 w-full flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-left text-xs text-fg-subtle hover:text-fg transition-colors"
+        >
+          <CollapseChevron open={topControlsOpen} size={10} />
+          <span className="font-medium">Filters & focus</span>
+          {compactChat && <span className="text-[11px] text-fg-faint">{showDiagnostics ? "Details on" : "Chat only"}</span>}
+          {hiddenCount > 0 && (
+            <span className="ml-auto text-[11px] text-fg-faint" aria-live="polite">
+              {hiddenCount} hidden
             </span>
-          </div>
-          {!summaryUpdating && (
-            <p className="text-[11px] text-fg-faint">
-              {summaryFresh
-                ? "Showing the latest summary for messages above the boundary line."
-                : summaryCommittedEmpty
-                  ? (warmChannelSummaries.length > 0
-                    ? "No chat messages above the boundary line; automation activity there is summarised below."
-                    : "Nothing above the boundary line needed summarising.")
-                  : summaryStale
-                    ? "This summary is from an older focus and will refresh after the next reply."
-                    : "No summary yet. It will appear after the next reply."}
-            </p>
           )}
-          <WarmSummaryCard
-            olderCount={countOlderForHotSince(effectiveHotSinceSeq) + (hasMore ? 1 : 0)}
-            summary={warmSummary ?? null}
-            summaryBeforeSeq={warmSummaryBeforeSeq ?? null}
-            hotSinceSeq={effectiveHotSinceSeq}
-            computedAt={warmSummaryComputedAt ?? null}
-            streaming={!!streaming}
-            topics={warmSummaryTopics ?? null}
-            channelSummaries={warmChannelSummaries}
-          />
-        </div>
-      </Dialog>
-    )}
+        </button>
 
-</>);
+        {topControlsOpen && (
+          <div
+            id={topControlsId}
+            role="region"
+            aria-label="Message filters and focus"
+            className="workspace-gutter grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 max-h-[35dvh] overflow-y-auto overscroll-contain pt-1 pb-2"
+          >
+            {compactChat && (
+              <button
+                type="button"
+                className={`${CHIP_BASE} ${showDiagnostics
+                  ? "border-accent/40 bg-accent/10 text-fg"
+                  : "border-border/60 bg-surface-2/70 text-fg-muted hover:text-fg hover:border-accent/40"
+                  }`}
+                aria-pressed={showDiagnostics}
+                aria-label={showDiagnostics ? "Hide technical details" : "Show technical details"}
+                onClick={() => setRevealedForAgent(showDiagnostics ? null : agentConfig?.id ?? null)}
+              >
+                {showDiagnostics ? <Eye size={10} /> : <EyeOff size={10} />}
+                Technical details
+              </button>
+            )}
+            {availableChips.filter((key) => showDiagnostics || (key !== "tool_use" && key !== "thinking")).map((key) => {
+              const on = filters[key];
+              const Icon = on ? Eye : EyeOff;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => toggle(key)}
+                  className={`${CHIP_BASE} ${on
+                    ? "border-border/70 bg-surface-2/70 text-fg-muted hover:text-fg"
+                    : "border-border/35 bg-transparent text-fg-faint line-through decoration-fg-faint/60 hover:text-fg-muted"}`}
+                  title={chipTitle(key, on)}
+                  aria-pressed={on}
+                >
+                  <Icon size={10} />
+                  <span>{CHIP_LABELS[key]}</span>
+                </button>
+              );
+            })}
+            {onSetContextPin && (
+              <button
+                type="button"
+                onClick={scrollToBoundaryLine}
+                disabled={!hasContextPin}
+                className="min-h-11 sm:min-h-8 min-w-0 col-span-2 sm:ml-auto rounded-md border border-border/60 bg-surface-2/70 px-2 py-1 text-xs leading-4 text-fg-muted transition-colors hover:border-accent/40 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-border/60 disabled:hover:text-fg-muted"
+                title={hasContextPin ? "Locate the focus boundary in the message list" : "Set a focus boundary first (drag the divider or pin a message) to enable this"}
+              >
+                Locate boundary line
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-function FocusMoveDialog({
-  confirmOpen, setConfirmOpen, setPendingHotSinceSeq, nextHotCount,
-  visibleMessages, removesFromRecent, pendingHotSinceSeq, onSetContextPin,
-}: {
-  confirmOpen: boolean;
-  setConfirmOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  setPendingHotSinceSeq: import("react").Dispatch<import("react").SetStateAction<number | null>>;
-  nextHotCount: number | null;
-  visibleMessages: Message[];
-  removesFromRecent: boolean;
-  pendingHotSinceSeq: number | null;
-  onSetContextPin: ((hot_since_seq: number | null) => void) | undefined;
+function summaryBadge({ summaryUpdating, summaryReady, summaryStale }: ConversationFocus["summaryProps"]) {
+  if (summaryUpdating) return { label: "updating", cls: "border-accent/40 bg-accent/10 text-accent" };
+  if (summaryReady) return { label: "ready", cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" };
+  if (summaryStale) return { label: "needs refresh", cls: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400" };
+  return { label: "pending", cls: "border-border bg-surface-2 text-fg-faint" };
+}
+
+function summaryNote({ summaryFresh, summaryCommittedEmpty, summaryStale }: ConversationFocus["summaryProps"], hasChannelSummaries: boolean): string {
+  if (summaryFresh) return "Showing the latest summary for messages above the boundary line.";
+  if (summaryCommittedEmpty) {
+    return hasChannelSummaries
+      ? "No chat messages above the boundary line; automation activity there is summarised below."
+      : "Nothing above the boundary line needed summarising.";
+  }
+  if (summaryStale) return "This summary is from an older focus and will refresh after the next reply.";
+  return "No summary yet. It will appear after the next reply.";
+}
+
+function FocusSummaryDialog({ summaryPopoverOpen, setSummaryPopoverOpen, warmChannelSummaries, hasMore, warmSummary, warmSummaryBeforeSeq, warmSummaryComputedAt, streaming, warmSummaryTopics, ...summary }: ConversationFocus["summaryProps"] & Pick<Props, "hasMore" | "warmSummary" | "warmSummaryBeforeSeq" | "warmSummaryComputedAt" | "streaming" | "warmSummaryTopics"> & {
+  summaryPopoverOpen: boolean;
+  setSummaryPopoverOpen: SetState<boolean>;
+  warmChannelSummaries: WarmChannelSummary[];
 }) {
-  return (<>
-    <Dialog
-      open={confirmOpen}
-      onClose={() => { setConfirmOpen(false); setPendingHotSinceSeq(null); }}
-      size="sm"
-      align="center"
-      dismissOnBackdrop={false}
-    >
+  if (!summaryPopoverOpen) return null;
+  const badge = summaryBadge(summary);
+  return (
+    <Dialog open onClose={() => setSummaryPopoverOpen(false)} title="Earlier messages summary" size="xl" align="top" padded={false}>
+      <div className="p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <span className={`text-[10px] px-1.5 py-px rounded border inline-flex items-center gap-1 ${badge.cls}`}>
+            {summary.summaryUpdating && (
+              <span className="h-2 w-2 rounded-full bg-accent animate-pulse" aria-label="Summary updating" />
+            )}
+            <span>{badge.label}</span>
+          </span>
+        </div>
+        {!summary.summaryUpdating && (
+          <p className="text-[11px] text-fg-faint">{summaryNote(summary, warmChannelSummaries.length > 0)}</p>
+        )}
+        <WarmSummaryCard
+          olderCount={summary.countOlderForHotSince(summary.effectiveHotSinceSeq) + (hasMore ? 1 : 0)}
+          summary={warmSummary ?? null}
+          summaryBeforeSeq={warmSummaryBeforeSeq ?? null}
+          hotSinceSeq={summary.effectiveHotSinceSeq}
+          computedAt={warmSummaryComputedAt ?? null}
+          streaming={!!streaming}
+          topics={warmSummaryTopics ?? null}
+          channelSummaries={warmChannelSummaries}
+        />
+      </div>
+    </Dialog>
+  );
+}
+
+function FocusMoveDialog({ confirmOpen, setConfirmOpen, setPendingHotSinceSeq, nextHotCount, visibleMessages, removesFromRecent, pendingHotSinceSeq, onSetContextPin }: ConversationFocus["moveProps"]) {
+  const close = () => {
+    setConfirmOpen(false);
+    setPendingHotSinceSeq(null);
+  };
+  return (
+    <Dialog open={confirmOpen} onClose={close} size="sm" align="center" dismissOnBackdrop={false}>
       <h4 className="text-sm font-semibold text-fg">Move conversation focus here?</h4>
       <p className="text-xs text-fg-muted leading-relaxed">
         Start a new conversation context from this point. New replies will prioritize recent messages below this line.
@@ -1556,19 +1203,14 @@ function FocusMoveDialog({
         </p>
       )}
       <div className="flex justify-end gap-2 pt-1">
-        <button
-          type="button"
-          onClick={() => { setConfirmOpen(false); setPendingHotSinceSeq(null); }}
-          className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg transition-colors"
-        >
+        <button type="button" onClick={close} className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg transition-colors">
           Cancel
         </button>
         <button
           type="button"
           onClick={() => {
             if (pendingHotSinceSeq !== null && onSetContextPin) onSetContextPin(pendingHotSinceSeq);
-            setConfirmOpen(false);
-            setPendingHotSinceSeq(null);
+            close();
           }}
           className="px-3 py-1.5 rounded-md text-xs border border-accent/40 bg-accent text-white hover:opacity-95 transition-opacity"
         >
@@ -1576,122 +1218,81 @@ function FocusMoveDialog({
         </button>
       </div>
     </Dialog>
-
-  </>);
+  );
 }
 
-function TranscriptEmptyState({ loadingMessages, displayMessages, streamingContent, streaming, visibleMessages, hiddenCount, reset }: {
+function TranscriptEmptyState({ loadingMessages, displayMessages, streamingContent, streaming, visibleMessages, hiddenCount, reset }: Pick<Props, "streamingContent" | "streaming"> & {
   loadingMessages: boolean;
   displayMessages: Message[];
-  streamingContent: string | undefined;
-  streaming: boolean | undefined;
   visibleMessages: Message[];
   hiddenCount: number;
   reset: () => void;
 }) {
-  return (<>
-    {loadingMessages && displayMessages.length === 0 && !streamingContent && !streaming && (
+  if (streamingContent || streaming) return null;
+  if (loadingMessages) {
+    return displayMessages.length === 0 ? (
       <div role="status" className="flex items-center justify-center h-full text-fg-faint text-sm select-none">
         Loading conversation…
       </div>
-    )}
-    {!loadingMessages && visibleMessages.length === 0 && !streamingContent && !streaming && (
-      <div className="flex items-center justify-center h-full text-fg-faint text-sm select-none">
-        {displayMessages.length === 0 ? (
-          <span>Send a message to begin</span>
-        ) : (
-          <div className="flex flex-col items-center gap-2 text-center px-4">
-            <span>{hiddenCount} message{hiddenCount === 1 ? " is" : "s are"} hidden by filters</span>
-            <button
-              type="button"
-              onClick={reset}
-              className="control-tap text-xs px-2.5 py-1 rounded-md border border-border bg-surface-2 text-fg-muted hover:text-fg hover:bg-surface-3 transition-colors"
-            >
-              Show all messages
-            </button>
-          </div>
-        )}
-      </div>
-    )}
-
-  </>);
+    ) : null;
+  }
+  if (visibleMessages.length > 0) return null;
+  return (
+    <div className="flex items-center justify-center h-full text-fg-faint text-sm select-none">
+      {displayMessages.length === 0 ? (
+        <span>Send a message to begin</span>
+      ) : (
+        <div className="flex flex-col items-center gap-2 text-center px-4">
+          <span>{hiddenCount} message{hiddenCount === 1 ? " is" : "s are"} hidden by filters</span>
+          <button
+            type="button"
+            onClick={reset}
+            className="control-tap text-xs px-2.5 py-1 rounded-md border border-border bg-surface-2 text-fg-muted hover:text-fg hover:bg-surface-3 transition-colors"
+          >
+            Show all messages
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
-function FocusedHistoryRows({
-  effectiveHotSinceSeq, boundaryIndexFor, visibleMessages, warmSummarySourceMessages,
-  warmSummarySourceChars, warmSummary, lineStatsForHotSince, warmSummaryPending,
-  summaryFresh, onSetContextPin, isDraggingFocus, streaming,
-  handleBoundaryClick, handleBoundaryPointerDown, handleBoundaryPointerMove, handleBoundaryPointerUp,
-  handleBoundaryPointerCancel, historyRows,
-}: {
-  effectiveHotSinceSeq: number | null;
-  boundaryIndexFor: (seq?: number | null) => number;
+// ADR-0042 — the divider lives inside the message stream so it scrolls with content.
+function FocusedHistoryRows({ effectiveHotSinceSeq, boundaryIndexFor, visibleMessages, warmSummarySourceMessages, warmSummarySourceChars, warmSummary, lineStatsForHotSince, warmSummaryPending, summaryFresh, onSetContextPin, isDraggingFocus, streaming, handleBoundaryClick, handleBoundaryPointerDown, handleBoundaryPointerMove, handleBoundaryPointerUp, handleBoundaryPointerCancel, historyRows }: ConversationFocus["boundaryProps"] & Pick<Props, "warmSummarySourceMessages" | "warmSummarySourceChars" | "warmSummary" | "onSetContextPin" | "streaming"> & {
   visibleMessages: Message[];
-  warmSummarySourceMessages: number | null | undefined;
-  warmSummarySourceChars: number | null | undefined;
-  warmSummary: string | null | undefined;
-  lineStatsForHotSince: (seq?: number | null) => string;
   warmSummaryPending: boolean;
-  summaryFresh: boolean;
-  onSetContextPin: ((hot_since_seq: number | null) => void) | undefined;
-  isDraggingFocus: boolean;
-  streaming: boolean | undefined;
-  handleBoundaryClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
-  handleBoundaryPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  handleBoundaryPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  handleBoundaryPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  handleBoundaryPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  historyRows: (import("react").JSX.Element | null)[];
+  historyRows: (JSX.Element | null)[];
 }) {
-  return (<>
-    {(() => {
-      // ADR-0042. The boundary divider + warm summary card live INSIDE the
-      // message stream so they scroll with content (not above as a fixed
-      // banner). `boundaryIndex` is the index of the first hot message in
-      // the visible list; everything before it is older-than-pin and gets
-      // covered by the warm summary card sitting above the divider.
-      //
-      const hasPin = effectiveHotSinceSeq !== null;
-      const boundaryIndex = hasPin ? boundaryIndexFor(effectiveHotSinceSeq) : -1;
-      const pinAfterAll = hasPin && visibleMessages.length > 0 && boundaryIndex === visibleMessages.length;
-      // The pin is the boundary's source of truth. Summary data can arrive
-      // later (or be unavailable on an older thread), but hiding the line
-      // in that interval makes a valid focus selection look like it vanished.
-      const hasBoundary = hasPin && boundaryIndex >= 0;
-      const renderBoundary = (key: string) => (
-        <div
-          key={key}
-          id={effectiveHotSinceSeq !== null ? `context-boundary-${effectiveHotSinceSeq}` : undefined}
-          data-focus-boundary="1"
-          data-boundary-seq={effectiveHotSinceSeq ?? undefined}
-        >
-          <ContextBoundaryDivider
-            sourceMessages={warmSummarySourceMessages ?? null}
-            sourceChars={warmSummarySourceChars ?? null}
-            summaryChars={warmSummary ? warmSummary.length : null}
-            lineStats={lineStatsForHotSince(effectiveHotSinceSeq)}
-            updating={warmSummaryPending && !summaryFresh}
-            draggable={!!onSetContextPin}
-            hidden={isDraggingFocus}
-            disabled={!!streaming}
-            onClick={handleBoundaryClick}
-            onPointerDown={handleBoundaryPointerDown}
-            onPointerMove={handleBoundaryPointerMove}
-            onPointerUp={handleBoundaryPointerUp}
-            onPointerCancel={handleBoundaryPointerCancel}
-          />
-        </div>
-      );
-
-      if (!hasBoundary) return historyRows;
-      return [
-        ...historyRows.slice(0, boundaryIndex),
-        renderBoundary(pinAfterAll ? "boundary-tail" : `boundary-${visibleMessages[boundaryIndex].id}`),
-        ...historyRows.slice(boundaryIndex),
-      ];
-    })()}
-
-  </>);
+  if (effectiveHotSinceSeq === null) return historyRows;
+  const boundaryIndex = boundaryIndexFor(effectiveHotSinceSeq);
+  if (boundaryIndex < 0) return historyRows;
+  const pinAfterAll = visibleMessages.length > 0 && boundaryIndex === visibleMessages.length;
+  return [
+    ...historyRows.slice(0, boundaryIndex),
+    <div
+      key={pinAfterAll ? "boundary-tail" : `boundary-${visibleMessages[boundaryIndex].id}`}
+      id={`context-boundary-${effectiveHotSinceSeq}`}
+      data-focus-boundary="1"
+      data-boundary-seq={effectiveHotSinceSeq}
+    >
+      <ContextBoundaryDivider
+        sourceMessages={warmSummarySourceMessages ?? null}
+        sourceChars={warmSummarySourceChars ?? null}
+        summaryChars={warmSummary ? warmSummary.length : null}
+        lineStats={lineStatsForHotSince(effectiveHotSinceSeq)}
+        updating={warmSummaryPending && !summaryFresh}
+        draggable={!!onSetContextPin}
+        hidden={isDraggingFocus}
+        disabled={!!streaming}
+        onClick={handleBoundaryClick}
+        onPointerDown={handleBoundaryPointerDown}
+        onPointerMove={handleBoundaryPointerMove}
+        onPointerUp={handleBoundaryPointerUp}
+        onPointerCancel={handleBoundaryPointerCancel}
+      />
+    </div>,
+    ...historyRows.slice(boundaryIndex),
+  ];
 }
 
 function categoryFilterKey(category: Message["category"]): MessageFilterKey | null {
@@ -1706,81 +1307,6 @@ function categoryFilterKey(category: Message["category"]): MessageFilterKey | nu
     default:
       return null;
   }
-}
-
-function useConversationFocus({
-  scrollRef, visibleMessages, effectiveHotSinceSeq, maskRegionRef,
-  topControlsRef, bottomOverlayHeight, atBottomRef, hostRef,
-  streaming, onSetContextPin, setSummaryPopoverOpen, warmSummary,
-  warmSummaryBeforeSeq,
-}: {
-  scrollRef: import("react").RefObject<HTMLDivElement | null>;
-  visibleMessages: Message[];
-  effectiveHotSinceSeq: number | null;
-  maskRegionRef: import("react").RefObject<HTMLDivElement | null>;
-  topControlsRef: import("react").RefObject<HTMLDivElement | null>;
-  bottomOverlayHeight: number;
-  atBottomRef: import("react").RefObject<boolean>;
-  hostRef: import("react").RefObject<HTMLDivElement | null>;
-  streaming: boolean | undefined;
-  onSetContextPin: ((hot_since_seq: number | null) => void) | undefined;
-  setSummaryPopoverOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  warmSummary: string | null | undefined;
-  warmSummaryBeforeSeq: number | null | undefined;
-}) {
-  const { dragPointerIdRef, dragFrameRef, autoScrollFrameRef, autoScrollLockRef, autoScrollVelocityRef, autoScrollPointerYRef, dragYRef, dragStartYRef, dragMovedRef, suppressBoundaryClickRef, dragGuideTopRef, dragGuideRef, dragGuideStatsRef, dragMaskRef, previewHotSinceSeqRef, isDraggingFocus, setIsDraggingFocus, confirmOpen, setConfirmOpen, pendingHotSinceSeq, setPendingHotSinceSeq } = useFocusDragState();
-
-  const { pickHotSinceSeqFromPointerY, boundaryIndexFor, countOlderForHotSince, lineStatsForHotSince, updateBoundaryMask } = useFocusGeometry({ scrollRef, visibleMessages, effectiveHotSinceSeq, dragMaskRef, maskRegionRef });
-
-  const { handleBoundaryPointerDown, handleBoundaryPointerMove, handleBoundaryPointerUp, handleBoundaryPointerCancel, handleBoundaryClick } = useFocusDragging({ dragFrameRef, autoScrollFrameRef, autoScrollLockRef, autoScrollVelocityRef, autoScrollPointerYRef, dragYRef, dragStartYRef, dragMovedRef, dragPointerIdRef, previewHotSinceSeqRef, dragGuideTopRef, setIsDraggingFocus, dragGuideRef, dragGuideStatsRef, updateBoundaryMask, topControlsRef, bottomOverlayHeight, scrollRef, atBottomRef, hostRef, pickHotSinceSeqFromPointerY, lineStatsForHotSince, effectiveHotSinceSeq, setPendingHotSinceSeq, setConfirmOpen, streaming, onSetContextPin, suppressBoundaryClickRef, setSummaryPopoverOpen });
-
-  const currentBoundaryIndex = boundaryIndexFor(effectiveHotSinceSeq);
-  const pendingBoundaryIndex = boundaryIndexFor(pendingHotSinceSeq);
-  const currentHotCount = currentBoundaryIndex < 0 ? null : visibleMessages.length - currentBoundaryIndex;
-  const nextHotCount = pendingBoundaryIndex < 0 ? null : visibleMessages.length - pendingBoundaryIndex;
-  const removesFromRecent =
-    currentHotCount !== null && nextHotCount !== null
-      ? nextHotCount < currentHotCount
-      : false;
-  const hasWarmSummary = !!warmSummary;
-  // A committed boundary whose chat range had nothing to summarise (e.g. a
-  // bridge-only agent): the recap, if any, lives in the channel summaries.
-  const summaryCommittedEmpty = !hasWarmSummary
-    && effectiveHotSinceSeq !== null
-    && warmSummaryBeforeSeq === effectiveHotSinceSeq;
-  const summaryFresh = hasWarmSummary
-    && effectiveHotSinceSeq !== null
-    && warmSummaryBeforeSeq === effectiveHotSinceSeq;
-  const summaryReady = summaryFresh || summaryCommittedEmpty;
-  const summaryUpdating = hasWarmSummary && !summaryFresh && !!streaming;
-  const summaryStale = hasWarmSummary && !summaryFresh && !summaryUpdating;
-
-  useEffect(() => {
-    requestAnimationFrame(() => updateBoundaryMask());
-  }, [isDraggingFocus, updateBoundaryMask]);
-
-  return {
-    dragMaskRef,
-    updateBoundaryMask,
-    boundaryProps: {
-      effectiveHotSinceSeq, boundaryIndexFor, lineStatsForHotSince,
-      isDraggingFocus, summaryFresh, handleBoundaryClick,
-      handleBoundaryPointerDown, handleBoundaryPointerMove,
-      handleBoundaryPointerUp, handleBoundaryPointerCancel,
-    },
-    summaryProps: {
-      summaryCommittedEmpty, summaryFresh, summaryReady, summaryUpdating,
-      summaryStale, countOlderForHotSince, effectiveHotSinceSeq,
-    },
-    moveProps: {
-      confirmOpen, setConfirmOpen, pendingHotSinceSeq, setPendingHotSinceSeq,
-      nextHotCount, visibleMessages, removesFromRecent, onSetContextPin,
-    },
-    overlayProps: {
-      isDraggingFocus, dragGuideRef, dragGuideStatsRef,
-      lineStatsForHotSince, effectiveHotSinceSeq,
-    },
-  };
 }
 
 function useMessageControls(hasTopControls: boolean) {
@@ -1802,30 +1328,24 @@ function useMessageControls(hasTopControls: boolean) {
   return { hasTopControls, topControlsRef, topControlsHeight, topControlsOpen, setTopControlsOpen, topControlsId };
 }
 
-function FocusDragOverlay({ showScrollButton, scrollToBottom, isDraggingFocus, dragGuideRef, dragGuideStatsRef, lineStatsForHotSince, effectiveHotSinceSeq }: {
+function FocusDragOverlay({ showScrollButton, scrollToBottom, isDraggingFocus, dragGuideRef, dragGuideStatsRef, lineStatsForHotSince, effectiveHotSinceSeq }: ConversationFocus["overlayProps"] & {
   showScrollButton: boolean;
   scrollToBottom: () => void;
-  isDraggingFocus: boolean;
-  dragGuideRef: import("react").RefObject<HTMLDivElement | null>;
-  dragGuideStatsRef: import("react").RefObject<HTMLSpanElement | null>;
-  lineStatsForHotSince: (seq?: number | null) => string;
-  effectiveHotSinceSeq: number | null;
 }) {
-  return (<>
-    {showScrollButton && (
-      <button
-        onClick={scrollToBottom}
-        style={{ bottom: "calc(var(--chat-controls-height) + 1rem)" }}
-        className="absolute right-4 p-2 rounded-full bg-accent/40 hover:bg-accent/80 text-white backdrop-blur-sm shadow-md transition-[opacity,transform,background-color] animate-in fade-in slide-in-from-bottom-2 duration-200 z-20"
-        title="Auto-scroll paused — resume at latest message"
-        aria-label="Resume auto-scroll to latest message"
-      >
-        <ArrowDown size={18} />
-      </button>
-    )}
-
-    {isDraggingFocus && (
-      <>
+  return (
+    <>
+      {showScrollButton && (
+        <button
+          onClick={scrollToBottom}
+          style={{ bottom: "calc(var(--chat-controls-height) + 1rem)" }}
+          className="absolute right-4 p-2 rounded-full bg-accent/40 hover:bg-accent/80 text-white backdrop-blur-sm shadow-md transition-[opacity,transform,background-color] animate-in fade-in slide-in-from-bottom-2 duration-200 z-20"
+          title="Auto-scroll paused — resume at latest message"
+          aria-label="Resume auto-scroll to latest message"
+        >
+          <ArrowDown size={18} />
+        </button>
+      )}
+      {isDraggingFocus && (
         <div ref={dragGuideRef} className="pointer-events-none absolute left-4 right-4 z-50 opacity-0" style={{ transform: "translateY(0px)" }}>
           <div className="h-[2px] bg-gradient-to-r from-transparent via-accent to-transparent opacity-95 shadow-[0_0_8px_rgba(59,130,246,0.55)]" />
           <span
@@ -1835,16 +1355,16 @@ function FocusDragOverlay({ showScrollButton, scrollToBottom, isDraggingFocus, d
             {lineStatsForHotSince(effectiveHotSinceSeq)}
           </span>
         </div>
-      </>
-    )}
-
-</>);
+      )}
+    </>
+  );
 }
 
-function WarmHistoryMask({ dragMaskRef }: {
-  dragMaskRef: import("react").RefObject<HTMLDivElement | null>;
-}) {
-  return (<>
+const MASK_GRADIENT = "linear-gradient(to top, black 0%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.32) 90%, transparent 100%)";
+const MASK_BACKDROP = "grayscale(0.5) saturate(0.18) contrast(0.98)";
+
+function WarmHistoryMask({ dragMaskRef }: { dragMaskRef: Ref<HTMLDivElement> }) {
+  return (
     <div
       ref={dragMaskRef}
       className="pointer-events-none absolute left-0 right-0 top-0 z-40 opacity-0 transition-opacity duration-75"
@@ -1853,12 +1373,11 @@ function WarmHistoryMask({ dragMaskRef }: {
         height: "0px",
         background: "linear-gradient(to top, rgba(82,82,91,0.24) 0%, rgba(82,82,91,0.2) 22%, rgba(82,82,91,0.14) 48%, rgba(82,82,91,0.08) 72%, rgba(82,82,91,0.03) 88%, rgba(82,82,91,0) 100%)",
         borderBottom: "0",
-        backdropFilter: "grayscale(0.5) saturate(0.18) contrast(0.98)",
-        WebkitBackdropFilter: "grayscale(0.5) saturate(0.18) contrast(0.98)",
-        maskImage: "linear-gradient(to top, black 0%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.32) 90%, transparent 100%)",
-        WebkitMaskImage: "linear-gradient(to top, black 0%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.32) 90%, transparent 100%)",
+        backdropFilter: MASK_BACKDROP,
+        WebkitBackdropFilter: MASK_BACKDROP,
+        maskImage: MASK_GRADIENT,
+        WebkitMaskImage: MASK_GRADIENT,
       }}
     />
-
-  </>);
+  );
 }
