@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import {
-  existsSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -155,10 +153,8 @@ function inside(parent: string, child: string) {
 }
 
 function cleanGitEnv(): NodeJS.ProcessEnv {
-  const env = { ...processEnvForTests() } as NodeJS.ProcessEnv;
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GCM_INTERACTIVE = "Never";
-  return env;
+  const env: Record<string, string> = { ...processEnvForTests(), GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" };
+  return env as NodeJS.ProcessEnv;
 }
 
 const readGitConfig = [
@@ -208,8 +204,7 @@ async function gitText(root: string, args: string[], maxBuffer = 256 * 1024): Pr
 }
 
 async function gitStatus(root: string) {
-  const bytes = await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"]);
-  return bytes.length === 0;
+  return (await git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all"])).length === 0;
 }
 
 async function repositoryRoot(workspace: string) {
@@ -251,10 +246,12 @@ function decodeText(bytes: Buffer | null, label: string) {
 
 function processEnvForTests(): Record<string, string> {
   const allow = ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL", "CI"];
-  return Object.fromEntries(allow.flatMap((name) => {
-    const value = process.env[name];
-    return value === undefined ? [] : [[name, value]];
-  }));
+  return Object.fromEntries(allow.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]!]));
+}
+
+function bundleInput(input: CreateInput, tests: { status: "passed"; command: string; evidence: string }, files: RepoFile[]) {
+  const { destination, branch, base_revision, classification, summary, ownership, license_review } = input;
+  return { destination, branch, base_revision, classification, summary, ownership, license_review, worktree: "clean" as const, tests, files };
 }
 
 const testInputSchema = {
@@ -282,7 +279,6 @@ const testOutputSchema = {
   additionalProperties: false,
 };
 
-// This fixed script runs only the reviewed Vitest entry point and positional paths.
 // It returns hashes and byte counts, never test stdout/stderr or process errors.
 const testRunner = `"use strict";
 const { execFile } = require("node:child_process");
@@ -481,13 +477,17 @@ export class ContributionService {
     };
   }
 
-  async requestCommit(id: string, agentId?: string) {
+  async #succeeded(id: string, agentId: string | undefined, ready: (op: Operation) => boolean, message: string) {
     const op = this.#operation(id, agentId);
     this.#allowed(op.agentId);
-    if (op.state !== "finished" || op.outcome !== "succeeded" || !op.bundle || op.commit) {
-      throw new Error("A passing, service-verified test run and exact local review bundle are required before commit");
-    }
+    if (op.state !== "finished" || op.outcome !== "succeeded" || !ready(op)) throw new Error(message);
     await this.#verifySource(op);
+    return op;
+  }
+
+  async requestCommit(id: string, agentId?: string) {
+    const op = await this.#succeeded(id, agentId, (op) => !!op.bundle && !op.commit,
+      "A passing, service-verified test run and exact local review bundle are required before commit");
     await this.#verifyCandidateFiles(op);
     const author = await gitText(op.worktree, ["var", "GIT_AUTHOR_IDENT"]);
     const committer = await gitText(op.worktree, ["var", "GIT_COMMITTER_IDENT"]);
@@ -495,22 +495,18 @@ export class ContributionService {
     op.preview = {
       ...op.preview,
       commit: { message: op.input.commit_message, author, committer, hooks: op.commitHooks },
-      exact_diff: op.bundle.diff,
-      files: op.bundle.files,
-      tests: op.bundle.test_execution,
+      exact_diff: op.bundle!.diff,
+      files: op.bundle!.files,
+      tests: op.bundle!.test_execution,
       effect: "Writes one local commit on the isolated topic branch; each listed Git hook executes with full local trust",
     };
     return this.#requestStage(op, "commit");
   }
 
   async requestPush(id: string, agentId?: string) {
-    const op = this.#operation(id, agentId);
-    this.#allowed(op.agentId);
-    if (op.state !== "finished" || op.outcome !== "succeeded" || !op.commit || op.stage !== "commit") {
-      throw new Error("A verified local commit is required before requesting push");
-    }
-    await this.#verifySource(op);
-    await this.#verifyCommitFiles(op, op.commit);
+    const op = await this.#succeeded(id, agentId, (op) => !!op.commit && op.stage === "commit",
+      "A verified local commit is required before requesting push");
+    await this.#verifyCommitFiles(op, op.commit!);
     const remote = await this.#remote(op);
     if (remote.kind === "unsupported") throw new Error(remote.display);
     op.remote = remote;
@@ -533,13 +529,9 @@ export class ContributionService {
   }
 
   async requestDraftPr(id: string, agentId?: string) {
-    const op = this.#operation(id, agentId);
-    this.#allowed(op.agentId);
-    if (op.state !== "finished" || op.outcome !== "succeeded" || !op.commit || op.stage !== "push") {
-      throw new Error("A completed push is required before requesting a draft pull request");
-    }
-    await this.#verifySource(op);
-    await this.#verifyCommitFiles(op, op.commit);
+    const op = await this.#succeeded(id, agentId, (op) => !!op.commit && op.stage === "push",
+      "A completed push is required before requesting a draft pull request");
+    await this.#verifyCommitFiles(op, op.commit!);
     const remote = await this.#remote(op);
     if (remote.kind !== "github") throw new Error("GitHub origin does not match the reviewed destination");
     const auth = await this.dependencies.githubAuth();
@@ -550,16 +542,9 @@ export class ContributionService {
     if (typeof base !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(base)) {
       throw new Error("GitHub did not return a usable default branch");
     }
-    const pullRequest = {
-      title: op.input.commit_message,
-      head: op.input.branch,
-      base,
-      body: this.#pullRequestBody(op),
-      draft: true,
-    };
     op.remote = remote;
     return this.#requestStage(op, "draft_pr", {
-      pull_request: pullRequest,
+      pull_request: { title: op.input.commit_message, head: op.input.branch, base, body: this.#pullRequestBody(op), draft: true },
       destination: `github.com/${remote.owner}/${remote.repo}`,
       effect: "Creates exactly one GitHub draft pull request; no merge or review submission",
     });
@@ -688,15 +673,9 @@ export class ContributionService {
       if (actual !== (patch ? patch.before : source)) throw new Error("Selected test bytes differ from the exact base revision");
       tests.push({ path, content: source, sha256: HASH(source) });
     }
-    const preparedFiles = files.map(({ path, before, after }) => ({ path, before, after }));
-    const finalInput = {
-      destination: input.destination, branch: input.branch, base_revision: input.base_revision,
-      classification: input.classification, summary: input.summary, ownership: input.ownership,
-      license_review: input.license_review, worktree: "clean" as const,
-      tests: { status: "passed" as const, command: "PREVIEW ONLY — exact Vitest paths; not run", evidence: "PREVIEW ONLY — explicit full-trust test authorization required" },
-      files: preparedFiles,
-    };
-    const sanitizedPreview = prepareContributionBundle(finalInput);
+    const sanitizedPreview = prepareContributionBundle(bundleInput(input, {
+      status: "passed", command: "PREVIEW ONLY — exact Vitest paths; not run", evidence: "PREVIEW ONLY — explicit full-trust test authorization required",
+    }, files));
     if (!sanitizedPreview.ok) throw new Error("Contribution bundle is blocked by scope, rights, privacy, path or size checks");
     const operationId = randomUUID();
     const worktreeParent = join(workspace, "node_modules", ".cache", "jarela-contributions");
@@ -864,13 +843,7 @@ export class ContributionService {
     const command = `${TEST_COMMAND} ${op.tests.map((test) => test.path).join(" ")}`;
     const evidence = `Vitest exit 0; ${result.passed_tests} passed assertion(s) across exactly ${result.passed_files} selected file(s); none skipped or pending; output sha256 ${result.output_sha256}; cleanup verified; artifact ${run.revision}`;
     op.testEvidence = { command, evidence };
-    const bundle = prepareContributionBundle({
-      destination: op.input.destination, branch: op.input.branch, base_revision: op.input.base_revision,
-      classification: op.input.classification, summary: op.input.summary, ownership: op.input.ownership,
-      license_review: op.input.license_review, worktree: "clean",
-      tests: { status: "passed", command, evidence },
-      files: op.files,
-    });
+    const bundle = prepareContributionBundle(bundleInput(op.input, { status: "passed", command, evidence }, op.files));
     if (!bundle.ok || bundle.revision === undefined) this.#fail(op, "Observed test evidence could not produce the canonical sanitized review bundle");
     await this.#verifyCandidateFiles(op);
     op.bundle = {
@@ -926,7 +899,6 @@ export class ContributionService {
     if (!samePaths(stagedPaths, op.files)) throw new Error("Staged paths differ from the exact reviewed bundle");
     const beforeCommit = await git(op.worktree, ["diff", "--cached", "--binary", "--no-ext-diff"], MAX_OUTPUT_BYTES);
     const expectedDiff = (op.bundle!.diff as string);
-    // The canonical preview is the review contract; this recheck compares tree bytes and paths, not Git's formatting.
     if (beforeCommit.length === 0 || !expectedDiff) throw new Error("No canonical reviewed patch is available");
     op.state = "unknown";
     try {
@@ -1049,7 +1021,6 @@ export class ContributionService {
     for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SSH_AUTH_SOCK"]) {
       if (process.env[name] !== undefined) environment[name] = process.env[name]!;
     }
-    // Keep ownership through the runner's settlement, even if the operation becomes unknown.
     op.state = "unknown";
     const run = await this.#runOwned(op, artifact, JSON.stringify({ cwd, argv, environment }), this.#testPolicy(op, artifact));
     const evidence = { command: argv[0] === "-c" ? argv[2] : argv[0], status: run.status, cleanup_verified: run.cleanupVerified };
@@ -1089,10 +1060,10 @@ export class ContributionService {
         this.#vitestHash(candidate);
         return candidate;
       } catch (error) {
-        if (isErrno(error, "ENOENT")) {
-          // Keep walking the standard Node module lookup ancestors.
-        } else if (error instanceof Error && error.message.includes("symbolic link")) throw error;
-        else throw new Error("Vitest package must be safely inspectable");
+        if (!isErrno(error, "ENOENT")) {
+          if (error instanceof Error && error.message.includes("symbolic link")) throw error;
+          throw new Error("Vitest package must be safely inspectable");
+        }
       }
       const parent = dirname(current);
       if (parent === current) break;
@@ -1314,16 +1285,10 @@ export class ContributionService {
       execution_authorized: false,
     };
     const proposalId = this.#createProposal(op, stage, nextRevision);
-    op.stage = stage;
-    op.state = "pending";
-    op.outcome = undefined;
-    op.error = undefined;
-    op.output = undefined;
-    op.controller = new AbortController();
-    op.expiresAt = this.#now() + SESSION_TTL_MS;
-    op.revision = nextRevision;
-    op.preview = nextPreview;
-    op.proposalId = proposalId;
+    Object.assign(op, {
+      stage, state: "pending", outcome: undefined, error: undefined, output: undefined, controller: new AbortController(),
+      expiresAt: this.#now() + SESSION_TTL_MS, revision: nextRevision, preview: nextPreview, proposalId,
+    });
     return { operation_id: op.id, proposal_id: op.proposalId, status: "pending", stage, revision: op.revision };
   }
 
@@ -1338,13 +1303,7 @@ export class ContributionService {
 
   #cancelPending(op: Operation, message: string) {
     op.controller.abort();
-    op.state = "finished";
-    op.outcome = "cancelled";
-    op.error = message;
-    this.#expireProposal(op);
-  }
-
-  #expireProposal(op: Operation) {
+    Object.assign(op, { state: "finished", outcome: "cancelled", error: message });
     if (op.proposalId && getPendingAction(op.proposalId)?.status === "pending") {
       setActionStatus(op.proposalId, "denied", { error: "Contribution operation cancelled or expired" });
     }

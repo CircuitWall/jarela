@@ -1,10 +1,3 @@
-// Delivery directives on the browser-voice path.
-//
-// Gemini TTS accepts a free-form `style` string, but
-// `SpeechSynthesisUtterance` has no style input and ignores SSML — the only
-// knobs are rate, pitch and volume. A directive is therefore approximated by a
-// small keyword table; anything it does not recognise stays neutral rather
-// than guessing. This is a hint, not the phrasing control Gemini gives.
 export interface SpeechProsody {
   rate: number;
   pitch: number;

@@ -1,7 +1,3 @@
-// Client-safe constants for the voice picker UI. Kept in a standalone
-// module so client components can import them without dragging server-only
-// modules (lib/db, undici, node:child_process) through the import graph.
-
 export const GEMINI_VOICES: ReadonlyArray<{ id: string; label: string }> = [
   { id: "Zephyr",      label: "Zephyr · bright" },
   { id: "Puck",        label: "Puck · upbeat" },

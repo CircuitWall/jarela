@@ -5,7 +5,6 @@ export function extensionArtifact(name: string, source?: string) {
   const files = syntheticToolFiles(name);
   if (source !== undefined) files[0] = { ...files[0], content: source };
   const test = files.find((file) => file.path === `${name}.test.cjs`)!.content;
-  // The same reviewed assertions serve both node:test and the checked runner.
   const verify = test
     .replace('const { test } = require("node:test");\n', "")
     .replace('test("configured local synthetic service returns a checked value", async () => {', "module.exports = async () => {")

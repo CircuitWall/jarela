@@ -1,10 +1,3 @@
-// Picking one of the device's built-in voices for spoken replies.
-//
-// `speechSynthesis.getVoices()` is populated asynchronously (Chrome/Edge fill
-// it after the `voiceschanged` event), and the set differs per machine. The
-// stored value is therefore a portable key — the voice's `voiceURI` when the
-// engine provides one, otherwise its display name — and a machine that does
-// not have it falls back to the device default instead of failing to speak.
 export interface BrowserVoiceOption {
   key: string;
   label: string;
@@ -23,7 +16,6 @@ export function browserVoiceKey(voice: SpeechSynthesisVoice): string {
   return uri || (voice.name ?? "").trim();
 }
 
-/** Every voice this device can speak with, sorted for a stable picker. */
 export function listBrowserVoices(): BrowserVoiceOption[] {
   const api = synth();
   if (!api) return [];
@@ -43,10 +35,6 @@ export function listBrowserVoices(): BrowserVoiceOption[] {
   return options.sort((a, b) => a.lang.localeCompare(b.lang) || a.label.localeCompare(b.label));
 }
 
-/**
- * The voice object for a stored key, or null when the key is empty (device
- * default) or that voice is not installed on this machine.
- */
 export function resolveBrowserVoice(key: string | null | undefined): SpeechSynthesisVoice | null {
   const wanted = (key ?? "").trim();
   if (!wanted) return null;
@@ -59,7 +47,6 @@ export function resolveBrowserVoice(key: string | null | undefined): SpeechSynth
     ?? null;
 }
 
-/** True when a stored key names a voice this device does not have. */
 export function isBrowserVoiceMissing(key: string | null | undefined): boolean {
   const wanted = (key ?? "").trim();
   if (!wanted) return false;

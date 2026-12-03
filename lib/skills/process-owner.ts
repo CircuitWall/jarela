@@ -14,7 +14,6 @@ type Exit = Awaited<OwnedSkillProcess["completion"]>;
 
 const STARTUP_MS = 15_000;
 const CLEANUP_MS = 800;
-// Next augments ProcessEnv with required NODE_ENV; brokers intentionally have none.
 const BROKER_ENV = Object.freeze({}) as NodeJS.ProcessEnv;
 const WINDOWS_SCRIPT = join(process.cwd(), "lib", "skills", "process-owner-windows.ps1");
 const POWERSHELL = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -23,9 +22,6 @@ export type SkillProcessOwnerAvailability =
   | { available: true; backend: "windows-job" | "linux-cgroup"; limitations: readonly string[] }
   | { available: false; reason: string };
 
-/** Availability is a prerequisite check, not an execution grant or sandbox claim.
- * Job assignment / broker startup can still fail closed at launch.
- */
 export function getSkillProcessOwnerAvailability(): SkillProcessOwnerAvailability {
   if (process.platform === "win32") {
     if (Number(release().split(".")[0]) < 10) {
@@ -77,10 +73,6 @@ function validate(input: Launch): Launch {
   return { ...input, args: [...input.args], env: {} };
 }
 
-/**
- * Internal ownership adapter only. Does not authorize execution or enable any
- * production runner gate. A false cleanup result must retain staging.
- */
 export function createSkillProcessOwner(): SkillProcessOwner {
   const availability = getSkillProcessOwnerAvailability();
   if (!availability.available) throw new Error(availability.reason);
@@ -99,7 +91,6 @@ function launchOwned(input: Launch): OwnedSkillProcess {
   let resolveExit!: (exit: Exit) => void;
   let rejectExit!: (error: Error) => void;
   const completion = new Promise<Exit>((resolve, reject) => { resolveExit = resolve; rejectExit = reject; });
-  // Startup can fail before a caller attaches its completion handler.
   void completion.catch(() => {});
   const fail = () => {
     if (!settled) { settled = true; rejectExit(new Error("Skill process ownership broker failed")); }
@@ -110,18 +101,14 @@ function launchOwned(input: Launch): OwnedSkillProcess {
   const finishStreams = () => { stdout.end(); stderr.end(); };
   const forceBroker = () => {
     if (!broker?.pid) return;
-    try {
-      broker.kill("SIGKILL");
-    } catch { /* Missing process is checked separately, never assumed. */ }
+    try { broker.kill("SIGKILL"); } catch { /* Missing process is checked separately, never assumed. */ }
   };
   const onMessage = (data: unknown) => {
     if (!data || typeof data !== "object") { fail(); forceBroker(); return; }
     const message = data as { kind?: string; exitCode?: number | null; signal?: string | null };
     if (message.kind === "ready") {
       clearTimeout(timer);
-      if (stopping) {
-        broker?.stdin?.end("stop\n");
-      }
+      if (stopping) broker?.stdin?.end("stop\n");
     } else if (message.kind === "exit" && !settled
       && (message.exitCode === null || Number.isInteger(message.exitCode))
       && (message.signal === null || typeof message.signal === "string")) {
@@ -139,16 +126,10 @@ function launchOwned(input: Launch): OwnedSkillProcess {
     child.stderr!.pipe(stderr);
     child.stdin?.on("error", () => {});
     child.once("error", () => { fail(); clearTimeout(timer); closeServer(); finishStreams(); });
-    child.once("exit", () => {
-      clearTimeout(timer);
-      closeServer();
-      fail();
-    });
+    child.once("exit", () => { clearTimeout(timer); closeServer(); fail(); });
     child.once("close", finishStreams);
   };
-  timer = setTimeout(() => {
-    fail(); forceBroker(); socket?.destroy(); closeServer();
-  }, STARTUP_MS);
+  timer = setTimeout(() => { fail(); forceBroker(); socket?.destroy(); closeServer(); }, STARTUP_MS);
   const pipe = `\\\\.\\pipe\\jarela-skill-${randomBytes(24).toString("hex")}`;
   // Never accept control on stdout/stderr: script output is untrusted bytes.
   server.on("connection", (connection) => {
@@ -169,9 +150,7 @@ function launchOwned(input: Launch): OwnedSkillProcess {
       }
     });
     connection.on("error", fail);
-    connection.on("close", () => {
-      if (!drainVerified) { fail(); forceBroker(); }
-    });
+    connection.on("close", () => { if (!drainVerified) { fail(); forceBroker(); } });
   });
   server.once("error", () => { fail(); clearTimeout(timer); finishStreams(); });
   server.listen(pipe, () => {
@@ -194,7 +173,7 @@ function launchOwned(input: Launch): OwnedSkillProcess {
         const deadline = performance.now() + CLEANUP_MS;
         if (!broker) {
           closeServer(); finishStreams(); fail();
-          return true; // Windows listen callback cannot spawn after stopping.
+          return true;
         }
         broker.stdin?.end("stop\n");
         while (performance.now() < deadline) {

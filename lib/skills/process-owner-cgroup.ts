@@ -45,9 +45,7 @@ export function createSkillCgroup(root = resolveSkillCgroupRoot()): SkillCgroup 
   const identity = lstatSync(directory, { bigint: true });
   const assertIdentity = () => {
     const now = lstatSync(directory, { bigint: true });
-    if (!now.isDirectory() || now.isSymbolicLink() || now.dev !== identity.dev || now.ino !== identity.ino) {
-      throw new Error("Owned skill cgroup identity changed");
-    }
+    if (!now.isDirectory() || now.isSymbolicLink() || now.dev !== identity.dev || now.ino !== identity.ino) throw new Error("Owned skill cgroup identity changed");
   };
   try {
     accessSync(join(directory, "cgroup.kill"), constants.W_OK);

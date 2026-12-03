@@ -81,8 +81,6 @@ async function defaultHost(context: WorkflowHostContext): Promise<WorkflowHostAd
   };
 }
 
-// ESRCH is an OS observation, not an expired lease or a guessed restart.
-// PID reuse and EPERM remain blocked rather than declaring a live owner dead.
 export const attestWorkflowOwnerDead = isProcessOwnerDead;
 
 export class WorkflowService {
@@ -201,8 +199,6 @@ export class WorkflowService {
       row = await runtime.recover(id, row.version, (owner) => this.#isDead(owner));
     } else row = await this.#claim(store, row);
     runtime.cancel(id, row.version);
-    // Cancellation ends script authority even when a write remains uncertain;
-    // read-back reconciliation uses the host observe path, not script grants.
     this.revokeAuthorizations(id);
     active?.controller.abort();
     return this.inspect(agentId, id);
@@ -237,8 +233,6 @@ export class WorkflowService {
     return this.inspect(agentId, id);
   }
 
-  // Shutdown aborts trusted adapters; the coordinator persists read cancellation
-  // or write uncertainty and never auto-replays after the next start.
   async shutdown(timeoutMs = 5000): Promise<{ aborted: number; drained: boolean }> {
     z.number().int().min(0).max(30000).parse(timeoutMs);
     this.#closing = true;
@@ -253,7 +247,6 @@ export class WorkflowService {
     return { aborted: active.length, drained };
   }
 
-  // Runs after the terminal state is persisted, or after the run disappeared.
   #settle(store: DurableWorkflowRunStore, id: string) {
     let phase: string | undefined;
     try { phase = (JSON.parse(store.get(id).state) as { phase: string }).phase; }

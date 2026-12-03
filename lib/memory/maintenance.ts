@@ -1,49 +1,20 @@
 import { createHash } from "node:crypto";
 import { withDbTransaction } from "@/lib/db/transaction";
 import {
-  deleteMemory,
-  getStoredMemoryValue,
-  memoryNamespaceCounts,
-  putMemory,
-  scanMemoryRows,
-  type MemoryScanRow,
+  deleteMemory, getStoredMemoryValue, memoryNamespaceCounts, putMemory, scanMemoryRows, type MemoryScanRow,
 } from "@/lib/stores/memory";
 import { truncateText } from "@/lib/utils/text";
 import {
-  isMaintainableMemoryNamespace,
-  MEMORY_CONTRACT_VERSION,
-  MEMORY_FACTS_NAMESPACE,
-  MEMORY_KEY_PATTERN,
+  isMaintainableMemoryNamespace, MEMORY_CONTRACT_VERSION, MEMORY_FACTS_NAMESPACE, MEMORY_KEY_PATTERN,
   MEMORY_MAINTENANCE_EXCLUDED_NAMESPACES,
 } from "./contract";
 import {
-  CURRENT_STRUCTURED_MEMORY_VERSION,
-  isStructuredMemoryActive,
-  parseStructuredMemory,
-  StructuredMemoryInputSchema,
+  CURRENT_STRUCTURED_MEMORY_VERSION, isStructuredMemoryActive, parseStructuredMemory, StructuredMemoryInputSchema,
   type StructuredMemoryRecord,
 } from "./record";
 
-// Deterministic, code-owned memory maintenance. Everything here works on one
-// keyset batch at a time, so cost and memory are proportional to a batch plus
-// the bounded group index — never to the size of the whole memory store.
-// Model judgment is only needed to choose merged wording for near duplicates;
-// expiry, exact duplication, classification and every write guard are code.
-
-export const MEMORY_AUDIT_FINDINGS = [
-  "expired",
-  "exact_duplicate",
-  "near_duplicate",
-  "unstructured",
-  "invalid",
-  "unembedded",
-] as const;
+export const MEMORY_AUDIT_FINDINGS = ["expired", "exact_duplicate", "near_duplicate", "unstructured", "invalid", "unembedded"] as const;
 export type MemoryAuditFinding = (typeof MEMORY_AUDIT_FINDINGS)[number];
-
-// Configuration and derived/transcript namespaces are owned by other
-// subsystems (see ./contract.ts), so the scan filter and the audit share one
-// definition.
-const SCAN_EXCLUDED_NAMESPACES: readonly string[] = MEMORY_MAINTENANCE_EXCLUDED_NAMESPACES;
 
 const DEFAULT_BATCH_SIZE = 500;
 const DEFAULT_MAX_GROUPS = 20;
@@ -56,11 +27,6 @@ const UNEMBEDDED_GRACE_MS = 24 * 60 * 60 * 1000;
 export const MEMORY_APPLY_MAX_OPERATIONS = 50;
 export const MEMORY_BULK_LIMIT_MAX = 500;
 
-export interface MemoryMaintenanceNamespaceRow {
-  namespace: string;
-  rows: number;
-}
-
 export interface MemoryAuditRecordRef {
   namespace: string;
   key: string;
@@ -72,7 +38,6 @@ export interface MemoryAuditRecordRef {
   confidence: string | null;
   expires_at: string | null;
   chars: number;
-  /** Serialized revision-history bytes; 0 for unstructured values. */
   history_bytes: number;
   embedded: boolean;
 }
@@ -97,35 +62,11 @@ export interface MemoryAuditOptions {
   batchSize?: number;
 }
 
-export interface MemoryAuditResult {
-  ok: true;
-  contract_version: number;
-  now: string;
-  namespace: string | null;
-  scan: {
-    scanned_records: number;
-    active_records: number;
-    archived_records: number;
-    namespaces: MemoryMaintenanceNamespaceRow[];
-    namespaces_truncated: boolean;
-    excluded_rows: number;
-    excluded_namespaces: string[];
-    truncated: boolean;
-  };
-  findings: Record<MemoryAuditFinding, { records: number; groups: number }>;
-  groups: MemoryAuditGroup[];
-  next_cursor: string | null;
-  limitation: string;
-}
-
 export type MemoryClassification =
   | { status: "structured"; record: StructuredMemoryRecord }
   | { status: "unstructured" }
   | { status: "invalid" };
 
-// Revision marker for compare-and-set writes. Hashing the stored bytes (which
-// are ciphertext for sensitive namespaces) keeps the check exact without ever
-// needing to decrypt or compare content in the model.
 export function memoryFingerprint(updatedAt: string, storedValue: string): string {
   return createHash("sha256").update(`${updatedAt}\n${storedValue}`, "utf8").digest("hex").slice(0, 32);
 }
@@ -165,19 +106,13 @@ function stableId(finding: string, ...parts: string[]): string {
 }
 
 function structuredSignature(record: StructuredMemoryRecord): string {
-  return stableId(
-    "exact",
-    record.kind,
-    normalizeText(record.subject),
-    normalizeText(record.content),
-    record.expires_at ?? "",
-  );
+  return stableId("exact", record.kind, normalizeText(record.subject), normalizeText(record.content), record.expires_at ?? "");
 }
 
-const CONFIDENCE_RANK: Record<string, number> = { verified: 3, explicit: 2, inferred: 1 };
+const CONFIDENCE_RANK = new Map([["verified", 3], ["explicit", 2], ["inferred", 1]]);
 
 function confidenceRank(record: StructuredMemoryRecord): number {
-  return CONFIDENCE_RANK[record.confidence] ?? 0;
+  return CONFIDENCE_RANK.get(record.confidence) ?? 0;
 }
 
 function recordRef(row: MemoryScanRow, record: StructuredMemoryRecord | null): MemoryAuditRecordRef {
@@ -197,10 +132,6 @@ function recordRef(row: MemoryScanRow, record: StructuredMemoryRecord | null): M
   };
 }
 
-/**
- * Walk every maintainable row in ordered batches. The excluded namespaces are
- * filtered in SQL, so a large transcript archive is never transferred.
- */
 export function forEachMaintainableMemoryRow(
   options: { namespace?: string; batchSize?: number },
   visit: (row: MemoryScanRow) => void,
@@ -208,12 +139,7 @@ export function forEachMaintainableMemoryRow(
   const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
   let after: { namespace: string; key: string } | null = null;
   for (;;) {
-    const batch = scanMemoryRows({
-      namespace: options.namespace,
-      excludeNamespaces: SCAN_EXCLUDED_NAMESPACES,
-      after,
-      batchSize,
-    });
+    const batch = scanMemoryRows({ namespace: options.namespace, excludeNamespaces: MEMORY_MAINTENANCE_EXCLUDED_NAMESPACES, after, batchSize });
     for (const row of batch) visit(row);
     if (batch.length < batchSize) return;
     const last = batch[batch.length - 1];
@@ -270,10 +196,9 @@ function findingEnabled(state: AuditState, finding: MemoryAuditFinding): boolean
   return state.enabled === null || state.enabled.has(finding);
 }
 
-function pushGroup(state: AuditState, finding: MemoryAuditFinding, groupId: string, seed: {
-  kind: string | null;
-  subject: string | null;
-}): MemoryAuditGroup {
+type GroupSeed = Pick<MemoryAuditGroup, "kind" | "subject">;
+
+function pushGroup(state: AuditState, finding: MemoryAuditFinding, groupId: string, seed: GroupSeed): MemoryAuditGroup {
   const group: MemoryAuditGroup = {
     group_id: groupId, finding, kind: seed.kind, subject: seed.subject,
     count: 0, records: [], truncated: false,
@@ -284,7 +209,6 @@ function pushGroup(state: AuditState, finding: MemoryAuditFinding, groupId: stri
   return group;
 }
 
-/** Add a fully materialized group, honouring the tracked-group cap. */
 function pushCompleteGroup(
   state: AuditState, finding: MemoryAuditFinding, groupId: string, count: number, records: MemoryAuditRecordRef[],
 ): void {
@@ -298,10 +222,7 @@ function pushCompleteGroup(
   group.truncated = count > records.length;
 }
 
-function addToGroup(state: AuditState, finding: MemoryAuditFinding, groupId: string, seed: {
-  kind: string | null;
-  subject: string | null;
-}, ref: MemoryAuditRecordRef): void {
+function addToGroup(state: AuditState, finding: MemoryAuditFinding, groupId: string, seed: GroupSeed, ref: MemoryAuditRecordRef): void {
   state.counts[finding] += 1;
   if (!findingEnabled(state, finding)) return;
   let group = state.groupIndex.get(groupId);
@@ -317,7 +238,6 @@ function addToGroup(state: AuditState, finding: MemoryAuditFinding, groupId: str
   else group.truncated = true;
 }
 
-/** Get or create a map bucket, returning null (without inserting) once the map is at capacity. */
 function cappedBucket<T>(map: Map<string, T>, key: string, cap: number, create: () => T): T | null {
   let bucket = map.get(key);
   if (!bucket) {
@@ -356,9 +276,7 @@ function visitAuditRow(state: AuditState, row: MemoryScanRow): void {
   const classification = classifyMemoryValue(row.value);
   if (classification.status !== "structured") {
     const finding = classification.status;
-    addToGroup(state, finding, stableId(finding, row.namespace, row.key), {
-      kind: null, subject: null,
-    }, recordRef(row, null));
+    addToGroup(state, finding, stableId(finding, row.namespace, row.key), { kind: null, subject: null }, recordRef(row, null));
     return;
   }
   const record = classification.record;
@@ -369,14 +287,10 @@ function visitAuditRow(state: AuditState, row: MemoryScanRow): void {
   }
   state.active += 1;
   if (!row.embedded && state.nowMs - Date.parse(row.updated_at) >= UNEMBEDDED_GRACE_MS) {
-    addToGroup(state, "unembedded", stableId("unembedded"), {
-      kind: null, subject: "Records without an embedding",
-    }, ref);
+    addToGroup(state, "unembedded", stableId("unembedded"), { kind: null, subject: "Records without an embedding" }, ref);
   }
   if (!isStructuredMemoryActive(record, state.nowMs)) {
-    addToGroup(state, "expired", stableId("expired", row.namespace, row.key), {
-      kind: record.kind, subject: record.subject,
-    }, ref);
+    addToGroup(state, "expired", stableId("expired", row.namespace, row.key), { kind: record.kind, subject: record.subject }, ref);
     return;
   }
   trackExact(state, structuredSignature(record), ref);
@@ -461,7 +375,7 @@ function namespaceRows(namespace: string | undefined) {
   };
 }
 
-export function auditMemory(options: MemoryAuditOptions): MemoryAuditResult {
+export function auditMemory(options: MemoryAuditOptions) {
   if (!Number.isFinite(Date.parse(options.now))) throw new Error("now_invalid");
   if (options.namespace && !isMaintainableMemoryNamespace(options.namespace)) throw new Error("namespace_excluded");
   const cursor = parseCursor(options.cursor);
@@ -477,7 +391,7 @@ export function auditMemory(options: MemoryAuditOptions): MemoryAuditResult {
   const page = sorted.slice(cursor, cursor + maxGroups);
   const namespaces = namespaceRows(options.namespace);
   return {
-    ok: true,
+    ok: true as const,
     contract_version: MEMORY_CONTRACT_VERSION,
     now: options.now,
     namespace: options.namespace ?? null,
@@ -518,11 +432,8 @@ export interface MemoryMaintenanceOutcome {
   target: string | null;
   status: "applied" | "planned" | "skipped" | "stale" | "failed";
   reason?: string;
-  /** Bulk actions only: records changed (or that would change on a dry run). */
   affected?: number;
-  /** Bulk actions only: candidates the scan found, before the per-call limit. */
   matched?: number;
-  /** Bulk actions only: candidates skipped because they changed during the run. */
   stale?: number;
   keys?: string[];
 }
@@ -542,11 +453,6 @@ export interface MemoryApplyOptions {
   now: string;
   dryRun: boolean;
   operations: readonly MemoryMaintenanceOperation[];
-  /**
-   * Writes are limited to the canonical `facts` namespace unless the caller
-   * opts in. Other namespaces hold legacy user data, but a future subsystem
-   * could also store state there, so writing broadly must be deliberate.
-   */
   allowNonFactsNamespaces?: boolean;
 }
 
@@ -579,16 +485,13 @@ function writeScopeReason(namespace: string, allowNonFacts: boolean): string | n
   return null;
 }
 
-function withoutHistory(record: StructuredMemoryRecord): Record<string, unknown> {
-  const { history: _history, ...rest } = record;
-  return rest;
-}
-
 function archiveStructured(namespace: string, key: string, record: StructuredMemoryRecord): void {
-  putMemory(namespace, key, { ...withoutHistory(record), status: "archived" });
+  const { history: _history, ...rest } = record;
+  putMemory(namespace, key, { ...rest, status: "archived" });
 }
 
-type WriteOperation = Extract<MemoryMaintenanceOperation, { action: "archive" | "delete" | "upsert" }>;
+type OperationOf<A extends MemoryMaintenanceOperation["action"]> = Extract<MemoryMaintenanceOperation, { action: A }>;
+type WriteOperation = OperationOf<"archive" | "delete" | "upsert">;
 type Report = (status: MemoryMaintenanceOutcome["status"], reason?: string) => MemoryMaintenanceOutcome;
 
 function reporter(operation: WriteOperation, index: number): Report {
@@ -596,11 +499,7 @@ function reporter(operation: WriteOperation, index: number): Report {
   return (status, reason) => ({ index, action: operation.action, target, status, ...(reason ? { reason } : {}) });
 }
 
-function runArchive(
-  operation: Extract<MemoryMaintenanceOperation, { action: "archive" }>,
-  report: Report,
-  options: MemoryApplyOptions,
-): MemoryMaintenanceOutcome {
+function runArchive(operation: OperationOf<"archive">, report: Report, options: MemoryApplyOptions): MemoryMaintenanceOutcome {
   const resolved = resolveTarget(operation.namespace, operation.key, operation.expected_fingerprint);
   if (resolved.status === "missing") return report("skipped", "record_missing");
   if (resolved.status === "stale") return report("stale", "record_changed_since_audit");
@@ -611,11 +510,7 @@ function runArchive(
   return report("applied");
 }
 
-function runDelete(
-  operation: Extract<MemoryMaintenanceOperation, { action: "delete" }>,
-  report: Report,
-  options: MemoryApplyOptions,
-): MemoryMaintenanceOutcome {
+function runDelete(operation: OperationOf<"delete">, report: Report, options: MemoryApplyOptions): MemoryMaintenanceOutcome {
   const resolved = resolveTarget(operation.namespace, operation.key, operation.expected_fingerprint);
   if (resolved.status === "missing") return report("skipped", "record_missing");
   if (resolved.status === "stale") return report("stale", "record_changed_since_audit");
@@ -623,11 +518,7 @@ function runDelete(
   return deleteMemory(operation.namespace, operation.key) ? report("applied") : report("skipped", "record_missing");
 }
 
-function runUpsert(
-  operation: Extract<MemoryMaintenanceOperation, { action: "upsert" }>,
-  report: Report,
-  options: MemoryApplyOptions,
-): MemoryMaintenanceOutcome {
+function runUpsert(operation: OperationOf<"upsert">, report: Report, options: MemoryApplyOptions): MemoryMaintenanceOutcome {
   const keyReason = canonicalKeyReason(operation.namespace, operation.key);
   if (keyReason) return report("failed", keyReason);
   const parsed = StructuredMemoryInputSchema.safeParse(operation.record);
@@ -645,11 +536,8 @@ function runUpsert(
   }
   if (options.dryRun) return report("planned");
   const record = parsed.data;
-  putMemory(operation.namespace, operation.key, {
-    version: CURRENT_STRUCTURED_MEMORY_VERSION,
-    ...record,
-    summary: record.summary === null ? null : truncateText(record.summary, 280),
-  });
+  const summary = record.summary === null ? null : truncateText(record.summary, 280);
+  putMemory(operation.namespace, operation.key, { version: CURRENT_STRUCTURED_MEMORY_VERSION, ...record, summary });
   return report("applied");
 }
 
@@ -672,37 +560,33 @@ interface BulkCandidate {
   record: StructuredMemoryRecord;
 }
 
-function bulkLimit(operation: { limit?: number }): number {
-  return Math.min(Math.max(operation.limit ?? 100, 1), MEMORY_BULK_LIMIT_MAX);
-}
-
-function collectExpired(nowMs: number, limit: number, namespace?: string): {
+interface BulkCollection {
   candidates: BulkCandidate[];
   matched: number;
   truncated: boolean;
-} {
+}
+
+function bulkCandidate(row: MemoryScanRow, record: StructuredMemoryRecord): BulkCandidate {
+  return { namespace: row.namespace, key: row.key, updated_at: row.updated_at, fingerprint: memoryFingerprint(row.updated_at, row.value), record };
+}
+
+function activeStructured(row: MemoryScanRow): StructuredMemoryRecord | null {
+  const classification = classifyMemoryValue(row.value);
+  return classification.status === "structured" && classification.record.status === "active" ? classification.record : null;
+}
+
+function collectExpired(nowMs: number, limit: number, namespace?: string): BulkCollection {
   const candidates: BulkCandidate[] = [];
   let matched = 0;
   forEachMaintainableMemoryRow({ namespace }, (row) => {
-    const classification = classifyMemoryValue(row.value);
-    if (classification.status !== "structured") return;
-    const record = classification.record;
-    if (record.status !== "active" || isStructuredMemoryActive(record, nowMs)) return;
+    const record = activeStructured(row);
+    if (!record || isStructuredMemoryActive(record, nowMs)) return;
     matched += 1;
-    if (candidates.length < limit) {
-      candidates.push({
-        namespace: row.namespace, key: row.key, updated_at: row.updated_at,
-        fingerprint: memoryFingerprint(row.updated_at, row.value), record,
-      });
-    }
+    if (candidates.length < limit) candidates.push(bulkCandidate(row, record));
   });
   return { candidates, matched, truncated: false };
 }
 
-// Deterministic survivor rule for exact duplicates: strongest provenance,
-// then most recently updated, then the lexicographically smallest key. Exact
-// duplicates carry identical kind/subject/content/expiry, so this needs no
-// model judgment.
 function compareSurvivor(a: BulkCandidate, b: BulkCandidate): number {
   const confidence = confidenceRank(b.record) - confidenceRank(a.record);
   if (confidence !== 0) return confidence;
@@ -711,27 +595,18 @@ function compareSurvivor(a: BulkCandidate, b: BulkCandidate): number {
   return a.key.localeCompare(b.key);
 }
 
-function collectDuplicateTargets(nowMs: number, limit: number, namespace?: string): {
-  candidates: BulkCandidate[];
-  matched: number;
-  truncated: boolean;
-} {
+function collectDuplicateTargets(nowMs: number, limit: number, namespace?: string): BulkCollection {
   const groups = new Map<string, BulkCandidate[]>();
   let truncated = false;
   forEachMaintainableMemoryRow({ namespace }, (row) => {
-    const classification = classifyMemoryValue(row.value);
-    if (classification.status !== "structured") return;
-    const record = classification.record;
-    if (record.status !== "active" || !isStructuredMemoryActive(record, nowMs)) return;
+    const record = activeStructured(row);
+    if (!record || !isStructuredMemoryActive(record, nowMs)) return;
     const bucket = cappedBucket<BulkCandidate[]>(groups, structuredSignature(record), MAX_TRACKED_GROUPS, () => []);
     if (!bucket || bucket.length >= 16) {
       truncated = true;
       return;
     }
-    bucket.push({
-      namespace: row.namespace, key: row.key, updated_at: row.updated_at,
-      fingerprint: memoryFingerprint(row.updated_at, row.value), record,
-    });
+    bucket.push(bulkCandidate(row, record));
   });
   const candidates: BulkCandidate[] = [];
   let matched = 0;
@@ -762,15 +637,11 @@ function archiveCandidates(candidates: BulkCandidate[], dryRun: boolean): { arch
   return { archived, stale };
 }
 
-function runBulk(
-  operation: Extract<MemoryMaintenanceOperation, { action: "archive_expired" | "archive_duplicates" }>,
-  index: number,
-  dryRun: boolean,
-  nowMs: number,
-  allowNonFacts: boolean,
-): MemoryMaintenanceOutcome {
-  const limit = bulkLimit(operation);
-  const scanNamespace = allowNonFacts ? undefined : MEMORY_FACTS_NAMESPACE;
+function runBulk(operation: OperationOf<"archive_expired" | "archive_duplicates">, index: number, options: MemoryApplyOptions): MemoryMaintenanceOutcome {
+  const { dryRun } = options;
+  const nowMs = Date.parse(options.now);
+  const limit = Math.min(Math.max(operation.limit ?? 100, 1), MEMORY_BULK_LIMIT_MAX);
+  const scanNamespace = options.allowNonFactsNamespaces === true ? undefined : MEMORY_FACTS_NAMESPACE;
   const collected = operation.action === "archive_expired"
     ? collectExpired(nowMs, limit, scanNamespace)
     : collectDuplicateTargets(nowMs, limit, scanNamespace);
@@ -792,14 +663,12 @@ function runBulk(
 }
 
 function runOperation(operation: MemoryMaintenanceOperation, index: number, options: MemoryApplyOptions): MemoryMaintenanceOutcome {
-  const nowMs = Date.parse(options.now);
-  const allowNonFacts = options.allowNonFactsNamespaces === true;
   switch (operation.action) {
     case "archive":
     case "delete":
     case "upsert": return runWrite(operation, index, options);
     case "archive_expired":
-    case "archive_duplicates": return runBulk(operation, index, options.dryRun, nowMs, allowNonFacts);
+    case "archive_duplicates": return runBulk(operation, index, options);
   }
 }
 

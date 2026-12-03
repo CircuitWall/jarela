@@ -97,8 +97,6 @@ export class SkillExecutionService {
     let complete!: (result: ExecutionResult) => void;
     let fail!: (error: Error) => void;
     const completion = new Promise<ExecutionResult>((done, reject) => { complete = done; fail = reject; });
-    // A caller need not wait: check_proposal is the ordinary asynchronous path,
-    // so the rejection branch also keeps an unobserved failure from surfacing.
     const detach = () => request.signal?.removeEventListener("abort", externalAbort);
     void completion.then(detach, detach);
     const timer = setTimeout(() => {

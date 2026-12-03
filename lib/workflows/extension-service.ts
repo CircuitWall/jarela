@@ -95,7 +95,6 @@ export interface ExtensionDependencies {
 }
 function installedBytes(directory: string, name: string) {
   const path = join(directory, `${name}.cjs`);
-  // lstat catches dangling links; existsSync alone would treat them as absence.
   try { lstatSync(path); }
   catch (error) { if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null; throw error; }
   return readSkillFileBytes(directory, `${name}.cjs`, 16384);
@@ -299,7 +298,6 @@ export class ExtensionService {
       case "install": {
         if (!session.tested) throw new Error("Passing test evidence missing");
         const source = session.artifact.readFile(`${session.name}.cjs`);
-        // Only the exact configured destination reviewed in this installation operation.
         mkdirSync(session.toolsDir, { recursive: true, mode: 0o700 });
         identity(session.toolsDir);
         setDropinDisabled(session.name, true);

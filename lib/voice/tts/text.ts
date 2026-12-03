@@ -1,12 +1,3 @@
-// Text projection for speech synthesis.
-//
-// Two consumers: the whole-reply reader (a finished message) and the live
-// splitter (text that is still streaming in). Both must never read markdown
-// noise, code, table markup, or file URLs aloud.
-
-// Inline markdown shared by both readers. A voice clip is the answer, not prose
-// to read back, so local audio links are dropped entirely and the generic
-// reader cannot say "Voice clip".
 function stripInlineMarkdown(text: string): string {
   return text
     .replace(/`([^`]+)`/g, "$1")
@@ -15,7 +6,6 @@ function stripInlineMarkdown(text: string): string {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 }
 
-/** Best-effort plain-text projection of a finished message body. */
 export function plainTextForTts(content: unknown): string {
   let text = "";
   if (typeof content === "string") text = content;
@@ -36,15 +26,8 @@ export function plainTextForTts(content: unknown): string {
   return text.length > 5000 ? text.slice(0, 5000) : text;
 }
 
-/**
- * Clean one already-complete slice of streaming markdown. Unlike
- * `plainTextForTts` this never touches fences (the splitter removes them) and
- * keeps nothing that has no words, so a chunk of pure punctuation is dropped
- * instead of being sent to a voice.
- */
 export function cleanSpeechChunk(raw: string): string {
   const text = stripInlineMarkdown(raw.replace(/<refs>[\s\S]*?<\/refs>/gi, " "))
-    // Table rows ("| a | b |") are markup, not prose.
     .replace(/^[ \t]*\|.*$/gm, " ")
     .replace(/[#>*_~]+/g, " ")
     .replace(/\s+/g, " ")

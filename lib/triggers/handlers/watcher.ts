@@ -18,13 +18,7 @@
 // All scheduling work happens inside `getDueFirings` because the
 // abstraction's markFired is only called for actually-fired runs.
 import { createHash } from "node:crypto";
-import {
-  getDueWatchers,
-  getWatcher,
-  recordWatcherPoll,
-  recordWatcherPollError,
-  type WatcherRow,
-} from "@/lib/stores/watchers";
+import { getDueWatchers, getWatcher, recordWatcherPoll, recordWatcherPollError, type WatcherRow } from "@/lib/stores/watchers";
 import { registeredCapability, registeredTools } from "@/lib/tools/runtime/registry";
 import { publish as publishNotification } from "@/lib/notifications/bus";
 import { truncateBytes } from "@/lib/utils/text";
@@ -33,12 +27,9 @@ import { parseScriptArgs, publishFiringOutcome } from "./outcome";
 import { errorMessage } from "@/lib/utils/error";
 import { getOrCreateAgentThread } from "@/lib/stores/threads";
 import { createAutomationActivity, finalizeAutomationActivity } from "@/lib/stores/automation-activity";
+import { parseJsonSafe } from "@/lib/utils/json";
 
 export const WATCHER_KIND = "watcher";
-
-function fingerprint(s: string): string {
-  return createHash("sha256").update(s).digest("hex");
-}
 
 function stringifyResult(value: unknown): string {
   if (typeof value === "string") return value;
@@ -49,9 +40,6 @@ const DEFAULT_REACTION_DIRECTIVE =
   `Summarise what changed and decide whether the user needs to know. ` +
   `If nothing material changed, you may stay silent.`;
 
-// Watcher tool outputs can be very large (full JSON payloads, long lists).
-// Keep the diff context bounded so one firing cannot consume most of an
-// agent's prompt budget.
 const MAX_DIFF_CONTEXT_BYTES = 3500;
 
 function normalizeForDiff(raw: string): string {
@@ -88,9 +76,6 @@ function buildDiffForPrompt(previous: string | null, current: string): string {
 }
 
 function buildFiringPrompt(watcher: WatcherRow, previous: string | null, current: string): string {
-  // ADR-0030: a non-null reaction_prompt swaps in for the default directive.
-  // The diff envelope (label/tool/args/diff) is unchanged so the agent
-  // always has the change context regardless of the user's instruction.
   const directive = watcher.reaction_prompt?.trim() || DEFAULT_REACTION_DIRECTIVE;
   return [
     `Watcher "${watcher.label}" detected a change.`,
@@ -105,40 +90,19 @@ function buildFiringPrompt(watcher: WatcherRow, previous: string | null, current
   ].join("\n");
 }
 
-/**
- * ADR-0031 — build the args bundle handed to a `reaction.*` script when
- * a watcher with reaction_kind='script' fires. The bundle merges the
- * user-supplied script args with diff context (previous + current
- * stringified results, plus a slim `watcher` descriptor) so any reaction
- * script can access both the static config and the change context.
- */
 function buildScriptArgs(watcher: WatcherRow, previous: string | null, current: string): Record<string, unknown> {
   return {
     ...parseScriptArgs(watcher.reaction_script_args),
     watcher: {
-      id: watcher.id,
-      label: watcher.label,
-      tool_name: watcher.tool_name,
-      tool_args: safeJson(watcher.tool_args),
-      agent_id: watcher.agent_id,
+      id: watcher.id, label: watcher.label, tool_name: watcher.tool_name,
+      tool_args: parseJsonSafe<unknown>(watcher.tool_args, watcher.tool_args), agent_id: watcher.agent_id,
     },
     previous,
     current,
   };
 }
 
-function safeJson(s: string): unknown {
-  try { return JSON.parse(s); } catch { return s; }
-}
-
-/**
- * ADR-0031 — produce the right firing for a watcher that just observed
- * a change. Routes on `reaction_kind`: 'agent_prompt' → PromptFiring (the
- * original ADR-0027 path); 'script' → ScriptFiring dispatched through
- * the trigger runner with no LLM round-trip.
- */
 function buildFiring(watcher: WatcherRow, previous: string | null, current: string): TriggerFiring {
-  // `silent` is carried so markFired can mark the notification silent when muted.
   const meta = { label: watcher.label, tool_name: watcher.tool_name, silent: watcher.silent === 1 };
   if (watcher.reaction_kind === "script" && watcher.reaction_script) {
     return {
@@ -165,11 +129,8 @@ function buildFiring(watcher: WatcherRow, previous: string | null, current: stri
 function recordPollActivity(watcher: WatcherRow, disposition: "no_action" | "failed", error?: string): void {
   const thread = getOrCreateAgentThread(watcher.agent_id);
   const activity = createAutomationActivity({
-    threadId: thread.thread_id,
-    sourceKind: "watcher",
-    sourceId: watcher.id,
-    label: watcher.label,
-    detail: `Checked ${watcher.tool_name}`,
+    threadId: thread.thread_id, sourceKind: "watcher", sourceId: watcher.id,
+    label: watcher.label, detail: `Checked ${watcher.tool_name}`,
   });
   finalizeAutomationActivity(activity.msg_id, { disposition, ...(error ? { error } : {}) });
   publishNotification({
@@ -219,15 +180,10 @@ async function invokeWatcherTool(watcher: WatcherRow): Promise<string> {
   return stringifyResult(result);
 }
 
-/**
- * Poll one watcher and record the result. Returns a firing only when the
- * tool result changed since the last poll (the first run just establishes
- * the baseline). Polling errors are recorded on the row and rethrown.
- */
 async function pollWatcher(watcher: WatcherRow): Promise<TriggerFiring | null> {
   try {
     const result = await invokeWatcherTool(watcher);
-    const fp = fingerprint(result);
+    const fp = createHash("sha256").update(result).digest("hex");
     const changed = watcher.last_fingerprint !== null && fp !== watcher.last_fingerprint;
     recordWatcherPoll({ id: watcher.id, fingerprint: fp, result, fired: changed });
     if (!changed) {
@@ -243,47 +199,28 @@ async function pollWatcher(watcher: WatcherRow): Promise<TriggerFiring | null> {
   }
 }
 
-/**
- * Poll every due watcher. Polling state is updated synchronously so
- * subsequent ticks see the advanced next_run_at.
- */
-async function pollDueWatchers(asOf: Date): Promise<TriggerFiring[]> {
-  const firings: TriggerFiring[] = [];
-  for (const watcher of getDueWatchers(asOf)) {
-    try {
-      const firing = await pollWatcher(watcher);
-      if (firing) firings.push(firing);
-    } catch (err) {
-      // A polling error doesn't fire the agent; it's surfaced via
-      // last_error on the row + UI.
-      console.error(`[watcher] poll ${watcher.id} (${watcher.tool_name}) failed:`, errorMessage(err));
-    }
-  }
-  return firings;
-}
-
 export const watcherHandler: TriggerHandler = {
   kind: WATCHER_KIND,
 
   async getDueFirings(asOf: Date): Promise<TriggerFiring[]> {
-    return pollDueWatchers(asOf);
+    const firings: TriggerFiring[] = [];
+    for (const watcher of getDueWatchers(asOf)) {
+      try {
+        const firing = await pollWatcher(watcher);
+        if (firing) firings.push(firing);
+      } catch (err) {
+        console.error(`[watcher] poll ${watcher.id} (${watcher.tool_name}) failed:`, errorMessage(err));
+      }
+    }
+    return firings;
   },
 
   markFired(firing: TriggerFiring, outcome: TriggerOutcome): void {
-    // Polling state was already advanced inside getDueFirings; this only
-    // publishes so the UI's event stream lights up (ADR-0031 covers script
-    // firings, which carry the watcher's agent_id in meta).
     publishFiringOutcome(firing, outcome, (meta, scriptName) =>
       `Watcher "${(meta.label as string | undefined) ?? "(watcher)"}" fired script ${scriptName}`);
   },
 };
 
-/**
- * "Run now" — force a single poll of one watcher and, if the result
- * differs from `last_fingerprint`, return a ready-to-run firing. Used by
- * the manual /run HTTP endpoint. Returns null when the poll didn't
- * trigger a firing (no change, or the watcher is gone).
- */
 export async function firingForWatcherIdNow(id: string): Promise<TriggerFiring | null> {
   const watcher = getWatcher(id);
   return watcher ? pollWatcher(watcher) : null;

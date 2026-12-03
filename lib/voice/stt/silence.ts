@@ -1,29 +1,13 @@
-// Hands-free end-of-turn detection for voice input.
-//
-// The composer records until the speaker pauses. A short silence pauses the
-// capture (so the UI can say "keep talking" and drop the silent gap); a longer
-// silence ends the turn and hands the transcript to the send path. The state
-// machine is pure so the timing rules are unit-testable without a microphone.
-//
-// `browser` feeds it transcript inactivity (Web Speech owns the audio), while
-// `whisper`/`gemini` feed RMS samples from an AnalyserNode on the mic stream.
-
 export type SilencePhase = "waiting" | "speaking" | "paused" | "ended";
 
 export type SilenceEvent = "speech-start" | "pause" | "resume" | "end" | "no-speech";
 
 export interface SilenceDetectorOptions {
-  /** Silence that pauses the capture and shows "keep talking". 0 disables pausing. */
   pauseAfterMs?: number;
-  /** Silence that ends the turn and sends the transcript. */
   endAfterMs?: number;
-  /** Time with no speech at all before the capture aborts with "no speech". */
   noSpeechMs?: number;
-  /** Hard cap so a forgotten mic cannot record forever. */
   maxCaptureMs?: number;
-  /** RMS above which a frame counts as speech (0–1, 16-bit PCM normalized). */
   speechThreshold?: number;
-  /** Sustained loud audio required before the turn is considered started. */
   speechStartMs?: number;
 }
 
@@ -40,11 +24,9 @@ const DEFAULTS = VOICE_TIMING;
 
 export interface SilenceDetector {
   readonly phase: SilencePhase;
-  /** Feed one RMS sample observed at `now` (milliseconds). */
   sample(rms: number, now: number): SilenceEvent[];
 }
 
-/** Root-mean-square of 8-bit time-domain samples centred on 128. */
 export function computeRms(bytes: Uint8Array | number[]): number {
   if (!bytes || bytes.length === 0) return 0;
   let sum = 0;
@@ -55,10 +37,7 @@ export function computeRms(bytes: Uint8Array | number[]): number {
   return Math.sqrt(sum / bytes.length);
 }
 
-export function createSilenceDetector(
-  startedAt: number,
-  options: SilenceDetectorOptions = {},
-): SilenceDetector {
+export function createSilenceDetector(startedAt: number, options: SilenceDetectorOptions = {}): SilenceDetector {
   const pauseAfterMs = options.pauseAfterMs ?? DEFAULTS.pauseAfterMs;
   const endAfterMs = options.endAfterMs ?? DEFAULTS.endAfterMs;
   const noSpeechMs = options.noSpeechMs ?? DEFAULTS.noSpeechMs;
@@ -77,9 +56,7 @@ export function createSilenceDetector(
   }
 
   return {
-    get phase() {
-      return phase;
-    },
+    get phase() { return phase; },
     sample(rms: number, now: number) {
       if (phase === "ended") return [];
       const at = Number.isFinite(now) ? now : lastAt;
@@ -87,9 +64,7 @@ export function createSilenceDetector(
       lastAt = at;
       const level = Number.isFinite(rms) ? rms : 0;
 
-      if (at - startedAt >= maxCaptureMs) {
-        return finish(phase === "waiting" ? "no-speech" : "end");
-      }
+      if (at - startedAt >= maxCaptureMs) return finish(phase === "waiting" ? "no-speech" : "end");
 
       if (phase === "waiting") {
         if (level >= speechThreshold) {
@@ -112,8 +87,6 @@ export function createSilenceDetector(
           return [];
         }
         const quietFor = at - lastVoiceAt;
-        // Check the terminal silence first so a large sampling gap ends the
-        // turn instead of pausing and waiting for another sample.
         if (quietFor >= endAfterMs) return finish("end");
         if (pauseAfterMs > 0 && pauseAfterMs < endAfterMs && quietFor >= pauseAfterMs) {
           phase = "paused";
@@ -122,7 +95,6 @@ export function createSilenceDetector(
         return [];
       }
 
-      // paused
       if (level >= speechThreshold) {
         phase = "speaking";
         lastVoiceAt = at;

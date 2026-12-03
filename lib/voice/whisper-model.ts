@@ -7,10 +7,6 @@ import {
   whisperModelDir,
 } from "./whisper-model-assets.mjs";
 
-// ADR-0131. The Whisper input model is fetched once into the data directory
-// when the whisper STT engine is first used; it ships in offline bundles
-// under `.jarela-assets/whisper`. The lifecycle itself lives in
-// lib/assets/model-installer.ts, shared with the embedding model.
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 export const WHISPER_DOWNLOAD_ENV = "JARELA_WHISPER_DOWNLOAD";
 
@@ -45,17 +41,10 @@ export function getWhisperModelStatus(): WhisperModelStatus {
   return installer.getStatus();
 }
 
-/** Start (or join) the one-time model download. */
 export function startWhisperModelDownload({ force = false } = {}): Promise<string> {
   return installer.startDownload({ force });
 }
 
-/**
- * Return the assets root (the directory that contains `Xenova/whisper-tiny`)
- * when installed. Otherwise start the download in the background and throw a
- * transient error so the request fails fast instead of holding a socket open
- * for the length of a ~45 MB download.
- */
 export function requireWhisperModelRoot(): string {
   return installer.requireRoot();
 }

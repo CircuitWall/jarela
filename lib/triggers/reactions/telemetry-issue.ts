@@ -1,17 +1,3 @@
-// ADR-0031 / ADR-0032 — `reaction.telemetry_issue`: run the tool-telemetry
-// threshold check with no LLM round-trip.
-//
-// Replaces the model-driven "Telemetry threshold check" scheduled prompt.
-// That prompt re-implemented logic that already lives in
-// `maybeAutoFileToolTelemetryIssue` — same +500 failure-pattern threshold,
-// same bucket/fingerprint dedupe, same GitHub filing — but paid for a full
-// agent turn per firing and could be killed by the idle watchdog when the
-// provider stream stalled. A script firing is deterministic and cheap.
-//
-// Args provided by the scheduled-task handler at fire time:
-//   { task: { id, agent_id, description, schedule, schedule_kind } }
-// User-supplied args (the subset this script reads):
-//   { failure_threshold?: number, min_failure_count?: number }
 import { registerScript, type ScriptResult } from "@/lib/triggers/scripts";
 import { currentToolFailureMetric, maybeAutoFileToolTelemetryIssue } from "@/lib/tools/system/tool-telemetry-issue";
 import { errorMessage } from "@/lib/utils/error";
@@ -47,12 +33,8 @@ registerScript("reaction.telemetry_issue", async (args: Record<string, unknown>)
   try {
     result = await maybeAutoFileToolTelemetryIssue(new Date(), { failureThreshold: threshold, minFailureCount });
   } catch (err) {
-    // The check itself threw (store/DB error). Rethrow so the firing is
-    // recorded as failed instead of silently reporting "all clear".
     throw new Error(`telemetry threshold check failed: ${errorMessage(err)}`);
   }
-  if (result.github && !result.github.ok) {
-    throw new Error(`telemetry issue filing failed: ${result.github.error}`);
-  }
+  if (result.github && !result.github.ok) throw new Error(`telemetry issue filing failed: ${result.github.error}`);
   return { preview: formatTelemetryOutcome(result, threshold) };
 });

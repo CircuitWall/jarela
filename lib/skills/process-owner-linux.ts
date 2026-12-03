@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { createSkillCgroup } from "./process-owner-cgroup";
 import type { OwnedSkillProcess, SkillProcessOwner } from "./execution-runner";
 
-/** Parent remains outside the owned cgroup so it can observe populated=0. */
 export function launchLinuxSkill(input: Parameters<SkillProcessOwner["launch"]>[0]): OwnedSkillProcess {
   const group = createSkillCgroup();
   let broker: ReturnType<typeof spawn>;
@@ -24,7 +23,6 @@ export function launchLinuxSkill(input: Parameters<SkillProcessOwner["launch"]>[
   let stopPromise: Promise<boolean> | undefined;
   const stop = (): Promise<boolean> => stopPromise ??= (async () => {
     clearTimeout(timer);
-    // First prevent any late join/spawn, then kill the complete cgroup.
     broker.kill("SIGKILL");
     const deadline = performance.now() + 800;
     while (!ended && performance.now() < deadline) await new Promise((done) => setTimeout(done, 5));
