@@ -129,6 +129,11 @@ Writes that invalidate derived data must call the existing invalidation hook:
 Use `cachedRead` from [statement-cache.ts](../db/statement-cache.ts) and hoist
 prepares out of loops; [threads.ts](./threads.ts) is the reference use.
 
+One-off bound reads and writes on the app database use `queryOne` / `queryAll`
+/ `runSql` from [sql.ts](./sql.ts) instead of hand-rolled
+`getDb().prepare(...).get(...)` chains; tolerant JSON column decodes use its
+`parseJsonArrayColumn` / `parseJsonObjectColumn`.
+
 ## Anti-patterns
 
 - **String-interpolated values** — SQL injection and query-plan churn.
@@ -203,6 +208,7 @@ and review of the owning store's schema.
 | --- | --- |
 | Agents/configs | `agent-configs.ts`, `model-config.ts`, `agent-advertisements.ts`, `agent-dreams.ts`, `builtin-tools.ts`, `task-assignments.ts`, `user-profile.ts`, `access.ts` |
 | Credentials/secrets | `credentials.ts`, `integrations.ts`, `integration_meta.ts`, `integration-health.ts` (observed verified/invalid state in the `integration_health` KV namespace), `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
+| Shared helpers | `sql.ts` (bound statement + tolerant JSON column helpers), `reaction-shared.ts`, `delegate-sessions.ts` |
 | Settings | `app-settings.ts`, `app-settings-json.ts`, `harnesses.ts`, `model-metadata.ts`, `pricing.ts`, `change-tracker.ts` |
 | Documents/memory | `memory.ts`, `document-sources.ts`, `message-embedding-jobs.ts`, `langgraph-store.ts` |
 | Scheduling/triggers | `scheduled-tasks.ts`, `watchers.ts`, `system-signals.ts`, `pending-actions.ts`, `background-results.ts`, `workflow-runs.ts` |

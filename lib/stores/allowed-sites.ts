@@ -18,8 +18,8 @@
 // scheme as proxy passwords. The UI never receives cookie values; only
 // `has_cookies: boolean` and `cookies_updated_at`.
 
-import { getDb } from "@/lib/db";
 import { decrypt, encrypt, isEncrypted } from "@/lib/crypto/envelope";
+import { queryAll, queryOne, runSql } from "./sql";
 
 export interface AllowedSiteStatus {
   hostname: string;
@@ -62,6 +62,7 @@ const HOSTNAME_RE = /^(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.)*[a-z0-9](?:
 const IPV4_RE = /^(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3}$/;
 
 const now = (): string => new Date().toISOString();
+const ROW_COLS = "hostname, ssrf_bypass, cookies_blob, created_at, last_used_at, cookies_updated_at";
 
 function normaliseHost(input: string): string | null {
   if (typeof input !== "string") return null;
@@ -85,13 +86,7 @@ function rowToStatus(row: Row): AllowedSiteStatus {
 }
 
 export function listAllowedSites(): AllowedSiteStatus[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      "SELECT hostname, ssrf_bypass, cookies_blob, created_at, last_used_at, cookies_updated_at FROM allowed_sites ORDER BY hostname",
-    )
-    .all() as unknown as Row[];
-  return rows.map(rowToStatus);
+  return queryAll<Row>(`SELECT ${ROW_COLS} FROM allowed_sites ORDER BY hostname`).map(rowToStatus);
 }
 
 export function addAllowedSite(
@@ -100,47 +95,31 @@ export function addAllowedSite(
   const host = normaliseHost(input.hostname);
   if (!host) return { error: "hostname is not a valid DNS host or IPv4 address" };
   const bypass = input.ssrf_bypass === true ? 1 : 0;
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM allowed_sites WHERE hostname = ?")
-    .get(host) as Row | undefined;
+  const existing = queryOne<Row>("SELECT * FROM allowed_sites WHERE hostname = ?", host);
   if (existing) {
     if (existing.ssrf_bypass !== bypass) {
-      db.prepare("UPDATE allowed_sites SET ssrf_bypass = ? WHERE hostname = ?").run(bypass, host);
+      runSql("UPDATE allowed_sites SET ssrf_bypass = ? WHERE hostname = ?", bypass, host);
       existing.ssrf_bypass = bypass;
     }
     return rowToStatus(existing);
   }
   const created_at = now();
-  db.prepare(
-    "INSERT INTO allowed_sites (hostname, ssrf_bypass, created_at) VALUES (?, ?, ?)",
-  ).run(host, bypass, created_at);
-  return {
-    hostname: host,
-    ssrf_bypass: bypass === 1,
-    has_cookies: false,
-    created_at,
-    last_used_at: null,
-    cookies_updated_at: null,
-  };
+  runSql("INSERT INTO allowed_sites (hostname, ssrf_bypass, created_at) VALUES (?, ?, ?)", host, bypass, created_at);
+  return rowToStatus({
+    hostname: host, ssrf_bypass: bypass, cookies_blob: null, created_at, last_used_at: null, cookies_updated_at: null,
+  });
 }
 
 export function removeAllowedSite(hostname: string): boolean {
   const host = normaliseHost(hostname);
   if (!host) return false;
-  const db = getDb();
-  const r = db.prepare("DELETE FROM allowed_sites WHERE hostname = ?").run(host);
-  return r.changes > 0;
+  return runSql("DELETE FROM allowed_sites WHERE hostname = ?", host) > 0;
 }
 
 export function setSsrfBypass(hostname: string, bypass: boolean): boolean {
   const host = normaliseHost(hostname);
   if (!host) return false;
-  const db = getDb();
-  const r = db
-    .prepare("UPDATE allowed_sites SET ssrf_bypass = ? WHERE hostname = ?")
-    .run(bypass ? 1 : 0, host);
-  return r.changes > 0;
+  return runSql("UPDATE allowed_sites SET ssrf_bypass = ? WHERE hostname = ?", bypass ? 1 : 0, host) > 0;
 }
 
 // Returns the first allow-list entry whose hostname is `host` or a parent
@@ -150,7 +129,6 @@ export function setSsrfBypass(hostname: string, bypass: boolean): boolean {
 // happen to be present. Returns null when no entry matches.
 function findMatchingEntry(host: string): Row | null {
   const lower = host.toLowerCase();
-  const db = getDb();
   // Build the suffix list: foo.bar.example.com, bar.example.com,
   // example.com, com. We could prepare a single OR-clause query, but
   // sqlite's planner handles a small IN list cleanly enough.
@@ -164,12 +142,7 @@ function findMatchingEntry(host: string): Row | null {
   }
   if (suffixes.length === 0) return null;
   const placeholders = suffixes.map(() => "?").join(",");
-  const rows = db
-    .prepare(
-      `SELECT hostname, ssrf_bypass, cookies_blob, created_at, last_used_at, cookies_updated_at
-       FROM allowed_sites WHERE hostname IN (${placeholders})`,
-    )
-    .all(...suffixes) as unknown as Row[];
+  const rows = queryAll<Row>(`SELECT ${ROW_COLS} FROM allowed_sites WHERE hostname IN (${placeholders})`, ...suffixes);
   if (rows.length === 0) return null;
   // Prefer the most-specific match (longest hostname).
   rows.sort((a, b) => b.hostname.length - a.hostname.length);
@@ -203,13 +176,9 @@ export function isHostAllowed(host: string): HostMatch {
 export function putCookies(hostname: string, cookies: CookieRecord[]): boolean {
   const host = normaliseHost(hostname);
   if (!host) return false;
-  const db = getDb();
-  const exists = db.prepare("SELECT 1 FROM allowed_sites WHERE hostname = ?").get(host);
-  if (!exists) return false;
+  if (!queryOne("SELECT 1 FROM allowed_sites WHERE hostname = ?", host)) return false;
   const blob = encrypt(JSON.stringify(cookies));
-  db.prepare(
-    "UPDATE allowed_sites SET cookies_blob = ?, cookies_updated_at = ? WHERE hostname = ?",
-  ).run(blob, now(), host);
+  runSql("UPDATE allowed_sites SET cookies_blob = ?, cookies_updated_at = ? WHERE hostname = ?", blob, now(), host);
   return true;
 }
 
@@ -224,10 +193,7 @@ export function getCookieHeaderForUrl(url: string): string | null {
   const match = isHostAllowed(parsed.hostname);
   if (!match.allowed || !match.matchedHostname) return null;
 
-  const db = getDb();
-  const row = db
-    .prepare("SELECT cookies_blob FROM allowed_sites WHERE hostname = ?")
-    .get(match.matchedHostname) as { cookies_blob: string | null } | undefined;
+  const row = queryOne<{ cookies_blob: string | null }>("SELECT cookies_blob FROM allowed_sites WHERE hostname = ?", match.matchedHostname);
   if (!row || !row.cookies_blob) return null;
 
   let cookies: CookieRecord[];
@@ -254,8 +220,7 @@ export function getCookieHeaderForUrl(url: string): string | null {
   }
   if (out.length === 0) return null;
 
-  db.prepare("UPDATE allowed_sites SET last_used_at = ? WHERE hostname = ?")
-    .run(now(), match.matchedHostname);
+  runSql("UPDATE allowed_sites SET last_used_at = ? WHERE hostname = ?", now(), match.matchedHostname);
 
   return out.join("; ");
 }

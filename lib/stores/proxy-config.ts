@@ -16,9 +16,9 @@
 // blanking the secret.
 
 import { isIPv6 } from "node:net";
-import { getDb } from "@/lib/db";
 import { decryptIfNeeded, encrypt } from "@/lib/crypto/envelope";
 import { SECRET_MASK } from "@/lib/stores/integrations";
+import { queryOne, runSql } from "./sql";
 
 export type ProxyMode = "off" | "manual" | "system";
 export type ProxyScheme = "http" | "https";
@@ -35,15 +35,8 @@ export interface ProxyConfigStatus {
   updated_at: string | null;
 }
 
-export interface ProxyConfigRaw {
-  mode: ProxyMode;
-  scheme: ProxyScheme;
-  host: string | null;
-  port: number | null;
-  username: string | null;
+export interface ProxyConfigRaw extends Omit<ProxyConfigStatus, "updated_at"> {
   password: string | null; // plaintext
-  no_proxy: string | null;
-  ca_bundle: string | null;
   updated_at: string;
 }
 
@@ -58,16 +51,9 @@ export interface ProxyConfigInput {
   ca_bundle?: string | null;
 }
 
-interface Row {
+interface Row extends Omit<ProxyConfigRaw, "mode" | "scheme"> {
   mode: string;
   scheme: string | null;
-  host: string | null;
-  port: number | null;
-  username: string | null;
-  password: string | null;
-  no_proxy: string | null;
-  ca_bundle: string | null;
-  updated_at: string;
 }
 
 const DEFAULT_STATUS: ProxyConfigStatus = {
@@ -85,17 +71,7 @@ const DEFAULT_STATUS: ProxyConfigStatus = {
 export function getProxyConfigStatus(): ProxyConfigStatus {
   const row = readRow();
   if (!row) return DEFAULT_STATUS;
-  return {
-    mode: normaliseMode(row.mode),
-    scheme: normaliseScheme(row.scheme),
-    host: row.host,
-    port: row.port,
-    username: row.username,
-    password: row.password ? SECRET_MASK : null,
-    no_proxy: row.no_proxy,
-    ca_bundle: row.ca_bundle,
-    updated_at: row.updated_at,
-  };
+  return fromRow(row, row.password ? SECRET_MASK : null);
 }
 
 // Server-only. Decrypts the password envelope. Never expose this to the
@@ -104,17 +80,11 @@ export function getProxyConfigStatus(): ProxyConfigStatus {
 export function getProxyConfigRaw(): ProxyConfigRaw | null {
   const row = readRow();
   if (!row) return null;
-  return {
-    mode: normaliseMode(row.mode),
-    scheme: normaliseScheme(row.scheme),
-    host: row.host,
-    port: row.port,
-    username: row.username,
-    password: row.password ? decryptIfNeeded(row.password) : null,
-    no_proxy: row.no_proxy,
-    ca_bundle: row.ca_bundle,
-    updated_at: row.updated_at,
-  };
+  return fromRow(row, row.password ? decryptIfNeeded(row.password) : null);
+}
+
+function fromRow(row: Row, password: string | null): ProxyConfigRaw {
+  return { ...row, mode: normaliseMode(row.mode), scheme: normaliseScheme(row.scheme), password };
 }
 
 export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { error: string } {
@@ -147,19 +117,14 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
   }
 
   // Preserve existing password when the UI echoes back the masked sentinel.
-  const existing = readRow();
   let storedPassword: string | null = null;
   if (input.password === SECRET_MASK) {
-    storedPassword = existing?.password ?? null;
+    storedPassword = readRow()?.password ?? null;
   } else if (input.password && input.password.length > 0) {
     storedPassword = encrypt(input.password);
-  } else {
-    storedPassword = null;
   }
 
-  const now = new Date().toISOString();
-  const db = getDb();
-  db.prepare(
+  runSql(
     `INSERT INTO proxy_config (id, mode, scheme, host, port, username, password, no_proxy, ca_bundle, updated_at)
      VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -172,7 +137,6 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
        no_proxy = excluded.no_proxy,
        ca_bundle = excluded.ca_bundle,
        updated_at = excluded.updated_at`,
-  ).run(
     input.mode,
     scheme,
     host,
@@ -181,26 +145,18 @@ export function saveProxyConfig(input: ProxyConfigInput): ProxyConfigStatus | { 
     storedPassword,
     nullable(input.no_proxy),
     storedCaBundle,
-    now,
+    new Date().toISOString(),
   );
 
   return getProxyConfigStatus();
 }
 
 export function deleteProxyConfig(): boolean {
-  const db = getDb();
-  const r = db.prepare("DELETE FROM proxy_config WHERE id = 1").run();
-  return r.changes > 0;
+  return runSql("DELETE FROM proxy_config WHERE id = 1") > 0;
 }
 
 function readRow(): Row | null {
-  const db = getDb();
-  const r = db
-    .prepare(
-      "SELECT mode, scheme, host, port, username, password, no_proxy, ca_bundle, updated_at FROM proxy_config WHERE id = 1",
-    )
-    .get() as Row | undefined;
-  return r ?? null;
+  return queryOne<Row>("SELECT mode, scheme, host, port, username, password, no_proxy, ca_bundle, updated_at FROM proxy_config WHERE id = 1");
 }
 
 function isValidMode(m: string): m is ProxyMode {

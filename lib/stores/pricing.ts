@@ -59,15 +59,11 @@ export interface AggregatorPricingFeedStatus {
   model_rate_count: number;
 }
 
-export interface AggregatorModelPricingSignal {
+type AggregatorFeedHealth = Omit<AggregatorPricingFeedStatus, "id" | "name" | "model_rate_count">;
+
+export interface AggregatorModelPricingSignal extends AggregatorFeedHealth {
   aggregator_id: string;
   aggregator_name: string;
-  source_url: string;
-  fetched_at: string;
-  last_successful_at: string | null;
-  ok: boolean;
-  status: number | null;
-  error: string | null;
   provider: string;
   model_id: string;
   aggregator_model_id: string;
@@ -104,6 +100,17 @@ const EXPECTED_PROVIDERS = ["openai", "anthropic", "google", "deepseek", "cohere
 
 let cached: { path: string; mtimeMs: number; tables: PricingTables } | null = null;
 
+/** A rate with no numbers, carrying why the lookup missed. */
+function missingRates(source: string, error: string): ProviderRates {
+  return { inputPer1M: null, outputPer1M: null, source, inferred: true, confidence: "low", ok: false, status: null, error };
+}
+
+function positiveAscending(values: Array<number | null | undefined>): number[] {
+  return values
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+    .sort((a, b) => a - b);
+}
+
 function snapshotPath(): string {
   return join(process.cwd(), "docs", "journal", "pricing-snapshot.json");
 }
@@ -134,16 +141,7 @@ export function getPricingTables(): PricingTables {
   const aggregatorModelRates: AggregatorModelPricingSignal[] = [];
 
   for (const provider of EXPECTED_PROVIDERS) {
-    byProvider.set(provider, {
-      inputPer1M: null,
-      outputPer1M: null,
-      source: "snapshot-missing",
-      inferred: true,
-      confidence: "low",
-      ok: false,
-      status: null,
-      error: "provider missing in pricing snapshot",
-    });
+    byProvider.set(provider, missingRates("snapshot-missing", "provider missing in pricing snapshot"));
   }
 
   if (snapshot?.sources) {
@@ -151,43 +149,34 @@ export function getPricingTables(): PricingTables {
       const key = normalizeProvider(source.id);
       if (!key) continue;
       const parsed = inferRatesFromSignals(source.price_signals ?? []);
-      const modelInputRates = (source.model_rates ?? [])
-        .map((m) => m.input_per_1m_usd)
-        .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
-        .sort((a, b) => a - b);
-      const modelOutputRates = (source.model_rates ?? [])
-        .map((m) => m.output_per_1m_usd)
-        .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
-        .sort((a, b) => a - b);
+      const modelInputRates = positiveAscending((source.model_rates ?? []).map((m) => m.input_per_1m_usd));
+      const modelOutputRates = positiveAscending((source.model_rates ?? []).map((m) => m.output_per_1m_usd));
 
       const providerInput = parsed.inputPer1M ?? (modelInputRates[0] ?? null);
       const providerOutput = parsed.outputPer1M ?? (modelOutputRates[0] ?? null);
       const providerDerivedFromModels = parsed.inputPer1M == null && parsed.outputPer1M == null
         && (providerInput != null || providerOutput != null);
 
+      const origin = { source: source.resolved_url ?? source.pricing_url, status: source.status ?? null, error: source.error ?? null };
       byProvider.set(key, {
+        ...origin,
         inputPer1M: providerInput,
         outputPer1M: providerOutput,
-        source: source.resolved_url ?? source.pricing_url,
         inferred: providerDerivedFromModels ? true : parsed.inferred,
         confidence: providerDerivedFromModels ? "medium" : parsed.confidence,
         ok: source.ok !== false || providerDerivedFromModels,
-        status: source.status ?? null,
-        error: source.error ?? null,
       });
 
       for (const modelRate of source.model_rates ?? []) {
         const normalizedModel = modelRate.model_id?.trim().toLowerCase();
         if (!normalizedModel) continue;
         const entry: ProviderRates = {
+          ...origin,
           inputPer1M: modelRate.input_per_1m_usd,
           outputPer1M: modelRate.output_per_1m_usd,
-          source: source.resolved_url ?? source.pricing_url,
           inferred: modelRate.inferred !== false,
           confidence: modelRate.confidence ?? "low",
           ok: source.ok !== false,
-          status: source.status ?? null,
-          error: source.error ?? null,
         };
         byProviderModel.set(`${key}::${normalizedModel}`, entry);
         // Aggregator-agnostic index. Prefer entries with actual numbers and
@@ -214,17 +203,15 @@ export function getPricingTables(): PricingTables {
   }
 
   for (const source of snapshot?.aggregators ?? []) {
-    aggregatorSources.push({
-      id: source.id,
-      name: source.name,
+    const health: AggregatorFeedHealth = {
       source_url: source.source_url,
       fetched_at: source.fetched_at,
       last_successful_at: source.last_successful_at,
       ok: source.ok,
       status: source.status,
       error: source.error,
-      model_rate_count: source.model_rates.length,
-    });
+    };
+    aggregatorSources.push({ id: source.id, name: source.name, ...health, model_rate_count: source.model_rates.length });
     for (const rate of source.model_rates) {
       const provider = normalizeProvider(rate.provider);
       if (!provider) continue;
@@ -235,12 +222,7 @@ export function getPricingTables(): PricingTables {
       aggregatorModelRates.push({
         aggregator_id: source.id,
         aggregator_name: source.name,
-        source_url: source.source_url,
-        fetched_at: source.fetched_at,
-        last_successful_at: source.last_successful_at,
-        ok: source.ok,
-        status: source.status,
-        error: source.error,
+        ...health,
         provider,
         model_id: matchedModelId,
         aggregator_model_id: rate.model_id,
@@ -255,30 +237,15 @@ export function getPricingTables(): PricingTables {
   }
 
   const tables: PricingTables = {
-    byProvider,
-    byProviderModel,
-    byModel,
-    aggregatorSources,
-    aggregatorModelRates,
-    generatedAt: snapshot?.generated_at ?? null,
+    byProvider, byProviderModel, byModel, aggregatorSources, aggregatorModelRates, generatedAt: snapshot?.generated_at ?? null,
   };
   cached = { path, mtimeMs, tables };
   return tables;
 }
 
 export function providerRatesFor(tables: PricingTables, provider: string | null): ProviderRates {
-  if (!provider) {
-    return {
-      inputPer1M: null, outputPer1M: null, source: "unknown",
-      inferred: true, confidence: "low", ok: false, status: null,
-      error: "no provider assigned",
-    };
-  }
-  return tables.byProvider.get(provider.toLowerCase()) ?? {
-    inputPer1M: null, outputPer1M: null, source: "unknown",
-    inferred: true, confidence: "low", ok: false, status: null,
-    error: "provider missing in pricing snapshot",
-  };
+  if (!provider) return missingRates("unknown", "no provider assigned");
+  return tables.byProvider.get(provider.toLowerCase()) ?? missingRates("unknown", "provider missing in pricing snapshot");
 }
 
 export function modelRatesFor(
@@ -294,8 +261,7 @@ export function modelRatesFor(
   if (provider) {
     const providerKey = normalizeProvider(provider);
     if (providerKey) {
-      const candidates = modelAliasCandidates(providerKey, modelKey);
-      for (const candidate of candidates) {
+      for (const candidate of modelAliasCandidates(providerKey, modelKey)) {
         const exact = tables.byProviderModel.get(`${providerKey}::${candidate}`);
         if (exact) return exact;
       }
@@ -306,8 +272,7 @@ export function modelRatesFor(
       if (providerKey === "github-copilot") {
         const upstream = inferProviderFromModelId(modelKey);
         if (upstream) {
-          const upstreamCandidates = modelAliasCandidates(upstream, modelKey);
-          for (const candidate of upstreamCandidates) {
+          for (const candidate of modelAliasCandidates(upstream, modelKey)) {
             const viaUpstreamModel = tables.byProviderModel.get(`${upstream}::${candidate}`);
             if (viaUpstreamModel) return viaUpstreamModel;
           }
@@ -323,7 +288,8 @@ export function modelRatesFor(
   // 2. Aggregator fallback: lookup by model_id alone. Covers the case where
   //    the user-configured provider doesn't publish per-model pricing but the
   //    same id is rated by its upstream vendor in the snapshot.
-  for (const candidate of modelAliasCandidates(provider ? (normalizeProvider(provider) ?? "") : "", modelKey)) {
+  const fallbackCandidates = modelAliasCandidates(provider ? (normalizeProvider(provider) ?? "") : "", modelKey);
+  for (const candidate of fallbackCandidates) {
     const viaModel = tables.byModel.get(candidate);
     if (viaModel) return viaModel;
   }
@@ -335,7 +301,7 @@ export function modelRatesFor(
   //    LLM-extract returning uniform garbage); this table guarantees a
   //    sane non-null rate for canonical ids. Rates are stale by design,
   //    so confidence="medium". Snapshot wins when present.
-  for (const candidate of modelAliasCandidates(provider ? (normalizeProvider(provider) ?? "") : "", modelKey)) {
+  for (const candidate of fallbackCandidates) {
     const known = knownRateFor(candidate);
     if (known) return known;
   }
@@ -460,14 +426,10 @@ function inferRatesFromSignals(signals: string[]): {
   inferred: boolean;
   confidence: "high" | "medium" | "low";
 } {
-  const tokenRates = signals
-    .map((s) => {
-      const m = /\$\s*([0-9]+(?:\.[0-9]+)?)\s*\/?\s*(?:1M\s*tokens|M\s*Tok|MTok)/i.exec(s);
-      if (!m) return null;
-      return Number(m[1]);
-    })
-    .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
-    .sort((a, b) => a - b);
+  const tokenRates = positiveAscending(signals.map((s) => {
+    const m = /\$\s*([0-9]+(?:\.[0-9]+)?)\s*\/?\s*(?:1M\s*tokens|M\s*Tok|MTok)/i.exec(s);
+    return m ? Number(m[1]) : null;
+  }));
   if (tokenRates.length === 0) {
     return { inputPer1M: null, outputPer1M: null, inferred: true, confidence: "low" };
   }

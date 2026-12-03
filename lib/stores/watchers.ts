@@ -2,15 +2,16 @@
 // shape mirrors it so the UI + trigger plumbing can treat them as
 // near-equivalents apart from the diff-aware fields.
 import { randomUUID } from "node:crypto";
-import { getDb } from "@/lib/db";
 import {
   normaliseReactionPrompt,
   normaliseReactionScriptArgs,
+  patchScriptReaction,
   resolveReaction,
   validateReactionScript,
   type ReactionKind,
   type ResolvedReaction,
 } from "./reaction-shared";
+import { queryAll, queryOne, runSql } from "./sql";
 
 // Re-export so existing imports of these helpers from `@/lib/stores/watchers`
 // keep working (back-compat for tests + any historical call site).
@@ -84,66 +85,36 @@ export function createWatcher(input: CreateWatcherInput): WatcherRow {
   const argsJson = JSON.stringify(input.tool_args ?? {});
   const silent = input.silent ? 1 : 0;
   const reaction = resolveReaction(input);
-  getDb()
-    .prepare(
-      `INSERT INTO watchers
-       (id, agent_id, label, tool_name, tool_args, interval_seconds,
-        last_fingerprint, last_result, last_run_at, last_fired_at, last_error,
-        next_run_at, enabled, silent, reaction_prompt,
-        reaction_kind, reaction_script, reaction_script_args,
-        created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      id, input.agent_id, input.label, input.tool_name, argsJson, interval, next, silent,
-      reaction.prompt, reaction.kind, reaction.script, reaction.scriptArgs, t, t,
-    );
-  return {
-    id,
-    agent_id: input.agent_id,
-    label: input.label,
-    tool_name: input.tool_name,
-    tool_args: argsJson,
-    interval_seconds: interval,
-    last_fingerprint: null,
-    last_result: null,
-    last_run_at: null,
-    last_fired_at: null,
-    last_error: null,
-    next_run_at: next,
-    enabled: 1,
-    silent,
-    reaction_prompt: reaction.prompt,
-    reaction_kind: reaction.kind,
-    reaction_script: reaction.script,
-    reaction_script_args: reaction.scriptArgs,
-    created_at: t,
-    updated_at: t,
-  };
+  runSql(
+    `INSERT INTO watchers
+     (id, agent_id, label, tool_name, tool_args, interval_seconds,
+      last_fingerprint, last_result, last_run_at, last_fired_at, last_error,
+      next_run_at, enabled, silent, reaction_prompt,
+      reaction_kind, reaction_script, reaction_script_args,
+      created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+    id, input.agent_id, input.label, input.tool_name, argsJson, interval, next, silent,
+    reaction.prompt, reaction.kind, reaction.script, reaction.scriptArgs, t, t,
+  );
+  return getWatcher(id)!;
 }
 
 export function listWatchers(agentId?: string): WatcherRow[] {
-  const db = getDb();
-  const rows = agentId
-    ? db.prepare("SELECT * FROM watchers WHERE agent_id=? ORDER BY next_run_at ASC").all(agentId)
-    : db.prepare("SELECT * FROM watchers ORDER BY next_run_at ASC").all();
-  return rows as unknown as WatcherRow[];
+  return agentId
+    ? queryAll<WatcherRow>("SELECT * FROM watchers WHERE agent_id=? ORDER BY next_run_at ASC", agentId)
+    : queryAll<WatcherRow>("SELECT * FROM watchers ORDER BY next_run_at ASC");
 }
 
 export function getWatcher(id: string): WatcherRow | null {
-  const row = getDb().prepare("SELECT * FROM watchers WHERE id=?").get(id);
-  return (row as WatcherRow | undefined) ?? null;
+  return queryOne<WatcherRow>("SELECT * FROM watchers WHERE id=?", id);
 }
 
 export function getDueWatchers(asOf: Date = new Date()): WatcherRow[] {
-  return getDb()
-    .prepare("SELECT * FROM watchers WHERE enabled=1 AND next_run_at <= ? ORDER BY next_run_at ASC")
-    .all(asOf.toISOString()) as unknown as WatcherRow[];
+  return queryAll<WatcherRow>("SELECT * FROM watchers WHERE enabled=1 AND next_run_at <= ? ORDER BY next_run_at ASC", asOf.toISOString());
 }
 
 export function deleteWatcher(id: string): boolean {
-  const r = getDb().prepare("DELETE FROM watchers WHERE id=?").run(id);
-  return r.changes > 0;
+  return runSql("DELETE FROM watchers WHERE id=?", id) > 0;
 }
 
 export interface UpdateWatcherInput {
@@ -190,18 +161,7 @@ export function updateWatcher(id: string, patch: UpdateWatcherInput): WatcherRow
       reaction_script_args: patch.reaction_script_args,
     });
   } else if (existing.reaction_kind === "script") {
-    const script = patch.reaction_script === undefined
-      ? existing.reaction_script
-      : (patch.reaction_script === null ? null : validateReactionScript(patch.reaction_script));
-    if (!script) {
-      throw new Error(
-        "reaction_script cannot be cleared while reaction_kind='script' — switch reaction_kind to 'agent_prompt' instead",
-      );
-    }
-    const scriptArgs = patch.reaction_script_args === undefined
-      ? existing.reaction_script_args
-      : normaliseReactionScriptArgs(patch.reaction_script_args);
-    reaction = { kind: "script", prompt: null, script, scriptArgs };
+    reaction = patchScriptReaction(existing, patch);
   } else {
     const prompt = patch.reaction_prompt === undefined
       ? existing.reaction_prompt
@@ -209,28 +169,25 @@ export function updateWatcher(id: string, patch: UpdateWatcherInput): WatcherRow
     reaction = { kind: "agent_prompt", prompt, script: null, scriptArgs: null };
   }
 
-  getDb()
-    .prepare(
-      `UPDATE watchers
-       SET agent_id=?, label=?, interval_seconds=?, next_run_at=?, enabled=?, silent=?,
-           reaction_prompt=?, reaction_kind=?, reaction_script=?, reaction_script_args=?,
-           updated_at=?
-       WHERE id=?`,
-    )
-    .run(
-      patch.agent_id ?? existing.agent_id,
-      patch.label ?? existing.label,
-      interval,
-      nextRunAt,
-      patch.enabled === undefined ? existing.enabled : (patch.enabled ? 1 : 0),
-      patch.silent === undefined ? existing.silent : (patch.silent ? 1 : 0),
-      reaction.prompt,
-      reaction.kind,
-      reaction.script,
-      reaction.scriptArgs,
-      t,
-      id,
-    );
+  runSql(
+    `UPDATE watchers
+     SET agent_id=?, label=?, interval_seconds=?, next_run_at=?, enabled=?, silent=?,
+         reaction_prompt=?, reaction_kind=?, reaction_script=?, reaction_script_args=?,
+         updated_at=?
+     WHERE id=?`,
+    patch.agent_id ?? existing.agent_id,
+    patch.label ?? existing.label,
+    interval,
+    nextRunAt,
+    patch.enabled === undefined ? existing.enabled : (patch.enabled ? 1 : 0),
+    patch.silent === undefined ? existing.silent : (patch.silent ? 1 : 0),
+    reaction.prompt,
+    reaction.kind,
+    reaction.script,
+    reaction.scriptArgs,
+    t,
+    id,
+  );
   return getWatcher(id);
 }
 
@@ -247,35 +204,23 @@ export function recordWatcherPoll(input: {
   const existing = getWatcher(input.id);
   if (!existing) return;
   const t = now();
-  const nextRunAt = new Date(Date.now() + existing.interval_seconds * 1000).toISOString();
-  getDb()
-    .prepare(
-      `UPDATE watchers
-       SET last_fingerprint=?, last_result=?, last_run_at=?,
-           last_fired_at=COALESCE(?, last_fired_at),
-           last_error=?, next_run_at=?, updated_at=?
-       WHERE id=?`,
-    )
-    .run(
-      input.fingerprint,
-      input.result,
-      t,
-      input.fired ? t : null,
-      input.error ?? null,
-      nextRunAt,
-      t,
-      input.id,
-    );
+  runSql(
+    `UPDATE watchers
+     SET last_fingerprint=?, last_result=?, last_run_at=?,
+         last_fired_at=COALESCE(?, last_fired_at),
+         last_error=?, next_run_at=?, updated_at=?
+     WHERE id=?`,
+    input.fingerprint, input.result, t, input.fired ? t : null, input.error ?? null, nextPollAt(existing), t, input.id,
+  );
 }
 
 export function recordWatcherPollError(id: string, error: string): void {
   const existing = getWatcher(id);
   if (!existing) return;
   const t = now();
-  const nextRunAt = new Date(Date.now() + existing.interval_seconds * 1000).toISOString();
-  getDb()
-    .prepare(
-      `UPDATE watchers SET last_run_at=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?`,
-    )
-    .run(t, error, nextRunAt, t, id);
+  runSql("UPDATE watchers SET last_run_at=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?", t, error, nextPollAt(existing), t, id);
+}
+
+function nextPollAt(watcher: Pick<WatcherRow, "interval_seconds">): string {
+  return new Date(Date.now() + watcher.interval_seconds * 1000).toISOString();
 }

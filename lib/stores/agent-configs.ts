@@ -1,3 +1,4 @@
+import type { SQLInputValue } from "node:sqlite";
 import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
 import type { MbtiType } from "@/lib/agents/adaptive-persona-presets";
@@ -6,6 +7,8 @@ import { USAGE_STRATEGIES } from "@/lib/agents/usage-strategy";
 import type { UsageProfile } from "@/lib/agents/usage-profile";
 import { deleteAdvertisement, notifyAdvertisementSourceChanged } from "@/lib/stores/agent-advertisements";
 import { normalizeSttEngine, type SttEngine } from "@/lib/voice/stt/types";
+import { parseJsonSafe } from "@/lib/utils/json";
+import { isNonEmptyString, parseJsonArrayColumn, parseJsonObjectColumn, queryAll, queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
@@ -97,19 +100,14 @@ export interface AgentTierProportions {
  * back to the model config's value (or built-in defaults) on null.
  */
 export function getAgentTierProportions(row: AgentConfigRow): AgentTierProportions | null {
-  const raw = row.context_tier_proportions;
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<AgentTierProportions>;
-    const hot = Number(parsed.hot);
-    const warm = Number(parsed.warm);
-    const facts = Number(parsed.facts);
-    if (![hot, warm, facts].every((n) => Number.isFinite(n) && n >= 0)) return null;
-    if (hot + warm + facts <= 0) return null;
-    return { hot, warm, facts };
-  } catch {
-    return null;
-  }
+  const parsed = parseJsonObjectColumn(row.context_tier_proportions);
+  if (!parsed) return null;
+  const hot = Number(parsed.hot);
+  const warm = Number(parsed.warm);
+  const facts = Number(parsed.facts);
+  if (![hot, warm, facts].every((n) => Number.isFinite(n) && n >= 0)) return null;
+  if (hot + warm + facts <= 0) return null;
+  return { hot, warm, facts };
 }
 
 export function listAgentConfigs(): AgentConfigRow[] {
@@ -117,34 +115,24 @@ export function listAgentConfigs(): AgentConfigRow[] {
   // `threads.updated_at` is bumped on every turn (touchThread), so aggregating
   // message history here was a full scan of `messages` (1.9s measured) to
   // derive a fact the threads table already stores.
-  return getDb()
-    .prepare(
-      `SELECT a.*
-       FROM agent_configs a
-       LEFT JOIN (
-         SELECT agent_id, MAX(updated_at) AS last_activity_at
-         FROM threads
-         GROUP BY agent_id
-       ) latest ON latest.agent_id = a.id
-       ORDER BY a.is_default DESC, COALESCE(latest.last_activity_at, a.created_at) DESC, a.id ASC`
-    )
-    .all() as unknown as AgentConfigRow[];
+  return queryAll<AgentConfigRow>(
+    `SELECT a.*
+     FROM agent_configs a
+     LEFT JOIN (
+       SELECT agent_id, MAX(updated_at) AS last_activity_at
+       FROM threads
+       GROUP BY agent_id
+     ) latest ON latest.agent_id = a.id
+     ORDER BY a.is_default DESC, COALESCE(latest.last_activity_at, a.created_at) DESC, a.id ASC`,
+  );
 }
 
 export function getDefaultAgentConfig(): AgentConfigRow | null {
-  return (
-    (getDb()
-      .prepare("SELECT * FROM agent_configs WHERE is_default=1 LIMIT 1")
-      .get() as unknown as AgentConfigRow) ?? null
-  );
+  return queryOne<AgentConfigRow>("SELECT * FROM agent_configs WHERE is_default=1 LIMIT 1");
 }
 
 export function getAgentConfig(id: string): AgentConfigRow | null {
-  return (
-    (getDb()
-      .prepare("SELECT * FROM agent_configs WHERE id=?")
-      .get(id) as unknown as AgentConfigRow) ?? null
-  );
+  return queryOne<AgentConfigRow>("SELECT * FROM agent_configs WHERE id=?", id);
 }
 
 export interface UpsertAgentInput {
@@ -201,10 +189,6 @@ export interface UpsertAgentInput {
 }
 
 /**
- * Parse the JSON-encoded delegate whitelist into a deduped string[]. Returns
- * an empty array for NULL, blank, or malformed JSON (delegation is opt-in).
- */
-/**
  * Parse the agent's tool allowlist (`tools` column, stored as a JSON string).
  * Returns an empty array on NULL/blank/malformed JSON — same defensive shape
  * as parseDelegateTargets. Callers that previously did `JSON.parse(cfg.tools)`
@@ -212,15 +196,7 @@ export interface UpsertAgentInput {
  * owned by this store.
  */
 export function getAgentTools(cfg: Pick<AgentConfigRow, "tools"> | null | undefined): string[] {
-  if (!cfg?.tools) return [];
-  try {
-    const parsed = JSON.parse(cfg.tools);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
-  } catch {
-    return [];
-  }
-
+  return parseJsonArrayColumn(cfg?.tools).filter(isNonEmptyString);
 }
 
 export function compareAndSetAgentTools(id: string, expected: string, tools: string[]): void {
@@ -230,16 +206,12 @@ export function compareAndSetAgentTools(id: string, expected: string, tools: str
   if (expected !== JSON.stringify([...new Set(tools)])) notifyAdvertisementSourceChanged(id);
 }
 
+/**
+ * Parse the JSON-encoded delegate whitelist into a deduped string[]. Returns
+ * an empty array for NULL, blank, or malformed JSON (delegation is opt-in).
+ */
 export function parseDelegateTargets(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const ids = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
-    return Array.from(new Set(ids));
-  } catch {
-    return [];
-  }
+  return Array.from(new Set(parseJsonArrayColumn(raw).filter(isNonEmptyString)));
 }
 
 /**
@@ -251,18 +223,8 @@ export function parseDelegateTargets(raw: string | null | undefined): string[] {
 export function getAgentToolCredentials(
   cfg: Pick<AgentConfigRow, "tool_credentials"> | null | undefined,
 ): Record<string, string> {
-  if (!cfg?.tool_credentials) return {};
-  try {
-    const parsed = JSON.parse(cfg.tool_credentials);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === "string" && v.length > 0) out[k] = v;
-    }
-    return out;
-  } catch {
-    return {};
-  }
+  const parsed = parseJsonObjectColumn(cfg?.tool_credentials) ?? {};
+  return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => isNonEmptyString(entry[1])));
 }
 
 export function upsertAgentConfig(input: UpsertAgentInput): AgentConfigRow {
@@ -276,6 +238,12 @@ function resolveEnumOverride(
 ): string | null {
   if (incoming === undefined) return existing ?? null;
   return incoming !== null && choices.includes(incoming) ? incoming : null;
+}
+
+/** Boolean column: `undefined` keeps the stored value (PATCH semantics). */
+function resolveFlag(incoming: boolean | undefined, existing: number | undefined, fallback: number): number {
+  if (incoming === undefined) return existing ?? fallback;
+  return incoming ? 1 : 0;
 }
 
 function resolveAgentConfigValues(input: UpsertAgentInput, existing: AgentConfigRow | null, t: string) {
@@ -353,82 +321,58 @@ function resolveAgentConfigValues(input: UpsertAgentInput, existing: AgentConfig
 
 function upsertAgentConfigTransaction(input: UpsertAgentInput): AgentConfigRow {
   const t = now();
-  const db = getDb();
   const existing = getAgentConfig(input.id);
-  if (input.is_default) db.prepare("UPDATE agent_configs SET is_default=0").run();
-  const {
-    created_at, mbti, strength, empathy, expressiveness, verbosity,
-    harnessId, delegateTargets, tierProportions, antiHallucMode, antiHallucModel,
-    citationStrictness, toolCredentials, routerPolicy, routerEnabled, usageStrategy, warmSummaryLimit,
-    sttEngine,
-  } = resolveAgentConfigValues(input, existing, t);
-  db.prepare(
-      `INSERT OR REPLACE INTO agent_configs
-        (id, name, icon, identity, instructions, tools, model_config_name, is_default,
-         history_limit, history_window_hours, warm_summary_limit, never_reply,
-         hot_turn_limit,
-         adaptive_persona_enabled, adaptive_persona_strength, adaptive_empathy, adaptive_expressiveness, adaptive_verbosity, adaptive_mbti,
-         voice_enabled, voice_model, voice_name, voice_stt_model, voice_stt_engine, voice_auto_speak, voice_browser_voice,
-         harness_id, delegate_targets, context_tier_proportions,
-         anti_hallucination_mode, anti_hallucination_model_config, citation_strictness,
-        tool_credentials, router_policy, router_enabled, usage_strategy, usage_profile, display_filters,
-         created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      input.id,
-      input.name,
-      input.icon ?? null,
-      input.identity,
-      input.instructions,
-      JSON.stringify(input.tools),
-      input.model_config_name ?? null,
-      input.is_default ? 1 : (existing?.is_default ?? 0),
-      input.history_limit ?? existing?.history_limit ?? 50,
-      input.history_window_hours ?? existing?.history_window_hours ?? 8,
-      warmSummaryLimit,
-      // never_reply is a boolean toggle — explicit `undefined` means "keep existing"
-      // (important for PATCH-style updates that omit the field).
-      input.never_reply === undefined
-        ? (existing?.never_reply ?? 0)
-        : (input.never_reply ? 1 : 0),
-      Math.max(0, Math.floor(input.hot_turn_limit ?? existing?.hot_turn_limit ?? 12)),
-      input.adaptive_persona_enabled === undefined
-        ? (existing?.adaptive_persona_enabled ?? 0)
-        : (input.adaptive_persona_enabled ? 1 : 0),
-      clampPercent(strength, existing?.adaptive_persona_strength ?? 50),
-      clampPercent(empathy, existing?.adaptive_empathy ?? 50),
-      clampPercent(expressiveness, existing?.adaptive_expressiveness ?? 50),
-      clampPercent(verbosity, existing?.adaptive_verbosity ?? 50),
-      mbti,
-      input.voice_enabled === undefined
-        ? (existing?.voice_enabled ?? 0)
-        : (input.voice_enabled ? 1 : 0),
-      (input.voice_model ?? existing?.voice_model ?? "gemini-2.5-flash-preview-tts").trim() ||
-        "gemini-2.5-flash-preview-tts",
-      (input.voice_name ?? existing?.voice_name ?? "Kore").trim() || "Kore",
-      (input.voice_stt_model ?? existing?.voice_stt_model ?? "gemini-2.5-flash").trim() ||
-        "gemini-2.5-flash",
-      sttEngine,
-      input.voice_auto_speak === undefined
-        ? (existing?.voice_auto_speak ?? 1)
-        : (input.voice_auto_speak ? 1 : 0),
-      (input.voice_browser_voice ?? existing?.voice_browser_voice ?? "").trim().slice(0, 200),
-      harnessId,
-      delegateTargets,
-      tierProportions,
-      antiHallucMode,
-      antiHallucModel,
-      citationStrictness,
-      toolCredentials,
-      routerPolicy,
-      routerEnabled,
-      usageStrategy,
-      input.usage_profile ?? existing?.usage_profile ?? "custom",
-      existing?.display_filters ?? null,
-      created_at,
-      t,
-    );
+  if (input.is_default) runSql("UPDATE agent_configs SET is_default=0");
+  const v = resolveAgentConfigValues(input, existing, t);
+  // Column names are this literal's fixed keys; every value is bound.
+  const row: Record<string, SQLInputValue> = {
+    id: input.id,
+    name: input.name,
+    icon: input.icon ?? null,
+    identity: input.identity,
+    instructions: input.instructions,
+    tools: JSON.stringify(input.tools),
+    model_config_name: input.model_config_name ?? null,
+    is_default: input.is_default ? 1 : (existing?.is_default ?? 0),
+    history_limit: input.history_limit ?? existing?.history_limit ?? 50,
+    history_window_hours: input.history_window_hours ?? existing?.history_window_hours ?? 8,
+    warm_summary_limit: v.warmSummaryLimit,
+    never_reply: resolveFlag(input.never_reply, existing?.never_reply, 0),
+    hot_turn_limit: Math.max(0, Math.floor(input.hot_turn_limit ?? existing?.hot_turn_limit ?? 12)),
+    adaptive_persona_enabled: resolveFlag(input.adaptive_persona_enabled, existing?.adaptive_persona_enabled, 0),
+    adaptive_persona_strength: clampPercent(v.strength, existing?.adaptive_persona_strength ?? 50),
+    adaptive_empathy: clampPercent(v.empathy, existing?.adaptive_empathy ?? 50),
+    adaptive_expressiveness: clampPercent(v.expressiveness, existing?.adaptive_expressiveness ?? 50),
+    adaptive_verbosity: clampPercent(v.verbosity, existing?.adaptive_verbosity ?? 50),
+    adaptive_mbti: v.mbti,
+    voice_enabled: resolveFlag(input.voice_enabled, existing?.voice_enabled, 0),
+    voice_model: (input.voice_model ?? existing?.voice_model ?? "gemini-2.5-flash-preview-tts").trim() ||
+      "gemini-2.5-flash-preview-tts",
+    voice_name: (input.voice_name ?? existing?.voice_name ?? "Kore").trim() || "Kore",
+    voice_stt_model: (input.voice_stt_model ?? existing?.voice_stt_model ?? "gemini-2.5-flash").trim() || "gemini-2.5-flash",
+    voice_stt_engine: v.sttEngine,
+    voice_auto_speak: resolveFlag(input.voice_auto_speak, existing?.voice_auto_speak, 1),
+    voice_browser_voice: (input.voice_browser_voice ?? existing?.voice_browser_voice ?? "").trim().slice(0, 200),
+    harness_id: v.harnessId,
+    delegate_targets: v.delegateTargets,
+    context_tier_proportions: v.tierProportions,
+    anti_hallucination_mode: v.antiHallucMode,
+    anti_hallucination_model_config: v.antiHallucModel,
+    citation_strictness: v.citationStrictness,
+    tool_credentials: v.toolCredentials,
+    router_policy: v.routerPolicy,
+    router_enabled: v.routerEnabled,
+    usage_strategy: v.usageStrategy,
+    usage_profile: input.usage_profile ?? existing?.usage_profile ?? "custom",
+    display_filters: existing?.display_filters ?? null,
+    created_at: v.created_at,
+    updated_at: t,
+  };
+  const columns = Object.keys(row);
+  runSql(
+    `INSERT OR REPLACE INTO agent_configs (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+    ...Object.values(row),
+  );
   const saved = getAgentConfig(input.id)!;
   if (!existing || ["name", "identity", "instructions", "tools"].some((key) =>
     saved[key as "name" | "identity" | "instructions" | "tools"] !== existing[key as "name" | "identity" | "instructions" | "tools"])) {
@@ -532,10 +476,7 @@ export function repairDanglingDelegateTargets(): { agents: number; targets: numb
 export function deleteAgentConfig(id: string): boolean {
   return withDbTransaction(() => {
     const db = getDb();
-    const deleted = (
-      (db.prepare("DELETE FROM agent_configs WHERE id=?").run(id) as { changes: number }).changes > 0
-    );
-    if (!deleted) return false;
+    if (runSql("DELETE FROM agent_configs WHERE id=?", id) === 0) return false;
     deleteAdvertisement(id);
     notifyAdvertisementSourceChanged(id);
     // Strip the deleted id from surviving agents' delegate allowlists so a
@@ -624,14 +565,8 @@ export const DISPLAY_FILTER_DEFAULTS: DisplayFilters = {
 };
 
 function parseDisplayFilters(raw: string | null | undefined): DisplayFilters {
-  if (!raw) return { ...DISPLAY_FILTER_DEFAULTS };
-  try {
-    const parsed = JSON.parse(raw) as Partial<DisplayFilters>;
-    // Merge over defaults so newly-added channels stay visible on old rows.
-    return { ...DISPLAY_FILTER_DEFAULTS, ...parsed };
-  } catch {
-    return { ...DISPLAY_FILTER_DEFAULTS };
-  }
+  // Merge over defaults so newly-added channels stay visible on old rows.
+  return { ...DISPLAY_FILTER_DEFAULTS, ...(raw ? parseJsonSafe<Partial<DisplayFilters>>(raw) : undefined) };
 }
 
 export function getAgentDisplayFilters(id: string): DisplayFilters | null {
@@ -652,9 +587,7 @@ export function updateAgentDisplayFilters(
   const row = getAgentConfig(id);
   if (!row) return null;
   if (patch === null) {
-    getDb()
-      .prepare("UPDATE agent_configs SET display_filters=NULL, updated_at=? WHERE id=?")
-      .run(now(), id);
+    runSql("UPDATE agent_configs SET display_filters=NULL, updated_at=? WHERE id=?", now(), id);
     return { ...DISPLAY_FILTER_DEFAULTS };
   }
   const current = parseDisplayFilters(row.display_filters);
@@ -662,8 +595,6 @@ export function updateAgentDisplayFilters(
   for (const k of DISPLAY_FILTER_KEYS) {
     if (k in patch && typeof patch[k] === "boolean") next[k] = patch[k] as boolean;
   }
-  getDb()
-    .prepare("UPDATE agent_configs SET display_filters=?, updated_at=? WHERE id=?")
-    .run(JSON.stringify(next), now(), id);
+  runSql("UPDATE agent_configs SET display_filters=?, updated_at=? WHERE id=?", JSON.stringify(next), now(), id);
   return next;
 }

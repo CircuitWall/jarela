@@ -13,38 +13,33 @@ import {
 import {
   completeWorkflow,
   mergeWorkflowProgress,
+  type WorkflowItem,
   type WorkflowItemStatus,
+  type WorkflowProgressUpdate,
 } from "@/lib/stores/workflow-progress";
 
 const NAMESPACE = "app-lifecycle";
 const STATE_KEY = "version_adoption_state";
 
-export type VersionAdoptionStatus = "idle" | "pending" | "running" | "done" | "failed" | "dismissed" | "blocked_no_default_agent";
-export type VersionAdoptionPhase = "impact_radius" | "adoption" | "complete" | null;
+const STATUSES = ["idle", "pending", "running", "done", "failed", "dismissed", "blocked_no_default_agent"] as const;
+const PHASES = ["impact_radius", "adoption", "complete", null] as const;
+const CHECKLIST_STATUSES: readonly WorkflowItemStatus[] = ["pending", "checking", "done", "needs_attention", "skipped"];
+const ACTIONS = [
+  "read_skill", "review_permissions", "review_schedule", "review_watcher", "read_instructions",
+  "review_tools", "review_api", "review_persistence", "review_release",
+] as const;
+
+export type VersionAdoptionStatus = (typeof STATUSES)[number];
+export type VersionAdoptionPhase = (typeof PHASES)[number];
 export type VersionAdoptionChecklistStatus = WorkflowItemStatus;
-export type VersionAdoptionAction = "read_skill" | "review_permissions" | "review_schedule" | "review_watcher" | "read_instructions" | "review_tools" | "review_api" | "review_persistence" | "review_release";
+export type VersionAdoptionAction = (typeof ACTIONS)[number];
 
-export interface VersionAdoptionWorkflowProgressInput {
-  phase?: VersionAdoptionPhase;
-  item_id?: string;
-  status?: VersionAdoptionChecklistStatus;
-  validation_evidence?: string;
-  summary?: string;
-  error?: string | null;
-}
+export type VersionAdoptionWorkflowProgressInput = WorkflowProgressUpdate<NonNullable<VersionAdoptionPhase>>;
 
-export interface VersionAdoptionChecklistItem {
-  id: string;
-  label: string;
+export interface VersionAdoptionChecklistItem extends WorkflowItem<VersionAdoptionAction> {
   input: string;
   output: string;
   validation: string;
-  status: VersionAdoptionChecklistStatus;
-  validation_evidence?: string;
-  attempts?: number;
-  reason: string;
-  affected_files: string[];
-  action?: VersionAdoptionAction;
 }
 
 export interface VersionAdoptionState {
@@ -132,8 +127,10 @@ const PHASE_1_CHECKLIST: VersionAdoptionChecklistItem[] = [
   },
 ];
 
-function now(): string {
-  return new Date().toISOString();
+const now = () => new Date().toISOString();
+
+function isOneOf<T>(choices: readonly T[], value: unknown): value is T {
+  return (choices as readonly unknown[]).includes(value);
 }
 
 function parseStored(): StoredVersionAdoptionState | null {
@@ -146,8 +143,8 @@ function parseStored(): StoredVersionAdoptionState | null {
       current_version: parsed.current_version,
       previous_version: typeof parsed.previous_version === "string" ? parsed.previous_version : null,
       is_first_adoption: parsed.is_first_adoption === true,
-      status: isStatus(parsed.status) ? parsed.status : "pending",
-      phase: isPhase(parsed.phase) ? parsed.phase : null,
+      status: isOneOf(STATUSES, parsed.status) ? parsed.status : "pending",
+      phase: isOneOf(PHASES, parsed.phase) ? parsed.phase : null,
       default_agent_id: typeof parsed.default_agent_id === "string" ? parsed.default_agent_id : null,
       default_agent_name: typeof parsed.default_agent_name === "string" ? parsed.default_agent_name : null,
       adoption_thread_id: typeof parsed.adoption_thread_id === "string" ? parsed.adoption_thread_id : null,
@@ -170,14 +167,6 @@ function parseStored(): StoredVersionAdoptionState | null {
   }
 }
 
-function isStatus(value: unknown): value is VersionAdoptionStatus {
-  return value === "idle" || value === "pending" || value === "running" || value === "done" || value === "failed" || value === "dismissed" || value === "blocked_no_default_agent";
-}
-
-function isPhase(value: unknown): value is VersionAdoptionPhase {
-  return value === "impact_radius" || value === "adoption" || value === "complete" || value === null;
-}
-
 function normalizeChecklistItem(value: unknown): VersionAdoptionChecklistItem | null {
   if (!value || typeof value !== "object") return null;
   const item = value as Partial<VersionAdoptionChecklistItem>;
@@ -185,7 +174,7 @@ function normalizeChecklistItem(value: unknown): VersionAdoptionChecklistItem | 
   const validationEvidence = typeof item.validation_evidence === "string" && item.validation_evidence.trim()
     ? item.validation_evidence
     : undefined;
-  const storedStatus = isChecklistStatus(item.status) ? item.status : "pending";
+  const storedStatus = isOneOf(CHECKLIST_STATUSES, item.status) ? item.status : "pending";
   const legacyCompletionNeedsReview = storedStatus === "done" && !validationEvidence;
   return {
     id: item.id,
@@ -204,18 +193,8 @@ function normalizeChecklistItem(value: unknown): VersionAdoptionChecklistItem | 
       : "Verify findings against the affected files; report unavailable evidence instead of inferring.",
     ...(validationEvidence ? { validation_evidence: validationEvidence } : {}),
     ...(typeof item.attempts === "number" && Number.isInteger(item.attempts) && item.attempts > 0 ? { attempts: item.attempts } : {}),
-    ...(isVersionAdoptionAction(item.action) ? { action: item.action } : {}),
+    ...(isOneOf(ACTIONS, item.action) ? { action: item.action } : {}),
   };
-}
-
-function isChecklistStatus(value: unknown): value is VersionAdoptionChecklistStatus {
-  return value === "pending" || value === "checking" || value === "done" || value === "needs_attention" || value === "skipped";
-}
-
-function isVersionAdoptionAction(value: unknown): value is VersionAdoptionAction {
-  return value === "read_skill" || value === "review_permissions" || value === "review_schedule"
-    || value === "review_watcher" || value === "read_instructions" || value === "review_tools"
-    || value === "review_api" || value === "review_persistence" || value === "review_release";
 }
 
 function persist(state: StoredVersionAdoptionState): VersionAdoptionState {
@@ -228,7 +207,7 @@ function publicState(state: StoredVersionAdoptionState): VersionAdoptionState {
   return visible;
 }
 
-function changedFiles(previousVersion: string | null, currentVersion: string): string[] {
+function changedFiles(previousVersion: string | null): string[] {
   if (!previousVersion) return [];
   const tag = `v${previousVersion}`;
   try {
@@ -239,7 +218,6 @@ function changedFiles(previousVersion: string | null, currentVersion: string): s
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    void currentVersion;
     return raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((file) => file.replace(/\\/g, "/"));
   } catch {
     return [];
@@ -377,12 +355,8 @@ function computeAdoptionPlan(previousVersion: string | null, currentVersion: str
   if (range.entries.length > 0) {
     return { items: changesetChecklist(previousVersion, range), source: "changeset", range };
   }
-  const files = changedFiles(previousVersion, currentVersion);
+  const files = changedFiles(previousVersion);
   return { items: gitChecklist(files), source: files.length > 0 ? "git" : "none", range: null };
-}
-
-function buildChecklist(previousVersion: string | null, currentVersion: string): VersionAdoptionChecklistItem[] {
-  return computeAdoptionPlan(previousVersion, currentVersion).items;
 }
 
 function gitChecklist(files: readonly string[]): VersionAdoptionChecklistItem[] {
@@ -467,10 +441,6 @@ function gitChecklist(files: readonly string[]): VersionAdoptionChecklistItem[] 
   return dynamic;
 }
 
-function phase1Checklist(): VersionAdoptionChecklistItem[] {
-  return PHASE_1_CHECKLIST.map((entry) => ({ ...entry }));
-}
-
 // `fetch-changes` never needs an agent tool call: the changeset read or git
 // diff it reports on already ran synchronously in createState() (via
 // computeAdoptionPlan), so the item starts pre-completed with the
@@ -480,7 +450,7 @@ function resolvedPhase1Checklist(
   plan: AdoptionPlan,
   isFirst: boolean,
 ): VersionAdoptionChecklistItem[] {
-  const [fetchChanges, ...rest] = phase1Checklist();
+  const [fetchChanges, ...rest] = PHASE_1_CHECKLIST.map((entry) => ({ ...entry }));
   const adoptionChecklist = plan.items;
   const affectedCount = adoptionChecklist.reduce((n, entry) => n + entry.affected_files.length, 0);
   const changesetVersions = plan.range?.entries.map((entry) => entry.version).join(", ") ?? "";
@@ -505,24 +475,31 @@ function resolvedPhase1Checklist(
   ];
 }
 
+const STALE_PROMPT_RISK_IDS = new Set([
+  "skills-instructions", "scheduled-work", "stale-prompts", "permissions",
+  "adapt-settings", "adapt-task-prompts", "adapt-instructions-skills",
+]);
+
 function stalePromptRisks(checklist: readonly VersionAdoptionChecklistItem[]): string[] {
-  return checklist
-    .filter((item) => item.id === "skills-instructions" || item.id === "scheduled-work" || item.id === "stale-prompts" || item.id === "permissions"
-      || item.id === "adapt-settings" || item.id === "adapt-task-prompts" || item.id === "adapt-instructions-skills")
-    .map((item) => item.label);
+  return checklist.filter((item) => STALE_PROMPT_RISK_IDS.has(item.id)).map((item) => item.label);
 }
 
-function buildSummary(state: Pick<VersionAdoptionState, "current_version" | "previous_version" | "is_first_adoption">, checklist: readonly VersionAdoptionChecklistItem[]): string {
+type AdoptionVersions = Pick<VersionAdoptionState, "current_version" | "previous_version" | "is_first_adoption">;
+
+function adoptionPhaseLabel(state: AdoptionVersions): string {
+  return state.is_first_adoption
+    ? `current-version baseline ${state.current_version}`
+    : `upgrade from ${state.previous_version} to ${state.current_version}`;
+}
+
+function buildSummary(state: AdoptionVersions, checklist: readonly VersionAdoptionChecklistItem[]): string {
   if (state.is_first_adoption) {
     return `Current version ${state.current_version} baseline is ready; review current guidance before relying on long-lived prompts.`;
   }
   return `Version ${state.current_version} has ${checklist.length} adoption check${checklist.length === 1 ? "" : "s"} from ${state.previous_version}.`;
 }
 
-export function buildAdoptionPrompt(state: Pick<VersionAdoptionState, "current_version" | "previous_version" | "is_first_adoption" | "summary" | "checklist" | "stale_prompt_risks">): string {
-  const phaseLabel = state.is_first_adoption
-    ? `current-version baseline ${state.current_version}`
-    : `upgrade from ${state.previous_version} to ${state.current_version}`;
+export function buildAdoptionPrompt(state: AdoptionVersions & Pick<VersionAdoptionState, "summary" | "checklist" | "stale_prompt_risks">): string {
   const plan = computeAdoptionPlan(state.previous_version, state.current_version);
   const changesetSection = plan.source === "changeset" && plan.range
     ? [
@@ -532,7 +509,7 @@ export function buildAdoptionPrompt(state: Pick<VersionAdoptionState, "current_v
     ]
     : [];
   return [
-    `Run Jarela version adoption for ${phaseLabel}.`,
+    `Run Jarela version adoption for ${adoptionPhaseLabel(state)}.`,
     "",
     "Phase 1 — impact radius analysis:",
     plan.source === "changeset"
@@ -571,19 +548,16 @@ export function buildAdoptionPrompt(state: Pick<VersionAdoptionState, "current_v
 }
 
 function buildAdoptionStepRetryPrompt(
-  state: Pick<VersionAdoptionState, "current_version" | "previous_version" | "is_first_adoption">,
+  state: AdoptionVersions,
   phase: "impact_radius" | "adoption",
   entry: VersionAdoptionChecklistItem,
 ): string {
-  const phaseLabel = state.is_first_adoption
-    ? `current-version baseline ${state.current_version}`
-    : `upgrade from ${state.previous_version} to ${state.current_version}`;
   const plan = computeAdoptionPlan(state.previous_version, state.current_version);
   const changesetSection = phase === "adoption" && plan.source === "changeset" && plan.range
     ? ["", "Release changesets:", formatChangesetsForPrompt(plan.range.entries)]
     : [];
   return [
-    `Retry one Jarela version adoption step for ${phaseLabel}. The user asked to redo only this step; leave every other checklist item unchanged.`,
+    `Retry one Jarela version adoption step for ${adoptionPhaseLabel(state)}. The user asked to redo only this step; leave every other checklist item unchanged.`,
     "",
     `Step: ${entry.id} — ${entry.label}`,
     `Input: ${entry.input}`,
@@ -614,9 +588,7 @@ function retryAdoptionItem(
   if (itemId === "fetch-changes") {
     throw new VersionAdoptionRequestError("fetch-changes is computed by the system and cannot be retried by the agent.");
   }
-  if (!state.default_agent_id) {
-    return { ...state, status: "blocked_no_default_agent", phase: null, error: "No default agent is configured." };
-  }
+  if (!state.default_agent_id) return blockedNoDefaultAgent(state);
   const phase = PHASE_1_CHECKLIST.some((entry) => entry.id === itemId) ? "impact_radius" : "adoption";
   const { validation_evidence: _previousEvidence, ...rest } = checklist[index];
   checklist[index] = { ...rest, status: "checking", attempts: (rest.attempts ?? 0) + 1 };
@@ -635,16 +607,16 @@ function retryAdoptionItem(
   };
 }
 
+function blockedNoDefaultAgent(state: StoredVersionAdoptionState): StoredVersionAdoptionState {
+  return { ...state, status: "blocked_no_default_agent", phase: null, error: "No default agent is configured." };
+}
+
 function createState(currentVersion: string, previousVersion: string | null): StoredVersionAdoptionState {
   const defaultAgent = getDefaultAgentConfig();
   const isFirst = previousVersion === null;
   const plan = computeAdoptionPlan(previousVersion, currentVersion);
   const adoptionChecklist = plan.items;
-  const summaryInput = {
-    current_version: currentVersion,
-    previous_version: previousVersion,
-    is_first_adoption: isFirst,
-  };
+  const versions = { current_version: currentVersion, previous_version: previousVersion, is_first_adoption: isFirst };
   return {
     current_version: currentVersion,
     previous_version: previousVersion,
@@ -660,7 +632,7 @@ function createState(currentVersion: string, previousVersion: string | null): St
     dismissed_at: null,
     checklist: resolvedPhase1Checklist(plan, isFirst),
     stale_prompt_risks: stalePromptRisks(adoptionChecklist),
-    summary: buildSummary(summaryInput, adoptionChecklist),
+    summary: buildSummary(versions, adoptionChecklist),
     error: defaultAgent ? null : "No default agent is configured.",
     last_adopted_version: previousVersion,
   };
@@ -680,15 +652,20 @@ export function getVersionAdoptionState(currentVersion = getCurrentVersion()): V
   return persist(createState(currentVersion, previousVersion));
 }
 
+/** Stored state for this version, or a fresh one that diffs from the last adopted version. */
+function loadState(currentVersion: string): StoredVersionAdoptionState {
+  const existing = parseStored();
+  return existing && existing.current_version === currentVersion
+    ? existing
+    : createState(currentVersion, existing?.last_adopted_version ?? existing?.current_version ?? null);
+}
+
 export function updateVersionAdoptionState(
   action: "start" | "mark_done" | "dismiss" | "retry",
   currentVersion = getCurrentVersion(),
   itemId?: string,
 ): VersionAdoptionState {
-  const existing = parseStored();
-  const state = existing && existing.current_version === currentVersion
-    ? existing
-    : createState(currentVersion, existing?.last_adopted_version ?? existing?.current_version ?? null);
+  const state = loadState(currentVersion);
   const t = now();
   const nextChecklist = state.checklist.map((entry) => ({ ...entry }));
 
@@ -697,14 +674,7 @@ export function updateVersionAdoptionState(
   }
 
   if (action === "start" || action === "retry") {
-    if (!state.default_agent_id) {
-      return persist({
-        ...state,
-        status: "blocked_no_default_agent",
-        phase: null,
-        error: "No default agent is configured.",
-      });
-    }
+    if (!state.default_agent_id) return persist(blockedNoDefaultAgent(state));
     const thread = getOrCreateAgentThread(state.default_agent_id);
     // fetch-changes is pre-completed at createState() time; mark the next
     // still-open item (normally build-todo-list) as checking instead of
@@ -762,13 +732,10 @@ export function recordVersionAdoptionWorkflowProgress(
   update: VersionAdoptionWorkflowProgressInput,
   currentVersion = getCurrentVersion(),
 ): { state: VersionAdoptionState; updated_item_id: string | null } {
-  const existing = parseStored();
-  const state = existing && existing.current_version === currentVersion
-    ? existing
-    : createState(currentVersion, existing?.last_adopted_version ?? existing?.current_version ?? null);
+  const state = loadState(currentVersion);
   const enteringAdoption = update.phase === "adoption" && state.phase !== "adoption";
   const baseState = enteringAdoption
-    ? { ...state, phase: "adoption" as const, checklist: buildChecklist(state.previous_version, currentVersion) }
+    ? { ...state, phase: "adoption" as const, checklist: computeAdoptionPlan(state.previous_version, currentVersion).items }
     : state;
   const result = mergeWorkflowProgress(baseState, update);
   if (result.state.phase === "complete" && result.state.checklist.some((entry) => (
@@ -781,7 +748,7 @@ export function recordVersionAdoptionWorkflowProgress(
     update.item_id === "build-todo-list" &&
     update.status === "done";
   const progressed = completedPhase1Todo
-    ? { ...result.state, phase: "adoption" as const, checklist: buildChecklist(state.previous_version, currentVersion) }
+    ? { ...result.state, phase: "adoption" as const, checklist: computeAdoptionPlan(state.previous_version, currentVersion).items }
     : result.state;
   const nextStatus: VersionAdoptionStatus = result.state.phase === "complete"
     ? "done"

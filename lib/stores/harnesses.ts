@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { getDb } from "@/lib/db";
-import { readJsonSetting } from "./app-settings-json";
+import { deleteSetting, readJsonSetting, writeJsonSetting } from "./app-settings-json";
+import { runSql } from "./sql";
 import {
   CUSTOM_HARNESS_ID_PREFIX,
   DEFAULT_HARNESS_ID,
@@ -12,38 +12,17 @@ import {
 } from "@/lib/agents/harness/types";
 import { BUILTIN_HARNESSES, getBuiltinHarness } from "@/lib/agents/harness/presets";
 
-const NS = "app-settings";
 const CUSTOMS_KEY = "harnesses";
 const DEFAULT_KEY = "default_harness_id";
 
 const now = () => new Date().toISOString();
-
-function writeJson(key: string, value: unknown): void {
-  const t = now();
-  const existing = getDb()
-    .prepare("SELECT created_at FROM memory_store WHERE namespace=? AND key=?")
-    .get(NS, key) as { created_at?: string } | undefined;
-  const created = existing?.created_at ?? t;
-  getDb()
-    .prepare(
-      "INSERT OR REPLACE INTO memory_store (namespace,key,value,created_at,updated_at,embedding) VALUES (?,?,?,?,?,NULL)",
-    )
-    .run(NS, key, JSON.stringify(value), created, t);
-}
-
-function deleteKey(key: string): void {
-  getDb().prepare("DELETE FROM memory_store WHERE namespace=? AND key=?").run(NS, key);
-}
 
 function sanitizeSections(input: unknown): Harness["sections"] {
   const out = {} as Harness["sections"];
   const obj = (input ?? {}) as Partial<Record<HarnessSectionKey, Partial<HarnessSection>>>;
   for (const k of HARNESS_SECTION_KEYS) {
     const s = obj[k] ?? { enabled: true, body: "" };
-    out[k] = {
-      enabled: s.enabled !== false,
-      body: typeof s.body === "string" ? s.body : "",
-    };
+    out[k] = { enabled: s.enabled !== false, body: typeof s.body === "string" ? s.body : "" };
   }
   return out;
 }
@@ -68,9 +47,7 @@ function listCustomHarnesses(): Harness[] {
   return out;
 }
 
-function writeCustomHarnesses(list: Harness[]): void {
-  writeJson(CUSTOMS_KEY, list);
-}
+const writeCustomHarnesses = (list: Harness[]) => writeJsonSetting(CUSTOMS_KEY, list);
 
 export function listAllHarnesses(): Harness[] {
   return [...BUILTIN_HARNESSES, ...listCustomHarnesses()];
@@ -92,10 +69,10 @@ export function setDefaultHarnessId(id: string): string {
     throw new Error(`unknown harness id: ${id}`);
   }
   if (id === DEFAULT_HARNESS_ID) {
-    deleteKey(DEFAULT_KEY);
+    deleteSetting(DEFAULT_KEY);
     return DEFAULT_HARNESS_ID;
   }
-  writeJson(DEFAULT_KEY, id);
+  writeJsonSetting(DEFAULT_KEY, id);
   return id;
 }
 
@@ -135,10 +112,7 @@ export function updateCustomHarness(id: string, input: UpdateHarnessInput): Harn
   const next: Harness = {
     ...prev,
     name: input.name !== undefined ? (input.name.trim() || prev.name) : prev.name,
-    description:
-      input.description !== undefined
-        ? (input.description.trim() || undefined)
-        : prev.description,
+    description: input.description !== undefined ? (input.description.trim() || undefined) : prev.description,
     sections: input.sections ? sanitizeSections({ ...prev.sections, ...input.sections }) : prev.sections,
   };
   list[idx] = next;
@@ -154,12 +128,8 @@ export function deleteCustomHarness(id: string): boolean {
   writeCustomHarnesses(next);
   // Null out any agent that referenced this harness so resolveHarness falls
   // back to the global default rather than the deleted id.
-  getDb()
-    .prepare("UPDATE agent_configs SET harness_id=NULL, updated_at=? WHERE harness_id=?")
-    .run(now(), id);
+  runSql("UPDATE agent_configs SET harness_id=NULL, updated_at=? WHERE harness_id=?", now(), id);
   // If this harness was the global default, fall back to builtin:default.
-  if (getDefaultHarnessId() === id) {
-    deleteKey(DEFAULT_KEY);
-  }
+  if (getDefaultHarnessId() === id) deleteSetting(DEFAULT_KEY);
   return true;
 }

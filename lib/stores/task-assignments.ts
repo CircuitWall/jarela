@@ -1,4 +1,4 @@
-import { getDb } from "@/lib/db";
+import { parseJsonArrayColumn, queryAll, queryOne, runSql } from "./sql";
 
 const now = () => new Date().toISOString();
 
@@ -20,13 +20,7 @@ interface RawTaskAssignmentRow {
 }
 
 function parseStringArray(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((v) => String(v)).filter((v) => v.length > 0);
-  } catch {
-    return [];
-  }
+  return parseJsonArrayColumn(raw).map((v) => String(v)).filter((v) => v.length > 0);
 }
 
 function normalizeRow(raw: RawTaskAssignmentRow): TaskAssignmentRow {
@@ -49,16 +43,11 @@ function normalizeRow(raw: RawTaskAssignmentRow): TaskAssignmentRow {
 }
 
 export function listTaskAssignments(): TaskAssignmentRow[] {
-  const rows = getDb()
-    .prepare("SELECT * FROM task_assignments ORDER BY agent_id ASC")
-    .all() as unknown as RawTaskAssignmentRow[];
-  return rows.map(normalizeRow);
+  return queryAll<RawTaskAssignmentRow>("SELECT * FROM task_assignments ORDER BY agent_id ASC").map(normalizeRow);
 }
 
 export function getTaskAssignment(agent_id: string): TaskAssignmentRow | null {
-  const row = getDb()
-    .prepare("SELECT * FROM task_assignments WHERE agent_id=?")
-    .get(agent_id) as unknown as RawTaskAssignmentRow | undefined;
+  const row = queryOne<RawTaskAssignmentRow>("SELECT * FROM task_assignments WHERE agent_id=?", agent_id);
   return row ? normalizeRow(row) : null;
 }
 
@@ -72,19 +61,11 @@ export function upsertTaskAssignment(
   const created_at = existing?.created_at ?? t;
   const allowTools = JSON.stringify(tool_policy?.allow ?? []);
   const denyTools = JSON.stringify(tool_policy?.deny ?? []);
-  getDb()
-    .prepare("INSERT OR REPLACE INTO task_assignments (agent_id,model_config_name,allow_tools,deny_tools,created_at,updated_at) VALUES (?,?,?,?,?,?)")
-    .run(agent_id, model_config_name, allowTools, denyTools, created_at, t);
-
-  return {
-    agent_id,
-    model_config_name,
-    ...(tool_policy ? { tool_policy } : {}),
-    created_at,
-    updated_at: t,
-  };
+  runSql("INSERT OR REPLACE INTO task_assignments (agent_id,model_config_name,allow_tools,deny_tools,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+    agent_id, model_config_name, allowTools, denyTools, created_at, t);
+  return { agent_id, model_config_name, ...(tool_policy ? { tool_policy } : {}), created_at, updated_at: t };
 }
 
 export function deleteTaskAssignment(agent_id: string): boolean {
-  return getDb().prepare("DELETE FROM task_assignments WHERE agent_id=?").run(agent_id).changes > 0;
+  return runSql("DELETE FROM task_assignments WHERE agent_id=?", agent_id) > 0;
 }

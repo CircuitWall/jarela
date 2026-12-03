@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import type { BrowserCommandPayload } from "@/lib/api/browser-control";
+import { parseJsonArrayColumn, queryAll, queryOne, runSql } from "./sql";
 
 export type BrowserCommandStatus = "queued" | "running" | "succeeded" | "failed";
 
@@ -63,109 +64,38 @@ export function initBrowserCommandLogSchema(): void {
 }
 
 export function sanitizeBrowserCommandPayload(payload: BrowserCommandPayload): SanitizedBrowserCommand {
+  const entry = (summary: string, retryable: boolean, host: string | null = null): SanitizedBrowserCommand => ({
+    host, summary, retryable, retry_payload: retryable ? payload : null,
+  });
   switch (payload.type) {
     case "navigate": {
-      if (!payload.url) {
-        return {
-          host: null,
-          summary: truncate(`Navigate ${payload.to ?? "history"}`),
-          retryable: false,
-          retry_payload: null,
-        };
-      }
-      const host = hostFromUrl(payload.url);
-      const retryable = isRetryableUrl(payload.url);
-      return {
-        host,
-        summary: truncate(`Navigate to ${summarizeUrl(payload.url)}`),
-        retryable,
-        retry_payload: retryable ? payload : null,
-      };
+      if (!payload.url) return entry(truncate(`Navigate ${payload.to ?? "history"}`), false);
+      return entry(truncate(`Navigate to ${summarizeUrl(payload.url)}`), isRetryableUrl(payload.url), hostFromUrl(payload.url));
     }
     case "click":
-      return {
-        host: null,
-        summary: truncate(`Click ${describeLocator(payload)}`),
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(truncate(`Click ${describeLocator(payload)}`), true);
     case "press":
-      return {
-        host: null,
-        summary: truncate(`Press ${payload.key} on ${describeLocator(payload)}`),
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(truncate(`Press ${payload.key} on ${describeLocator(payload)}`), true);
     case "fill":
-      return {
-        host: null,
-        summary: truncate(`Fill ${describeLocator(payload)}${payload.submit ? " and submit" : ""}`),
-        retryable: false,
-        retry_payload: null,
-      };
+      return entry(truncate(`Fill ${describeLocator(payload)}${payload.submit ? " and submit" : ""}`), false);
     case "fill_many":
-      return {
-        host: null,
-        summary: truncate(`Fill ${payload.fields.length} fields${payload.submit_selector || typeof payload.submit_ref === "number" ? " and submit" : ""}`),
-        retryable: false,
-        retry_payload: null,
-      };
+      return entry(truncate(`Fill ${payload.fields.length} fields${payload.submit_selector || typeof payload.submit_ref === "number" ? " and submit" : ""}`), false);
     case "wait":
-      return {
-        host: null,
-        summary: truncate(`Wait for ${payload.for}${payload.selector ? ` ${payload.selector}` : ""}${payload.text ? ` "${payload.text}"` : ""}`),
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(truncate(`Wait for ${payload.for}${payload.selector ? ` ${payload.selector}` : ""}${payload.text ? ` "${payload.text}"` : ""}`), true);
     case "batch":
-      return {
-        host: null,
-        summary: truncate(`Batch ${payload.steps.length} steps: ${payload.steps.map((step) => step.action).join(" → ")}`),
-        retryable: false,
-        retry_payload: null,
-      };
+      return entry(truncate(`Batch ${payload.steps.length} steps: ${payload.steps.map((step) => step.action).join(" → ")}`), false);
     case "scroll":
-      return {
-        host: null,
-        summary: truncate(payload.selector ? `Scroll ${payload.to} ${payload.selector}` : `Scroll ${payload.to}`),
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(truncate(payload.selector ? `Scroll ${payload.to} ${payload.selector}` : `Scroll ${payload.to}`), true);
     case "screenshot":
-      return {
-        host: null,
-        summary: truncate(payload.selector ? `Screenshot ${payload.selector}` : "Screenshot viewport"),
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(truncate(payload.selector ? `Screenshot ${payload.selector}` : "Screenshot viewport"), true);
     case "extract":
-      return {
-        host: null,
-        summary: truncate(payload.selector ? `Extract ${payload.format ?? "text"} from ${payload.selector}` : `Extract ${payload.format ?? "text"} from page`),
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(truncate(payload.selector ? `Extract ${payload.format ?? "text"} from ${payload.selector}` : `Extract ${payload.format ?? "text"} from page`), true);
     case "snapshot":
-      return {
-        host: null,
-        summary: "Snapshot page controls",
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry("Snapshot page controls", true);
     case "tabs":
-      return {
-        host: null,
-        summary: "List browser tabs",
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry("List browser tabs", true);
     case "activate_tab":
-      return {
-        host: null,
-        summary: `Focus tab ${payload.tab_id}`,
-        retryable: true,
-        retry_payload: payload,
-      };
+      return entry(`Focus tab ${payload.tab_id}`, true);
   }
 }
 
@@ -174,36 +104,33 @@ export function createBrowserCommandLog(cmdId: string, payload: BrowserCommandPa
   const sanitized = sanitizeBrowserCommandPayload(payload);
   const risk = classifySanitizedRisk(payload);
   const t = now();
-  getDb()
-    .prepare(
-      `INSERT OR REPLACE INTO browser_command_log
-      (cmd_id,type,status,host,tab_id,summary,retryable,retry_payload,risk_level,risk_reasons,last_phase,last_progress_at,error,created_at,updated_at,completed_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    )
-    .run(
-      cmdId,
-      payload.type,
-      "queued",
-      sanitized.host,
-      null,
-      sanitized.summary,
-      sanitized.retryable ? 1 : 0,
-      sanitized.retry_payload ? JSON.stringify(sanitized.retry_payload) : null,
-      risk.level,
-      JSON.stringify(risk.reasons),
-      "queued",
-      t,
-      null,
-      t,
-      t,
-      null,
-    );
+  runSql(
+    `INSERT OR REPLACE INTO browser_command_log
+    (cmd_id,type,status,host,tab_id,summary,retryable,retry_payload,risk_level,risk_reasons,last_phase,last_progress_at,error,created_at,updated_at,completed_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    cmdId,
+    payload.type,
+    "queued",
+    sanitized.host,
+    null,
+    sanitized.summary,
+    sanitized.retryable ? 1 : 0,
+    sanitized.retry_payload ? JSON.stringify(sanitized.retry_payload) : null,
+    risk.level,
+    JSON.stringify(risk.reasons),
+    "queued",
+    t,
+    null,
+    t,
+    t,
+    null,
+  );
 }
 
 export function markBrowserCommandRunning(cmdId: string): void {
   initBrowserCommandLogSchema();
   const t = now();
-  getDb().prepare("UPDATE browser_command_log SET status='running', last_phase=COALESCE(last_phase, 'picked'), last_progress_at=COALESCE(last_progress_at, ?), updated_at=? WHERE cmd_id=?").run(t, t, cmdId);
+  runSql("UPDATE browser_command_log SET status='running', last_phase=COALESCE(last_phase, 'picked'), last_progress_at=COALESCE(last_progress_at, ?), updated_at=? WHERE cmd_id=?", t, t, cmdId);
 }
 
 export function markBrowserCommandProgress(cmdId: string, phase: string): void {
@@ -211,77 +138,69 @@ export function markBrowserCommandProgress(cmdId: string, phase: string): void {
   const safe = sanitizePhase(phase);
   if (!safe) return;
   const t = now();
-  getDb()
-    .prepare("UPDATE browser_command_log SET status=CASE WHEN status='queued' THEN 'running' ELSE status END, last_phase=?, last_progress_at=?, updated_at=? WHERE cmd_id=?")
-    .run(safe, t, t, cmdId);
+  runSql(
+    "UPDATE browser_command_log SET status=CASE WHEN status='queued' THEN 'running' ELSE status END, last_phase=?, last_progress_at=?, updated_at=? WHERE cmd_id=?",
+    safe, t, t, cmdId,
+  );
 }
 
 export function completeBrowserCommandLog(cmdId: string, result: { ok: boolean; data?: unknown; error?: string }): void {
   initBrowserCommandLogSchema();
   const t = now();
   const tabId = extractTabId(result.data);
-  getDb()
-    .prepare("UPDATE browser_command_log SET status=?, tab_id=COALESCE(?, tab_id), error=?, updated_at=?, completed_at=? WHERE cmd_id=?")
-    .run(result.ok ? "succeeded" : "failed", tabId, result.ok ? null : truncate(result.error ?? "unknown error", MAX_ERROR), t, t, cmdId);
+  runSql(
+    "UPDATE browser_command_log SET status=?, tab_id=COALESCE(?, tab_id), error=?, updated_at=?, completed_at=? WHERE cmd_id=?",
+    result.ok ? "succeeded" : "failed", tabId, result.ok ? null : truncate(result.error ?? "unknown error", MAX_ERROR), t, t, cmdId,
+  );
 }
 
 export function updateBrowserCommandRisk(cmdId: string, risk: { level?: string; reasons?: string[] } | null): void {
   if (!risk) return;
   initBrowserCommandLogSchema();
-  getDb()
-    .prepare("UPDATE browser_command_log SET risk_level=?, risk_reasons=?, updated_at=? WHERE cmd_id=?")
-    .run(risk.level ?? null, JSON.stringify(Array.isArray(risk.reasons) ? risk.reasons : []), now(), cmdId);
+  runSql(
+    "UPDATE browser_command_log SET risk_level=?, risk_reasons=?, updated_at=? WHERE cmd_id=?",
+    risk.level ?? null, JSON.stringify(Array.isArray(risk.reasons) ? risk.reasons : []), now(), cmdId,
+  );
 }
 
 export function listBrowserCommandLogs(limit = 50): BrowserCommandLogEntry[] {
   initBrowserCommandLogSchema();
   const capped = Math.max(1, Math.min(200, Math.floor(limit)));
-  const rows = getDb()
-    .prepare("SELECT * FROM browser_command_log ORDER BY created_at DESC LIMIT ?")
-    .all(capped) as Array<Record<string, unknown>>;
-  return rows.map(rowToEntry);
+  return queryAll<Record<string, unknown>>("SELECT * FROM browser_command_log ORDER BY created_at DESC LIMIT ?", capped)
+    .map(rowToEntry);
 }
 
 export function getBrowserCommandLog(cmdId: string): BrowserCommandLogEntry | null {
   initBrowserCommandLogSchema();
-  const row = getDb().prepare("SELECT * FROM browser_command_log WHERE cmd_id=?").get(cmdId) as Record<string, unknown> | undefined;
+  const row = queryOne<Record<string, unknown>>("SELECT * FROM browser_command_log WHERE cmd_id=?", cmdId);
   return row ? rowToEntry(row) : null;
 }
 
 function rowToEntry(row: Record<string, unknown>): BrowserCommandLogEntry {
+  const text = (value: unknown) => typeof value === "string" ? value : null;
   return {
     cmd_id: String(row.cmd_id),
     type: String(row.type),
     status: String(row.status) as BrowserCommandStatus,
-    host: typeof row.host === "string" ? row.host : null,
+    host: text(row.host),
     tab_id: typeof row.tab_id === "number" ? row.tab_id : null,
     summary: String(row.summary ?? ""),
     retryable: Number(row.retryable) === 1,
     retry_payload: parsePayload(row.retry_payload),
-    risk_level: typeof row.risk_level === "string" ? row.risk_level : null,
-    risk_reasons: parseStringArray(row.risk_reasons),
-    last_phase: typeof row.last_phase === "string" ? row.last_phase : null,
-    last_progress_at: typeof row.last_progress_at === "string" ? row.last_progress_at : null,
-    error: typeof row.error === "string" ? row.error : null,
+    risk_level: text(row.risk_level),
+    risk_reasons: parseJsonArrayColumn(row.risk_reasons).filter((v): v is string => typeof v === "string"),
+    last_phase: text(row.last_phase),
+    last_progress_at: text(row.last_progress_at),
+    error: text(row.error),
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
-    completed_at: typeof row.completed_at === "string" ? row.completed_at : null,
+    completed_at: text(row.completed_at),
   };
 }
 
 function parsePayload(raw: unknown): BrowserCommandPayload | null {
   if (typeof raw !== "string" || raw.length === 0) return null;
   try { return JSON.parse(raw) as BrowserCommandPayload; } catch { return null; }
-}
-
-function parseStringArray(raw: unknown): string[] {
-  if (typeof raw !== "string") return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
-  } catch {
-    return [];
-  }
 }
 
 function extractTabId(data: unknown): number | null {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
+import { queryAll, queryOne, runSql } from "./sql";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -77,37 +77,24 @@ const now = () => new Date().toISOString();
 // ---------------------------------------------------------------------------
 
 export function listBridges(): BridgeRow[] {
-  return getDb()
-    .prepare("SELECT * FROM bridges ORDER BY created_at ASC")
-    .all() as unknown as BridgeRow[];
+  return queryAll<BridgeRow>("SELECT * FROM bridges ORDER BY created_at ASC");
 }
 
 export function getBridge(id: string): BridgeRow | null {
-  return (getDb().prepare("SELECT * FROM bridges WHERE id=?").get(id) as BridgeRow | undefined) ?? null;
+  return queryOne<BridgeRow>("SELECT * FROM bridges WHERE id=?", id);
 }
 
 export function createBridge(input: { kind: BridgeKind; name: string }): BridgeRow {
   const id = randomUUID();
   const t = now();
-  getDb()
-    .prepare(
-      `INSERT INTO bridges (id, kind, name, status, qr, last_error, paired_id, enabled, forward_group_profile_updates, forward_group_participants_updates, created_at, updated_at)
-       VALUES (?, ?, ?, 'disconnected', NULL, NULL, NULL, 0, 1, 1, ?, ?)`,
-    )
-    .run(id, input.kind, input.name, t, t);
+  runSql(
+    `INSERT INTO bridges (id, kind, name, status, qr, last_error, paired_id, enabled, forward_group_profile_updates, forward_group_participants_updates, created_at, updated_at)
+     VALUES (?, ?, ?, 'disconnected', NULL, NULL, NULL, 0, 1, 1, ?, ?)`,
+    id, input.kind, input.name, t, t,
+  );
   return {
-    id,
-    kind: input.kind,
-    name: input.name,
-    status: "disconnected",
-    qr: null,
-    last_error: null,
-    paired_id: null,
-    enabled: 0,
-    forward_group_profile_updates: 1,
-    forward_group_participants_updates: 1,
-    created_at: t,
-    updated_at: t,
+    id, kind: input.kind, name: input.name, status: "disconnected", qr: null, last_error: null, paired_id: null,
+    enabled: 0, forward_group_profile_updates: 1, forward_group_participants_updates: 1, created_at: t, updated_at: t,
   };
 }
 
@@ -117,52 +104,43 @@ export function updateBridge(
 ): BridgeRow | null {
   const existing = getBridge(id);
   if (!existing) return null;
+  // `null` is a meaningful value for the nullable columns, so only `undefined` keeps the stored one.
+  const patched = <K extends keyof typeof patch>(key: K) => (patch[key] !== undefined ? patch[key] : existing[key]) as BridgeRow[K];
   const merged: BridgeRow = {
     ...existing,
     name: patch.name ?? existing.name,
     enabled: patch.enabled ?? existing.enabled,
     status: patch.status ?? existing.status,
-    qr: patch.qr !== undefined ? patch.qr : existing.qr,
-    last_error: patch.last_error !== undefined ? patch.last_error : existing.last_error,
-    paired_id: patch.paired_id !== undefined ? patch.paired_id : existing.paired_id,
-    forward_group_profile_updates:
-      patch.forward_group_profile_updates !== undefined
-        ? patch.forward_group_profile_updates
-        : existing.forward_group_profile_updates,
-    forward_group_participants_updates:
-      patch.forward_group_participants_updates !== undefined
-        ? patch.forward_group_participants_updates
-        : existing.forward_group_participants_updates,
+    qr: patched("qr"),
+    last_error: patched("last_error"),
+    paired_id: patched("paired_id"),
+    forward_group_profile_updates: patched("forward_group_profile_updates"),
+    forward_group_participants_updates: patched("forward_group_participants_updates"),
     updated_at: now(),
   };
-  getDb()
-    .prepare(
-      `UPDATE bridges
-       SET name=?, enabled=?, status=?, qr=?, last_error=?, paired_id=?, forward_group_profile_updates=?, forward_group_participants_updates=?, updated_at=?
-       WHERE id=?`,
-    )
-    .run(
-      merged.name,
-      merged.enabled,
-      merged.status,
-      merged.qr,
-      merged.last_error,
-      merged.paired_id,
-      merged.forward_group_profile_updates,
-      merged.forward_group_participants_updates,
-      merged.updated_at,
-      id,
-    );
+  runSql(
+    `UPDATE bridges
+     SET name=?, enabled=?, status=?, qr=?, last_error=?, paired_id=?, forward_group_profile_updates=?, forward_group_participants_updates=?, updated_at=?
+     WHERE id=?`,
+    merged.name,
+    merged.enabled,
+    merged.status,
+    merged.qr,
+    merged.last_error,
+    merged.paired_id,
+    merged.forward_group_profile_updates,
+    merged.forward_group_participants_updates,
+    merged.updated_at,
+    id,
+  );
   return merged;
 }
 
 export function deleteBridge(id: string): boolean {
   return withDbTransaction(() => {
-    const db = getDb();
-    db.prepare("DELETE FROM bridge_routes WHERE bridge_id=?").run(id);
-    db.prepare("DELETE FROM bridge_ignores WHERE bridge_id=?").run(id);
-    const r = db.prepare("DELETE FROM bridges WHERE id=?").run(id);
-    return r.changes > 0;
+    runSql("DELETE FROM bridge_routes WHERE bridge_id=?", id);
+    runSql("DELETE FROM bridge_ignores WHERE bridge_id=?", id);
+    return runSql("DELETE FROM bridges WHERE id=?", id) > 0;
   });
 }
 
@@ -171,19 +149,15 @@ export function deleteBridge(id: string): boolean {
 // ---------------------------------------------------------------------------
 
 export function listRoutes(bridgeId: string): BridgeRouteRow[] {
-  return getDb()
-    .prepare("SELECT * FROM bridge_routes WHERE bridge_id=? ORDER BY created_at ASC")
-    .all(bridgeId) as unknown as BridgeRouteRow[];
+  return queryAll<BridgeRouteRow>("SELECT * FROM bridge_routes WHERE bridge_id=? ORDER BY created_at ASC", bridgeId);
 }
 
 export function getRoute(id: string): BridgeRouteRow | null {
-  return (getDb().prepare("SELECT * FROM bridge_routes WHERE id=?").get(id) as BridgeRouteRow | undefined) ?? null;
+  return queryOne<BridgeRouteRow>("SELECT * FROM bridge_routes WHERE id=?", id);
 }
 
 export function findRoute(bridgeId: string, remoteJid: string): BridgeRouteRow | null {
-  return (getDb()
-    .prepare("SELECT * FROM bridge_routes WHERE bridge_id=? AND remote_jid=?")
-    .get(bridgeId, remoteJid) as BridgeRouteRow | undefined) ?? null;
+  return queryOne<BridgeRouteRow>("SELECT * FROM bridge_routes WHERE bridge_id=? AND remote_jid=?", bridgeId, remoteJid);
 }
 
 export function createRoute(input: {
@@ -198,23 +172,14 @@ export function createRoute(input: {
   const t = now();
   const silent = input.silent_mode ? 1 : 0;
   const respondTo = input.respond_to ?? "counterpart";
-  getDb()
-    .prepare(
-      `INSERT INTO bridge_routes (id, bridge_id, remote_jid, agent_id, label, silent_mode, respond_to, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(id, input.bridge_id, input.remote_jid, input.agent_id, input.label ?? null, silent, respondTo, t, t);
+  runSql(
+    `INSERT INTO bridge_routes (id, bridge_id, remote_jid, agent_id, label, silent_mode, respond_to, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id, input.bridge_id, input.remote_jid, input.agent_id, input.label ?? null, silent, respondTo, t, t,
+  );
   return {
-    id,
-    bridge_id: input.bridge_id,
-    remote_jid: input.remote_jid,
-    agent_id: input.agent_id,
-    label: input.label ?? null,
-    silent_mode: silent,
-    respond_to: respondTo,
-    last_seen_ts: null,
-    created_at: t,
-    updated_at: t,
+    id, bridge_id: input.bridge_id, remote_jid: input.remote_jid, agent_id: input.agent_id, label: input.label ?? null,
+    silent_mode: silent, respond_to: respondTo, last_seen_ts: null, created_at: t, updated_at: t,
   };
 }
 
@@ -239,15 +204,13 @@ export function updateRoute(
     respond_to: patch.respond_to ?? existing.respond_to,
     updated_at: now(),
   };
-  getDb()
-    .prepare("UPDATE bridge_routes SET remote_jid=?, agent_id=?, label=?, silent_mode=?, respond_to=?, updated_at=? WHERE id=?")
-    .run(merged.remote_jid, merged.agent_id, merged.label, merged.silent_mode, merged.respond_to, merged.updated_at, id);
+  runSql("UPDATE bridge_routes SET remote_jid=?, agent_id=?, label=?, silent_mode=?, respond_to=?, updated_at=? WHERE id=?",
+    merged.remote_jid, merged.agent_id, merged.label, merged.silent_mode, merged.respond_to, merged.updated_at, id);
   return merged;
 }
 
 export function deleteRoute(id: string): boolean {
-  const r = getDb().prepare("DELETE FROM bridge_routes WHERE id=?").run(id);
-  return r.changes > 0;
+  return runSql("DELETE FROM bridge_routes WHERE id=?", id) > 0;
 }
 
 // Catch-up watermark. The WhatsApp adapter calls this with the
@@ -258,11 +221,10 @@ export function deleteRoute(id: string): boolean {
 // (catch-all routing handles those at the dispatcher layer).
 export function bumpRouteLastSeenTs(bridgeId: string, remoteJid: string, ts: number): void {
   if (!Number.isFinite(ts) || ts <= 0) return;
-  getDb()
-    .prepare(
-      "UPDATE bridge_routes SET last_seen_ts=? WHERE bridge_id=? AND remote_jid=? AND (last_seen_ts IS NULL OR last_seen_ts < ?)",
-    )
-    .run(ts, bridgeId, remoteJid, ts);
+  runSql(
+    "UPDATE bridge_routes SET last_seen_ts=? WHERE bridge_id=? AND remote_jid=? AND (last_seen_ts IS NULL OR last_seen_ts < ?)",
+    ts, bridgeId, remoteJid, ts,
+  );
 }
 
 // Per-chat watermarks for every explicitly routed chat on a bridge, loaded
@@ -270,9 +232,9 @@ export function bumpRouteLastSeenTs(bridgeId: string, remoteJid: string, ts: num
 // bridge-wide maximum would drop chat B's offline backlog as soon as a newer
 // message from chat A had been delivered.
 export function getRouteLastSeenTsMap(bridgeId: string): Map<string, number> {
-  const rows = getDb()
-    .prepare("SELECT remote_jid, last_seen_ts FROM bridge_routes WHERE bridge_id=? AND last_seen_ts IS NOT NULL")
-    .all(bridgeId) as Array<{ remote_jid: string; last_seen_ts: number }>;
+  const rows = queryAll<{ remote_jid: string; last_seen_ts: number }>(
+    "SELECT remote_jid, last_seen_ts FROM bridge_routes WHERE bridge_id=? AND last_seen_ts IS NOT NULL", bridgeId,
+  );
   return new Map(rows.map((r) => [r.remote_jid, r.last_seen_ts]));
 }
 
@@ -287,16 +249,11 @@ export function getRouteLastSeenTsMap(bridgeId: string): Map<string, number> {
 // ---------------------------------------------------------------------------
 
 export function listIgnores(bridgeId: string): BridgeIgnoreRow[] {
-  return getDb()
-    .prepare("SELECT * FROM bridge_ignores WHERE bridge_id=? ORDER BY created_at ASC")
-    .all(bridgeId) as unknown as BridgeIgnoreRow[];
+  return queryAll<BridgeIgnoreRow>("SELECT * FROM bridge_ignores WHERE bridge_id=? ORDER BY created_at ASC", bridgeId);
 }
 
 export function isIgnored(bridgeId: string, remoteJid: string): boolean {
-  const row = getDb()
-    .prepare("SELECT 1 FROM bridge_ignores WHERE bridge_id=? AND remote_jid=? LIMIT 1")
-    .get(bridgeId, remoteJid) as { 1: number } | undefined;
-  return !!row;
+  return !!queryOne("SELECT 1 FROM bridge_ignores WHERE bridge_id=? AND remote_jid=? LIMIT 1", bridgeId, remoteJid);
 }
 
 /**
@@ -312,24 +269,11 @@ export function addIgnore(input: {
 }): BridgeIgnoreRow {
   const id = randomUUID();
   const t = now();
-  getDb()
-    .prepare(
-      `INSERT INTO bridge_ignores (id, bridge_id, remote_jid, label, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    )
-    .run(id, input.bridge_id, input.remote_jid, input.label ?? null, t);
-  return {
-    id,
-    bridge_id: input.bridge_id,
-    remote_jid: input.remote_jid,
-    label: input.label ?? null,
-    created_at: t,
-  };
+  runSql("INSERT INTO bridge_ignores (id, bridge_id, remote_jid, label, created_at) VALUES (?, ?, ?, ?, ?)",
+    id, input.bridge_id, input.remote_jid, input.label ?? null, t);
+  return { id, bridge_id: input.bridge_id, remote_jid: input.remote_jid, label: input.label ?? null, created_at: t };
 }
 
 export function removeIgnore(bridgeId: string, remoteJid: string): boolean {
-  const r = getDb()
-    .prepare("DELETE FROM bridge_ignores WHERE bridge_id=? AND remote_jid=?")
-    .run(bridgeId, remoteJid);
-  return r.changes > 0;
+  return runSql("DELETE FROM bridge_ignores WHERE bridge_id=? AND remote_jid=?", bridgeId, remoteJid) > 0;
 }

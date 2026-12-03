@@ -7,6 +7,7 @@
 // Keys follow the same compound format as tool-secrets: `<toolName>:<slotKey>`.
 
 import { getMemory, putMemory, deleteMemory } from "@/lib/stores/memory";
+import { parseJsonSafe } from "@/lib/utils/json";
 
 const NAMESPACE = "tool-config";
 const NAME_RE = /^[a-z0-9_-]+$/i;
@@ -31,13 +32,8 @@ function compoundKey(toolName: string, key: string): string {
 export function getToolConfig(toolName: string, key: string): string | null {
   if (!validName(toolName) || !validName(key)) return null;
   const row = getMemory(NAMESPACE, compoundKey(toolName, key));
-  if (!row) return null;
-  try {
-    const v = JSON.parse(row.value);
-    return typeof v === "string" ? v : null;
-  } catch {
-    return null;
-  }
+  const v = row ? parseJsonSafe<unknown>(row.value) : null;
+  return typeof v === "string" ? v : null;
 }
 
 export function setToolConfig(toolName: string, key: string, value: string): void {
@@ -59,8 +55,5 @@ export function describeToolConfig(
   slots: ToolConfigSlot[],
 ): Array<ToolConfigSlot & { value: string | null }> {
   if (!validName(toolName)) return slots.map((s) => ({ ...s, value: null }));
-  return slots.map((s) => ({
-    ...s,
-    value: getToolConfig(toolName, s.key),
-  }));
+  return slots.map((s) => ({ ...s, value: getToolConfig(toolName, s.key) }));
 }

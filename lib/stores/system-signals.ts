@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
+import { queryAll, queryOne, runSql } from "./sql";
 import { interruptBackgroundResults, finishBackgroundResult, BACKGROUND_RESULT_RETENTION_MS } from "./background-results";
 
 export const systemSignalKindSchema = z.enum([
@@ -43,9 +44,9 @@ export function withSystemSignalTransaction<Result>(work: () => Result): Result 
 export function beginSystemOperation(input: OperationInput): string {
   const value = operationSchema.parse(input);
   const db = getDb();
-  const owner = db.prepare("SELECT agent_id FROM threads WHERE thread_id=?").get(value.threadId) as { agent_id: string } | undefined;
+  const owner = queryOne<{ agent_id: string }>("SELECT agent_id FROM threads WHERE thread_id=?", value.threadId);
   if (owner?.agent_id !== value.agentId) throw new Error("System signal target does not own the thread");
-  const existing = db.prepare("SELECT * FROM runtime_operations WHERE id=?").get(value.operationId) as OperationRow | undefined;
+  const existing = getSystemOperation(value.operationId);
   if (existing) {
     if (existing.agent_id !== value.agentId || existing.thread_id !== value.threadId || existing.kind !== value.kind) {
       throw new Error("System operation correlation belongs to a different target or kind");
@@ -65,14 +66,13 @@ export function beginSystemOperation(input: OperationInput): string {
 }
 
 export function getSystemOperation(operationId: string): OperationRow | null {
-  return (getDb().prepare("SELECT * FROM runtime_operations WHERE id=?").get(operationId) as OperationRow | undefined) ?? null;
+  return queryOne<OperationRow>("SELECT * FROM runtime_operations WHERE id=?", operationId);
 }
 
 export function restartOperationIdForThread(threadId: unknown): string | null {
   if (typeof threadId !== "string") return null;
-  const row = getDb().prepare(`SELECT msg_id FROM messages WHERE thread_id=? AND role='user' AND category IS NULL
-    ORDER BY rowid DESC LIMIT 1`).get(threadId) as { msg_id: string } | undefined;
-  return row?.msg_id ?? null;
+  return queryOne<{ msg_id: string }>(`SELECT msg_id FROM messages WHERE thread_id=? AND role='user' AND category IS NULL
+    ORDER BY rowid DESC LIMIT 1`, threadId)?.msg_id ?? null;
 }
 
 function publish(operation: OperationRow, kind: SystemSignalKind, payload: SignalPayload): SystemSignalRow {
@@ -98,22 +98,19 @@ function publish(operation: OperationRow, kind: SystemSignalKind, payload: Signa
 export function emitSystemSignal(input: OperationInput & { kind: SystemSignalKind }): SystemSignalRow {
   return withSystemSignalTransaction(() => {
     beginSystemOperation(input);
-    const operation = getDb().prepare("SELECT * FROM runtime_operations WHERE id=?").get(input.operationId) as unknown as OperationRow;
+    const operation = getSystemOperation(input.operationId)!;
     const event = publish(operation, input.kind, input.payload ?? {});
-    getDb().prepare("UPDATE runtime_operations SET state='completed',updated_at=? WHERE id=? AND state='accepted'")
-      .run(Date.now(), operation.id);
+    runSql("UPDATE runtime_operations SET state='completed',updated_at=? WHERE id=? AND state='accepted'", Date.now(), operation.id);
     return event;
   });
 }
 
 export function finishSystemOperation(operationId: string, state: "completed" | "failed" | "outcome_unknown", kind: SystemSignalKind, payload: SignalPayload = {}): void {
   withSystemSignalTransaction(() => {
-    const db = getDb();
-    const operation = db.prepare("SELECT * FROM runtime_operations WHERE id=?").get(operationId) as OperationRow | undefined;
+    const operation = getSystemOperation(operationId);
     if (!operation || operation.state !== "accepted") return;
     publish(operation, kind, payload);
-    db.prepare("UPDATE runtime_operations SET state=?,updated_at=? WHERE id=? AND state='accepted'")
-      .run(state, Date.now(), operationId);
+    runSql("UPDATE runtime_operations SET state=?,updated_at=? WHERE id=? AND state='accepted'", state, Date.now(), operationId);
   });
 }
 
@@ -133,9 +130,9 @@ export function finishBackgroundOperation(key: string, status: "done" | "error",
 
 function retryDelivery(eventId: string, attempts: number, failureCode: string, now: number): void {
   const delay = Math.min(60_000, 1000 * 2 ** Math.max(0, attempts - 1)) + Math.floor(Math.random() * 250);
-  getDb().prepare(`UPDATE signal_deliveries SET state=?,available_at=?,lease_token=NULL,lease_instance=NULL,
-    lease_until=NULL,failure_code=?,updated_at=? WHERE event_id=?`)
-    .run(attempts >= MAX_ATTEMPTS ? "dead_letter" : "ready", now + delay, failureCode, now, eventId);
+  runSql(`UPDATE signal_deliveries SET state=?,available_at=?,lease_token=NULL,lease_instance=NULL,
+    lease_until=NULL,failure_code=?,updated_at=? WHERE event_id=?`,
+    attempts >= MAX_ATTEMPTS ? "dead_letter" : "ready", now + delay, failureCode, now, eventId);
   if (attempts >= MAX_ATTEMPTS) console.warn("[system-signals] delivery dead-lettered", { event_id: eventId, failure_code: failureCode });
 }
 
@@ -192,8 +189,8 @@ export function acknowledgeSystemSignals(batch: SystemSignalBatch): boolean {
 
 export function releaseSystemSignals(batch: SystemSignalBatch, failureCode = "turn_failed"): void {
   withSystemSignalTransaction(() => {
-    const rows = getDb().prepare("SELECT event_id,attempts FROM signal_deliveries WHERE lease_token=? AND state='leased'")
-      .all(batch.leaseToken) as Array<{ event_id: string; attempts: number }>;
+    const rows = queryAll<{ event_id: string; attempts: number }>(
+      "SELECT event_id,attempts FROM signal_deliveries WHERE lease_token=? AND state='leased'", batch.leaseToken);
     for (const row of rows) retryDelivery(row.event_id, row.attempts, failureCode, Date.now());
   });
 }
@@ -228,15 +225,14 @@ export function commitSystemSignalTranscript<Result>(batch: SystemSignalBatch, p
 }
 
 export function reconcileSystemSignals(instanceId: string): number {
-  const rows = getDb().prepare("SELECT * FROM runtime_operations WHERE state='accepted' AND origin_instance<>?")
-    .all(instanceId) as unknown as OperationRow[];
+  const rows = queryAll<OperationRow>("SELECT * FROM runtime_operations WHERE state='accepted' AND origin_instance<>?", instanceId);
   let completed = 0;
   for (const row of rows) {
     if (row.kind === "restart") {
       finishSystemOperation(row.id, "completed", "runtime.restart.completed", { restarted: true, protected_state_available: true });
       completed++;
     } else if (row.kind === "background_tool") {
-      const result = getDb().prepare("SELECT status,expires_at FROM background_tool_results WHERE key=?").get(row.id) as { status: string; expires_at: number } | undefined;
+      const result = queryOne<{ status: string; expires_at: number }>("SELECT status,expires_at FROM background_tool_results WHERE key=?", row.id);
       if (result && result.status !== "pending") {
         finishSystemOperation(row.id, result.status === "done" ? "completed" : "failed",
           result.status === "done" ? "background_tool.completed" : "background_tool.failed", {
@@ -255,14 +251,14 @@ export function reconcileSystemSignals(instanceId: string): number {
   for (const row of approvals) {
     const proposalId = JSON.parse(row.payload).proposal_id as string;
     withSystemSignalTransaction(() => {
-      getDb().prepare("UPDATE pending_actions SET status='failed',result=?,decided_at=? WHERE id=? AND status='pending'")
-        .run(JSON.stringify({ error: "Approval application interrupted; external outcome unknown. Verify before retrying." }), new Date().toISOString(), proposalId);
+      runSql("UPDATE pending_actions SET status='failed',result=?,decided_at=? WHERE id=? AND status='pending'",
+        JSON.stringify({ error: "Approval application interrupted; external outcome unknown. Verify before retrying." }), new Date().toISOString(), proposalId);
       finishSystemOperation(row.id, "outcome_unknown", "approval.failed", { proposal_id: proposalId, status: "failed", outcome: "unknown" });
     });
     completed++;
   }
-  const leases = getDb().prepare("SELECT event_id,attempts FROM signal_deliveries WHERE state='leased' AND lease_instance<>?")
-    .all(instanceId) as Array<{ event_id: string; attempts: number }>;
+  const leases = queryAll<{ event_id: string; attempts: number }>(
+    "SELECT event_id,attempts FROM signal_deliveries WHERE state='leased' AND lease_instance<>?", instanceId);
   for (const row of leases) retryDelivery(row.event_id, row.attempts, "instance_restarted", Date.now());
   interruptBackgroundResults(instanceId);
   pruneAcknowledgedSystemSignals();
@@ -271,47 +267,43 @@ export function reconcileSystemSignals(instanceId: string): number {
 
 function pruneAcknowledgedSystemSignals(): void {
   const cutoff = Date.now() - 7 * 24 * 60 * 60_000;
-  getDb().prepare(`DELETE FROM runtime_operations WHERE state<>'accepted' AND updated_at<?
+  runSql(`DELETE FROM runtime_operations WHERE state<>'accepted' AND updated_at<?
     AND NOT EXISTS (SELECT 1 FROM signal_events e JOIN signal_deliveries d ON d.event_id=e.id
-      WHERE e.operation_id=runtime_operations.id AND (d.state<>'acknowledged' OR d.updated_at>=?))`)
-    .run(cutoff, cutoff);
+      WHERE e.operation_id=runtime_operations.id AND (d.state<>'acknowledged' OR d.updated_at>=?))`, cutoff, cutoff);
 }
 
 export function systemSignalDiagnostics(agentId: string, threadId: string): Array<{ state: string; count: number; oldest_at: number }> {
-  return getDb().prepare(`SELECT d.state,COUNT(*) AS count,MIN(e.created_at) AS oldest_at FROM signal_deliveries d
-    JOIN signal_events e ON e.id=d.event_id WHERE e.agent_id=? AND e.thread_id=? GROUP BY d.state`)
-    .all(agentId, threadId) as Array<{ state: string; count: number; oldest_at: number }>;
+  return queryAll<{ state: string; count: number; oldest_at: number }>(`SELECT d.state,COUNT(*) AS count,MIN(e.created_at) AS oldest_at
+    FROM signal_deliveries d JOIN signal_events e ON e.id=d.event_id WHERE e.agent_id=? AND e.thread_id=? GROUP BY d.state`, agentId, threadId);
 }
 
 export function dueSystemSignalThreads(): string[] {
   quarantineChangedTargets();
-  const rows = getDb().prepare(`SELECT e.thread_id,MIN(e.seq) AS first_seq FROM signal_events e JOIN signal_deliveries d ON d.event_id=e.id
+  const rows = queryAll<{ thread_id: string }>(`SELECT e.thread_id,MIN(e.seq) AS first_seq FROM signal_events e JOIN signal_deliveries d ON d.event_id=e.id
     JOIN threads t ON t.thread_id=e.thread_id AND t.agent_id=e.agent_id
     WHERE d.wake_eligible=1 AND (d.state='ready' AND d.available_at<=? OR d.state='leased' AND d.lease_until<=?)
-    GROUP BY e.thread_id ORDER BY first_seq LIMIT 20`).all(Date.now(), Date.now()) as Array<{ thread_id: string }>;
+    GROUP BY e.thread_id ORDER BY first_seq LIMIT 20`, Date.now(), Date.now());
   return rows.map((row) => row.thread_id);
 }
 
 export function deferFailedSignalWakeup(threadId: string): void {
   withSystemSignalTransaction(() => {
     const now = Date.now();
-    const rows = getDb().prepare(`SELECT d.event_id,d.attempts FROM signal_deliveries d JOIN signal_events e ON e.id=d.event_id
-      WHERE e.thread_id=? AND d.wake_eligible=1 AND d.state='ready' AND d.available_at<=?`)
-      .all(threadId, now) as Array<{ event_id: string; attempts: number }>;
+    const rows = queryAll<{ event_id: string; attempts: number }>(`SELECT d.event_id,d.attempts FROM signal_deliveries d
+      JOIN signal_events e ON e.id=d.event_id WHERE e.thread_id=? AND d.wake_eligible=1 AND d.state='ready' AND d.available_at<=?`, threadId, now);
     for (const row of rows) {
-      getDb().prepare("UPDATE signal_deliveries SET attempts=attempts+1 WHERE event_id=?").run(row.event_id);
+      runSql("UPDATE signal_deliveries SET attempts=attempts+1 WHERE event_id=?", row.event_id);
       retryDelivery(row.event_id, row.attempts + 1, "wake_preparation_failed", now);
     }
   });
 }
 
 function quarantineChangedTargets(): void {
-  const rows = getDb().prepare(`SELECT d.event_id FROM signal_deliveries d JOIN signal_events e ON e.id=d.event_id
-    JOIN threads t ON t.thread_id=e.thread_id WHERE t.agent_id<>e.agent_id AND d.state IN ('ready','leased') LIMIT 50`)
-    .all() as Array<{ event_id: string }>;
+  const rows = queryAll<{ event_id: string }>(`SELECT d.event_id FROM signal_deliveries d JOIN signal_events e ON e.id=d.event_id
+    JOIN threads t ON t.thread_id=e.thread_id WHERE t.agent_id<>e.agent_id AND d.state IN ('ready','leased') LIMIT 50`);
   for (const row of rows) {
-    getDb().prepare(`UPDATE signal_deliveries SET state='dead_letter',failure_code='target_changed',lease_token=NULL,
-      lease_instance=NULL,lease_until=NULL,updated_at=? WHERE event_id=?`).run(Date.now(), row.event_id);
+    runSql(`UPDATE signal_deliveries SET state='dead_letter',failure_code='target_changed',lease_token=NULL,
+      lease_instance=NULL,lease_until=NULL,updated_at=? WHERE event_id=?`, Date.now(), row.event_id);
     console.warn("[system-signals] delivery quarantined after target change", { event_id: row.event_id });
   }
 }
