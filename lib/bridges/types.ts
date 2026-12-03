@@ -1,15 +1,4 @@
-/**
- * BridgeAdapter — protocol contract every channel implementation must satisfy.
- *
- * The runtime (`lib/bridges/runtime.ts`) owns the lifecycle (start/stop on
- * boot, on enable/disable, on re-pair); the dispatcher (`lib/bridges/dispatcher.ts`)
- * owns the inbound flow (resolve route → run agent → send reply). Concrete
- * adapters (WhatsApp via Baileys today; future Telegram/Slack/Discord)
- * implement this interface.
- *
- * The interface keeps concrete channels (WhatsApp, the inbound-only
- * system-events bridge) out of `dispatcher.ts` and `runtime.ts`.
- */
+// The channel contract; runtime.ts owns the lifecycle and dispatcher.ts the inbound flow.
 
 import type { ContentPart } from "@/lib/tools/runtime/types";
 import type { BridgeModuleInfo } from "@/api/types";
@@ -28,29 +17,20 @@ export interface InboundEvent {
 }
 
 /**
- * Per-delivery callback target for the `webhook` bridge. The HTTP receiver
- * reads it from the delivery's `X-Jarela-Reply-Url`, `X-Jarela-Reply-Token`,
- * and `X-Jarela-Device-Name` headers; the adapter holds it in memory keyed
- * by remote id. It is transport metadata only — never persisted, logged, or
- * placed in the agent prompt.
+ * Per-delivery callback target for the `webhook` bridge, read from the
+ * `X-Jarela-Reply-*` / `X-Jarela-Device-Name` headers. Transport metadata
+ * only: held in memory, never persisted, logged, or prompted.
  */
 export interface WebhookReplyTarget {
   /** Validated loopback http(s) URL that receives reply and typing POSTs. */
   url: string;
-  /** Optional bearer token sent verbatim on every reply/typing POST. */
+  /** Bearer token sent verbatim on every reply/typing POST. */
   token?: string | null;
-  /** Optional paired-device label used as the sender name in the prompt and chat card. */
+  /** Sender name shown in the prompt and chat card. */
   deviceName?: string | null;
 }
 
-/**
- * A validated inbound event delivered over the webhook bridge. An external
- * system POSTs this shape to the bridge's webhook endpoint; `type` is the
- * routing key (matched against the bridge's routes), `data` is the payload
- * the agent receives as JSON text, `role` lets the sender label who authored
- * the event, and `id` is an optional sender-assigned delivery id used to
- * drop replayed deliveries.
- */
+/** A validated inbound event POSTed to the webhook bridge endpoint. */
 export interface WebhookEvent {
   /** Routing key matched against bridge routes (exact id, comma list, or `*`). */
   type: string;
@@ -60,76 +40,42 @@ export interface WebhookEvent {
   role?: MessageRole;
   /** Optional sender-assigned delivery id used to de-duplicate replays. */
   id?: string | null;
-  /**
-   * In-memory reply target supplied by the transport. Present only when the
-   * sender expects the agent to answer; a routed delivery without it clears
-   * the chat's stored target and sends nothing back. Never persisted or
-   * included in the prompt.
-   */
+  /** In-memory reply target; absent when the sender expects no answer. */
   reply?: WebhookReplyTarget | null;
 }
 
-/** Outcome of one webhook delivery attempt. */
+/** Outcome of one delivery: reached a running adapter / replayed id / routed to the dispatcher. */
 export interface WebhookDeliveryResult {
-  /** The event passed validation and reached a running adapter. */
   accepted: boolean;
-  /** The delivery id matched a recent event, so nothing was dispatched. */
   duplicate: boolean;
-  /** A route matched and the inbound handler was invoked (fire-and-forget). */
   routed: boolean;
 }
 
 export interface InboundMessage {
   /** The remote chat identifier the adapter speaks (Baileys JID for WhatsApp). */
   remote_jid: string;
-  /** Best-effort human-readable label captured at receive time (push_name, contact display, etc.). */
+  /** Best-effort sender label captured at receive time. */
   push_name: string | null;
-  /** Best-effort chat label (group subject for groups, contact/display name for DMs). */
+  /** Best-effort chat label (group subject or contact name). */
   chat_name: string | null;
-  /**
-   * Authoritative sender JID for this message. For 1:1 fromMe messages this
-   * is the paired account, not the chat/contact JID.
-   */
+  /** Authoritative sender id; for 1:1 fromMe messages, the paired account. */
   sender_jid?: string | null;
-  /** Best-effort sender display name for this specific inbound message. */
   sender_name: string | null;
-  /** Plain text body (or media caption for messages whose payload is an image). */
+  /** Plain text body (or media caption). */
   text: string;
   /** Source message timestamp in ISO-8601 format, when provided by the platform. */
   timestamp: string | null;
-  /**
-   * Multi-modal attachments captured by the adapter (currently: WhatsApp
-   * image messages, downloaded and base64-encoded). Forwarded to the agent
-   * via the LLM's standard image input path. Empty/undefined for text-only
-   * messages and for adapters that don't support media.
-   */
+  /** Media captured by the adapter, forwarded through the agent's attachment path. */
   attachments?: ContentPart[];
   /** Adapter-specific message id (used for de-dup on adapter restart). */
   message_id: string | null;
-  /** Whether the chat is a group (informational only — routing is by JID either way). */
+  /** Informational only — routing is by remote id either way. */
   is_group: boolean;
-  /**
-    * Legacy group participant JID (Baileys `key.participant`, normalized).
-    * New adapters should set `sender_jid` for every message and may set this
-    * only for group compatibility.
-   */
+  /** Legacy group participant JID; new adapters set `sender_jid` instead. */
   participant_jid: string | null;
-  /**
-   * Who sent this message from the agent's perspective. Adapters map
-   * their platform-specific "who sent this" signal onto a `MessageRole`
-   * so the dispatcher's framing logic (`formatBridgePrompt`) is uniform
-   * across every bridge — see `lib/bridges/message-role.ts` for the
-   * semantics.
-   *
-   * For WhatsApp: `key.fromMe && !echo` → "user", otherwise "counterpart".
-   * (Adapter-side echo filtering means "agent" should never appear.)
-   */
+  /** Sender from the agent's perspective; see `message-role.ts`. */
   role: MessageRole;
-  /**
-   * Optional non-chat event metadata. Present when the adapter forwards a
-   * platform/system update (group subject change, participant promotion, …)
-   * instead of a regular user-authored chat message.
-   */
+  /** Present when the adapter forwards a platform/system update instead of a chat line. */
   event?: InboundEvent;
 }
 
@@ -139,21 +85,16 @@ export interface StatusUpdate {
   qr_data_url?: string | null;
   /** Human-readable error when status='error'. */
   error?: string | null;
-  /** Remote-account identifier once paired (e.g. WhatsApp phone JID, "+15551234@s.whatsapp.net"). */
+  /** Remote-account identifier once paired (e.g. WhatsApp phone JID). */
   paired_id?: string | null;
 }
 
 export type InboundHandler = (msg: InboundMessage) => void | Promise<void>;
 export type StatusHandler = (update: StatusUpdate) => void;
 
-/**
- * One chat known to the adapter. Populated from history sync, observed
- * inbound messages, and on-demand group metadata fetches. Used to power the
- * chat-picker in the UI so users don't have to know their JIDs.
- */
+/** One chat known to the adapter; powers the UI chat picker. */
 export interface ChatInfo {
   remote_jid: string;
-  /** Best-effort name (contact display name, group subject, or push_name fallback). */
   name: string | null;
   is_group: boolean;
   /** Unix ms of last observed activity (for ordering). null = never seen a message. */
@@ -161,55 +102,31 @@ export interface ChatInfo {
 }
 
 export interface BridgeAdapter {
-  /** Bridge row id (so handlers can correlate). */
   readonly bridge_id: string;
   /** Idempotent — calling twice is a no-op. */
   start(): Promise<void>;
-  /** Idempotent — calling twice is a no-op. Releases the underlying connection. */
+  /** Idempotent — releases the connection without wiping stored auth. */
   stop(): Promise<void>;
   /** Send a plain-text reply on this channel. Throws on transport error. */
   sendText(remote_jid: string, text: string): Promise<void>;
-  /**
-   * Show/hide a "typing…" indicator on the channel while the agent is
-   * processing the message. Best-effort — adapters whose transports
-   * don't support presence may no-op. Errors are swallowed by the caller.
-   */
+  /** Best-effort typing indicator; may no-op. The caller swallows errors. */
   sendTyping(remote_jid: string, typing: boolean): Promise<void>;
   /** Register handlers. Must be called BEFORE start(). */
   onInboundMessage(handler: InboundHandler): void;
   onStatusChange(handler: StatusHandler): void;
-  /**
-   * Snapshot of chats the adapter has observed since connecting. Returns
-   * an empty array if the adapter isn't connected or hasn't synced yet.
-   */
+  /** Chats observed since connecting; [] when not connected. */
   listChats?(): ChatInfo[];
-  /**
-   * Refresh the chat list on demand (e.g. fetch group metadata). Optional —
-   * adapters that have no out-of-band way to enumerate chats may no-op.
-   */
+  /** Refresh the chat list on demand (e.g. group metadata). */
   refreshChats?(): Promise<void>;
-  /**
-   * Verify a freeform user input (typically a phone number) maps to a
-   * chat on this channel and return its ChatInfo. Returns null if the
-   * input doesn't resolve to a real account. Used by the UI's "find by
-   * phone" search so users can route to a 1:1 chat that hasn't synced
-   * via history yet.
-   */
+  /** Resolve freeform input (typically a phone number) to a chat, or null. */
   lookupChat?(input: string): Promise<ChatInfo | null>;
-  /**
-   * Public https link that opens this chat in the platform's own app, or
-   * null when the platform has no permalink for it (e.g. WhatsApp groups).
-   * The dispatcher stamps it on the agent prompt so replies can link back.
-   */
+  /** Public https link that opens this chat in the platform's app, or null. */
   chatLink?(remote_jid: string): string | null;
 }
 
 /**
- * Optional adapter extension for HTTP-delivered push channels (the `webhook`
- * module). `deliverWebhookEvent` is called from the HTTP receiver, not from
- * a platform event loop: it validates the delivery against the route table
- * and reports accepted/duplicate/routed without awaiting the agent run, so
- * the caller returns as soon as the event is handed to the dispatcher.
+ * Extension for HTTP-delivered push channels: called from the HTTP receiver,
+ * it reports accepted/duplicate/routed without awaiting the agent run.
  */
 export interface InboundWebhookAdapter extends BridgeAdapter {
   deliverWebhookEvent(event: WebhookEvent): Promise<WebhookDeliveryResult>;

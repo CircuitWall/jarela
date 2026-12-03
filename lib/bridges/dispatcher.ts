@@ -56,22 +56,10 @@ async function sendBridgeReply(adapter: BridgeAdapter, remoteJid: string, reply:
 }
 
 /**
- * Handle one inbound message from a bridge adapter:
- *   1. Resolve the chat → agent route. Unrouted → publish an advisory
- *      event and drop. No thread created, no reply sent.
- *   2. Use `getOrCreateAgentThread(agent_id)` — one thread per agent stays
- *      (ADR-0141). An agent may serve several routes and one thread: the
- *      per-channel history window is scoped by `history_bridge_key`
- *      (`bridge_id:remote_jid`) stamped below on both the inbound and reply
- *      messages, and the reply goes back through the triggering route's
- *      adapter and remote id.
- *   3. Drive the agent via the canonical `runAgentTurn` helper used by
- *      every external context turn.
- *   4. Persist the assistant message and send the reply back through the
- *      adapter on the originating channel.
- *
- * Top-level try/catch — adapter callbacks must never throw into the Baileys
- * socket event handler (would tear down the WS).
+ * Handle one inbound message: resolve the route (unrouted → drop), open the
+ * agent's one thread (ADR-0141; `history_bridge_key` scopes history per
+ * channel), run the turn, and reply through the originating adapter. Never
+ * throws — adapter callbacks must not tear down a platform socket.
  */
 export async function handleInboundMessage(
   adapter: BridgeAdapter,
@@ -81,9 +69,6 @@ export async function handleInboundMessage(
     const target = resolveDispatchTarget(adapter, msg);
     if (!target) return;
     const { route, agentId, thread } = target;
-    // Stamp bridge/chat provenance + sender role onto every inbound prompt.
-    // Role framing (user / counterpart / agent) is shared across every
-    // bridge adapter via `formatBridgePrompt` — see lib/bridges/message-role.ts.
     const chatName = msg.chat_name ?? msg.push_name ?? "unknown";
     const senderJid = msg.sender_jid ?? msg.participant_jid ?? msg.remote_jid;
     const senderName = msg.sender_name ?? msg.push_name ?? senderJid;
@@ -125,79 +110,66 @@ export async function handleInboundMessage(
       bridge_id: adapter.bridge_id,
       chat_id: msg.remote_jid,
     };
-    // Keep typing outside the queue so users still see "thinking" while
-    // waiting behind other queued turns for the same thread.
+    // The delivery channel tells the agent it is answering on e.g. WhatsApp.
+    const bridge = getBridge(adapter.bridge_id);
+    // Typing runs outside the queue so users see "thinking" while queued.
     const stopTyping = beginTyping(adapter, msg.remote_jid, willReply);
 
-    let reply = "";
-    let suppressAssistant = false;
-    let aborted = false;
+    let result: Awaited<ReturnType<typeof runAgentTurn>>;
     try {
-      // Surface the bridge kind+name in the system prompt so the agent
-      // knows it's answering on e.g. WhatsApp — fixes the "I don't have
-      // access to WhatsApp" reply on bridge-delivered turns. Falls back
-      // to bridge_id when the row was deleted between fetch and dispatch.
-      const bridge = getBridge(adapter.bridge_id);
-      let result: Awaited<ReturnType<typeof runAgentTurn>>;
-      try {
-        result = await runAgentTurn({
-          thread_id: thread.thread_id,
-          queue_source: "bridge",
-          message: promptText,
-          attachments: msg.attachments,
-          user_category: "bridge",
-          assistant_category: "bridge",
-          user_message_metadata: { bridge_conversation: bridgeConversation },
-          assistant_message_metadata: { bridge_conversation: bridgeConversation },
-          history_bridge_key: bridgeConversation.key,
-          silent,
-          queue_lane: willReply ? "interactive" : "background",
-          queue_expires_at: willReply ? undefined : Date.now() + 5 * 60_000,
-          on_queue_state: (state) => {
-            updateAutomationActivity(activity.msg_id, {
-              state: state === "queued" ? "queued" : "checking",
-            });
-            publishActivity();
-          },
-          delivery_channel: {
-            kind: bridge?.kind ?? "bridge",
-            name: bridge?.name ?? null,
-          },
-        });
-      } catch (err) {
-        if (err instanceof QueueExpiredError) {
-          finalizeAutomationActivity(activity.msg_id, { disposition: "expired" });
+      result = await runAgentTurn({
+        thread_id: thread.thread_id,
+        queue_source: "bridge",
+        message: promptText,
+        attachments: msg.attachments,
+        user_category: "bridge",
+        assistant_category: "bridge",
+        user_message_metadata: { bridge_conversation: bridgeConversation },
+        assistant_message_metadata: { bridge_conversation: bridgeConversation },
+        history_bridge_key: bridgeConversation.key,
+        silent,
+        queue_lane: willReply ? "interactive" : "background",
+        queue_expires_at: willReply ? undefined : Date.now() + 5 * 60_000,
+        on_queue_state: (state) => {
+          updateAutomationActivity(activity.msg_id, {
+            state: state === "queued" ? "queued" : "checking",
+          });
           publishActivity();
-          return;
-        }
-        finalizeAutomationActivity(activity.msg_id, {
-          disposition: "failed",
-          error: errorMessage(err),
-        });
+        },
+        delivery_channel: {
+          kind: bridge?.kind ?? "bridge",
+          name: bridge?.name ?? null,
+        },
+      });
+    } catch (err) {
+      if (err instanceof QueueExpiredError) {
+        finalizeAutomationActivity(activity.msg_id, { disposition: "expired" });
         publishActivity();
-        throw err;
+        return;
       }
-      reply = result.assistantContent.trim();
-      suppressAssistant = result.skippedAssistant;
-      aborted = result.aborted;
+      finalizeAutomationActivity(activity.msg_id, {
+        disposition: "failed",
+        error: errorMessage(err),
+      });
+      publishActivity();
+      throw err;
     } finally {
       stopTyping();
     }
+    const reply = result.assistantContent.trim();
+    const suppressAssistant = result.skippedAssistant;
+    const preview = reply.replace(/\s+/g, " ").slice(0, 120);
 
-    // Outbound reply gate: silent_mode (master switch) AND respond_to
-    // (per-role trigger). Both must clear for a message to leave the
-    // dispatcher. The WhatsApp adapter also re-checks `route.silent_mode`
-    // inside its own sendText as a belt-and-suspenders guard, so even a
-    // tool that called adapter.sendText directly would be dropped.
+    // Reply gate: silent_mode AND respond_to must both clear (adapters may re-check silent_mode).
     const sendError = await sendBridgeReply(adapter, msg.remote_jid, reply, willReply);
 
-    finalizeAutomationActivity(activity.msg_id, aborted
+    finalizeAutomationActivity(activity.msg_id, result.aborted
       ? { disposition: "cancelled" }
       : sendError
       ? { disposition: "failed", error: sendError }
       : {
           disposition: reply.length > 0 && !suppressAssistant ? "action" : "no_action",
-          preview: suppressAssistant ? undefined : reply.replace(/\s+/g, " ").slice(0, 120),
+          preview: suppressAssistant ? undefined : preview,
         });
     publishActivity();
 
@@ -210,12 +182,11 @@ export async function handleInboundMessage(
         is_group: msg.is_group,
         thread_id: thread.thread_id,
         agent_id: agentId,
-        preview: suppressAssistant ? "" : reply.replace(/\s+/g, " ").slice(0, 120),
+        preview: suppressAssistant ? "" : preview,
         ts: Date.now(),
       });
     }
   } catch (err) {
-    const m = errorMessage(err);
-    console.error(`[bridge ${adapter.bridge_id}] dispatcher error on ${msg.remote_jid}:`, m);
+    console.error(`[bridge ${adapter.bridge_id}] dispatcher error on ${msg.remote_jid}:`, errorMessage(err));
   }
 }

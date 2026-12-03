@@ -36,6 +36,9 @@ Every channel implements [BridgeAdapter](./types.ts): `start`/`stop`,
 chat helpers. `start` is idempotent and reports status through the status
 handler; `stop` releases resources without wiping stored auth. Adapter callbacks
 must never throw into a platform event loop; catch and log with the bridge id.
+Extend [adapter-base.ts](./adapter-base.ts): `BaseBridgeAdapter` holds handler
+registration, `InProcessBridgeAdapter` adds the connectionless start/stop and
+detached dispatch, and `setBounded` caps recency-ordered maps.
 
 ### 2. Inbound-only and callback-backed channels
 

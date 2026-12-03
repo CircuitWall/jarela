@@ -1,6 +1,5 @@
-// Legacy bridge attachment paths remain readable for older messages. New
-// inbound media uses the canonical content-addressed store below.
-// Legacy layout: <dataDir>/bridge-attachments/<bridge_id>/<YYYY-MM-DD>/<id>-<safe-name>
+// New inbound media uses the canonical store; the legacy layout
+// <dataDir>/bridge-attachments/<bridge_id>/<YYYY-MM-DD>/<id>-<safe-name> stays readable.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -19,10 +18,8 @@ export const INLINE_MIME_PREFIXES: readonly string[] = ["image/"];
 
 export interface SaveAttachmentInput {
   bridge_id: string;
-  /** Best-effort source filename (may be missing — we'll synthesize one). */
   filename: string | null;
   media_type: string;
-  /** Optional adapter-side message id used to make filenames deterministic. */
   message_id?: string | null;
   buffer: Buffer;
 }
@@ -33,11 +30,7 @@ export interface SavedAttachment {
   sha256: string;
 }
 
-/**
- * Decide whether a buffer should be inlined as a `ContentPart` or
- * spilled to disk. Keeps small images inline so vision models still
- * work out-of-the-box; spills everything else.
- */
+/** Small images stay inline so vision models work; everything else is spilled. */
 export function shouldInline(media_type: string, size: number, limit = DEFAULT_INLINE_LIMIT_BYTES): boolean {
   if (size > limit) return false;
   return INLINE_MIME_PREFIXES.some((p) => media_type.startsWith(p));
@@ -60,18 +53,13 @@ function baseDir(): string {
 }
 
 function todayDir(): string {
-  // Local-time YYYY-MM-DD keeps directories human-scannable in the
-  // user's timezone. Cross-day boundary noise isn't worth UTC.
+  // Local-time YYYY-MM-DD keeps directories human-scannable.
   const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-// Strip path separators, control chars, and anything that would
-// surprise a Windows shell. Truncate so long captions can't blow
-// MAX_PATH (260) on Win32.
+// Strip path separators and control chars; truncate to stay under Win32 MAX_PATH.
 function safeFilename(name: string | null, fallback: string): string {
   const raw = (name ?? "").trim() || fallback;
   let s = raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_");
@@ -84,24 +72,15 @@ function safeFilename(name: string | null, fallback: string): string {
 }
 
 function safeBridgeId(id: string): string {
-  // bridge_id is internally generated but be defensive — refuse anything
-  // that could escape the attachments dir.
+  // Defensive: refuse anything that could escape the attachments dir.
   return id.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
-/**
- * Persist a bridge attachment to disk and return its absolute path.
- *
- * Idempotent on (bridge_id, message_id, filename): re-saving the same
- * inbound message overwrites the same file rather than fanning out
- * duplicates on adapter restart.
- */
+/** Persist a bridge attachment; idempotent on (bridge_id, message_id, filename). */
 export async function saveBridgeAttachment(input: SaveAttachmentInput): Promise<SavedAttachment> {
   const dir = path.join(baseDir(), safeBridgeId(input.bridge_id), todayDir());
   await fs.mkdir(dir, { recursive: true });
 
-  // Deterministic id when the adapter gave us a message id; fall back
-  // to a short random hex so concurrent unrelated messages can't collide.
   const idPart = (input.message_id ?? "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 32)
     || crypto.randomBytes(6).toString("hex");
   const fname = `${idPart}-${safeFilename(input.filename, "attachment")}`;
@@ -125,10 +104,8 @@ export interface PruneResult {
 }
 
 /**
- * Delete bridge attachments older than `maxAgeMs`. Best-effort: a
- * locked or vanished file is skipped silently. Empty per-day and
- * per-bridge directories are pruned afterwards so the tree doesn't
- * accumulate empty husks.
+ * Best-effort delete of bridge attachments older than `maxAgeMs`, then of
+ * the per-day and per-bridge directories left empty.
  */
 export async function pruneBridgeAttachments(opts: PruneOptions): Promise<PruneResult> {
   const root = baseDir();
@@ -160,25 +137,23 @@ export async function pruneBridgeAttachments(opts: PruneOptions): Promise<PruneR
         } catch { /* skip */ }
       }
 
-      try {
-        const remaining = await fs.readdir(dayDir);
-        if (remaining.length === 0) {
-          await fs.rmdir(dayDir);
-          result.removed_dirs++;
-        }
-      } catch { /* skip */ }
+      if (await removeIfEmpty(dayDir)) result.removed_dirs++;
     }
 
-    try {
-      const remaining = await fs.readdir(bridgeDir);
-      if (remaining.length === 0) {
-        await fs.rmdir(bridgeDir);
-        result.removed_dirs++;
-      }
-    } catch { /* skip */ }
+    if (await removeIfEmpty(bridgeDir)) result.removed_dirs++;
   }
 
   return result;
+}
+
+async function removeIfEmpty(dir: string): Promise<boolean> {
+  try {
+    if ((await fs.readdir(dir)).length > 0) return false;
+    await fs.rmdir(dir);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Test helper: absolute path to the root attachments dir. */

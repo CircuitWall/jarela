@@ -1,17 +1,6 @@
 /**
- * Bridge lifecycle manager.
- *
- * Owns a `Map<bridge_id, BridgeAdapter>` plus a `Map<bridge_id, StatusUpdate>`
- * of the latest known status per bridge (so the HTTP status endpoint can
- * return live QR / connection state without consulting the adapter directly).
- *
- * - `startAllBridges()` — called at app boot; scans `bridges` for
- *   `enabled=1` rows and spins up their adapters.
- * - `startBridge(id)` / `stopBridge(id)` / `restartBridge(id)` — called from
- *   the HTTP layer (toggle enabled, re-pair, delete).
- *
- * Pinned to globalThis so dev HMR doesn't double-start (same pattern as
- * lib/scheduler/index.ts).
+ * Bridge lifecycle manager: running adapters plus the latest status per
+ * bridge, pinned to globalThis so dev HMR does not double-start.
  */
 
 import { getBridge, listBridges, updateBridge } from "@/lib/stores/bridges";
@@ -55,7 +44,6 @@ function wireAdapter(adapter: BridgeAdapter): void {
   adapter.onInboundMessage((msg) => handleInboundMessage(adapter, msg));
   adapter.onStatusChange((update) => {
     state.status.set(adapter.bridge_id, update);
-    // Persist the user-visible bits so they survive a process restart.
     const patch: Parameters<typeof updateBridge>[1] = {
       status: update.status,
       qr: update.qr_data_url ?? null,
@@ -85,8 +73,7 @@ export async function startBridge(bridge_id: string): Promise<void> {
     await adapter.start();
   } catch (err) {
     state.adapters.delete(bridge_id);
-    const m = errorMessage(err);
-    updateBridge(bridge_id, { status: "error", last_error: m });
+    updateBridge(bridge_id, { status: "error", last_error: errorMessage(err) });
     throw err;
   }
 }
@@ -101,7 +88,6 @@ export async function stopBridge(bridge_id: string): Promise<void> {
       console.error(`[bridge ${bridge_id}] stop failed:`, err);
     }
   }
-  // Persist that the bridge is down (in case status callback didn't fire).
   updateBridge(bridge_id, { status: "disconnected", qr: null });
 }
 
@@ -129,79 +115,50 @@ export function isBridgeRunning(bridge_id: string): boolean {
   return state.adapters.has(bridge_id);
 }
 
-/**
- * Snapshot of chats the adapter has observed since connecting. Returns []
- * when the bridge isn't running yet. Triggers a background refresh so that
- * subsequent calls see newly-fetched group metadata.
- */
+/** Observed chats ([] when not running); kicks off a background refresh for the next poll. */
 export function listBridgeChats(bridge_id: string) {
   const adapter = state.adapters.get(bridge_id);
   if (!adapter?.listChats) return [];
-  // Fire-and-forget — refreshChats hits a WS round-trip; HTTP shouldn't
-  // wait. The next poll will pick up any new entries.
   void adapter.refreshChats?.().catch(() => { /* logged inside */ });
   return adapter.listChats();
 }
 
-/**
- * Look up a freeform phone number (or other identifier) against the bridge
- * and return the resolved chat if it exists, else null. Returns null also
- * if the bridge isn't running.
- */
+/** Resolve a freeform identifier on a running bridge, else null. */
 export async function lookupBridgeChat(bridge_id: string, input: string) {
   const adapter = state.adapters.get(bridge_id);
   if (!adapter?.lookupChat) return null;
   return adapter.lookupChat(input);
 }
 
-function isInboundWebhookAdapter(adapter: BridgeAdapter): adapter is InboundWebhookAdapter {
-  return typeof (adapter as Partial<InboundWebhookAdapter>).deliverWebhookEvent === "function";
-}
-
 /**
- * Deliver one validated webhook event to a running bridge's adapter.
- *
- * Returns null when the bridge is not running (no adapter in the lifecycle
- * map) or its module does not implement the inbound webhook extension, so
- * the HTTP receiver can answer without channel-specific knowledge.
- * Otherwise delegates to the adapter, which dedupes and dispatches
- * fire-and-forget; the returned accepted/duplicate/routed flags never wait
- * on an agent run.
+ * Deliver one validated webhook event to a running bridge's adapter. Returns
+ * null when the bridge is not running or does not accept webhooks; the flags
+ * never wait on an agent run.
  */
 export async function deliverInboundWebhook(
   bridge_id: string,
   event: WebhookEvent,
 ): Promise<WebhookDeliveryResult | null> {
-  const adapter = state.adapters.get(bridge_id);
-  if (!adapter || !isInboundWebhookAdapter(adapter)) return null;
+  const adapter = state.adapters.get(bridge_id) as Partial<InboundWebhookAdapter> | undefined;
+  if (typeof adapter?.deliverWebhookEvent !== "function") return null;
   return adapter.deliverWebhookEvent(event);
 }
 
-/**
- * Boot hook. Idempotent — safe to call from a layout module that may be
- * evaluated multiple times in Next.js dev HMR.
- */
+/** Boot hook; idempotent across Next.js dev HMR re-evaluation. */
 export async function startAllBridges(): Promise<void> {
   if (state.started) return;
   state.started = true;
-  const rows = listBridges();
-  for (const row of rows) {
+  for (const row of listBridges()) {
     if (row.enabled !== 1) continue;
     try {
       await startBridge(row.id);
     } catch (err) {
-      const m = errorMessage(err);
-      console.error(`[bridge ${row.id}] failed to start at boot:`, m);
-      // updateBridge already happened inside startBridge's catch.
+      console.error(`[bridge ${row.id}] failed to start at boot:`, errorMessage(err));
     }
   }
 }
 
-// Stop every running bridge. Called from the graceful-shutdown path so
-// WhatsApp WS sockets etc. close cleanly before the process exits. We
-// await in parallel — a single slow `adapter.stop()` shouldn't gate the
-// others — but the whole call is still bounded by the outer shutdown
-// timeout in `lib/lifecycle/shutdown.ts`.
+// Graceful shutdown: stop in parallel; bounded by the timeout in lib/lifecycle/shutdown.ts.
 export async function stopAllBridges(): Promise<void> {
   const ids = Array.from(state.adapters.keys());
   await Promise.allSettled(ids.map((id) => stopBridge(id)));
