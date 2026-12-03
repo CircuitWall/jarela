@@ -396,6 +396,22 @@ Unreleased runtime-operation consolidation also shares:
   [error utilities](../lib/utils/error.ts); other error owners retain ordinary
   message-only formatting.
 
+Unreleased codebase reduction ([ADR-0144](adr/0144-codebase-reduction-shared-helpers.md))
+gives each module its own shared helpers instead of a new cross-module layer.
+The containers, processes, persistence schemas and external dependencies in
+the diagrams above are unchanged:
+
+| Module | Shared helper | Replaces |
+| --- | --- | --- |
+| `lib/stores/` | [sql.ts](../lib/stores/sql.ts), [delegate-sessions.ts](../lib/stores/delegate-sessions.ts) | Hand-rolled `prepare().get/all/run` chains and JSON column parsing; two identical delegate session stores |
+| `lib/bridges/` | [adapter-base.ts](../lib/bridges/adapter-base.ts) | Handler registration and in-process start/stop/dispatch copied per adapter |
+| `lib/tools/` | [delegate-support.ts](../lib/tools/delegation/delegate-support.ts), [agent-context.ts](../lib/tools/support/agent-context.ts) | Workspace, label, progress and agent-id helpers copied across delegates and tools |
+| `lib/triggers/`, `lib/voice/` | [outcome.ts](../lib/triggers/handlers/outcome.ts), [wav.ts](../lib/voice/wav.ts) | Copied `task_completed` publishing and audio encoding |
+| `app/api/` | [route-helpers.ts](../app/api/v1/route-helpers.ts) and route-family helpers | Repeated JSON body reads, Server-Timing measurement, PIN and package gates |
+| `hooks/` | [hookUtils.ts](../hooks/hookUtils.ts) | `jarela:*` window-event subscriptions, unified state/command results, refresh-after-mutation |
+| `components/` | [agentGradient.ts](../components/ui/agentGradient.ts), [StepParts.tsx](../components/setup/wizard/StepParts.tsx), [card-parts.tsx](../components/scheduled-tasks/card-parts.tsx), [EnvSettingRow.tsx](../components/env/EnvSettingRow.tsx), [runner-shared.ts](../components/skills/runner-shared.ts) | Copied avatar gradients, wizard blocks, task-card parts, env setting rows, skill-runner fields |
+| `packages/*` | Private per-package tool wrappers | Auth/fetch/error/stringify boilerplate; packages stay independently published |
+
 The pattern catalog lists focused behavior tests. Coverage must be checked for
 the particular helper and its callers, not inferred for an entire utility layer.
 
@@ -1022,3 +1038,5 @@ state. See [ADR-0106](adr/0106-on-demand-release-documentation.md).
 ## Decisions
 
 See [`docs/adr/`](./adr/). Significant choices on persistence, agent runtime, and provider strategy will be recorded as ADRs.
+The per-module shared-helper structure and the comment policy are recorded in
+[ADR-0144](./adr/0144-codebase-reduction-shared-helpers.md).
