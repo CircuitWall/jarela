@@ -62,6 +62,15 @@ Two approaches were considered:
 3. Exported names, paths, signatures, schemas, user-visible strings, prompt
    text, persisted formats, and every boundary a test imports or mocks stay
    identical.
+   The exception is code a repository-wide search (tests included) proved
+   unused, which was deleted deliberately: the `jarela-refine`, `jarela-fill`,
+   `jarela-turn` and `jarela-open-sidepanel` extension message handlers (no
+   sender exists; outside senders cannot reach the service worker), the
+   `WhatsAppBridgeAdapter.status` getter, and unused exports such as
+   `canDecodeAudioLocally`, `checkWhisperModelBytes`, `resolveAtlassianAuth`,
+   `getToolIntegration`, `inspectContributionOperation`,
+   `requestContributionStart`, `cachedDocumentSourceStatsMap`,
+   `checkLocalModelBytes` and `downloadLocalModelAssets`.
 4. Store transactions follow the existing `store-manual-tx` rule:
    `tool-stats.ts` moved to `withDbTransaction()`, and `threads.ts` keeps its
    `BEGIN IMMEDIATE` compare-and-swap untouched because a savepoint would not
@@ -69,7 +78,7 @@ Two approaches were considered:
 
 ## Consequences
 
-- Non-test source fell by about 19%, with `tsc`, `npm run lint`, and the
+- Non-test source fell by 18.7% (185,298 to 150,593 lines), with `tsc`, `npm run lint`, and the
   full Vitest suite unchanged against the pre-change baseline.
 - Repeated scaffolding now has one owner per module, so a fix to SQL
   decoding, route body parsing, or bridge dispatch applies once.
@@ -84,3 +93,9 @@ Two approaches were considered:
   Microsoft To Do packages). They are recorded in the pull request.
 - Files that local permission rules hide from agents (credential and secret
   paths) were not changed.
+- The OAuth access-token cache in `lib/utils/oauth-input.ts` keys entries by
+  the first 20 characters of the refresh token. This predates the change (each
+  provider had its own copy) and is now in one place; fixing it is a separate
+  behaviour change with its own test.
+- The contract, packets and retrospective for this run are in
+  [codebase-reduction.json](../feature-contracts/codebase-reduction.json).
