@@ -58,7 +58,8 @@ export async function POST(req: NextRequest, { params }: Params) {
     ]);
     return NextResponse.json({ ok: true });
   } catch (e) {
-    return NextResponse.json({ ok: false, error: errorMessage(e) });
+    const msg = errorMessage(e);
+    return NextResponse.json({ ok: false, error: msg });
   } finally {
     // Otherwise the timer later fires an unhandled rejection.
     if (timer) clearTimeout(timer);
