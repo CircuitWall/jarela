@@ -31,9 +31,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const parsed = await validateBody(req, CreateSchema);
   if (parsed instanceof NextResponse) return parsed;
-  if (!getAgentConfig(parsed.agent_id)) {
-    return errorResponse(`agent ${parsed.agent_id} not found`, 400);
-  }
+  if (!getAgentConfig(parsed.agent_id)) return errorResponse(`agent ${parsed.agent_id} not found`, 400);
 
   try {
     const row = createRoute({
@@ -46,12 +44,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     });
     return NextResponse.json(bridgeRouteToResponse(row), { status: 201 });
   } catch (err) {
-    const m = errorMessage(err);
-    // The only remaining route uniqueness conflict is a duplicate
-    // (bridge_id, remote_jid): the same chat routed twice.
-    if (/UNIQUE/.test(m)) {
-      return errorResponse("That chat is already routed.", 409);
-    }
+    if (/UNIQUE/.test(errorMessage(err))) return errorResponse("That chat is already routed.", 409);
     throw err;
   }
 }

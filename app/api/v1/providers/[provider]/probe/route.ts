@@ -1,12 +1,4 @@
-/**
- * @public — `POST /api/v1/providers/[provider]/probe`
- *
- * Sends a 1-token "ping" chat to confirm the provider/model_id/params
- * combination actually responds. Used by the Model editor's "Test
- * connection" button and as a pre-save guard so embedding-only or
- * unauthorized models surface immediately instead of failing later
- * when an agent tries to use them.
- */
+/** @public — `POST /api/v1/providers/[provider]/probe`: 1-token ping of a provider/model/params combination. */
 
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -24,8 +16,8 @@ const PROBE_TIMEOUT_MS = 15_000;
 const ProbeBody = z.object({
   model_id: z.string().min(1, "model_id required"),
   params: z.record(z.string(), z.unknown()).optional(),
-  name: z.string().optional(), // optional: hydrate params from saved model_config
-  credential_id: z.string().optional(), // optional: hydrate api_key from saved credential
+  name: z.string().optional(),
+  credential_id: z.string().optional(),
 });
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -33,22 +25,14 @@ export async function POST(req: NextRequest, { params }: Params) {
   const body = await validateBody(req, ProbeBody);
   if (body instanceof NextResponse) return body;
 
-  // Layer params in lowest-to-highest precedence:
-  //   1. saved credential (api_key / base_url / extra_headers / OAuth)
-  //   2. saved model_config inline params (non-secret overrides)
-  //   3. body.params (form-time overrides)
-  // This lets the editor "Test connection" before save while still using
-  // a stored credential's secret without surfacing it to the client.
-  let providerParams: ProviderParams = {};
-  if (body.credential_id) {
-    const cred = getCredential(body.credential_id);
-    if (cred) providerParams = { ...providerParams, ...getCredentialParams(cred) };
-  }
-  if (body.name) {
-    const cfg = getModelConfig(body.name);
-    if (cfg) providerParams = { ...providerParams, ...getModelParams(cfg) };
-  }
-  providerParams = { ...providerParams, ...(body.params ?? {}) };
+  // Low→high: saved credential, saved config, form params (stored secrets never reach the client).
+  const cred = body.credential_id ? getCredential(body.credential_id) : undefined;
+  const cfg = body.name ? getModelConfig(body.name) : undefined;
+  const providerParams: ProviderParams = {
+    ...(cred ? getCredentialParams(cred) : {}),
+    ...(cfg ? getModelParams(cfg) : {}),
+    ...(body.params ?? {}),
+  };
 
   let provider;
   try {
@@ -58,12 +42,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   const probe = async () => {
-    const { stream } = await provider.chat(
-      body.model_id,
-      [{ role: "user", content: "ping" }],
-      { ...providerParams, max_tokens: 1 },
-    );
-    // Pull just the first chunk to confirm the stream opened.
+    const { stream } = await provider.chat(body.model_id, [{ role: "user", content: "ping" }], { ...providerParams, max_tokens: 1 });
     const iter = stream[Symbol.asyncIterator]();
     await iter.next();
     try { await (iter as { return?: () => Promise<unknown> }).return?.(); } catch { /* best-effort */ }
@@ -74,20 +53,14 @@ export async function POST(req: NextRequest, { params }: Params) {
     await Promise.race([
       probe(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`probe timed out after ${PROBE_TIMEOUT_MS}ms`)),
-          PROBE_TIMEOUT_MS,
-        );
+        timer = setTimeout(() => reject(new Error(`probe timed out after ${PROBE_TIMEOUT_MS}ms`)), PROBE_TIMEOUT_MS);
       }),
     ]);
     return NextResponse.json({ ok: true });
   } catch (e) {
-    const msg = errorMessage(e);
-    return NextResponse.json({ ok: false, error: msg });
+    return NextResponse.json({ ok: false, error: errorMessage(e) });
   } finally {
-    // Without this, the 15s timer keeps firing after probe() wins the
-    // race and the route returns — leaking an unhandled rejection per
-    // probe (which then trips the global handler).
+    // Otherwise the timer later fires an unhandled rejection.
     if (timer) clearTimeout(timer);
   }
 }

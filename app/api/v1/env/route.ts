@@ -1,11 +1,4 @@
-// Env-overrides REST surface — backs the EnvVarsPanel UI and the
-// set_env_var agent tool.
-//
-//   GET    /api/v1/env       — schema + current value + override + tier per var
-//   PATCH  /api/v1/env       — set or unset a single override (body: {name, value|null})
-//   DELETE /api/v1/env?name= — clear a single override (alias for PATCH null)
-//
-// All gated by the same loopback / auth rules as the rest of /api/v1.
+// Env overrides: PATCH `{name, value|null}` or `{updates}`; DELETE ?name= clears one.
 
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -14,10 +7,7 @@ import { readOverrides, patchOverrides, validateForSchema } from "@/lib/env/over
 import { resetConfigCache } from "@/lib/env/config";
 import { errorResponse, validateBody } from "@/lib/api/responses";
 
-const PatchEntry = z.object({
-  name: z.string().min(1, "name required"),
-  value: z.union([z.string(), z.null()]),
-});
+const PatchEntry = z.object({ name: z.string().min(1, "name required"), value: z.union([z.string(), z.null()]) });
 const PatchBody = z.union([
   PatchEntry,
   z.object({
@@ -31,7 +21,6 @@ interface EnvRowDTO {
   type: "int" | "string" | "bool" | "enum";
   default: number | string | boolean;
   current: string;
-  /** True when the user has set a persistent override that's currently active. */
   overridden: boolean;
   description: string;
   category: string;
@@ -48,12 +37,11 @@ export async function GET(): Promise<Response> {
   const overrides = await readOverrides();
   const rows: EnvRowDTO[] = envSchemaList().map((def) => {
     const live = process.env[def.name];
-    const current = live !== undefined && live !== "" ? live : String(def.default);
     return {
       name: def.name,
       type: def.type,
       default: def.default,
-      current,
+      current: live !== undefined && live !== "" ? live : String(def.default),
       overridden: Object.prototype.hasOwnProperty.call(overrides.entries, def.name),
       description: def.description,
       category: def.category,
@@ -94,12 +82,7 @@ export async function PATCH(req: NextRequest): Promise<Response> {
   const [{ name, value }] = updates;
   const def = schema.get(name);
   if (!def) return errorResponse(`unknown env var: ${name}`, 400);
-  return NextResponse.json({
-    ok: true,
-    name,
-    value,
-    requiresRestart: def.requiresRestart,
-  });
+  return NextResponse.json({ ok: true, name, value, requiresRestart: def.requiresRestart });
 }
 
 export async function DELETE(req: NextRequest): Promise<Response> {

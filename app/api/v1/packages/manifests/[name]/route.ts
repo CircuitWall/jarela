@@ -9,9 +9,7 @@ import {
 import { z } from "zod";
 import { errorMessage } from "@/lib/utils/error";
 
-interface Ctx {
-  params: Promise<{ name: string }>;
-}
+interface Ctx { params: Promise<{ name: string }> }
 
 export async function GET(_req: NextRequest, ctx: Ctx) {
   const { name } = await ctx.params;
@@ -28,11 +26,8 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
   const parsed = await validateBody(req, UpdateSchema as z.ZodTypeAny);
   if (parsed instanceof NextResponse) return parsed;
   try {
-    const result = await createManifest(
-      { ...(parsed as Omit<z.infer<typeof MANIFEST_INPUT_SCHEMA>, "name">), name },
-      { replace: true },
-    );
-    return NextResponse.json(result);
+    const input = { ...(parsed as Omit<z.infer<typeof MANIFEST_INPUT_SCHEMA>, "name">), name };
+    return NextResponse.json(await createManifest(input, { replace: true }));
   } catch (err) {
     return errorResponse(errorMessage(err), 400);
   }

@@ -10,8 +10,7 @@ export function GET() {
 }
 
 export async function PATCH(req: Request) {
-  const body = await req.json().catch(() => null);
-  const parsed = Body.safeParse(body);
+  const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return errorResponse("bad-body", 400);
   return NextResponse.json({ policy: setMemoryPolicy(parsed.data.policy) });
 }

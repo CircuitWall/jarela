@@ -17,6 +17,5 @@ const CreateSchema = z.object({
 export async function POST(req: NextRequest) {
   const parsed = await validateBody(req, CreateSchema);
   if (parsed instanceof NextResponse) return parsed;
-  const row = createBridge(parsed);
-  return createdResponse(bridgeToResponse(row));
+  return createdResponse(bridgeToResponse(createBridge(parsed)));
 }

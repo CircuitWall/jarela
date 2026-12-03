@@ -1,11 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  getEmbeddingModelConfigName,
-  setEmbeddingModelConfigName,
-  setLocalEmbeddingsEnabled,
-  isLocalEmbeddingsEnabled,
-} from "@/lib/stores/app-settings";
+import { getEmbeddingModelConfigName, setEmbeddingModelConfigName, setLocalEmbeddingsEnabled, isLocalEmbeddingsEnabled } from "@/lib/stores/app-settings";
 import { getModelConfig, getModelParams } from "@/lib/stores/model-config";
 import { getProvider } from "@/lib/providers";
 import type { ProviderParams } from "@/lib/providers/types";
@@ -17,19 +12,12 @@ import { getLocalModelStatus, startLocalModelDownload } from "@/lib/embeddings/l
 import { ensureLocalEmbeddings, getLocalEmbeddingsReadiness } from "@/lib/embeddings/ensure-local";
 import { getReembedStatus, reembedStaleVectors } from "@/lib/embeddings";
 
-const PutSchema = z.object({
-  embedding_model_config: z.string().min(1).nullable(),
-});
-
-function isChatModelId(id: string): boolean {
-  return /^(gpt-|claude-|deepseek-chat|deepseek-reasoner)/.test(id);
-}
+const PutSchema = z.object({ embedding_model_config: z.string().min(1).nullable() });
 
 function resolveProbeModelId(modelId: string, params: ProviderParams): string {
   const overridden = (params as Record<string, unknown>).embedding_model_id;
   if (typeof overridden === "string" && overridden.trim()) return overridden.trim();
-  if (isChatModelId(modelId)) return "text-embedding-3-small";
-  return modelId;
+  return /^(gpt-|claude-|deepseek-chat|deepseek-reasoner)/.test(modelId) ? "text-embedding-3-small" : modelId;
 }
 
 function ensureLocalModel(force: boolean): void {
@@ -49,9 +37,7 @@ async function probeEmbeddingModelConfig(name: string | null, { forceDownload = 
       const mb = Math.round(status.totalBytes / 1_000_000);
       return { ok: false, ...local, downloading: true, error: `downloading the model (~${mb} MB, one time)` };
     }
-    if (status.state !== "ready") {
-      return { ok: false, ...local, error: status.error ?? "the model is not installed" };
-    }
+    if (status.state !== "ready") return { ok: false, ...local, error: status.error ?? "the model is not installed" };
     try {
       const [vector] = await embedLocally(["Jarela local embedding capability probe"], "query");
       return { ok: true, ...local, dimension: vector.length };
@@ -60,59 +46,38 @@ async function probeEmbeddingModelConfig(name: string | null, { forceDownload = 
     }
   }
   const cfg = getModelConfig(name);
-  if (!cfg) {
-    return { ok: false, provider: "", model_id: "", error: `unknown model config: ${name}` };
-  }
+  if (!cfg) return { ok: false, provider: "", model_id: "", error: `unknown model config: ${name}` };
   const params: ProviderParams = getModelParams(cfg);
 
   const provider = getProvider(cfg.provider);
   if (!provider.embed) {
-    return {
-      ok: false,
-      provider: cfg.provider,
-      model_id: cfg.model_id,
-      error: `provider ${cfg.provider} does not expose embeddings`,
-    };
+    return { ok: false, provider: cfg.provider, model_id: cfg.model_id, error: `provider ${cfg.provider} does not expose embeddings` };
   }
 
   const modelId = resolveProbeModelId(cfg.model_id, params);
+  const probe = { provider: cfg.provider, model_id: modelId };
   try {
-    const out = await provider.embed(modelId, ["embedding capability probe"], params);
-    const first = out[0];
+    const [first] = await provider.embed(modelId, ["embedding capability probe"], params);
     if (!first || !Array.isArray(first) || first.length === 0) {
-      return {
-        ok: false,
-        provider: cfg.provider,
-        model_id: modelId,
-        error: "embedding API returned an empty vector",
-      };
+      return { ok: false, ...probe, error: "embedding API returned an empty vector" };
     }
-    return {
-      ok: true,
-      provider: cfg.provider,
-      model_id: modelId,
-      dimension: first.length,
-    };
+    return { ok: true, ...probe, dimension: first.length };
   } catch (err) {
-    return {
-      ok: false,
-      provider: cfg.provider,
-      model_id: modelId,
-      error: errorMessage(err),
-    };
+    return { ok: false, ...probe, error: errorMessage(err) };
   }
 }
 
-export async function GET() {
-  const selected = isLocalEmbeddingsEnabled()
-    ? LOCAL_EMBEDDING_CONFIG_NAME
-    : getEmbeddingModelConfigName();
+async function settingsResponse(selected: string | null, forceDownload = false) {
   return NextResponse.json({
     embedding_model_config: selected,
-    embedding_probe: await probeEmbeddingModelConfig(selected),
+    embedding_probe: await probeEmbeddingModelConfig(selected, { forceDownload }),
     local_embeddings: getLocalEmbeddingsReadiness(),
     reembed: getReembedStatus(),
   });
+}
+
+export async function GET() {
+  return settingsResponse(isLocalEmbeddingsEnabled() ? LOCAL_EMBEDDING_CONFIG_NAME : getEmbeddingModelConfigName());
 }
 
 export async function PUT(req: NextRequest) {
@@ -125,16 +90,8 @@ export async function PUT(req: NextRequest) {
   const selected = name === LOCAL_EMBEDDING_CONFIG_NAME
     ? (setLocalEmbeddingsEnabled(true), LOCAL_EMBEDDING_CONFIG_NAME)
     : (setLocalEmbeddingsEnabled(false), setEmbeddingModelConfigName(name));
-  // Enabling Jarela Local fetches what it needs: the on-demand inference
-  // runtime (~426 MB, ADR-0122) then the model assets (ADR-0101). Both run in
-  // the background so the request stays fast; GET reports progress.
+  // Background fetch of the inference runtime (ADR-0122) and model assets (ADR-0101); GET reports progress.
   if (selected === LOCAL_EMBEDDING_CONFIG_NAME) void ensureLocalEmbeddings();
-  // Memory and chat vectors from the previous model are rewritten in the background.
   void reembedStaleVectors();
-  return NextResponse.json({
-    embedding_model_config: selected,
-    embedding_probe: await probeEmbeddingModelConfig(selected, { forceDownload: true }),
-    local_embeddings: getLocalEmbeddingsReadiness(),
-    reembed: getReembedStatus(),
-  });
+  return settingsResponse(selected, true);
 }

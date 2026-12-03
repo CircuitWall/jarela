@@ -24,23 +24,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const { name } = await params;
   const rawAuthMethod = req.nextUrl.searchParams.get("auth_method");
   const authMethod = rawAuthMethod === null ? undefined : AuthMethodQuery.safeParse(rawAuthMethod);
-  if (authMethod && !authMethod.success) {
-    return errorResponse(AUTH_METHOD_ERROR, 400);
-  }
+  if (authMethod && !authMethod.success) return errorResponse(AUTH_METHOD_ERROR, 400);
   refreshExternalProviderIntegrations();
   const body = await validateBody(req, PutBody);
   if (body instanceof NextResponse) return body;
-  const result = authMethod
-    ? saveIntegration(name, body, authMethod.data)
-    : saveIntegration(name, body);
-  if ("error" in result) return NextResponse.json(result, { status: 400 });
-  return NextResponse.json(result);
+  const result = authMethod ? saveIntegration(name, body, authMethod.data) : saveIntegration(name, body);
+  return NextResponse.json(result, { status: "error" in result ? 400 : 200 });
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const { name } = await params;
   refreshExternalProviderIntegrations();
-  const ok = deleteIntegration(name);
-  if (!ok) return errorResponse(NOT_FOUND_ERRORS.LEGACY, 404);
+  if (!deleteIntegration(name)) return errorResponse(NOT_FOUND_ERRORS.LEGACY, 404);
   return NextResponse.json({ deleted: true });
 }

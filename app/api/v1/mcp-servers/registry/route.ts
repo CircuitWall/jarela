@@ -10,12 +10,7 @@ const ImportBody = z.object({
   manifest: z.string().min(1, "Paste a server.json manifest.").max(1_000_000, "Manifest must be 1 MB or smaller."),
 });
 
-// Proxies the official MCP registry (registry.modelcontextprotocol.io). The
-// picker UI calls this with `?q=...&cursor=...` and gets back already-translated
-// `RegistryEntry` records ready to drop into the install form.
-//
-// `${HOME}` substitution stays here so registry entries that ship default
-// paths under the user's home work portably across machines.
+// Proxies the official MCP registry, returning install-ready entries with `${HOME}` expanded.
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const q = searchParams.get("q") ?? undefined;
@@ -23,22 +18,12 @@ export async function GET(req: NextRequest) {
   const limitParam = searchParams.get("limit");
   const limit = limitParam ? Number(limitParam) : undefined;
   const fresh = searchParams.get("fresh") === "1";
-  // `curated=0` opts the user out of the curated allowlist and falls back
-  // to the broader Official + Vendor view. Default behaviour (parameter
-  // absent OR `curated=1`) honours `JARELA_MCP_CURATED_ONLY` for operators.
+  // Without `curated`, JARELA_MCP_CURATED_ONLY decides; `curated=0` opts out of the allowlist.
   const curatedParam = searchParams.get("curated");
-  const envCuratedDefault = process.env.JARELA_MCP_CURATED_ONLY !== "0";
-  const curatedOnly =
-    curatedParam === null ? envCuratedDefault : curatedParam !== "0";
+  const curatedOnly = curatedParam === null ? process.env.JARELA_MCP_CURATED_ONLY !== "0" : curatedParam !== "0";
 
   try {
-    const { entries, nextCursor } = await searchUpstream({
-      q,
-      cursor,
-      limit,
-      fresh,
-      curatedOnly,
-    });
+    const { entries, nextCursor } = await searchUpstream({ q, cursor, limit, fresh, curatedOnly });
     return NextResponse.json({ entries: entries.map(expandHome), nextCursor });
   } catch (err) {
     return errorJson({ error: "registry-unreachable", detail: errorMessage(err) }, { status: 503 });

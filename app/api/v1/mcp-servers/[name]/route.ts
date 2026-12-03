@@ -1,11 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  deleteMcpServer,
-  getMcpServer,
-  upsertMcpServer,
-  type McpServerInput,
-} from "@/lib/stores/mcp-servers";
+import { deleteMcpServer, getMcpServer, upsertMcpServer, type McpServerInput } from "@/lib/stores/mcp-servers";
 import { invalidateMcpTools, pruneMcpServerToolsFromAgents } from "@/lib/mcp/client";
 import { normalizeMcpSpecInput } from "@/lib/mcp/spec-normalize";
 import { mcpServerToResponse } from "@/lib/api/serializers";
@@ -52,8 +47,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const { name } = await params;
-  const ok = deleteMcpServer(name);
-  if (!ok) return notFoundResponse(NOT_FOUND_ERRORS.MCP_SERVER);
+  if (!deleteMcpServer(name)) return notFoundResponse(NOT_FOUND_ERRORS.MCP_SERVER);
   pruneMcpServerToolsFromAgents(name);
   invalidateMcpTools();
   return NextResponse.json({ deleted: true });

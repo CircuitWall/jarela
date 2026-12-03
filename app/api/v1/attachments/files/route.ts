@@ -11,16 +11,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const form = await req.formData();
-    const file = form.get("file");
+    const file = (await req.formData()).get("file");
     if (!(file instanceof File)) return errorResponse("file is required", 400);
     if (file.size > MAX_FILE_UPLOAD_BYTES) return errorResponse("file exceeds 50 MB", 413);
-
-    const mediaType = file.type || "application/octet-stream";
-    const ref = await spillFileBuffer(Buffer.from(await file.arrayBuffer()), mediaType, file.name);
+    const ref = await spillFileBuffer(Buffer.from(await file.arrayBuffer()), file.type || "application/octet-stream", file.name);
     return NextResponse.json(ref, { status: 201 });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return errorResponse(message, 400);
+    return errorResponse(err instanceof Error ? err.message : String(err), 400);
   }
 }

@@ -19,9 +19,9 @@ export async function POST(req: NextRequest) {
       ? extensionService().create(body.agentId, body.workspace, body.input)
       : extensionService().request(body.agentId, body.input));
   } catch (error) {
-    console.warn("[authoring] request refused", error instanceof z.ZodError || error instanceof SyntaxError
-      ? "Invalid authoring fields" : error instanceof Error ? error.message : "unknown failure");
-    return errorResponse(error instanceof z.ZodError || error instanceof SyntaxError ? "Invalid authoring fields" : "Authoring scope, policy or stage prerequisites refused", 400);
+    const invalid = error instanceof z.ZodError || error instanceof SyntaxError;
+    console.warn("[authoring] request refused", invalid ? "Invalid authoring fields" : error instanceof Error ? error.message : "unknown failure");
+    return errorResponse(invalid ? "Invalid authoring fields" : "Authoring scope, policy or stage prerequisites refused", 400);
   }
 }
 export async function GET(req: NextRequest) {

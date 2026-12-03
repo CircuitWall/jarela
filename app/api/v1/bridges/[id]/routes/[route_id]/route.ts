@@ -21,13 +21,10 @@ const PatchSchema = z.object({
 
 export async function PATCH(req: NextRequest, { params }: Params) {
   const { route_id } = await params;
-  const existing = getRoute(route_id);
-  if (!existing) return errorResponse(NOT_FOUND_ERRORS.LEGACY, 404);
+  if (!getRoute(route_id)) return errorResponse(NOT_FOUND_ERRORS.LEGACY, 404);
 
   const parsed = PatchSchema.safeParse(await req.json().catch(() => ({})));
-  if (!parsed.success) {
-    return errorResponse(parsed.error.issues[0]?.message ?? "invalid body", 400);
-  }
+  if (!parsed.success) return errorResponse(parsed.error.issues[0]?.message ?? "invalid body", 400);
   if (parsed.data.agent_id && !getAgentConfig(parsed.data.agent_id)) {
     return errorResponse(`agent ${parsed.data.agent_id} not found`, 400);
   }
@@ -37,10 +34,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     if (!updated) return errorResponse("update failed", 500);
     return NextResponse.json(bridgeRouteToResponse(updated));
   } catch (err) {
-    const m = errorMessage(err);
-    if (/UNIQUE/.test(m)) {
-      return errorResponse("That chat is already routed.", 409);
-    }
+    if (/UNIQUE/.test(errorMessage(err))) return errorResponse("That chat is already routed.", 409);
     throw err;
   }
 }

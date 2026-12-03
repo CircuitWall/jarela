@@ -5,15 +5,11 @@ import { registeredCapability, registeredTools } from "@/lib/tools/runtime/regis
 import { startScheduler } from "@/lib/scheduler";
 import { createdResponse, errorResponse, validateBody } from "@/lib/api/responses";
 import { errorMessage } from "@/lib/utils/error";
+import { parseJsonSafe } from "@/lib/utils/json";
 
 function rowResponse(r: WatcherRow) {
-  let args: unknown;
-  try { args = JSON.parse(r.tool_args); } catch { args = {}; }
-  let scriptArgs: unknown = null;
-  if (r.reaction_script_args) {
-    try { scriptArgs = JSON.parse(r.reaction_script_args); }
-    catch { scriptArgs = null; }
-  }
+  const args = parseJsonSafe<unknown>(r.tool_args, {});
+  const scriptArgs = r.reaction_script_args ? parseJsonSafe<unknown>(r.reaction_script_args, null) : null;
   return {
     id: r.id,
     agent_id: r.agent_id,
@@ -37,8 +33,7 @@ function rowResponse(r: WatcherRow) {
 }
 
 export function GET(req: NextRequest) {
-  const url = new URL(req.url);
-  const agent_id = url.searchParams.get("agent_id") ?? undefined;
+  const agent_id = new URL(req.url).searchParams.get("agent_id") ?? undefined;
   return NextResponse.json(listWatchers(agent_id).map(rowResponse));
 }
 
@@ -51,8 +46,7 @@ const CreateSchema = z.object({
   silent: z.boolean().optional(),
   // ADR-0030: optional user-supplied directive used when the diff fires.
   reaction_prompt: z.string().max(4000).optional(),
-  // ADR-0031: discriminated reaction. When kind='script', reaction_script
-  // is required; reaction_script_args is forwarded to the script.
+  // ADR-0031: kind='script' requires reaction_script; its args are forwarded.
   reaction_kind: z.enum(["agent_prompt", "script"]).optional(),
   reaction_script: z.string().optional(),
   reaction_script_args: z.record(z.string(), z.unknown()).optional(),
@@ -61,22 +55,8 @@ const CreateSchema = z.object({
 export async function POST(req: NextRequest) {
   const parsed = await validateBody(req, CreateSchema);
   if (parsed instanceof NextResponse) return parsed;
-  const {
-    agent_id,
-    label,
-    tool,
-    args,
-    every_seconds,
-    silent,
-    reaction_prompt,
-    reaction_kind,
-    reaction_script,
-    reaction_script_args,
-  } = parsed;
-  const exists = registeredTools().find((t) => t.name === tool);
-  if (!exists) {
-    return errorResponse(`tool "${tool}" is not a built-in tool`);
-  }
+  const { agent_id, label, tool, args, every_seconds, silent, reaction_prompt, reaction_kind, reaction_script, reaction_script_args } = parsed;
+  if (!registeredTools().some((t) => t.name === tool)) return errorResponse(`tool "${tool}" is not a built-in tool`);
   if (registeredCapability(tool) !== "read") {
     return errorResponse(`tool "${tool}" is not read-only; watchers can only poll read-only tools`);
   }

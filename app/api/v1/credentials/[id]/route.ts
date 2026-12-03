@@ -1,26 +1,11 @@
 /**
- * @public — `PUT /api/v1/credentials/[id]` (update), `DELETE /api/v1/credentials/[id]`
- *
- * Update merges the body's `params` into the stored params, so the
- * client can PATCH just `api_key` without resending `base_url` /
- * `extra_headers`. Secret fields posted as `"***"` are treated as
- * "keep existing" so a round-trip from the redacted GET doesn't blank
- * the stored secret.
- *
- * Delete refuses when any model_config still references the credential
- * — caller must rebind those models first.
+ * @public — `PUT` / `DELETE /api/v1/credentials/[id]`. PUT merges `params`, and `"***"` secrets keep
+ * the stored value; DELETE refuses while a model_config references the credential.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  deleteCredential,
-  getCredential,
-  getCredentialParams,
-  isCredentialReferenced,
-  SECRET_PARAM_KEYS,
-  updateCredential,
-} from "@/lib/stores/credentials";
+import { deleteCredential, getCredential, getCredentialParams, isCredentialReferenced, SECRET_PARAM_KEYS, updateCredential } from "@/lib/stores/credentials";
 import { errorResponse, errorJson } from "@/lib/api/responses";
 import { parseJsonSafe } from "@/lib/utils/json";
 import { probeCredentialAfterSave } from "@/lib/health/credential-probe";
@@ -40,16 +25,9 @@ const UpdateBody = z.object({
 function publicView(row: ReturnType<typeof getCredential>) {
   if (!row) return null;
   const params = parseJsonSafe<Record<string, unknown>>(row.params, {});
-  const safe: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(params)) {
-    if (SECRET_PARAM_KEYS.has(k)) safe[k] = typeof v === "string" && v.length > 0 ? "***" : v;
-    else safe[k] = v;
-  }
-  return {
-    ...row,
-    params: safe,
-    is_default: row.is_default === 1,
-  };
+  const safe = Object.fromEntries(Object.entries(params).map(([k, v]) =>
+    [k, SECRET_PARAM_KEYS.has(k) && typeof v === "string" && v.length > 0 ? "***" : v]));
+  return { ...row, params: safe, is_default: row.is_default === 1 };
 }
 
 export async function PUT(req: NextRequest, { params }: Params) {
@@ -62,8 +40,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 async function updateCredentialRequest(req: NextRequest, id: string, patch: z.infer<typeof UpdateBody>) {
   const existing = getCredential(id);
   if (!existing) return errorResponse(NOT_FOUND_ERRORS.DEFAULT, 404);
-  // Merge body params with the stored params, treating "***" as
-  // "keep existing" so a redacted round-trip is safe.
+  // "***" keeps the stored secret so a redacted round-trip is safe.
   const stored = getCredentialParams(existing);
   const merged: Record<string, unknown> = { ...stored };
   if (patch.params) {
@@ -79,10 +56,7 @@ async function updateCredentialRequest(req: NextRequest, id: string, patch: z.in
     is_default: patch.is_default,
     params: merged,
   });
-  // Refuse-save-on-401 (ADR-0070): probe the updated credential
-  // synchronously; on `auth_failed` roll back to the prior params so
-  // the previously-working secret isn't clobbered by a bad edit. Skip
-  // when `?force=1` (operator has already acknowledged the failure).
+  // Refuse-save-on-401 (ADR-0070): roll back on `auth_failed` unless `?force=1`.
   const force = req.nextUrl.searchParams.get("force") === "1";
   if (!force && next) {
     const provider = patch.provider ?? existing.provider;

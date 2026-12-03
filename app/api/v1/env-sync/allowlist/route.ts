@@ -1,12 +1,4 @@
-// Allowlist API for env-sync overrides.
-//
-// GET  → defaults (code-owned ENV_ALLOWLIST) plus the user's stored
-//        per-(integration, field) env-var aliases.
-// PUT  → upsert one override row. Empty `envVars` removes it.
-//
-// Targets are constrained: integration + field must already exist in
-// INTEGRATIONS. Users can only add env-var name aliases for an existing
-// schema entry — see ADR-0034 for the rationale.
+// ADR-0034. Env-var aliases for existing integration fields; an empty `envVars` removes one.
 
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -33,10 +25,7 @@ export function GET() {
 export async function PUT(req: NextRequest) {
   const parsed = await validateBody(req, PutSchema);
   if (parsed instanceof NextResponse) return parsed;
-  const { integration, field, envVars } = parsed;
-  const result = setOverride(integration, field, envVars);
-  if (!result.ok) {
-    return errorResponse(result.error, 400);
-  }
+  const result = setOverride(parsed.integration, parsed.field, parsed.envVars);
+  if (!result.ok) return errorResponse(result.error, 400);
   return NextResponse.json(snapshot());
 }

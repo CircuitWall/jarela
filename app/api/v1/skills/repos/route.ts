@@ -1,8 +1,4 @@
-/**
- * @public — `GET /api/v1/skills/repos` (list), `POST` (add repo)
- *
- * The first repo added becomes writable unless `writable: false` is passed.
- */
+/** @public — `GET` / `POST /api/v1/skills/repos`; the first repo becomes writable unless `writable: false`. */
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import path from "node:path";
@@ -27,8 +23,7 @@ export async function POST(req: NextRequest) {
 
   const abs = path.resolve(parsed.path);
   try {
-    const st = await fs.stat(abs);
-    if (!st.isDirectory()) return errorResponse("path is not a directory", 400);
+    if (!(await fs.stat(abs)).isDirectory()) return errorResponse("path is not a directory", 400);
   } catch {
     return errorResponse("path does not exist or is unreadable", 400);
   }

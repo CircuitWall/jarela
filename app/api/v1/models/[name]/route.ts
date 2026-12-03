@@ -1,27 +1,13 @@
 /**
- * @public — `PUT` / `PATCH` / `DELETE /api/v1/models/[name]`
- *
- * Manage one model preset. PUT upserts and preserves echoed inline secrets;
- * PATCH changes only `enabled` / `is_default`; DELETE removes the preset and
- * clears agent bindings. All three run under the per-name mutation lock.
+ * @public — `PUT` / `PATCH` / `DELETE /api/v1/models/[name]` under the per-name mutation lock. PUT keeps
+ * echoed inline secrets; PATCH changes only `enabled` / `is_default`; DELETE clears agent bindings.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  deleteModelConfig,
-  getModelConfig,
-  isModelConfigEnabled,
-  ModelConfigStateError,
-  updateModelConfigState,
-  upsertModelConfig,
-  withModelConfigMutation,
-} from "@/lib/stores/model-config";
+import { deleteModelConfig, ModelConfigStateError, updateModelConfigState, withModelConfigMutation } from "@/lib/stores/model-config";
 import { validateBody, errorJson, errorResponse } from "@/lib/api/responses";
-import { preserveInlineModelSecrets, redactInlineModelParams } from "@/lib/models/inline-params";
-import { enrichParamsWithDiscoveredContext } from "@/lib/models/discover-context-window";
-import { resolvedModelMetadata } from "@/lib/stores/model-metadata";
-import { stripSupersededLimits } from "@/lib/providers/known-context-windows";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
+import { modelConfigToResponse, saveModelConfig } from "@/app/api/v1/models/model-response";
 
 type Params = { params: Promise<{ name: string }> };
 
@@ -33,8 +19,6 @@ const PutBody = z.object({
   credential_id: z.string().nullable().optional(),
 });
 
-// Targeted state changes that must not re-send (and re-process) the whole
-// config. Each request is applied in a single transaction.
 const PatchBody = z.object({
   enabled: z.boolean().optional(),
   is_default: z.literal(true).optional(),
@@ -48,19 +32,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const { name } = await params;
   const body = await validateBody(req, PutBody);
   if (body instanceof NextResponse) return body;
-  return withModelConfigMutation(name, async () => {
-    const safeParams = preserveInlineModelSecrets(body.params ?? {}, getModelConfig(name)?.params);
-    const enriched = await enrichParamsWithDiscoveredContext(body.provider, body.model_id, safeParams);
-    const r = upsertModelConfig(
-      name,
-      body.provider,
-      body.model_id,
-      enriched,
-      body.is_default,
-      body.credential_id ?? null,
-    );
-    return NextResponse.json(toResponse(r));
-  });
+  return withModelConfigMutation(name, async () => NextResponse.json(modelConfigToResponse(await saveModelConfig(name, body))));
 }
 
 export async function PATCH(req: NextRequest, { params }: Params) {
@@ -69,25 +41,12 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   if (body instanceof NextResponse) return body;
   return withModelConfigMutation(name, () => {
     try {
-      const r = updateModelConfigState(name, body);
-      return NextResponse.json(toResponse(r));
+      return NextResponse.json(modelConfigToResponse(updateModelConfigState(name, body)));
     } catch (err) {
-      if (err instanceof ModelConfigStateError) {
-        return errorJson({ error: err.message }, { status: err.status });
-      }
+      if (err instanceof ModelConfigStateError) return errorJson({ error: err.message }, { status: err.status });
       throw err;
     }
   });
-}
-
-function toResponse(r: NonNullable<ReturnType<typeof getModelConfig>>) {
-  return {
-    ...r,
-    ...resolvedModelMetadata(r.provider, r.model_id),
-    params: stripSupersededLimits(r.provider, r.model_id, redactInlineModelParams(r.params)),
-    is_default: Boolean(r.is_default),
-    enabled: isModelConfigEnabled(r),
-  };
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {

@@ -1,15 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  getUserProfile,
-  setLocationConsent,
-  updateUserLocation,
-} from "@/lib/stores/user-profile";
+import { getUserProfile, setLocationConsent, updateUserLocation } from "@/lib/stores/user-profile";
 import { errorMessage } from "@/lib/utils/error";
 import { errorJson, errorResponse } from "@/lib/api/responses";
 
-// Body for POST: upsert the latest coordinates from the browser.
-// Requires location_consent === 1 server-side; otherwise rejected.
+// POST upserts the browser's latest coordinates; rejected without location consent.
 const PostBody = z.object({
   lat: z.number().finite().gte(-90).lte(90),
   lng: z.number().finite().gte(-180).lte(180),
@@ -17,41 +12,35 @@ const PostBody = z.object({
   label: z.string().max(200).optional().nullable(),
 });
 
-// Body for PUT: toggle the consent flag (independent of having coords).
-const PutBody = z.object({
-  consent: z.boolean(),
-});
+const PutBody = z.object({ consent: z.boolean() });
 
-export async function POST(req: NextRequest) {
-  let parsed: z.infer<typeof PostBody>;
+async function parseBody<S extends z.ZodTypeAny>(req: NextRequest, schema: S): Promise<z.infer<S> | NextResponse> {
   try {
-    parsed = PostBody.parse(await req.json());
+    return schema.parse(await req.json());
   } catch (e) {
     return errorJson({ error: "invalid body", detail: errorMessage(e) }, { status: 400 });
   }
+}
+
+export async function POST(req: NextRequest) {
+  const parsed = await parseBody(req, PostBody);
+  if (parsed instanceof NextResponse) return parsed;
   try {
-    const row = updateUserLocation(parsed);
-    return NextResponse.json(row);
+    return NextResponse.json(updateUserLocation(parsed));
   } catch (e) {
     return errorResponse(errorMessage(e), 409);
   }
 }
 
 export async function PUT(req: NextRequest) {
-  let parsed: z.infer<typeof PutBody>;
-  try {
-    parsed = PutBody.parse(await req.json());
-  } catch (e) {
-    return errorJson({ error: "invalid body", detail: errorMessage(e) }, { status: 400 });
-  }
-  const row = setLocationConsent(parsed.consent);
-  return NextResponse.json(row);
+  const parsed = await parseBody(req, PutBody);
+  if (parsed instanceof NextResponse) return parsed;
+  return NextResponse.json(setLocationConsent(parsed.consent));
 }
 
-// DELETE = revoke consent and wipe stored coordinates.
+// DELETE revokes consent and wipes stored coordinates.
 export function DELETE() {
-  const row = setLocationConsent(false);
-  return NextResponse.json(row);
+  return NextResponse.json(setLocationConsent(false));
 }
 
 export function GET() {

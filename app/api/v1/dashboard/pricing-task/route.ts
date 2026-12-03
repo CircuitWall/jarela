@@ -2,13 +2,7 @@ import { NextResponse } from "next/server";
 import { getAgentConfig, getDefaultAgentConfig } from "@/lib/stores/agent-configs";
 import { createScheduledTask, getScheduledTask, updateScheduledTask } from "@/lib/stores/scheduled-tasks";
 import { startScheduler } from "@/lib/scheduler";
-import {
-  WEEKLY_PRICING_TASK_CRON,
-  WEEKLY_PRICING_TASK_DESCRIPTION,
-  WEEKLY_PRICING_TASK_ID,
-  WEEKLY_PRICING_TASK_PROMPT,
-  weeklyPricingTaskUpgrade,
-} from "@/lib/pricing/maintenance-task";
+import { WEEKLY_PRICING_TASK_CRON, WEEKLY_PRICING_TASK_DESCRIPTION, WEEKLY_PRICING_TASK_ID, WEEKLY_PRICING_TASK_PROMPT, weeklyPricingTaskUpgrade } from "@/lib/pricing/maintenance-task";
 import { errorResponse } from "@/lib/api/responses";
 
 export const dynamic = "force-dynamic";
@@ -35,9 +29,7 @@ export function GET() {
 
 export async function POST() {
   const defaultAgent = getDefaultAgentConfig();
-  if (!defaultAgent) {
-    return errorResponse("Configure a default agent before setting up weekly pricing updates.", 409);
-  }
+  if (!defaultAgent) return errorResponse("Configure a default agent before setting up weekly pricing updates.", 409);
 
   let task = getScheduledTask(WEEKLY_PRICING_TASK_ID);
   if (!task) {

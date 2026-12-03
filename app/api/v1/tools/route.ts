@@ -1,12 +1,4 @@
-/**
- * @public — `GET /api/v1/tools`
- *
- * Lists every tool in the agent's pool — built-in, external (loaded from
- * `~/.jarela/tools/*.cjs`), and MCP — with category, capability, source,
- * and per-tool stats. The agent-callable equivalent is the `list_tools`
- * tool. See `docs/api.md`.
- */
-
+/** @public — `GET /api/v1/tools`: built-in, external and MCP tools with stats. See `docs/api.md`. */
 
 import { getAllToolCatalogAsync } from "@/lib/tools";
 import { cachedJson, errorJson } from "@/lib/api/responses";
@@ -35,29 +27,25 @@ interface ToolEnvelope {
     docs_url: string | null;
   }>;
   stats: ReturnType<typeof defaultToolStats>;
-  failure_samples: Array<{ normalized_reason: string; count: number; last_seen_at: string }>;
+  failure_samples: FailureSample[];
 }
+
+type FailureSample = { normalized_reason: string; count: number; last_seen_at: string };
 
 export async function GET(req: Request) {
   try {
-    const q = new URL(req.url).searchParams.get("q")?.trim().toLowerCase() ?? "";
-    // Use the async path so MCP-provided tools show up in the agent config UI.
-    // Source ("builtin" | "external" | "mcp") is derived inside lib/tools so
-    // callers can't conflate external tools with MCP tools.
-    const includeDisabled = new URL(req.url).searchParams.get("include_disabled") === "true";
+    const query = new URL(req.url).searchParams;
+    const q = query.get("q")?.trim().toLowerCase() ?? "";
+    const includeDisabled = query.get("include_disabled") === "true";
     const catalog = await getAllToolCatalogAsync();
     const all = includeDisabled ? catalog : catalog.filter((tool) => tool.status === "enabled");
     const stats = getToolStatsMap(all.map((t) => t.name));
-    const failuresByTool = new Map<string, Array<{ normalized_reason: string; count: number; last_seen_at: string }>>();
-    for (const sample of listToolFailureSamples()) {
-      const rows = failuresByTool.get(sample.tool_name) ?? [];
+    const failuresByTool = new Map<string, FailureSample[]>();
+    for (const { tool_name, normalized_reason, count, last_seen_at } of listToolFailureSamples()) {
+      const rows = failuresByTool.get(tool_name) ?? [];
       if (rows.length < 3) {
-        rows.push({
-          normalized_reason: sample.normalized_reason,
-          count: sample.count,
-          last_seen_at: sample.last_seen_at,
-        });
-        failuresByTool.set(sample.tool_name, rows);
+        rows.push({ normalized_reason, count, last_seen_at });
+        failuresByTool.set(tool_name, rows);
       }
     }
     const rows: ToolEnvelope[] = all.map((t) => ({
@@ -71,20 +59,11 @@ export async function GET(req: Request) {
       group: t.group,
       mcp_server: t.mcp_server ?? null,
       credentials_required: t.credentials_required,
-        dependencies: t.dependencies.map((d) => ({
-          kind: d.kind,
-          id: d.id,
-          scope: d.scope,
-          state: d.state,
-          installable: d.installable,
-          required: d.required,
-          detail: d.detail,
-          hint: d.hint,
-          docs_url: d.docs_url,
-        })),
-        stats: stats.get(t.name) ?? defaultToolStats(),
-        failure_samples: failuresByTool.get(t.name) ?? [],
-      }));
+      dependencies: t.dependencies.map(({ kind, id, scope, state, installable, required, detail, hint, docs_url }) =>
+        ({ kind, id, scope, state, installable, required, detail, hint, docs_url })),
+      stats: stats.get(t.name) ?? defaultToolStats(),
+      failure_samples: failuresByTool.get(t.name) ?? [],
+    }));
     return cachedJson(
       rows.filter((tool) => !q || toolSearchText(tool).includes(q)).sort((a, b) => {
         const scoreDiff = (b.stats?.score ?? 0) - (a.stats?.score ?? 0);

@@ -1,10 +1,4 @@
-/**
- * UI-internal — `GET /api/v1/threads/[thread_id]/activity`
- *
- * One snapshot of what the thread is doing (agent turn phase, queued turns,
- * compaction), polled by the chat so it can show and resume activity that
- * started elsewhere: the scheduler, a watcher, a bridge, or another device.
- */
+// Polled so the chat can show activity (turns, queue, compaction) started elsewhere.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getThread } from "@/lib/stores/threads";

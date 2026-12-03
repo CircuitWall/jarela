@@ -1,19 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  deleteProxyConfig,
-  getProxyConfigStatus,
-  saveProxyConfig,
-} from "@/lib/stores/proxy-config";
+import { deleteProxyConfig, getProxyConfigStatus, saveProxyConfig } from "@/lib/stores/proxy-config";
 import { applyProxyConfigFromDb, envProxyWasSetAtBoot } from "@/lib/proxy/dispatcher";
 import { validateBody } from "@/lib/api/responses";
 
-// Single-row proxy config (ADR-0009). GET returns current status; PUT
-// upserts; DELETE clears.
-//
-// Save & delete both call applyProxyConfigFromDb() so the change takes
-// effect on the *next* outbound request without a server restart. See
-// ADR-0009 "Live-swap caveats" for the narrow exceptions.
+// ADR-0009. Writes apply to the next outbound request without a restart.
 
 const InputSchema = z.object({
   mode: z.enum(["off", "manual", "system"]),
@@ -27,10 +18,7 @@ const InputSchema = z.object({
 });
 
 export function GET() {
-  return NextResponse.json({
-    config: getProxyConfigStatus(),
-    env_override: envProxyWasSetAtBoot(),
-  });
+  return NextResponse.json({ config: getProxyConfigStatus(), env_override: envProxyWasSetAtBoot() });
 }
 
 export async function PUT(req: NextRequest) {

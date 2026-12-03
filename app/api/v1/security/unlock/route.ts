@@ -1,89 +1,42 @@
 /**
- * @public — `POST /api/v1/security/unlock`
- *
- * Decrypts the PIN-wrapped master key with the supplied 6-digit PIN.
- * Rate-limited per remote (3 free attempts, then exponential backoff
- * capped at 5 min). See ADR-0063.
- *
- * Reachable from any whitelisted caller (loopback OR a Tailscale
- * identity already vetted by proxy.ts's requireAccess + locked
- * allow-list). The PIN itself is still the security boundary and
- * brute-forcing is bounded by the per-remote rate limit.
- *
- * Request body: `{ "pin": "123456" }`
- * Responses:
- *   200 `{ ok: true }`            — unlocked successfully
- *   400 `{ error: "bad-pin" }`    — wrong shape (not 6 digits)
- *   401 `{ error: "invalid-pin" }`— PIN didn't decrypt the blob
- *   409 `{ error: "not-locked" }` — already unlocked or PIN not set
- *   429 `{ error: "rate-limited", retry_after_ms }`
+ * @public — `POST /api/v1/security/unlock` `{ pin }` (ADR-0063): decrypt the PIN-wrapped master key.
+ * Rate-limited per remote; the PIN is the security boundary.
  */
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import {
-  isMasterKeyLocked,
-  unlockMasterKey,
-  InvalidPinError,
-} from "@/lib/crypto/master-key";
-import {
-  checkPinRateLimit,
-  recordPinFailure,
-  recordPinSuccess,
-} from "@/lib/auth/pin-rate-limit";
+import { isMasterKeyLocked, unlockMasterKey } from "@/lib/crypto/master-key";
+import { recordPinFailure, recordPinSuccess } from "@/lib/auth/pin-rate-limit";
 import { unlockScreen } from "@/lib/security/screen-lock";
-import { errorResponse, errorJson } from "@/lib/api/responses";
+import { errorResponse } from "@/lib/api/responses";
+import { pinFailureResponse, pinRateLimitResponse, pinRemote } from "@/app/api/v1/security/pin-route";
+import { readJsonBody } from "@/app/api/v1/route-helpers";
 
 const Body = z.object({ pin: z.string() });
 
 export async function POST(req: Request) {
-  // Touch the DB so master-key bootstrap has run.
   getDb();
-  if (!isMasterKeyLocked()) {
-    return errorResponse("not-locked", 409);
-  }
+  if (!isMasterKeyLocked()) return errorResponse("not-locked", 409);
 
-  const remote = req.headers.get("x-forwarded-for") ?? "loopback";
-  const rl = checkPinRateLimit(remote);
-  if (!rl.allowed) {
-    return errorJson({ error: "rate-limited", retry_after_ms: rl.retryAfterMs }, { status: 429, headers: { "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)) } });
-  }
-
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return errorResponse("bad-json", 400);
-  }
-  const parsed = Body.safeParse(body);
-  if (!parsed.success) {
-    return errorResponse("bad-pin", 400);
-  }
+  const remote = pinRemote(req);
+  const limited = pinRateLimitResponse(remote);
+  if (limited) return limited;
+  const body = await readJsonBody(req, Body, { json: "bad-json", shape: "bad-pin" });
+  if (body instanceof NextResponse) return body;
 
   try {
-    unlockMasterKey(parsed.data.pin);
+    unlockMasterKey(body.pin);
     recordPinSuccess(remote);
-    // Decrypting the master key proves the human is present, so also
-    // clear any pending screen-lock. Otherwise a user staring at both
-    // overlays at once would have to enter the same PIN twice.
+    // Decrypting the master key proves presence, so clear any pending screen lock too.
     unlockScreen();
     return NextResponse.json({ ok: true });
   } catch (err) {
-    if (err instanceof InvalidPinError) {
-      recordPinFailure(remote);
-      return errorResponse("invalid-pin", 401);
-    }
-    if (err instanceof Error && /6 digits/.test(err.message)) {
-      // pin-wrap's assertValidPin rejects wrong shape with a generic
-      // Error — surface as 400 not 500.
-      return errorResponse("bad-pin", 400);
-    }    if (err instanceof Error && /is not locked/.test(err.message)) {
-      // Parallel unlock won the race between our isMasterKeyLocked()
-      // check and unwrap. The goal state is achieved - treat as success.
+    if (err instanceof Error && /is not locked/.test(err.message)) {
+      // A parallel unlock won the race; the goal state is achieved.
       unlockScreen();
       return NextResponse.json({ ok: true });
-    }    console.error("[security/unlock] unexpected error:", err);
-    return errorResponse("internal", 500);
+    }
+    return pinFailureResponse(err, "unlock", () => recordPinFailure(remote));
   }
 }

@@ -9,20 +9,15 @@ import {
 import { setPackageDisabled } from "@/lib/stores/disabled-packages";
 import { gateEnable } from "@/lib/dependencies/gate";
 import { errorMessage } from "@/lib/utils/error";
+import { dependencyBlockedResponse, installSummary } from "@/app/api/v1/packages/enable-gate";
 
 const ToggleSchema = z.object({
   enabled: z.boolean(),
-  /**
-   * Install missing dependencies as part of enabling (ADR-0121). Defaults to
-   * true: an explicit enable is the request to obtain what it needs. Pass
-   * false to only check and get the plan back.
-   */
+  // ADR-0121: enabling installs missing dependencies unless false (check-only).
   install_missing: z.boolean().optional(),
 });
 
-interface Ctx {
-  params: Promise<{ id: string }>;
-}
+interface Ctx { params: Promise<{ id: string }> }
 
 export async function POST(req: NextRequest, ctx: Ctx) {
   const { id } = await ctx.params;
@@ -35,22 +30,9 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   try {
     let install: unknown = null;
     if (parsed.enabled) {
-      const gate = await gateEnable(
-        { kind: "package", id },
-        { installMissing: parsed.install_missing ?? true },
-      );
-      if (!gate.ok) {
-        return NextResponse.json(
-          {
-            status: "dependency_blocked",
-            reason: gate.reason,
-            resolution: gate.resolution,
-            install: gate.install,
-          },
-          { status: 409 },
-        );
-      }
-      install = gate.install ? { status: gate.install.status, ran: gate.install.ran } : null;
+      const gate = await gateEnable({ kind: "package", id }, { installMissing: parsed.install_missing ?? true });
+      if (!gate.ok) return dependencyBlockedResponse(gate);
+      install = installSummary(gate);
     }
 
     setPackageDisabled(id, !parsed.enabled);

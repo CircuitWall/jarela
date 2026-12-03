@@ -1,10 +1,4 @@
 import { handleBrowserProgress } from "@/lib/api/browser-control";
 
-/**
- * @public-internal — extension heartbeat/progress for an in-flight browser command.
- * Stores sanitized phase names only; no page contents or form values.
- * Loopback only.
- */
-export async function POST(req: Request) {
-  return handleBrowserProgress(req);
-}
+/** @public-internal — in-flight command progress (sanitized phase names only). Loopback only. */
+export const POST = handleBrowserProgress;

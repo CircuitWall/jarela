@@ -1,10 +1,4 @@
-/**
- * @public — `GET /api/v1/events` (Server-Sent Events)
- *
- * Live app event stream — run completion, watcher fires, queue progress,
- * and transient run activity updates. UI and external scripts subscribe
- * over the same SSE wire format. See `docs/api.md`.
- */
+/** @public — `GET /api/v1/events` (SSE): run, watcher, queue and activity events. See `docs/api.md`. */
 
 import { NextRequest } from "next/server";
 import { recentSince, subscribe, type AppEvent } from "@/lib/notifications/bus";
@@ -17,37 +11,20 @@ import { isMasterKeyLocked, onMasterKeyUnlocked } from "@/lib/crypto/master-key"
 const enc = new TextEncoder();
 const sse = (obj: Record<string, unknown>) => enc.encode(`data: ${JSON.stringify(obj)}\n\n`);
 
-// Long-lived SSE stream of app events (notifications and activity status).
-// The browser subscribes once on app boot and renders Web Notifications.
-// Pass `?since=<unixMs>` to replay events newer than a timestamp on reconnect.
 export function GET(req: NextRequest) {
-  // Wake the scheduler on every SSE subscription. Cheap (idempotent), and
-  // guarantees a freshly-loaded dev server has a ticking scheduler the
-  // moment the UI opens its event stream — before this, the scheduler was
-  // only started lazily on the first agent run, so a server restart could
-  // leave scheduled tasks dormant until you sent a chat message.
+  // Idempotent: guarantees a ticking scheduler as soon as the UI subscribes.
   startScheduler();
 
-  // Bring up enabled bridges (WhatsApp adapters). Idempotent — runtime.ts
-  // pins state to globalThis so this is a no-op after the first call.
-  // Fire-and-forget: bridge connect can take seconds, the SSE stream below
-  // mustn't block waiting for WebSocket handshakes.
-  //
-  // Defer past the PIN unlock when locked (ADR-0063): startAllBridges
-  // reads encrypted credentials and would throw MasterKeyLockedError.
+  // Idempotent bridge start, deferred past the PIN unlock (ADR-0063) as it reads credentials.
   const launchBridges = () => {
     void startAllBridges().catch((err) => {
       console.error("[bridges] startAllBridges failed:", err);
     });
   };
-  if (isMasterKeyLocked()) {
-    onMasterKeyUnlocked(launchBridges);
-  } else {
-    launchBridges();
-  }
+  if (isMasterKeyLocked()) onMasterKeyUnlocked(launchBridges);
+  else launchBridges();
 
-  const url = new URL(req.url);
-  const sinceTs = Number(url.searchParams.get("since")) || 0;
+  const sinceTs = Number(new URL(req.url).searchParams.get("since")) || 0;
   let cancelStream = () => {};
 
   const stream = new ReadableStream({
@@ -71,8 +48,7 @@ export function GET(req: NextRequest) {
         try { controller.enqueue(chunk); } catch { cleanup(); }
       };
 
-      // Queue while replaying so notifications published in the replay window
-      // are not lost or delivered twice.
+      // Queue during replay so events in the window are neither lost nor duplicated.
       let replaying = true;
       const pending: AppEvent[] = [];
       unsubscribe = subscribe((ev) => {
@@ -80,12 +56,9 @@ export function GET(req: NextRequest) {
         else safeEnqueue(sse({ ...ev }));
       });
 
-      // Replay anything missed since the client's last seen timestamp.
       const replay = recentSince(sinceTs);
       const replayedTimestamps = new Set(replay.map((ev) => ev.ts));
-      for (const ev of replay) {
-        safeEnqueue(sse({ ...ev }));
-      }
+      for (const ev of replay) safeEnqueue(sse({ ...ev }));
       for (const ev of pending) {
         if (ev.type !== "activity_update" && !replayedTimestamps.has(ev.ts)) {
           safeEnqueue(sse({ ...ev }));
@@ -97,10 +70,7 @@ export function GET(req: NextRequest) {
       // Activity is a transient state update, not retained notification history.
       safeEnqueue(sse({ type: "activity_update", active_runs: getActiveRunCount() }));
 
-      // Heartbeat so intermediate proxies don't time out the connection.
-      heartbeat = setInterval(() => {
-        safeEnqueue(enc.encode(": heartbeat\n\n"));
-      }, 30_000);
+      heartbeat = setInterval(() => safeEnqueue(enc.encode(": heartbeat\n\n")), 30_000);
       heartbeat.unref?.();
 
       if (req.signal.aborted) cleanup();

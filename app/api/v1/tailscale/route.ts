@@ -5,11 +5,7 @@ import { join } from "node:path";
 import { getConfig } from "@/lib/env/config";
 import { errorMessage } from "@/lib/utils/error";
 
-// Surface Tailscale serve status so the Profile panel can show whether the
-// installed Jarela is reachable on the tailnet. The endpoint is loopback-only
-// (the standard same-origin guard already applies); it shells out to the
-// `tailscale` CLI rather than reading any local config so the answer is
-// always up-to-date.
+// Tailscale serve status for the Profile panel, read live from the `tailscale` CLI.
 
 interface TailscaleStatus {
   installed: boolean;
@@ -22,7 +18,6 @@ interface TailscaleStatus {
 }
 
 function findTailscale(): string | null {
-  // Prefer PATH; fall back to the default Windows install location.
   const onPath = process.platform === "win32" ? "tailscale.exe" : "tailscale";
   const candidates = process.platform === "win32"
     ? [
@@ -30,10 +25,7 @@ function findTailscale(): string | null {
         join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Tailscale", "tailscale.exe"),
       ]
     : ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
-  for (const c of candidates) {
-    if (existsSync(c)) return c;
-  }
-  return onPath;
+  return candidates.find((c) => existsSync(c)) ?? onPath;
 }
 
 function runTailscale(bin: string, args: string[], timeoutMs = 3000): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -67,28 +59,20 @@ function runTailscale(bin: string, args: string[], timeoutMs = 3000): Promise<{ 
 export async function GET(): Promise<NextResponse<TailscaleStatus>> {
   const bin = findTailscale();
   const { port } = getConfig();
-  const recipe = `tailscale serve --bg http://localhost:${port}`;
-  const installScript = "scripts/install-tailscale-serve.ps1";
-  const uninstallScript = "scripts/uninstall-tailscale-serve.ps1";
-
   const empty: TailscaleStatus = {
     installed: false,
     logged_in: false,
     fqdn: null,
     serving: false,
-    serve_recipe: recipe,
-    install_script: installScript,
-    uninstall_script: uninstallScript,
+    serve_recipe: `tailscale serve --bg http://localhost:${port}`,
+    install_script: "scripts/install-tailscale-serve.ps1",
+    uninstall_script: "scripts/uninstall-tailscale-serve.ps1",
   };
 
   if (!bin) return NextResponse.json(empty);
 
-  // Probe `tailscale status --json` for the FQDN. Short timeout — the
-  // daemon may be down on dev machines.
   const status = await runTailscale(bin, ["status", "--json"]);
-  if (status.code !== 0 || !status.stdout) {
-    return NextResponse.json({ ...empty, installed: true });
-  }
+  if (status.code !== 0 || !status.stdout) return NextResponse.json({ ...empty, installed: true });
 
   let fqdn: string | null = null;
   let loggedIn = false;
@@ -100,20 +84,11 @@ export async function GET(): Promise<NextResponse<TailscaleStatus>> {
     }
   } catch { /* ignore */ }
 
-  // Probe `tailscale serve status` for any active forward to our port.
   let serving = false;
   const serveStatus = await runTailscale(bin, ["serve", "status"]);
   if (serveStatus.code === 0 && serveStatus.stdout) {
     serving = /localhost:\s*\d+/i.test(serveStatus.stdout) && serveStatus.stdout.includes(String(port));
   }
 
-  return NextResponse.json({
-    installed: true,
-    logged_in: loggedIn,
-    fqdn,
-    serving,
-    serve_recipe: recipe,
-    install_script: installScript,
-    uninstall_script: uninstallScript,
-  });
+  return NextResponse.json({ ...empty, installed: true, logged_in: loggedIn, fqdn, serving });
 }

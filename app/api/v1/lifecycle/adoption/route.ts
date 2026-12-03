@@ -1,11 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { validateBody, errorResponse } from "@/lib/api/responses";
-import {
-  getVersionAdoptionState,
-  updateVersionAdoptionState,
-  VersionAdoptionRequestError,
-} from "@/lib/stores/version-adoption";
+import { getVersionAdoptionState, updateVersionAdoptionState, VersionAdoptionRequestError } from "@/lib/stores/version-adoption";
 
 export const dynamic = "force-dynamic";
 
@@ -27,9 +23,7 @@ export async function POST(req: NextRequest) {
   try {
     return NextResponse.json(updateVersionAdoptionState(body.action, undefined, body.item_id));
   } catch (err) {
-    if (err instanceof VersionAdoptionRequestError) {
-      return errorResponse(err.message, 400);
-    }
+    if (err instanceof VersionAdoptionRequestError) return errorResponse(err.message, 400);
     throw err;
   }
 }

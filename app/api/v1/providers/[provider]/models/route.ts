@@ -1,9 +1,6 @@
 /**
- * @public — `GET` / `POST /api/v1/providers/[provider]/models`
- *
- * GET lists discoverable models with a per-provider cache (`?fresh=1`
- * bypasses it). POST accepts form-time `{ params }` so the editor can list
- * models before the config is saved; POST responses are never cached.
+ * @public — `GET` / `POST /api/v1/providers/[provider]/models`. GET is cached per provider (`?fresh=1`
+ * bypasses); POST takes unsaved form `{ params }` and is never cached.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -11,15 +8,12 @@ import { getProvider } from "@/lib/providers";
 import { resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
 import { listModelConfigs, getModelParams } from "@/lib/stores/model-config";
 import type { ProviderCatalogModel, ProviderParams } from "@/lib/providers/types";
-import { validateBody, errorJson } from "@/lib/api/responses";
-import {
-  getKnownContextLength,
-  getKnownMaxOutputTokens,
-} from "@/lib/providers/known-context-windows";
+import { validateBody, errorJson, cachedJson, noStoreJson } from "@/lib/api/responses";
+import { getKnownContextLength, getKnownMaxOutputTokens } from "@/lib/providers/known-context-windows";
 import { readErrorBody } from "@/lib/utils/error";
 import { listModelMetadata, observedCapabilityFacts, type ModelMetadata } from "@/lib/stores/model-metadata";
 
-export interface CatalogModel {
+interface CatalogModel {
   model_metadata?: ModelMetadata;
   id: string;
   context_length: number | null;
@@ -29,13 +23,10 @@ export interface CatalogModel {
 }
 
 type Params = { params: Promise<{ provider: string }> };
+type ProviderCatalogLister = NonNullable<ReturnType<typeof getProvider>["listModels"]>;
 
-const CatalogBody = z.object({
-  params: z.record(z.string(), z.unknown()).optional(),
-});
+const CatalogBody = z.object({ params: z.record(z.string(), z.unknown()).optional() });
 
-// Live provider catalogs hit external APIs. Cache per-provider briefly so
-// opening the model browser repeatedly doesn't re-hit upstream.
 const PROVIDER_CATALOG_TTL_MS = 10 * 60 * 1000;
 type CachedCatalog = { data: CatalogModel[]; fetchedAt: number };
 const catalogCache = new Map<string, CachedCatalog>();
@@ -57,18 +48,13 @@ export async function GET(req: NextRequest, { params }: Params) {
 
   try {
     const models = await getCachedCatalog(provider, force);
-    return NextResponse.json(withModelMetadata(provider, models), {
-      headers: {
-        "Cache-Control": "private, max-age=300, stale-while-revalidate=600",
-      },
-    });
+    return cachedJson(withModelMetadata(provider, models), 300, 600);
   } catch (err) {
     return catalogErrorResponse(err);
   }
 }
 
-// Raised when the saved configuration itself is unusable, so callers get a
-// 4xx they can act on instead of a generic server error.
+// The saved configuration itself is unusable: answer 400, not 500.
 class CatalogConfigError extends Error {}
 
 function catalogErrorResponse(err: unknown): NextResponse {
@@ -76,9 +62,6 @@ function catalogErrorResponse(err: unknown): NextResponse {
   return errorJson({ error: String(err) }, { status });
 }
 
-// POST allows the editor to ship the in-form credentials (api_key /
-// base_url / extra_headers) before the user has saved them. We never cache
-// these responses since they're keyed on user-supplied secrets.
 export async function POST(req: NextRequest, { params }: Params) {
   const { provider } = await params;
   const body = await validateBody(req, CatalogBody);
@@ -86,7 +69,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   try {
     const models = await fetchCatalog(provider, body.params);
     catalogCache.delete(provider);
-    return NextResponse.json(withModelMetadata(provider, models), { headers: { "Cache-Control": "no-store" } });
+    return noStoreJson(withModelMetadata(provider, models));
   } catch (err) {
     return catalogErrorResponse(err);
   }
@@ -96,7 +79,6 @@ function withModelMetadata(provider: string, models: CatalogModel[]): CatalogMod
   const metadata = listModelMetadata(provider);
   return models.map((model) => {
     const observed = observedCapabilityFacts(provider, model.id, metadata);
-    // Layering order: static heuristic < live catalog facts < observed facts.
     return {
       ...model,
       capabilities: resolveModelCapabilities(provider, model.id, model.capabilities, observed.facts),
@@ -125,20 +107,12 @@ const PROVIDER_API_KEY_ENV: Record<string, string> = {
 
 function catalogParamsCandidates(provider: string, overrides?: ProviderParams): ProviderParams[] {
   const envKey = process.env[PROVIDER_API_KEY_ENV[provider] ?? ""];
-  const configs = listModelConfigs().filter((cfg) => cfg.provider === provider);
-  const candidates = configs.map((cfg) => {
-    const params = { ...getModelParams(cfg), ...(overrides ?? {}) };
-    if (!params.api_key && envKey) params.api_key = envKey;
-    return params;
-  });
-
-  if (overrides) {
-    const params = { ...overrides };
-    if (!params.api_key && envKey) params.api_key = envKey;
-    candidates.push(params);
-  }
-  if (candidates.length === 0 && envKey) candidates.push({ api_key: envKey });
-  if (candidates.length === 0) candidates.push({});
+  const withEnvKey = (params: ProviderParams) => (!params.api_key && envKey ? { ...params, api_key: envKey } : params);
+  const candidates = listModelConfigs()
+    .filter((cfg) => cfg.provider === provider)
+    .map((cfg) => withEnvKey({ ...getModelParams(cfg), ...(overrides ?? {}) }));
+  if (overrides) candidates.push(withEnvKey({ ...overrides }));
+  if (candidates.length === 0) candidates.push(envKey ? { api_key: envKey } : {});
   return candidates;
 }
 
@@ -153,16 +127,24 @@ async function fetchConfiguredCatalog(
       typeof params.api_key === "string" && params.api_key.length > 0,
     );
   if (candidates.length === 0) return fallback();
+  return firstSuccessful(candidates, (params) => fetcher(params, params.api_key), `${provider} catalog request failed`);
+}
 
+// Resolves with the first candidate that succeeds, else rethrows the last failure.
+async function firstSuccessful<P, T>(candidates: P[], attempt: (candidate: P) => Promise<T>, noneMessage: string): Promise<T> {
   let lastErr: unknown;
-  for (const params of candidates) {
+  for (const candidate of candidates) {
     try {
-      return await fetcher(params, params.api_key);
+      return await attempt(candidate);
     } catch (err) {
       lastErr = err;
     }
   }
-  throw lastErr ?? new Error(`${provider} catalog request failed`);
+  throw lastErr ?? new Error(noneMessage);
+}
+
+function knownLimitsModel(provider: string, id: string, hosted_on: string, capabilities: ModelCapabilities): CatalogModel {
+  return { id, context_length: getKnownContextLength(provider, id), max_output_tokens: getKnownMaxOutputTokens(provider, id), hosted_on, capabilities };
 }
 
 async function requestCatalogJson<T>(provider: string, url: URL, init: RequestInit): Promise<T> {
@@ -172,61 +154,36 @@ async function requestCatalogJson<T>(provider: string, url: URL, init: RequestIn
 }
 
 async function fetchExternalCatalog(providerName: string, overrides?: ProviderParams): Promise<CatalogModel[]> {
-  let provider;
+  let listModels: ProviderCatalogLister | undefined;
   try {
-    provider = getProvider(providerName);
+    const provider = getProvider(providerName);
+    listModels = provider.listModels?.bind(provider);
   } catch {
     return [];
   }
-  if (!provider.listModels) return [];
+  if (!listModels) return [];
 
-  // Try each saved config for this provider, plus the caller overrides.
-  // Some providers ship multiple configs where only some carry usable
-  // credentials; picking the first row blindly fails as soon as another
-  // row is misconfigured. Overrides are merged on top of each candidate,
-  // then also tried standalone, so a freshly-typed api_key works before
-  // the user has saved it.
+  // Saved configs (overrides on top), then the overrides alone: one bad row can't break discovery.
   const cfgs = listModelConfigs().filter((c) => c.provider === providerName);
-  const candidates: ProviderParams[] = cfgs.map((c) => ({
-    ...getModelParams(c),
-    ...(overrides ?? {}),
-  }));
+  const candidates: ProviderParams[] = cfgs.map((c) => ({ ...getModelParams(c), ...(overrides ?? {}) }));
   if (overrides && Object.keys(overrides).length > 0) candidates.push(overrides);
   if (candidates.length === 0) candidates.push(overrides ?? {});
 
-  let lastErr: unknown;
-  for (const params of candidates) {
-    try {
-      const models = await provider.listModels(params);
-      return models as ProviderCatalogModel[];
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw lastErr ?? new Error(`${providerName}: no usable credentials for catalog`);
+  const lister = listModels;
+  return firstSuccessful(candidates, async (params) => (await lister(params)) as ProviderCatalogModel[],
+    `${providerName}: no usable credentials for catalog`);
 }
-
-// ── OpenAI ────────────────────────────────────────────────────────────────────
 
 async function fetchOpenAICatalog(overrides?: ProviderParams): Promise<CatalogModel[]> {
   return fetchConfiguredCatalog("openai", overrides, async (params, apiKey) => {
     const url = endpointUrl(params.base_url, "https://api.openai.com/v1", "/models");
     const data = await requestCatalogJson<{ data?: Array<{ id: string }> }>("OpenAI", url, {
-      headers: {
-        ...params.extra_headers,
-        Authorization: "Bearer " + apiKey,
-      },
+      headers: { ...params.extra_headers, Authorization: "Bearer " + apiKey },
     });
     const chatPrefixes = ["gpt-", "o1", "o3", "o4", "chatgpt-"];
     return (data.data ?? [])
       .filter((m) => chatPrefixes.some((p) => m.id.startsWith(p)))
-      .map((m): CatalogModel => ({
-        id: m.id,
-        context_length: getKnownContextLength("openai", m.id),
-        max_output_tokens: getKnownMaxOutputTokens("openai", m.id),
-        hosted_on: "azure/openai",
-        capabilities: resolveModelCapabilities("openai", m.id),
-      }))
+      .map((m) => knownLimitsModel("openai", m.id, "azure/openai", resolveModelCapabilities("openai", m.id)))
       .sort((a, b) => a.id.localeCompare(b.id));
   }, () => {
     throw new Error("OpenAI: no api_key configured.");
@@ -258,11 +215,7 @@ async function fetchAnthropicCatalog(overrides?: ProviderParams): Promise<Catalo
         has_more?: boolean;
         last_id?: string | null;
       }>("Anthropic", pageUrl, {
-        headers: {
-          ...params.extra_headers,
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
+        headers: { ...params.extra_headers, "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       });
       models.push(...(page.data ?? []));
       if (page.has_more && !page.last_id) throw new Error("Anthropic catalog response is missing its next-page cursor");
@@ -336,18 +289,9 @@ async function fetchGeminiCatalog(overrides?: ProviderParams): Promise<CatalogMo
 async function fetchDeepseekCatalog(overrides?: ProviderParams): Promise<CatalogModel[]> {
   return fetchConfiguredCatalog("deepseek", overrides, async (params, apiKey) => {
     const url = endpointUrl(params.base_url, "https://api.deepseek.com", "/models");
-    const data = await requestCatalogJson<{
-      data?: Array<{
-        id: string;
-        context_window?: number;
-        max_output_tokens?: number;
-        input_modalities?: string[];
-      }>;
-    }>("DeepSeek", url, {
-      headers: {
-        ...params.extra_headers,
-        Authorization: "Bearer " + apiKey,
-      },
+    type DeepseekModel = { id: string; context_window?: number; max_output_tokens?: number; input_modalities?: string[] };
+    const data = await requestCatalogJson<{ data?: DeepseekModel[] }>("DeepSeek", url, {
+      headers: { ...params.extra_headers, Authorization: "Bearer " + apiKey },
     });
     return (data.data ?? []).map((model): CatalogModel => ({
       id: model.id,
@@ -381,37 +325,29 @@ function endpointUrl(baseUrl: unknown, defaultBaseUrl: string, path: string): UR
   return url;
 }
 
-// ── GitHub Copilot ────────────────────────────────────────────────────────────
-
 async function fetchGitHubCopilotCatalog(): Promise<CatalogModel[]> {
-  // Use Copilot Chat's account-specific /models endpoint when an exchangeable
-  // credential is available, otherwise return a curated fallback list.
-
-  // 1. Prefer the in-app device-flow OAuth token — it can be exchanged.
+  const tryCatalog = async (sessionToken: () => Promise<string>) => {
+    try {
+      const list = await fetchCopilotChatCatalog(await sessionToken());
+      return list.length > 0 ? list : null;
+    } catch {
+      return null;
+    }
+  };
+  // 1. The in-app device-flow OAuth token.
   const { getStoredOAuthToken } = await import("@/lib/providers/github-copilot-auth");
   const oauth = getStoredOAuthToken();
-  if (oauth) {
-    try {
-      const sessionToken = await exchangeCopilotSessionToken(oauth);
-      const list = await fetchCopilotChatCatalog(sessionToken);
-      if (list.length > 0) return list;
-    } catch { /* fall through */ }
-  }
+  const fromOAuth = oauth ? await tryCatalog(() => exchangeCopilotSessionToken(oauth)) : null;
+  if (fromOAuth) return fromOAuth;
 
-  // 2. Look up a saved github-copilot model config for an explicit session
-  //    token or a non-PAT credential that supports exchange.
+  // 2. A saved config's explicit session token or exchangeable non-PAT api_key.
   const cfg = listModelConfigs().find((c) => c.provider === "github-copilot");
   if (cfg) {
     const params = getModelParams(cfg);
     const sessionTok = (params.copilot_session_token as string | undefined)?.trim();
-    if (sessionTok) {
-      try {
-        const list = await fetchCopilotChatCatalog(sessionTok);
-        if (list.length > 0) return list;
-      } catch { /* fall through */ }
-    }
-    // Only the Copilot config's own api_key is considered: GITHUB_TOKEN belongs
-    // to the GitHub integration and is usually a PAT unrelated to Copilot.
+    const fromSession = sessionTok ? await tryCatalog(async () => sessionTok) : null;
+    if (fromSession) return fromSession;
+    // Only the config's own api_key: GITHUB_TOKEN belongs to the GitHub integration.
     const apiKey = (params.api_key as string | undefined)?.trim();
     if (apiKey && isLikelyGitHubPat(apiKey)) {
       throw new CatalogConfigError(
@@ -419,16 +355,10 @@ async function fetchGitHubCopilotCatalog(): Promise<CatalogModel[]> {
         "Use device-flow sign-in in the Models panel or set copilot_session_token.",
       );
     }
-    if (apiKey) {
-      try {
-        const sessionToken = await exchangeCopilotSessionToken(apiKey);
-        const list = await fetchCopilotChatCatalog(sessionToken);
-        if (list.length > 0) return list;
-      } catch { /* fall through */ }
-    }
+    const fromApiKey = apiKey ? await tryCatalog(() => exchangeCopilotSessionToken(apiKey)) : null;
+    if (fromApiKey) return fromApiKey;
   }
 
-  // 3. Fallback: curated known-models list when no credential can be exchanged.
   return githubCopilotKnownModels();
 }
 
@@ -446,22 +376,18 @@ async function fetchCopilotChatCatalog(sessionToken: string): Promise<CatalogMod
     throw new Error(`GitHub Copilot catalog error: ${res.status} ${body}`);
   }
   const data = await res.json() as { data: Array<{ id: string; capabilities?: { supports?: { tool_calls?: boolean; streaming?: boolean; vision?: boolean } } }> };
-
-  return data.data.map((m): CatalogModel => ({
-    id: m.id,
-    context_length: getKnownContextLength("github-copilot", m.id),
-    max_output_tokens: getKnownMaxOutputTokens("github-copilot", m.id),
-    hosted_on: "github",
-    capabilities: {
-      vision: m.capabilities?.supports?.vision ?? false,
-      tools: m.capabilities?.supports?.tool_calls ?? false,
-      streaming: m.capabilities?.supports?.streaming ?? true,
+  return data.data.map((m) => {
+    const supports = m.capabilities?.supports;
+    return knownLimitsModel("github-copilot", m.id, "github", {
+      vision: supports?.vision ?? false,
+      tools: supports?.tool_calls ?? false,
+      streaming: supports?.streaming ?? true,
       json_mode: false,
       web_search: false,
       audio: false,
-      files: m.capabilities?.supports?.vision ?? false,
-    },
-  }));
+      files: supports?.vision ?? false,
+    });
+  });
 }
 
 function isLikelyGitHubPat(token: string): boolean {
@@ -470,58 +396,31 @@ function isLikelyGitHubPat(token: string): boolean {
 
 async function exchangeCopilotSessionToken(githubToken: string): Promise<string> {
   const res = await fetch("https://api.github.com/copilot_internal/v2/token", {
-    headers: {
-      Authorization: `token ${githubToken}`,
-      "User-Agent": "Jarela/1.0",
-    },
+    headers: { Authorization: `token ${githubToken}`, "User-Agent": "Jarela/1.0" },
   });
-
   if (!res.ok) {
     const body = await readErrorBody(res);
     throw new Error(`GitHub Copilot token exchange failed: ${res.status} ${body}`);
   }
-
   const json = await res.json() as { token?: string };
   if (!json.token) throw new Error("GitHub Copilot token exchange returned no token");
   return json.token;
 }
 
-function githubCopilotKnownModels(): CatalogModel[] {
-  // Curated fallback — mirrors what the VS Code Copilot Chat picker exposes.
-  // Used only when the live /models endpoint isn't reachable (no OAuth token
-  // stored, exchange failed, etc.). Keep in sync with Copilot's current line-up.
-  const v = (id: string, vision = false, tools = true): CatalogModel => ({
-    id,
-    context_length: getKnownContextLength("github-copilot", id),
-    max_output_tokens: getKnownMaxOutputTokens("github-copilot", id),
-    hosted_on: "github",
-    capabilities: { vision, tools, streaming: true, json_mode: false, web_search: false, audio: false, files: vision },
-  });
-  return [
-    // OpenAI family
-    v("gpt-4o", true),
-    v("gpt-4.1", true),
-    v("gpt-4.1-mini", true),
-    v("gpt-5", true),
-    v("gpt-5-mini", true),
-    v("o1", false),
-    v("o3", false),
-    v("o3-mini", false),
-    v("o4-mini", false),
-    // Anthropic family
-    v("claude-opus-4-7", true),
-    v("claude-sonnet-4-6", true),
-    v("claude-sonnet-4", true),
-    v("claude-3.7-sonnet", true),
-    v("claude-haiku-4-5", true),
-    // Google family
-    v("gemini-2.5-pro", true),
-    v("gemini-2.5-flash", true),
-    v("gemini-2.0-flash", true),
-  ];
-}
+// Curated fallback mirroring the VS Code Copilot Chat picker; keep in sync with Copilot's line-up.
+const COPILOT_FALLBACK_MODELS = [
+  "gpt-4o", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "gpt-5-mini", "o1", "o3", "o3-mini", "o4-mini",
+  "claude-opus-4-7", "claude-sonnet-4-6", "claude-sonnet-4", "claude-3.7-sonnet", "claude-haiku-4-5",
+  "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash",
+];
+const COPILOT_TEXT_ONLY_MODELS = new Set(["o1", "o3", "o3-mini", "o4-mini"]);
 
-// ── Anthropic (static) ────────────────────────────────────────────────────────
+function githubCopilotKnownModels(): CatalogModel[] {
+  return COPILOT_FALLBACK_MODELS.map((id) => {
+    const vision = !COPILOT_TEXT_ONLY_MODELS.has(id);
+    return knownLimitsModel("github-copilot", id, "github", { vision, tools: true, streaming: true, json_mode: false, web_search: false, audio: false, files: vision });
+  });
+}
 
 function anthropicKnownModels(): CatalogModel[] {
   return [
@@ -530,8 +429,6 @@ function anthropicKnownModels(): CatalogModel[] {
     { id: "claude-haiku-4-5-20251001", context_length: 200000, max_output_tokens: 4096, hosted_on: "anthropic", capabilities: { vision: true, tools: true, streaming: true, json_mode: false, web_search: true, audio: false, files: true } },
   ];
 }
-
-// ── Gemini (static) ───────────────────────────────────────────────────────────
 
 function geminiKnownModels(): CatalogModel[] {
   return [
@@ -543,8 +440,6 @@ function geminiKnownModels(): CatalogModel[] {
     { id: "gemini-1.5-flash",        context_length: 1048576, max_output_tokens: 8192,   hosted_on: "google", capabilities: { vision: true,  tools: true, streaming: true, json_mode: true, web_search: false, audio: true,  files: true } },
   ];
 }
-
-// ── DeepSeek (static) ─────────────────────────────────────────────────────────
 
 function deepseekKnownModels(): CatalogModel[] {
   return [
