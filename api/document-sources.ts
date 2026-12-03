@@ -29,11 +29,7 @@ export const documentSourcePatchSchema = z.object({
   enabled: z.boolean().optional(),
 });
 
-// Per-source counters stay index-only. The document count scans `documents`
-// (~35 ms for every source on a 51k-document corpus) and the chunk count is
-// the sum of the maintained `documents.chunk_count` column. Never count rows
-// in `document_chunks`: that reads the whole multi-GB table (3–17 s measured)
-// and made the sources page time out.
+// Index-only counters: never count `document_chunks` rows (multi-GB scan that timed out the page).
 export const documentSourceStatsSchema = z.object({
   source_id: z.string(),
   document_count: z.number().int().nonnegative(),
