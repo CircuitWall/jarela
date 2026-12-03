@@ -17,6 +17,28 @@
  * BridgeEditor / AgentEditor UIs can import it directly.
  */
 
+const OPENAI_REASONING = /^o[134](?:-|$)/i; // o1, o3, o4-mini (vision-enabled reasoning models)
+// Anthropic — Claude 3 onwards is vision-native across all tiers.
+const CLAUDE_MULTIMODAL = [
+  /^claude-3/i,
+  /^claude-sonnet/i,
+  /^claude-opus/i,
+  /^claude-haiku-4/i,
+  /^claude-[45](?:-|$)/i,
+];
+const GEMINI_MULTIMODAL = /^gemini-(1\.5|2|3)/i;
+// GitHub Copilot — proxies vision-capable models from OpenAI / Anthropic /
+// Google. Mirror those families (the actual capability is gated server-
+// side by Copilot; we just don't warn).
+const COPILOT_MULTIMODAL = [
+  /^gpt-4o/i,
+  /^gpt-4\.1/i,
+  /^gpt-5/i,
+  OPENAI_REASONING,
+  ...CLAUDE_MULTIMODAL,
+  GEMINI_MULTIMODAL,
+];
+
 const PATTERNS: Record<string, RegExp[]> = {
   // OpenAI — every modern flagship is multi-modal; only the legacy
   // gpt-3.5-* / text-davinci-* / o3-mini-text family stay text-only.
@@ -27,34 +49,13 @@ const PATTERNS: Record<string, RegExp[]> = {
     /^gpt-4-vision/i,
     /^gpt-5/i,
     /^chatgpt-4o/i,
-    /^o[134](?:-|$)/i, // o1, o3, o4-mini (vision-enabled reasoning models)
+    OPENAI_REASONING,
   ],
-  // Anthropic — Claude 3 onwards is vision-native across all tiers.
-  anthropic: [
-    /^claude-3/i,
-    /^claude-sonnet/i,
-    /^claude-opus/i,
-    /^claude-haiku-4/i,
-    /^claude-[45](?:-|$)/i,
-  ],
+  anthropic: CLAUDE_MULTIMODAL,
   // Google — Gemini 1.5+ are multi-modal; legacy gemini-pro is text-only,
   // but gemini-pro-vision was the explicit vision SKU before 1.5.
-  gemini: [/^gemini-(1\.5|2|3)/i, /^gemini-pro-vision/i],
-  // GitHub Copilot — proxies vision-capable models from OpenAI / Anthropic /
-  // Google. Mirror those families (the actual capability is gated server-
-  // side by Copilot; we just don't warn).
-  "github-copilot": [
-    /^gpt-4o/i,
-    /^gpt-4\.1/i,
-    /^gpt-5/i,
-    /^o[134](?:-|$)/i,
-    /^claude-3/i,
-    /^claude-sonnet/i,
-    /^claude-opus/i,
-    /^claude-haiku-4/i,
-    /^claude-[45](?:-|$)/i,
-    /^gemini-(1\.5|2|3)/i,
-  ],
+  gemini: [GEMINI_MULTIMODAL, /^gemini-pro-vision/i],
+  "github-copilot": COPILOT_MULTIMODAL,
   // DeepSeek V4.1 Flash is multimodal (`deepseek-v4-flash` is a legacy alias for it);
   // V4 Pro and Cohere chat SKUs are text-only.
   deepseek: [/^deepseek-(?:v4-)?flash/i],
@@ -77,8 +78,7 @@ const PATTERNS: Record<string, RegExp[]> = {
  * "we don't recognize this".
  */
 export function modelSupportsImages(provider: string, modelId: string): boolean {
-  const pats = PATTERNS[provider.toLowerCase()] ?? [];
-  return pats.some((re) => re.test(modelId));
+  return matchesAny(PATTERNS, provider, modelId);
 }
 
 /**
@@ -95,27 +95,21 @@ export function isProviderClassified(provider: string): boolean {
 // same icon set the catalog browser uses. Heuristics err on the conservative
 // side for audio (vanilla gpt-4o is NOT audio-capable — only *-audio-preview /
 // *-realtime are) and generous side for files (PDF / document input).
+// Providers missing from a map match nothing.
 
 const AUDIO_PATTERNS: Record<string, RegExp[]> = {
   openai: [/audio/i, /realtime/i],
-  gemini: [/^gemini-(1\.5|2|3)/i],
-  anthropic: [],
-  "github-copilot": [/audio/i, /realtime/i, /^gemini-(1\.5|2|3)/i],
-  deepseek: [],
-  cohere: [],
-  langchain: [],
+  gemini: [GEMINI_MULTIMODAL],
+  "github-copilot": [/audio/i, /realtime/i, GEMINI_MULTIMODAL],
   mock: [/.*/],
 };
 
 const FILES_PATTERNS: Record<string, RegExp[]> = {
   // PDF / document upload support.
-  openai: [/^gpt-4o/i, /^gpt-4\.1/i, /^gpt-4-turbo/i, /^gpt-5/i, /^o[134](?:-|$)/i, /^chatgpt-4o/i],
-  anthropic: [/^claude-3/i, /^claude-sonnet/i, /^claude-opus/i, /^claude-haiku-4/i, /^claude-[45](?:-|$)/i],
-  gemini: [/^gemini-(1\.5|2|3)/i],
-  "github-copilot": [/^gpt-4o/i, /^gpt-4\.1/i, /^gpt-5/i, /^o[134](?:-|$)/i, /^claude-3/i, /^claude-sonnet/i, /^claude-opus/i, /^claude-haiku-4/i, /^claude-[45](?:-|$)/i, /^gemini-(1\.5|2|3)/i],
-  deepseek: [],
-  cohere: [],
-  langchain: [],
+  openai: [/^gpt-4o/i, /^gpt-4\.1/i, /^gpt-4-turbo/i, /^gpt-5/i, OPENAI_REASONING, /^chatgpt-4o/i],
+  anthropic: CLAUDE_MULTIMODAL,
+  gemini: [GEMINI_MULTIMODAL],
+  "github-copilot": COPILOT_MULTIMODAL,
   mock: [/.*/],
 };
 
@@ -126,12 +120,6 @@ const WEB_SEARCH_PATTERNS: Record<string, RegExp[]> = {
   // provider-native web search. Older families stay false until the
   // provider documents the capability for their exact model IDs.
   openai: [/^gpt-6(?:\.\d+)?-(?:astra|sol|terra|luna)(?:-|$)/i],
-  gemini: [],
-  "github-copilot": [],
-  deepseek: [],
-  cohere: [],
-  langchain: [],
-  mock: [],
 };
 
 const JSON_MODE_PROVIDERS = new Set(["openai", "gemini", "deepseek", "mock"]);
@@ -139,14 +127,14 @@ const JSON_MODE_PROVIDERS = new Set(["openai", "gemini", "deepseek", "mock"]);
 // Models whose reasoning tokens are spent from the same max_tokens budget as the
 // visible answer, so a tight output cap truncates them before they reply.
 const THINKS_BY_DEFAULT: Record<string, RegExp[]> = {
-  openai: [/^gpt-5/i, /^o[134](?:-|$)/i],
+  openai: [/^gpt-5/i, OPENAI_REASONING],
   gemini: [/^gemini-(2\.5|3)/i],
-  "github-copilot": [/^gpt-5/i, /^o[134](?:-|$)/i, /^gemini-(2\.5|3)/i],
+  "github-copilot": [/^gpt-5/i, OPENAI_REASONING, /^gemini-(2\.5|3)/i],
   deepseek: [/^deepseek-(?:v4|flash|reasoner)/i],
 };
 
 export function modelThinksByDefault(provider: string, modelId: string): boolean {
-  return (THINKS_BY_DEFAULT[provider.toLowerCase()] ?? []).some((re) => re.test(modelId));
+  return matchesAny(THINKS_BY_DEFAULT, provider, modelId);
 }
 
 /**

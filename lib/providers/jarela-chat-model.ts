@@ -4,7 +4,6 @@ import {
   AIMessageChunk,
   type BaseMessage,
   isAIMessage,
-  isHumanMessage,
   isSystemMessage,
   isToolMessage,
 } from "@langchain/core/messages";
@@ -14,7 +13,7 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import type { Runnable } from "@langchain/core/runnables";
 import type { ModelProvider, ProviderParams, ProviderStreamEvent } from "@/lib/providers/types";
-import type { ContentPart, InvokeMessage, OpenAITool, ToolParamSchema } from "@/lib/tools/runtime/types";
+import type { ContentPart, InvokeMessage, OpenAITool, ToolCallRef, ToolParamSchema } from "@/lib/tools/runtime/types";
 import { maskInvokeMessages } from "@/lib/redaction/mask-messages";
 import { getEffectiveModelToolLimits } from "./tool-limit";
 import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-arguments";
@@ -136,7 +135,7 @@ export class JarelaChatModel extends BaseChatModel {
     for await (const chunk of this._streamFromProvider(invokeMessages, openaiTools, runManager, signal)) {
       acc = acc ? acc.concat(chunk) : chunk;
     }
-    return acc ?? new ChatGenerationChunk({ message: new AIMessageChunk({ content: "" }), text: "" });
+    return acc ?? emptyChunk();
   }
 
   async *_streamResponseChunks(
@@ -191,13 +190,7 @@ export class JarelaChatModel extends BaseChatModel {
         });
       } else if (event.type === "thinking") {
         emittedAny = true;
-        yield new ChatGenerationChunk({
-          message: new AIMessageChunk({
-            content: "",
-            additional_kwargs: { reasoning_content: event.delta },
-          }),
-          text: "",
-        });
+        yield emptyChunk({ reasoning_content: event.delta });
       } else if (event.type === "citation") {
         // Feed provider citations through the existing references side channel.
         if (this._collectCitation(event, citations)) emittedAny = true;
@@ -229,10 +222,7 @@ export class JarelaChatModel extends BaseChatModel {
         // Tool arguments can take a long time to stream (large JSON payloads
         // in particular). Keep the run idle watchdog informed without sending
         // partial calls into LangGraph, where they could be repaired or run.
-        yield new ChatGenerationChunk({
-          message: new AIMessageChunk({ content: "" }),
-          text: "",
-        });
+        yield emptyChunk();
       } else if (event.type === "stop") {
         stopReason = event.reason;
       } else if (event.type === "usage") {
@@ -264,13 +254,7 @@ export class JarelaChatModel extends BaseChatModel {
       console.warn(
         `[jarela-chat-model] Provider ${this._provider.name} ended stream with no content (stopReason=${stopReason ?? "<none>"}).`,
       );
-      yield new ChatGenerationChunk({
-        message: new AIMessageChunk({
-          content: "",
-          additional_kwargs: stopReason ? { empty_stream_reason: stopReason } : {},
-        }),
-        text: "",
-      });
+      yield emptyChunk(stopReason ? { empty_stream_reason: stopReason } : {});
       return;
     }
     if (stopReason === "length" && sawToolCallChunk) {
@@ -294,13 +278,7 @@ export class JarelaChatModel extends BaseChatModel {
     // the agent layer can surface a "your output was truncated" warning to
     // the user — otherwise they see a cut-off response with no explanation.
     if (stopReason === "length") {
-      yield new ChatGenerationChunk({
-        message: new AIMessageChunk({
-          content: "",
-          additional_kwargs: { stop_reason: "length" },
-        }),
-        text: "",
-      });
+      yield emptyChunk({ stop_reason: "length" });
     }
   }
 
@@ -363,6 +341,14 @@ export class JarelaChatModel extends BaseChatModel {
   }
 }
 
+// A text-less chunk; `additional_kwargs` carries side-channel metadata.
+function emptyChunk(additional_kwargs?: Record<string, unknown>): ChatGenerationChunk {
+  return new ChatGenerationChunk({
+    message: new AIMessageChunk(additional_kwargs ? { content: "", additional_kwargs } : { content: "" }),
+    text: "",
+  });
+}
+
 function aiMessageFromChunk(chunk: AIMessageChunk): AIMessage {
   return new AIMessage({
     content: chunk.content,
@@ -415,22 +401,17 @@ function lcContentToInvoke(content: BaseMessage["content"]): string | ContentPar
 
 function toInvokeMessages(messages: BaseMessage[]): InvokeMessage[] {
   return messages.map((m): InvokeMessage => {
-    if (isHumanMessage(m)) {
-      return { role: "user", content: lcContentToInvoke(m.content) };
-    }
-    if (isSystemMessage(m)) {
-      return { role: "system", content: lcContentToInvoke(m.content) };
-    }
+    if (isSystemMessage(m)) return { role: "system", content: lcContentToInvoke(m.content) };
     if (isAIMessage(m)) {
       const ai = m as AIMessage;
       const invokeMsg: InvokeMessage = {
         role: "assistant",
-        content: typeof m.content === "string" ? m.content : lcContentToInvoke(m.content),
+        content: lcContentToInvoke(m.content),
       };
       if (ai.tool_calls?.length) {
         const metaMap = (ai.additional_kwargs?.provider_tool_call_meta ?? {}) as Record<string, Record<string, unknown>>;
         invokeMsg.tool_calls = ai.tool_calls.map((tc) => {
-          const ref: import("@/lib/tools/runtime/types").ToolCallRef = {
+          const ref: ToolCallRef = {
             id: tc.id ?? "",
             type: "function" as const,
             function: { name: tc.name, arguments: JSON.stringify(tc.args) },
@@ -449,11 +430,7 @@ function toInvokeMessages(messages: BaseMessage[]): InvokeMessage[] {
       return invokeMsg;
     }
     if (isToolMessage(m)) {
-      return {
-        role: "tool",
-        content: typeof m.content === "string" ? m.content : lcContentToInvoke(m.content),
-        tool_call_id: m.tool_call_id,
-      };
+      return { role: "tool", content: lcContentToInvoke(m.content), tool_call_id: m.tool_call_id };
     }
     return { role: "user", content: lcContentToInvoke(m.content) };
   });

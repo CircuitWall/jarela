@@ -35,17 +35,21 @@ export interface PollResult {
   error?: string;
 }
 
-export async function startDeviceFlow(): Promise<DeviceCodeResponse> {
-  const res = await fetch("https://github.com/login/device/code", {
+function postGitHubJson(url: string, body: Record<string, string>): Promise<Response> {
+  return fetch(url, {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
       "User-Agent": "Jarela/1.0",
     },
-    body: JSON.stringify({ client_id: COPILOT_CLIENT_ID, scope: SCOPE }),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   });
+}
+
+export async function startDeviceFlow(): Promise<DeviceCodeResponse> {
+  const res = await postGitHubJson("https://github.com/login/device/code", { client_id: COPILOT_CLIENT_ID, scope: SCOPE });
   if (!res.ok) {
     const body = await readErrorBody(res);
     throw new Error(`GitHub device code request failed (${res.status}): ${body}`);
@@ -58,19 +62,10 @@ export async function startDeviceFlow(): Promise<DeviceCodeResponse> {
 }
 
 export async function pollDeviceFlow(device_code: string): Promise<PollResult> {
-  const res = await fetch("https://github.com/login/oauth/access_token", {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "User-Agent": "Jarela/1.0",
-    },
-    body: JSON.stringify({
-      client_id: COPILOT_CLIENT_ID,
-      device_code,
-      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-    }),
-    signal: AbortSignal.timeout(30_000),
+  const res = await postGitHubJson("https://github.com/login/oauth/access_token", {
+    client_id: COPILOT_CLIENT_ID,
+    device_code,
+    grant_type: "urn:ietf:params:oauth:grant-type:device_code",
   });
   if (!res.ok) {
     return { status: "error", error: `HTTP ${res.status}` };
@@ -97,15 +92,18 @@ export function storeOAuthToken(token: string): void {
   putMemory(NAMESPACE, KEY_OAUTH, { token, stored_at: new Date().toISOString() });
 }
 
-export function getStoredOAuthToken(): string | null {
+function readStoredRow(): { row: { value: string; updated_at: string }; parsed: { token?: string; stored_at?: string } | null } | null {
   const row = getMemory(NAMESPACE, KEY_OAUTH);
   if (!row) return null;
   try {
-    const parsed = JSON.parse(row.value) as { token?: string };
-    return parsed.token ?? null;
+    return { row, parsed: JSON.parse(row.value) as { token?: string; stored_at?: string } };
   } catch {
-    return null;
+    return { row, parsed: null };
   }
+}
+
+export function getStoredOAuthToken(): string | null {
+  return readStoredRow()?.parsed?.token ?? null;
 }
 
 export function clearStoredOAuthToken(): boolean {
@@ -113,12 +111,7 @@ export function clearStoredOAuthToken(): boolean {
 }
 
 export function getAuthStatus(): { signed_in: boolean; stored_at: string | null } {
-  const row = getMemory(NAMESPACE, KEY_OAUTH);
-  if (!row) return { signed_in: false, stored_at: null };
-  try {
-    const parsed = JSON.parse(row.value) as { stored_at?: string };
-    return { signed_in: true, stored_at: parsed.stored_at ?? row.updated_at };
-  } catch {
-    return { signed_in: true, stored_at: row.updated_at };
-  }
+  const stored = readStoredRow();
+  if (!stored) return { signed_in: false, stored_at: null };
+  return { signed_in: true, stored_at: stored.parsed?.stored_at ?? stored.row.updated_at };
 }
