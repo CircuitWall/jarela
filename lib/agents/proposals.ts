@@ -1,6 +1,4 @@
-// Executes an approved pending action, server-side only. Change kinds write
-// the same tables the UI does; the agent sees the change on its next turn.
-// Choice kinds only validate answers.
+// Executes an approved pending action, server-side only; change kinds write the same tables the UI does.
 
 import { getMcpServer, upsertMcpServer, type McpHttpSpec, type McpServerInput, type McpStdioSpec } from "@/lib/stores/mcp-servers";
 import { invalidateMcpTools } from "@/lib/mcp/client";
@@ -11,18 +9,8 @@ import type { ActionKind } from "@/lib/stores/pending-actions";
 import { getManifest } from "@/lib/integrations/registry";
 import { saveIntegration, INTEGRATIONS } from "@/lib/stores/integrations";
 import { upsertModelConfig, getModelConfig } from "@/lib/stores/model-config";
-import {
-  createCustomHarness,
-  getHarness,
-  updateCustomHarness,
-} from "@/lib/stores/harnesses";
-import {
-  CUSTOM_HARNESS_ID_PREFIX,
-  HARNESS_SECTION_KEYS,
-  isBuiltinHarnessId,
-  type HarnessSection,
-  type HarnessSectionKey,
-} from "@/lib/agents/harness/types";
+import { createCustomHarness, getHarness, updateCustomHarness } from "@/lib/stores/harnesses";
+import { CUSTOM_HARNESS_ID_PREFIX, HARNESS_SECTION_KEYS, isBuiltinHarnessId, type HarnessSection, type HarnessSectionKey } from "@/lib/agents/harness/types";
 import { applyInstructionEdits } from "@/lib/agents/instruction-edits";
 import { setCategoryEnabled } from "@/lib/stores/builtin-tools";
 import { setDropinDisabled } from "@/lib/stores/disabled-dropin-tools";
@@ -40,6 +28,9 @@ export interface ApplyResult {
   detail: unknown;
 }
 
+const fail = (detail: unknown): ApplyResult => ({ ok: false, detail });
+const errorDetail = (error: unknown, fallback: string): ApplyResult => fail({ error: error instanceof Error ? error.message : fallback });
+
 // `extras` is approval-time material from the UI, never seen by the agent;
 // ADR-0010 requires it for anything secret.
 export async function applyAction(
@@ -56,7 +47,7 @@ export async function applyAction(
         return { ok: true, detail: await approveAuthoringOperation(payload, context.agentId, context.proposalId) };
       } catch (error) {
         console.error("[authoring] approved operation failed", error instanceof Error ? error.message : "unknown failure");
-        return { ok: false, detail: { error: "Authoring operation refused or failed; inspect actual state before retrying", outcome: "unknown" } };
+        return fail({ error: "Authoring operation refused or failed; inspect actual state before retrying", outcome: "unknown" });
       }
     }
     case "execute_workflow": {
@@ -65,7 +56,7 @@ export async function applyAction(
         const parsed = z.object({ authorization_id: z.uuid() }).parse(payload);
         return { ok: true, detail: approveWorkflowAuthorization(parsed.authorization_id) };
       } catch (error) {
-        return { ok: false, detail: { error: error instanceof Error ? error.message : "Workflow authorization failed" } };
+        return errorDetail(error, "Workflow authorization failed");
       }
     }
     case "execute_skill": {
@@ -74,16 +65,14 @@ export async function applyAction(
         const result = await skillExecutionService().approve(payload);
         return { ok: result.status === "succeeded", detail: result };
       } catch (error) {
-        return { ok: false, detail: { error: error instanceof Error ? error.message : "Skill execution failed" } };
+        return errorDetail(error, "Skill execution failed");
       }
     }
     case "ask_choice": {
       const question = choiceProposalSchema.safeParse(payload);
-      if (!question.success) return { ok: false, detail: question.error.message };
+      if (!question.success) return fail(question.error.message);
       const response = choiceResponseSchema(question.data).safeParse(extras);
-      return response.success
-        ? { ok: true, detail: response.data }
-        : { ok: false, detail: response.error.message };
+      return response.success ? { ok: true, detail: response.data } : fail(response.error.message);
     }
     case "install_mcp":        return await applyInstallMcp(payload);
     case "toggle_mcp":         return applyToggleMcp(payload);
@@ -99,110 +88,94 @@ export async function applyAction(
     case "write_skill":
     case "update_scheduled_task_prompt":
     case "update_watcher_prompt": return applyArtifactProposal(kind, payload);
-    default:                   return { ok: false, detail: `unknown kind: ${kind}` };
+    default:                   return fail(`unknown kind: ${kind}`);
   }
 }
 
-// The decision lands in `allowed_sites`, the one list Settings and the
-// extension manage.
+// The decision lands in `allowed_sites`, the one list Settings and the extension manage.
 function applyAllowSite(payload: unknown): ApplyResult {
   const p = payload as { hostname?: unknown };
-  if (typeof p.hostname !== "string" || p.hostname.trim() === "") {
-    return { ok: false, detail: "hostname required" };
-  }
+  if (typeof p.hostname !== "string" || p.hostname.trim() === "") return fail("hostname required");
   const result = addAllowedSite({ hostname: p.hostname });
-  if ("error" in result) return { ok: false, detail: result.error };
+  if ("error" in result) return fail(result.error);
   return { ok: true, detail: { hostname: result.hostname, allowed: true } };
 }
 
 function applyEnableToolCategory(payload: unknown): ApplyResult {
   const p = payload as { category?: string };
-  if (!p.category) return { ok: false, detail: "category required" };
-  if (!(BUILTIN_CATEGORIES as readonly string[]).includes(p.category)) {
-    return { ok: false, detail: `unknown built-in category: ${p.category}` };
-  }
+  if (!p.category) return fail("category required");
+  if (!(BUILTIN_CATEGORIES as readonly string[]).includes(p.category)) return fail(`unknown built-in category: ${p.category}`);
   setCategoryEnabled(p.category as BuiltinCategory, true);
   return { ok: true, detail: { category: p.category, enabled: true } };
 }
 
 function applyEnableDropinTool(payload: unknown): ApplyResult {
   const p = payload as { name?: string };
-  if (!p.name) return { ok: false, detail: "name required" };
+  if (!p.name) return fail("name required");
   setDropinDisabled(p.name, false);
   return { ok: true, detail: { name: p.name, enabled: true } };
 }
 
 async function applyInstallMcp(payload: unknown): Promise<ApplyResult> {
-  const p = payload as { registry_id?: string; name?: string; spec?: Record<string, unknown>;
-                        transport?: "stdio" | "http"; variables?: Record<string, string> };
+  const p = payload as {
+    registry_id?: string; name?: string; spec?: Record<string, unknown>; transport?: "stdio" | "http"; variables?: Record<string, string>;
+  };
   // From a registry entry (preferred; fully-qualified name, ADR-0013) or a custom spec.
   if (p.registry_id) {
     const entry = await getUpstreamByName(p.registry_id);
-    if (!entry) return { ok: false, detail: `registry name "${p.registry_id}" not found in registry.modelcontextprotocol.io` };
+    if (!entry) return fail(`registry name "${p.registry_id}" not found in registry.modelcontextprotocol.io`);
     const missing = (entry.variables ?? []).filter((v) => !p.variables?.[v.key]?.toString().trim());
-    if (missing.length > 0) {
-      return { ok: false, detail: `missing variables: ${missing.map((m) => m.key).join(", ")}` };
-    }
+    if (missing.length > 0) return fail(`missing variables: ${missing.map((m) => m.key).join(", ")}`);
     const spec = applyVariables(entry.spec, p.variables ?? {});
     const name = (p.name ?? entry.id).trim();
-    upsertMcpServer({ name, transport: entry.transport, spec: spec as unknown as McpStdioSpec | McpHttpSpec, enabled: true });
-    invalidateMcpTools();
+    saveMcpServer({ name, transport: entry.transport, spec: spec as unknown as McpStdioSpec | McpHttpSpec, enabled: true });
     return { ok: true, detail: { name, registry_id: p.registry_id } };
   }
   if (p.name && p.spec && p.transport) {
-    upsertMcpServer({
-      name: p.name,
-      transport: p.transport,
-      spec: p.spec as unknown as McpStdioSpec | McpHttpSpec,
-      enabled: true,
-    } satisfies McpServerInput);
-    invalidateMcpTools();
+    saveMcpServer({ name: p.name, transport: p.transport, spec: p.spec as unknown as McpStdioSpec | McpHttpSpec, enabled: true });
     return { ok: true, detail: { name: p.name } };
   }
-  return { ok: false, detail: "install_mcp needs either registry_id+variables, or name+transport+spec" };
+  return fail("install_mcp needs either registry_id+variables, or name+transport+spec");
+}
+
+function saveMcpServer(input: McpServerInput): void {
+  upsertMcpServer(input);
+  invalidateMcpTools();
 }
 
 function applyToggleMcp(payload: unknown): ApplyResult {
   const p = payload as { name?: string; enabled?: boolean };
-  if (!p.name || typeof p.enabled !== "boolean") return { ok: false, detail: "name and enabled required" };
+  if (!p.name || typeof p.enabled !== "boolean") return fail("name and enabled required");
   const existing = getMcpServer(p.name);
-  if (!existing) return { ok: false, detail: `mcp server "${p.name}" not found` };
-  upsertMcpServer({
+  if (!existing) return fail(`mcp server "${p.name}" not found`);
+  saveMcpServer({
     name: existing.name,
     transport: existing.transport as "stdio" | "http",
     spec: JSON.parse(existing.spec) as McpStdioSpec | McpHttpSpec,
     enabled: p.enabled,
   });
-  invalidateMcpTools();
   return { ok: true, detail: { name: p.name, enabled: p.enabled } };
 }
 
+type AgentRow = NonNullable<ReturnType<typeof getAgentConfig>>;
+
+// The identity fields every agent update carries over from the stored row.
+const agentBase = (existing: AgentRow) => ({ id: existing.id, name: existing.name, icon: existing.icon });
+
 function applyUpdateAgentTools(payload: unknown): ApplyResult {
   const p = payload as { agent_id?: string; tools?: string[]; mode?: "add" | "replace" };
-  if (!p.agent_id || !Array.isArray(p.tools)) return { ok: false, detail: "agent_id and tools[] required" };
+  if (!p.agent_id || !Array.isArray(p.tools)) return fail("agent_id and tools[] required");
   const existing = getAgentConfig(p.agent_id);
-  if (!existing) return { ok: false, detail: `agent "${p.agent_id}" not found` };
+  if (!existing) return fail(`agent "${p.agent_id}" not found`);
   const before = getAgentTools(existing);
   const mode = p.mode ?? "add";
-  if (mode !== "add" && mode !== "replace") return { ok: false, detail: "mode must be add or replace" };
-  const requested = (p.tools as unknown[])
-    .filter((tool): tool is string => typeof tool === "string")
-    .map((tool) => tool.trim())
-    .filter(Boolean);
-  const nextTools = mode === "replace"
-    ? [...new Set(requested)]
-    : [...new Set([...before, ...requested])];
+  if (mode !== "add" && mode !== "replace") return fail("mode must be add or replace");
+  const requested = (p.tools as unknown[]).filter((tool): tool is string => typeof tool === "string").map((tool) => tool.trim()).filter(Boolean);
+  const nextTools = mode === "replace" ? [...new Set(requested)] : [...new Set([...before, ...requested])];
   upsertAgentConfig({
-    id: existing.id,
-    name: existing.name,
-    icon: existing.icon,
-    identity: existing.identity,
-    instructions: existing.instructions,
-    tools: nextTools,
-    model_config_name: existing.model_config_name,
+    ...agentBase(existing), identity: existing.identity, instructions: existing.instructions, tools: nextTools, model_config_name: existing.model_config_name,
   });
-  // Newly added tools obtain their dependencies (ADR-0122), still behind the
-  // publisher allowlist and approval queue.
+  // Newly added tools obtain their dependencies (ADR-0122), still behind the allowlist and approval queue.
   const addedTools = nextTools.filter((t) => !before.includes(t));
   if (addedTools.length > 0) void ensureNewlyEnabledTools(before, nextTools);
   return { ok: true, detail: { agent_id: p.agent_id, mode, before_tools: before, tools: nextTools, added_tools: addedTools } };
@@ -221,33 +194,19 @@ function applyUpdateAgent(payload: unknown): ApplyResult {
     warm_summary_limit?: number;
     harness_id?: string | null;
   };
-  if (!p.agent_id) return { ok: false, detail: "agent_id required" };
+  if (!p.agent_id) return fail("agent_id required");
   for (const field of ["warm_summary_limit", "hot_turn_limit", "history_limit", "history_window_hours"] as const) {
     const value = p[field];
-    if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
-      return { ok: false, detail: `${field} must be a nonnegative integer` };
-    }
+    if (value !== undefined && (!Number.isInteger(value) || value < 0)) return fail(`${field} must be a nonnegative integer`);
   }
-  const editModes = [
-    p.instructions !== undefined,
-    p.instructions_append !== undefined,
-    p.instructions_edits !== undefined,
-  ].filter(Boolean).length;
-  if (editModes > 1) {
-    return {
-      ok: false,
-      detail: "use one instructions mode only: instructions OR instructions_append OR instructions_edits",
-    };
-  }
+  const editModes = [p.instructions, p.instructions_append, p.instructions_edits].filter((mode) => mode !== undefined).length;
+  if (editModes > 1) return fail("use one instructions mode only: instructions OR instructions_append OR instructions_edits");
   const existing = getAgentConfig(p.agent_id);
-  if (!existing) return { ok: false, detail: `agent "${p.agent_id}" not found` };
+  if (!existing) return fail(`agent "${p.agent_id}" not found`);
   // ADR-0036: validate harness_id first; it is stored verbatim.
-  if (p.harness_id !== undefined && p.harness_id !== null && p.harness_id !== "") {
-    if (!getHarness(p.harness_id)) {
-      return { ok: false, detail: `harness "${p.harness_id}" not found` };
-    }
+  if (p.harness_id !== undefined && p.harness_id !== null && p.harness_id !== "" && !getHarness(p.harness_id)) {
+    return fail(`harness "${p.harness_id}" not found`);
   }
-  const instructionsChanged = editModes > 0;
   let newInstructions = existing.instructions;
   let instructionsEditSummary: Array<Record<string, unknown>> | undefined;
   if (p.instructions !== undefined) {
@@ -256,14 +215,12 @@ function applyUpdateAgent(payload: unknown): ApplyResult {
     newInstructions = existing.instructions + p.instructions_append;
   } else if (p.instructions_edits !== undefined) {
     const transformed = applyInstructionEdits(existing.instructions, p.instructions_edits);
-    if (!transformed.ok) return { ok: false, detail: transformed.error };
+    if (!transformed.ok) return fail(transformed.error);
     newInstructions = transformed.text;
     instructionsEditSummary = transformed.summary;
   }
   upsertAgentConfig({
-    id: existing.id,
-    name: existing.name,
-    icon: existing.icon,
+    ...agentBase(existing),
     identity: p.identity ?? existing.identity,
     instructions: newInstructions,
     tools: getAgentTools(existing),
@@ -279,114 +236,59 @@ function applyUpdateAgent(payload: unknown): ApplyResult {
     detail: {
       agent_id: p.agent_id,
       identity_changed: p.identity !== undefined,
-      instructions_changed: instructionsChanged,
+      instructions_changed: editModes > 0,
       instructions_edit_summary: instructionsEditSummary,
       harness_id_changed: p.harness_id !== undefined,
     },
   };
 }
 
-// ADR-0036: create (no `id`) or edit a custom harness; built-ins and the
-// global default pointer are not agent-editable.
+// ADR-0036: create (no `id`) or edit a custom harness; built-ins and the global default are not agent-editable.
 function applyUpsertHarness(payload: unknown): ApplyResult {
-  const p = payload as {
-    id?: string;
-    name?: string;
-    description?: string;
-    sections?: Partial<Record<HarnessSectionKey, Partial<HarnessSection>>>;
-  };
-  if (p.id && isBuiltinHarnessId(p.id)) {
-    return { ok: false, detail: "built-in harnesses are read-only" };
-  }
-  const sections = p.sections ?? {};
-  for (const k of Object.keys(sections)) {
-    if (!HARNESS_SECTION_KEYS.includes(k as HarnessSectionKey)) {
-      return { ok: false, detail: `unknown harness section: ${k}` };
-    }
-  }
+  const p = payload as { id?: string; name?: string; description?: string; sections?: Partial<Record<HarnessSectionKey, Partial<HarnessSection>>> };
+  if (p.id && isBuiltinHarnessId(p.id)) return fail("built-in harnesses are read-only");
+  const unknownSection = Object.keys(p.sections ?? {}).find((k) => !HARNESS_SECTION_KEYS.includes(k as HarnessSectionKey));
+  if (unknownSection !== undefined) return fail(`unknown harness section: ${unknownSection}`);
   if (p.id && p.id.startsWith(CUSTOM_HARNESS_ID_PREFIX)) {
-    const updated = updateCustomHarness(p.id, {
-      name: p.name,
-      description: p.description,
-      sections: p.sections,
-    });
-    if (!updated) return { ok: false, detail: `custom harness "${p.id}" not found` };
+    const updated = updateCustomHarness(p.id, { name: p.name, description: p.description, sections: p.sections });
+    if (!updated) return fail(`custom harness "${p.id}" not found`);
     return { ok: true, detail: { id: updated.id, name: updated.name, created: false } };
   }
-  if (p.id) {
-    return { ok: false, detail: `harness id must start with "${CUSTOM_HARNESS_ID_PREFIX}" or be omitted` };
-  }
-  if (!p.name || !p.name.trim()) {
-    return { ok: false, detail: "name required when creating a harness" };
-  }
-  const created = createCustomHarness({
-    name: p.name,
-    description: p.description,
-    sections: p.sections ?? {},
-  });
+  if (p.id) return fail(`harness id must start with "${CUSTOM_HARNESS_ID_PREFIX}" or be omitted`);
+  if (!p.name || !p.name.trim()) return fail("name required when creating a harness");
+  const created = createCustomHarness({ name: p.name, description: p.description, sections: p.sections ?? {} });
   return { ok: true, detail: { id: created.id, name: created.name, created: true } };
 }
 
-// ADR-0010 agent-led setup. `start_oauth` changes no state: it returns the
-// kickoff path the browser follows after approval.
+// ADR-0010 agent-led setup: `start_oauth` changes no state; it returns the kickoff path for the browser.
 function applyStartOauth(payload: unknown): ApplyResult {
   const p = payload as { integration_id?: string };
-  if (!p.integration_id) return { ok: false, detail: "integration_id required" };
+  if (!p.integration_id) return fail("integration_id required");
   const manifest = getManifest(p.integration_id);
-  if (!manifest) return { ok: false, detail: `unknown integration "${p.integration_id}"` };
+  if (!manifest) return fail(`unknown integration "${p.integration_id}"`);
   return {
     ok: true,
-    detail: {
-      integration_id: manifest.id,
-      kickoff_path: `/api/v1/integrations/${manifest.id}/oauth/start`,
-      authorize_method: "POST",
-    },
+    detail: { integration_id: manifest.id, kickoff_path: `/api/v1/integrations/${manifest.id}/oauth/start`, authorize_method: "POST" },
   };
 }
 
-// The key arrives in `extras` from the approval modal, so injected content
-// cannot make the agent propose an attacker key (ADR-0010).
-function applySetProviderKey(
-  payload: unknown,
-  extras?: Record<string, unknown>,
-): ApplyResult {
-  const p = payload as {
-    name?: string;
-    provider?: string;
-    model_id?: string;
-    is_default?: boolean;
-  };
-  if (!p.name || !p.provider || !p.model_id) {
-    return { ok: false, detail: "name, provider, and model_id required" };
-  }
+// The key arrives in `extras` from the approval modal, so injected content cannot propose an attacker key (ADR-0010).
+function applySetProviderKey(payload: unknown, extras?: Record<string, unknown>): ApplyResult {
+  const p = payload as { name?: string; provider?: string; model_id?: string; is_default?: boolean };
+  if (!p.name || !p.provider || !p.model_id) return fail("name, provider, and model_id required");
   const apiKey = typeof extras?.api_key === "string" ? extras.api_key.trim() : "";
-  if (!apiKey) {
-    return {
-      ok: false,
-      detail: "api_key was not collected by the approval UI; nothing applied",
-    };
-  }
+  if (!apiKey) return fail("api_key was not collected by the approval UI; nothing applied");
   const params: Record<string, unknown> = { api_key: apiKey };
-  if (typeof extras?.base_url === "string" && extras.base_url.trim()) {
-    params.base_url = extras.base_url.trim();
-  }
-  const isDefault = p.is_default ?? !getModelConfig(p.name);
-  const row = upsertModelConfig(p.name, p.provider, p.model_id, params, isDefault);
-  return {
-    ok: true,
-    detail: { name: row.name, provider: row.provider, model_id: row.model_id, is_default: !!row.is_default },
-  };
+  if (typeof extras?.base_url === "string" && extras.base_url.trim()) params.base_url = extras.base_url.trim();
+  const row = upsertModelConfig(p.name, p.provider, p.model_id, params, p.is_default ?? !getModelConfig(p.name));
+  return { ok: true, detail: { name: row.name, provider: row.provider, model_id: row.model_id, is_default: !!row.is_default } };
 }
 
 // Saving credentials (from `extras`) is what turns the integration's tools on.
-async function applyEnableIntegration(
-  payload: unknown,
-  extras?: Record<string, unknown>,
-): Promise<ApplyResult> {
+async function applyEnableIntegration(payload: unknown, extras?: Record<string, unknown>): Promise<ApplyResult> {
   const p = payload as { id?: string };
-  if (!p.id) return { ok: false, detail: "id required" };
-  const manifest = getManifest(p.id);
-  if (!manifest) return { ok: false, detail: `unknown integration "${p.id}"` };
+  if (!p.id) return fail("id required");
+  if (!getManifest(p.id)) return fail(`unknown integration "${p.id}"`);
 
   // Check-only (ADR-0121): never install implicitly; report the fix.
   const gate = await gateEnable({ kind: "integration", id: p.id });
@@ -398,16 +300,11 @@ async function applyEnableIntegration(
       missing ? missingDependencyMessage(missing) : null,
       step ? `Run: ${step.command.join(" ")}` : null,
     ].filter(Boolean).join(". ");
-    return { ok: false, detail };
+    return fail(detail);
   }
 
   const def = (INTEGRATIONS as unknown as Record<string, { fields: ReadonlyArray<{ key: string }> } | undefined>)[p.id];
-  if (!def) {
-    return {
-      ok: false,
-      detail: `integration "${p.id}" has a manifest but no credentials schema in INTEGRATIONS — cannot enable`,
-    };
-  }
+  if (!def) return fail(`integration "${p.id}" has a manifest but no credentials schema in INTEGRATIONS — cannot enable`);
   // Only declared string fields.
   const incoming: Record<string, string> = {};
   for (const f of def.fields) {
@@ -415,6 +312,6 @@ async function applyEnableIntegration(
     if (typeof v === "string") incoming[f.key] = v;
   }
   const result = saveIntegration(p.id, incoming);
-  if ("error" in result) return { ok: false, detail: result.error };
+  if ("error" in result) return fail(result.error);
   return { ok: true, detail: { id: p.id, configured: result.configured } };
 }

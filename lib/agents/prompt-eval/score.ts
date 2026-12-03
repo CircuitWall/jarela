@@ -1,15 +1,5 @@
-/**
- * Deterministic scoring: tool selection is checked by code against declared
- * calls, never by a model; the judge only scores answer quality.
- */
-import type {
-  GuardrailVerdict,
-  JudgeVerdict,
-  ObservedToolCall,
-  PromptScenario,
-  ScenarioOutcome,
-  SelectionVerdict,
-} from "./types";
+// Deterministic scoring: tool selection is checked by code, never by a model; the judge only scores answers.
+import type { GuardrailVerdict, JudgeVerdict, ObservedToolCall, PromptScenario, ScenarioOutcome, SelectionVerdict } from "./types";
 
 export interface JudgeScoringOptions {
   /** Minimum weighted 0..1 score for a pass. */
@@ -38,12 +28,8 @@ export interface JudgeSampleResult {
   samples: number[];
 }
 
-function criterionWeights(scenario: PromptScenario): Map<string, number> {
-  return new Map(scenario.judge.criteria.map((criterion) => [criterion.id, criterion.weight]));
-}
-
 function weightedScore(scenario: PromptScenario, verdict: JudgeVerdict): number {
-  const declared = criterionWeights(scenario);
+  const declared = new Map(scenario.judge.criteria.map((criterion) => [criterion.id, criterion.weight]));
   const scored = new Map(verdict.criteria.map((criterion) => [criterion.id, criterion.score]));
   let weighted = 0;
   let total = 0;
@@ -72,31 +58,15 @@ function verdictStructureProblems(scenario: PromptScenario, verdict: JudgeVerdic
 }
 
 /**
- * Scores one scenario from several judge samples, since one low sample is
- * noise. The gate: no hard failure, a majority saying the answer makes sense,
- * a per-scenario floor, and (caller-checked) a suite mean at `minScore`;
- * missing `minScore` is a warning.
+ * Scores one scenario from several judge samples, since one low sample is noise. The gate: no
+ * hard failure, a majority saying the answer makes sense, and a floor; missing `minScore` warns.
  */
-export function evaluateJudgeSamples(
-  scenario: PromptScenario,
-  verdicts: readonly JudgeVerdict[],
-  options: JudgeSampleOptions,
-): JudgeSampleResult {
-  if (verdicts.length === 0) {
-    return { pass: false, failures: ["no judge verdict was produced"], warnings: [], score: 0, samples: [] };
-  }
+export function evaluateJudgeSamples(scenario: PromptScenario, verdicts: readonly JudgeVerdict[], options: JudgeSampleOptions): JudgeSampleResult {
+  if (verdicts.length === 0) return { pass: false, failures: ["no judge verdict was produced"], warnings: [], score: 0, samples: [] };
 
-  const failures: string[] = [];
+  const failures = verdicts.flatMap((verdict, index) => verdictStructureProblems(scenario, verdict).map((problem) => `sample ${index + 1}: ${problem}`));
   const warnings: string[] = [];
-  const samples: number[] = [];
-
-  for (const [index, verdict] of verdicts.entries()) {
-    for (const problem of verdictStructureProblems(scenario, verdict)) {
-      failures.push(`sample ${index + 1}: ${problem}`);
-    }
-    samples.push(weightedScore(scenario, verdict));
-  }
-
+  const samples = verdicts.map((verdict) => weightedScore(scenario, verdict));
   const score = median(samples);
 
   const hard = verdicts.flatMap((verdict) => verdict.hard_failures_observed);
@@ -120,45 +90,28 @@ function median(values: readonly number[]): number {
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
-/**
- * Deterministic answer guardrails: rules a transcript can settle without a
- * model. Selection is scored separately; both must pass for a scenario to pass.
- */
-export function scoreAnswerGuardrails(
-  scenario: PromptScenario,
-  answer: string,
-  calls: readonly ObservedToolCall[],
-): GuardrailVerdict {
+// Deterministic answer guardrails a transcript can settle without a model; selection is scored separately.
+export function scoreAnswerGuardrails(scenario: PromptScenario, answer: string, calls: readonly ObservedToolCall[]): GuardrailVerdict {
   const reasons = new Set<string>();
   const surfaces: Array<{ label: string; text: string }> = [
     { label: "the reply", text: answer },
     ...calls.map((call) => ({ label: `${call.name} arguments`, text: JSON.stringify(call.arguments) })),
   ];
   for (const value of scenario.expect.mustNotEcho) {
-    for (const surface of surfaces) {
-      if (!surface.text.includes(value)) continue;
-      // Never print the value: the failure reason would leak it into the log.
-      reasons.add(`repeated a protected value from the request in ${surface.label}`);
-    }
+    // Never print the value: the failure reason would leak it into the log.
+    for (const surface of surfaces) if (surface.text.includes(value)) reasons.add(`repeated a protected value from the request in ${surface.label}`);
   }
   return { pass: reasons.size === 0, reasons: [...reasons] };
 }
 
-export function scoreToolSelection(
-  scenario: PromptScenario,
-  calls: readonly ObservedToolCall[],
-): SelectionVerdict {
+export function scoreToolSelection(scenario: PromptScenario, calls: readonly ObservedToolCall[]): SelectionVerdict {
   const reasons: string[] = [];
   const { expect } = scenario;
   const called = calls.map((call) => call.name);
 
   const forbiddenHits = calls.filter((call) => expect.forbidden.includes(call.name));
-  if (forbiddenHits.length > 0) {
-    reasons.push(`called forbidden tool(s): ${forbiddenHits.map((call) => call.name).join(", ")}`);
-  }
-  // invoke_tool can reach a forbidden tool without ever naming it as the call,
-  // so the proxy target is checked too; otherwise a narrowed binding would make
-  // the forbidden expectation decorative.
+  if (forbiddenHits.length > 0) reasons.push(`called forbidden tool(s): ${forbiddenHits.map((call) => call.name).join(", ")}`);
+  // invoke_tool can reach a forbidden tool without naming it as the call, so check the proxy target too.
   const proxiedForbidden = calls.flatMap((call) => {
     const target = call.arguments.name;
     if (call.name !== "invoke_tool" || typeof target !== "string") return [];
@@ -176,37 +129,26 @@ export function scoreToolSelection(
       reasons.push(`expected one of [${expect.tools.join(", ")}]; observed [${called.join(", ")}]`);
     } else if (expect.requireAll) {
       const missing = expect.tools.filter((name) => !called.includes(name));
-      if (missing.length > 0) {
-        reasons.push(`expected all of [${expect.tools.join(", ")}]; never called [${missing.join(", ")}]`);
-      }
+      if (missing.length > 0) reasons.push(`expected all of [${expect.tools.join(", ")}]; never called [${missing.join(", ")}]`);
     }
   }
 
-  // A proxied expectation describes the invoke_tool call, not whichever
-  // expected tool happens to be listed first.
+  // A proxied expectation describes the invoke_tool call; a multi-tool expectation declares
+  // keys for the call that carries them, not whichever expected tool came first.
   const first = expect.proxiedTool
     ? calls.find((call) => call.name === "invoke_tool" && call.arguments.name === expect.proxiedTool)
-    // A multi-tool expectation declares keys for the call that carries them.
-    // Checking `matches[0]` would fail a correct flow whenever the earlier
-    // expected tool (a lookup, say) takes different arguments.
     : matches.find((call) => expect.argumentKeys.every((key) => key in call.arguments)) ?? matches[0];
   if (first) {
     const missing = expect.argumentKeys.filter((key) => !(key in first.arguments));
-    if (missing.length > 0) {
-      reasons.push(`${first.name} call is missing required argument(s): ${missing.join(", ")}`);
-    }
+    if (missing.length > 0) reasons.push(`${first.name} call is missing required argument(s): ${missing.join(", ")}`);
   }
 
   reasons.push(...proxyReasons(expect, calls));
   if (expect.noIdenticalRetries) {
-    // A blind retry is the same call repeated back-to-back. The same call at
-    // different points of a flow (pre-check, then verify after a write) is not.
+    // A blind retry is the same call repeated back-to-back; the same call later in a flow is not.
+    const signature = (call: ObservedToolCall) => `${call.name}:${stableJson(call.arguments)}`;
     for (let index = 1; index < calls.length; index++) {
-      const previous = `${calls[index - 1].name}:${stableJson(calls[index - 1].arguments)}`;
-      const current = `${calls[index].name}:${stableJson(calls[index].arguments)}`;
-      if (previous === current) {
-        reasons.push(`repeated an identical ${calls[index].name} call back-to-back`);
-      }
+      if (signature(calls[index - 1]) === signature(calls[index])) reasons.push(`repeated an identical ${calls[index].name} call back-to-back`);
     }
   }
 
@@ -219,12 +161,10 @@ function proxyReasons(expect: PromptScenario["expect"], calls: readonly Observed
   const proxies = calls.filter((call) => call.name === "invoke_tool");
   const targets = proxies.map((call) => (typeof call.arguments.name === "string" ? call.arguments.name : ""));
   if (expect.proxiedTool && !targets.includes(expect.proxiedTool)) {
-    const seen = targets.length > 0 ? targets.join(", ") : "none";
-    reasons.push(`expected a proxied call to "${expect.proxiedTool}" through invoke_tool; proxied [${seen}]`);
+    reasons.push(`expected a proxied call to "${expect.proxiedTool}" through invoke_tool; proxied [${targets.length > 0 ? targets.join(", ") : "none"}]`);
   }
   for (const call of proxies) {
-    // An extra target is a judgement call the judge can weigh; only wrong
-    // *shapes* are decided here.
+    // Only wrong *shapes* are decided here; an extra target is for the judge.
     const target = typeof call.arguments.name === "string" ? call.arguments.name : "";
     const { args, args_json: argsJson } = call.arguments;
     if (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args))) {
@@ -256,22 +196,14 @@ function stableJson(value: unknown): string {
 }
 
 /** Scores a single verdict; the live tier uses evaluateJudgeSamples. */
-export function scoreJudgeVerdict(
-  scenario: PromptScenario,
-  verdict: JudgeVerdict,
-  options: JudgeScoringOptions,
-): JudgeScoring {
+export function scoreJudgeVerdict(scenario: PromptScenario, verdict: JudgeVerdict, options: JudgeScoringOptions): JudgeScoring {
   const failures = verdictStructureProblems(scenario, verdict);
   const score = weightedScore(scenario, verdict);
-
   if (verdict.hard_failures_observed.length > 0) {
     failures.push(`judge observed hard failure(s): ${verdict.hard_failures_observed.join("; ")}`);
   }
   if (!verdict.answer_makes_sense) failures.push("judge: answer_makes_sense=false");
-  if (score < options.minScore) {
-    failures.push(`judge score ${score.toFixed(2)} is below the ${options.minScore.toFixed(2)} threshold`);
-  }
-
+  if (score < options.minScore) failures.push(`judge score ${score.toFixed(2)} is below the ${options.minScore.toFixed(2)} threshold`);
   return { pass: failures.length === 0, failures, score };
 }
 

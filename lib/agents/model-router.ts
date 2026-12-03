@@ -4,12 +4,7 @@ import { modelCapabilities } from "@/lib/providers/capabilities";
 import { detectModelFunctionality } from "@/lib/dashboard/classify";
 import type { ProviderRates } from "@/lib/stores/pricing";
 import { getKnownContextLength } from "@/lib/providers/known-context-windows";
-import {
-  computeContextBudget,
-  DEFAULT_CONTEXT_WINDOW_TOKENS,
-  effectiveContextWindowTokens,
-  type ContextTierProportions,
-} from "@/lib/agents/context-budget";
+import { computeContextBudget, DEFAULT_CONTEXT_WINDOW_TOKENS, effectiveContextWindowTokens, type ContextTierProportions } from "@/lib/agents/context-budget";
 
 export type ModelRouterPolicy = "cheap" | "fast" | "balanced" | "quality";
 export type ModelRouteClass = "simple-chat" | "factual" | "research" | "complex-reasoning" | "multimodal";
@@ -77,9 +72,7 @@ export function routeTurnModel(options: RouteTurnModelOptions): RouteTurnModelRe
   const previousClass = options.latestObservation?.route_class ?? null;
   const routeClass = applyClassRatchet(observedClass, previousClass, options.message);
   const held = routeClass !== observedClass;
-  const routable = options.models.filter(
-    (model) => !NON_GENERATIVE_FUNCTIONALITY.has(detectModelFunctionality(model.model_id)),
-  );
+  const routable = options.models.filter((model) => !NON_GENERATIVE_FUNCTIONALITY.has(detectModelFunctionality(model.model_id)));
   if (routable.length === 0) {
     return { modelConfigName: null, routeClass, reason: "no chat-capable model configs available", candidates: [] };
   }
@@ -89,10 +82,7 @@ export function routeTurnModel(options: RouteTurnModelOptions): RouteTurnModelRe
   const contextFit = filterByHotContextBudget(capabilityCandidates, options.requiredHotContextTokens, options.contextTierProportions);
   const candidates = contextFit.length > 0 ? contextFit : capabilityCandidates;
   const scored = candidates
-    .map((model) => ({
-      model,
-      score: scoreCandidate(model, routeClass, options),
-    }))
+    .map((model) => ({ model, score: scoreCandidate(model, routeClass, options) }))
     .sort((a, b) => b.score - a.score || a.model.name.localeCompare(b.model.name));
 
   const winner = scored[0]?.model ?? null;
@@ -107,30 +97,16 @@ export function routeTurnModel(options: RouteTurnModelOptions): RouteTurnModelRe
   };
 }
 
-// How demanding each class is. `classifyTurn` reads only the current message,
-// so a terse follow-up inside a research thread ("i want the exact dimension
-// 1860x600") matches no keyword and lands in `simple-chat`.
-const CLASS_RANK: Record<ModelRouteClass, number> = {
-  "simple-chat": 0,
-  factual: 1,
-  "complex-reasoning": 2,
-  research: 3,
-  multimodal: 3,
-};
+// How demanding each class is. `classifyTurn` reads only the current message, so a terse
+// follow-up inside a research thread matches no keyword and lands in `simple-chat`.
+const CLASS_RANK: Record<ModelRouteClass, number> = { "simple-chat": 0, factual: 1, "complex-reasoning": 2, research: 3, multimodal: 3 };
 
 // Below this, a message is treated as a follow-up rather than a fresh topic.
 const FOLLOW_UP_MAX_CHARS = 200;
 
-/**
- * Escalate immediately, de-escalate reluctantly: a switch discards the prompt
- * cache, so a short follow-up keeps the running class and only a long
- * standalone message may downgrade. `multimodal` is re-detected, never inherited.
- */
-export function applyClassRatchet(
-  observed: ModelRouteClass,
-  previous: ModelRouteClass | null | undefined,
-  message: string,
-): ModelRouteClass {
+// Escalate immediately, de-escalate reluctantly: a switch discards the prompt cache, so a short
+// follow-up keeps the running class. `multimodal` is re-detected, never inherited.
+export function applyClassRatchet(observed: ModelRouteClass, previous: ModelRouteClass | null | undefined, message: string): ModelRouteClass {
   if (!previous || previous === "multimodal" || observed === "multimodal") return observed;
   if (CLASS_RANK[observed] >= CLASS_RANK[previous]) return observed;
   return (message ?? "").trim().length <= FOLLOW_UP_MAX_CHARS ? previous : observed;
@@ -164,15 +140,10 @@ function filterCandidates(
 ): ModelConfig[] {
   const requiresVision = hasImageContext || (attachments ?? []).some((part) => part.type === "image" || part.type === "image_ref");
   const requiresFiles = (attachments ?? []).some((part) => part.type === "file" || part.type === "file_ref");
-  const requiresTools = (allowedTools ?? []).length > 0;
-
+  const requiresTools = (allowedTools ?? []).length > 0 || routeClass === "research";
   return models.filter((model) => {
     const caps = modelCapabilities(model.provider, model.model_id);
-    if (requiresVision && !caps.vision) return false;
-    if (requiresFiles && !caps.files) return false;
-    if (requiresTools && !caps.tools) return false;
-    if (routeClass === "research" && !caps.tools) return false;
-    return true;
+    return !(requiresVision && !caps.vision) && !(requiresFiles && !caps.files) && !(requiresTools && !caps.tools);
   });
 }
 
@@ -190,27 +161,16 @@ function modelContextWindowTokens(model: ModelConfig): number {
   return effectiveContextWindowTokens(model.params.context_window_tokens, known) ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
-function modelHotBudgetTokens(
-  model: ModelConfig,
-  contextTierProportions: ContextTierProportions | null | undefined,
-): number {
+function modelHotBudgetTokens(model: ModelConfig, contextTierProportions: ContextTierProportions | null | undefined): number {
+  const raw = model.params.context_tier_proportions;
   return computeContextBudget({
     ...model.params,
     context_window_tokens: modelContextWindowTokens(model),
-    context_tier_proportions: contextTierProportions ?? modelContextTierProportions(model),
+    context_tier_proportions: contextTierProportions ?? (raw && typeof raw === "object" ? raw as ContextTierProportions : undefined),
   }).tierBudgets.hot;
 }
 
-function modelContextTierProportions(model: ModelConfig): ContextTierProportions | undefined {
-  const raw = model.params.context_tier_proportions;
-  return raw && typeof raw === "object" ? raw as ContextTierProportions : undefined;
-}
-
-function scoreCandidate(
-  model: ModelConfig,
-  routeClass: ModelRouteClass,
-  options: RouteTurnModelOptions,
-): number {
+function scoreCandidate(model: ModelConfig, routeClass: ModelRouteClass, options: RouteTurnModelOptions): number {
   const caps = modelCapabilities(model.provider, model.model_id);
   const functionality = detectModelFunctionality(model.model_id);
   const rateResolver = options.rateResolver ?? (() => ({ inputPer1M: null, outputPer1M: null }));
@@ -278,20 +238,13 @@ function scoreCandidate(
   return score + observationBias;
 }
 
-function estimateTurnCost(
-  routeClass: ModelRouteClass,
-  inputPer1M: number | null,
-  outputPer1M: number | null,
-): number {
-  const [inputTokens, outputTokens] = routeClass === "simple-chat"
-    ? [1_200, 350]
-    : routeClass === "factual"
-      ? [2_500, 600]
-      : routeClass === "research"
-        ? [6_500, 1_100]
-        : routeClass === "complex-reasoning"
-          ? [4_500, 1_200]
-          : [3_500, 900];
+// Typical [input, output] tokens per class, for comparing candidate cost.
+const TURN_TOKENS: Record<ModelRouteClass, [number, number]> = {
+  "simple-chat": [1_200, 350], factual: [2_500, 600], research: [6_500, 1_100], "complex-reasoning": [4_500, 1_200], multimodal: [3_500, 900],
+};
+
+function estimateTurnCost(routeClass: ModelRouteClass, inputPer1M: number | null, outputPer1M: number | null): number {
+  const [inputTokens, outputTokens] = TURN_TOKENS[routeClass];
   const inRate = inputPer1M ?? 0.5;
   const outRate = outputPer1M ?? inRate * 2;
   return (inputTokens / 1_000_000) * inRate + (outputTokens / 1_000_000) * outRate;
@@ -299,20 +252,12 @@ function estimateTurnCost(
 
 function latestCacheAffinity(modelConfigName: string, usage?: LatestUsageHint | null): number {
   if (!usage || usage.model_config_name !== modelConfigName) return 0;
-  const cacheRead = usage.cache_read_input_tokens ?? 0;
-  const cacheCreate = usage.cache_creation_input_tokens ?? 0;
-  // Switching forces a 1.25× cold cache write and loses the savings, so stay
-  // sticky: warm cache +30, freshly written +15, otherwise a small +8.
-  if (cacheRead > 0) return 30;
-  if (cacheCreate > 0) return 15;
-  return 8;
+  // Switching forces a 1.25× cold cache write, so stay sticky: warm +30, freshly written +15, else +8.
+  if ((usage.cache_read_input_tokens ?? 0) > 0) return 30;
+  return (usage.cache_creation_input_tokens ?? 0) > 0 ? 15 : 8;
 }
 
-function latestObservationBias(
-  modelConfigName: string,
-  observation: RouteDecisionMetadata | null | undefined,
-  policy: ModelRouterPolicy,
-): number {
+function latestObservationBias(modelConfigName: string, observation: RouteDecisionMetadata | null | undefined, policy: ModelRouterPolicy): number {
   if (!observation || observation.model_config_name !== modelConfigName) return 0;
   if (observation.terminal === "error") return -18;
   const duration = observation.duration_ms ?? 0;
@@ -325,22 +270,11 @@ function latestObservationBias(
   return observation.terminal === "done" ? 2 : 0;
 }
 
-export function finalizeRouteDecision(
-  decision: RouteDecisionMetadata | null | undefined,
-  outcome: RouteOutcome,
-): RouteDecisionMetadata | null {
+export function finalizeRouteDecision(decision: RouteDecisionMetadata | null | undefined, outcome: RouteOutcome): RouteDecisionMetadata | null {
   if (!decision) return null;
-  return {
-    ...decision,
-    duration_ms: outcome.durationMs,
-    terminal: outcome.terminal,
-    error_code: outcome.errorCode,
-    retry_count: outcome.retryCount,
-  };
+  return { ...decision, duration_ms: outcome.durationMs, terminal: outcome.terminal, error_code: outcome.errorCode, retry_count: outcome.retryCount };
 }
 
 export function nextPolicyForRetry(policy: ModelRouterPolicy): ModelRouterPolicy {
-  if (policy === "cheap" || policy === "fast") return "balanced";
-  if (policy === "balanced") return "quality";
-  return "quality";
+  return policy === "cheap" || policy === "fast" ? "balanced" : "quality";
 }

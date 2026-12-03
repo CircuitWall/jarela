@@ -1,6 +1,4 @@
-// Why did this run stop? The stream only sees "aborted", so consumers that
-// label a cancelled run (transcript footer, activity row, notification) read
-// the reason here. Anything that is not an explicit user action is a system
+// Why did this run stop? Anything that is not an explicit user action is a system
 // cancellation, never "Interrupted by user".
 
 export type AbortActor = "user" | "system";
@@ -26,19 +24,14 @@ const SYSTEM_DETAILS: Record<string, string> = {
 
 const UNKNOWN_DETAIL = "the run was stopped automatically before it finished";
 
-// Watchdog diagnostics (silence, phase, output) ride the abort reason as an
-// optional `code|{json}` suffix into the provider stream, where the actionable
-// terminal message is composed. Consumers comparing the bare code still work.
+// Watchdog diagnostics ride the abort reason as an optional `code|{json}` suffix; the bare code still compares.
 const WATCHDOG_DETAIL_SEPARATOR = "|";
-
 const WATCHDOG_REASON_CODES = new Set(["run_idle_timeout", "run_watchdog_timeout"]);
 
 export interface WatchdogDetail {
-  /** Milliseconds the stream had been silent when the watchdog fired. */
+  /** Silence when the watchdog fired, and the configured ceiling (JARELA_RUN_IDLE_MS). */
   idleMs?: number;
-  /** The configured idle ceiling that fired (JARELA_RUN_IDLE_MS). */
   idleLimitMs?: number;
-  /** Milliseconds since the run started. */
   elapsedMs?: number;
   /** Registry phase at termination ("starting", "thinking", "tool", …). */
   phase?: string;
@@ -48,6 +41,8 @@ export interface WatchdogDetail {
   model?: string;
 }
 
+const definedEntries = (detail: WatchdogDetail) => Object.entries(detail).filter(([, value]) => value !== undefined && value !== null);
+
 export interface WatchdogTermination {
   code: "run_idle_timeout" | "run_max_timeout";
   message: string;
@@ -56,7 +51,7 @@ export interface WatchdogTermination {
 
 /** Encode a watchdog abort reason plus its diagnostic detail. */
 export function encodeWatchdogReason(code: string, detail: WatchdogDetail = {}): string {
-  const entries = Object.entries(detail).filter(([, value]) => value !== undefined && value !== null);
+  const entries = definedEntries(detail);
   if (entries.length === 0) return code;
   return `${code}${WATCHDOG_DETAIL_SEPARATOR}${JSON.stringify(Object.fromEntries(entries))}`;
 }
@@ -71,9 +66,7 @@ function parseWatchdogReason(reason: unknown): { code: string; detail: WatchdogD
   if (separator === -1) return { code, detail: {} };
   try {
     const parsed = JSON.parse(trimmed.slice(separator + 1)) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return { code, detail: parsed as WatchdogDetail };
-    }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return { code, detail: parsed as WatchdogDetail };
   } catch {
     // Malformed detail: the bare code is still authoritative.
   }
@@ -94,19 +87,13 @@ function describeWatchdogDetail(detail: WatchdogDetail): string {
 }
 
 /**
- * Map a watchdog abort reason to its typed terminal error, so layers that
- * re-materialize the terminal chunk keep the code instead of "aborted".
- * `extra` adds detail only the provider stream knows, such as the model.
+ * Map a watchdog abort reason to its typed terminal error, so re-materialized terminal chunks
+ * keep the code instead of "aborted". `extra` adds detail only the provider stream knows.
  */
-export function watchdogTermination(
-  reason: unknown,
-  extra: WatchdogDetail = {},
-): WatchdogTermination | null {
+export function watchdogTermination(reason: unknown, extra: WatchdogDetail = {}): WatchdogTermination | null {
   const parsed = parseWatchdogReason(reason);
   if (!parsed) return null;
-  const detail: WatchdogDetail = { ...parsed.detail, ...Object.fromEntries(
-    Object.entries(extra).filter(([, value]) => value !== undefined && value !== null),
-  ) };
+  const detail: WatchdogDetail = { ...parsed.detail, ...Object.fromEntries(definedEntries(extra)) };
   const suffix = describeWatchdogDetail(detail);
   if (parsed.code === "run_idle_timeout") {
     // Name the env-tunable knob: slow models on large prompts are the usual cause.
@@ -132,28 +119,15 @@ export function watchdogTermination(
 }
 
 /** The terminal error chunk's reason wins; the controller's is the fallback. */
-export function resolveAbortClassification(
-  run: { abortActor?: AbortActor; abortReason?: string },
-  signal?: AbortSignal,
-): AbortClassification {
+export function resolveAbortClassification(run: { abortActor?: AbortActor; abortReason?: string }, signal?: AbortSignal): AbortClassification {
   const classified = classifyAbortReason(run.abortReason ?? signal?.reason);
-  if (run.abortActor && run.abortActor !== classified.actor) {
-    return { ...classified, actor: run.abortActor };
-  }
-  return classified;
+  return run.abortActor && run.abortActor !== classified.actor ? { ...classified, actor: run.abortActor } : classified;
 }
 
-/**
- * Classify a run-abort reason: Stop passes `user_interrupted` and soft reset a
- * string starting with "user"; watchdogs pass `run_idle_timeout` /
- * `run_watchdog_timeout`; shutdown passes `server_shutdown`. A missing reason
- * is a system cancellation, not evidence a person stopped the run.
- */
+// Stop passes `user_interrupted` (soft reset a "user…" string); a missing reason is a system cancellation.
 export function classifyAbortReason(reason: unknown): AbortClassification {
   const raw = typeof reason === "string" ? reason.trim() : "";
-  if (!raw) {
-    return { actor: "system", code: "unknown", detail: UNKNOWN_DETAIL };
-  }
+  if (!raw) return { actor: "system", code: "unknown", detail: UNKNOWN_DETAIL };
   // Classify on the bare code so a diagnostic suffix cannot hide a known cause.
   const bare = raw.split(WATCHDOG_DETAIL_SEPARATOR)[0];
   if (USER_REASONS.has(bare) || /^user\b/i.test(bare)) {

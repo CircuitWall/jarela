@@ -5,21 +5,15 @@ import type { SystemSignalBatch } from "@/lib/stores/system-signals";
 import type { DelegationBudget } from "@/lib/agents/delegation-budget";
 import type { PersistedToolEvent } from "@/lib/stores/threads";
 
-/**
- * Provenance of a turn driven by a non-user runner (bridge, trigger,
- * watcher), so the model does not claim it cannot reach e.g. WhatsApp.
- * `kind` is the short tag (`"whatsapp"`, `"trigger"`); `name` is the
- * configured display name.
- */
+/** Provenance of a non-user runner turn (bridge, trigger, watcher); `kind` is the tag, `name` the display name. */
 export interface DeliveryChannel {
   kind: string;
   name?: string | null;
 }
 
 /**
- * Request shape for `prepareThreadRun` (ADR-0039). Public callers set only
- * un-prefixed fields; `_`-prefixed fields are internal control state for the
- * retry paths and `delegate_to_agent`, and public callers leave them undefined.
+ * Request shape for `prepareThreadRun` (ADR-0039). Public callers set only un-prefixed
+ * fields; `_`-prefixed fields are internal control state for retries and `delegate_to_agent`.
  */
 export interface ThreadRunRequest {
   _system_signal_continuation?: boolean;
@@ -43,68 +37,36 @@ export interface ThreadRunRequest {
   message_metadata?: Record<string, unknown> | null;
   /** Restrict bridge history to one bridge/chat conversation key. */
   history_bridge_key?: string | null;
-
-  /**
-   * ADR-0044 active channels: "chat" plus any automation channels. Chat runs
-   * union the panel filter with "chat"; triggers and bridges pass their one
-   * channel. Omitted keeps `context_profile.history_scope`.
-   */
+  /** ADR-0044 active channels: "chat" plus any automation channels; omitted keeps `history_scope`. */
   channels?: string[];
-
   /** Delivery provenance for non-user callers; direct chat leaves it unset. */
   delivery_channel?: DeliveryChannel | null;
-
   /** Exact first-hot message `seq`; null clears the explicit pin. */
   hot_since_seq?: number | null;
-
-  /**
-   * Per-category context profile from `@/lib/agents/turn-profile` that can
-   * suppress hot, warm, facts, or recall context. Undefined means full context.
-   */
+  /** Per-category profile that can suppress hot, warm, facts, or recall; undefined means full context. */
   context_profile?: TurnContextProfile;
-
-  /**
-   * Skip the stall-retry and citation-audit wrapper for one-shot callers
-   * (extension fill / rewrite) that consume the raw text.
-   */
+  /** Skip the stall-retry and citation-audit wrapper for one-shot callers that consume raw text. */
   disable_quality_gates?: boolean;
-
   /** Freezes the turn's model config so queued runs do not drift. */
   _pinned_model_config_name?: string | null;
-
   /** Retries already consumed this turn across transient + stall paths. */
   _retry_count?: number;
-
   /** Decremented across the transient-failure retry recursion. */
   _transient_retries_left?: number;
-
   /** Lets transient retries escalate the router policy without mutating config. */
   _router_policy_override?: "cheap" | "fast" | "balanced" | "quality" | null;
-
   /** Decremented across the stall-retry recursion. */
   _stall_retries_left?: number;
-
   /** Workflow-step contract retries spent this turn, keyed by `workflow_id:item_id`. */
   _workflow_step_retries?: Readonly<Record<string, number>>;
-
   /** Do not persist this request's message; retry nudges must not become user rows. */
   _skip_persist_message?: boolean;
-
   /** In-memory content appended to history for this attempt only (retry nudges). */
   _history_append_message?: string | ContentPart[];
-
-  /**
-   * The current turn's user content when `message` does not carry it (retry
-   * nudges, replayed turns), so the prompt assembler's source is explicit.
-   */
+  /** The current turn's user content when `message` does not carry it (retry nudges, replays). */
   _current_turn_content?: string | ContentPart[];
-
-  /**
-   * Tool events from earlier attempts this turn, so a replacement retry that
-   * rereads nothing still audits against the whole turn's sources.
-   */
+  /** Tool events from earlier attempts, so a replacement retry audits against the whole turn's sources. */
   _accumulated_tool_events?: readonly PersistedToolEvent[];
-
   /** Set by `delegate_to_agent`; gates delegation depth and cycles. */
   _delegation_depth?: number;
   _delegation_ancestors?: readonly string[];

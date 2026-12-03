@@ -1,11 +1,5 @@
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
-import {
-  AIMessage,
-  AIMessageChunk,
-  HumanMessage,
-  SystemMessage,
-  ToolMessage,
-} from "@langchain/core/messages";
+import { AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage } from "@langchain/core/messages";
 import type { BaseMessage } from "@langchain/core/messages";
 import { getProvider } from "@/lib/providers";
 import { ProviderAuthError, isAuthErrorMessage, isRetryableProviderStreamError } from "@/lib/providers/errors";
@@ -28,27 +22,14 @@ import { wrapToolsForCredentialRouting } from "@/lib/tools/security/wrap-credent
 import { errorMessage } from "@/lib/utils/error";
 import { modelCapabilities } from "@/lib/providers/capabilities";
 import { getKnownContextLength } from "@/lib/providers/known-context-windows";
-import {
-  isDelegationBudget,
-  reserveDelegationCost,
-  settleDelegationCost,
-  type DelegationBudget,
-  type DelegationCostReservation,
-} from "@/lib/agents/delegation-budget";
-import {
-  CACHE_CREATION_INPUT_RATE_MULTIPLIER,
-  estimateProviderCostUsd,
-  getPricingTables,
-  modelRatesFor,
-} from "@/lib/stores/pricing";
-import type { ProviderRates } from "@/lib/stores/pricing";
+import { isDelegationBudget, reserveDelegationCost, settleDelegationCost, type DelegationBudget, type DelegationCostReservation } from "@/lib/agents/delegation-budget";
+import { CACHE_CREATION_INPUT_RATE_MULTIPLIER, estimateProviderCostUsd, getPricingTables, modelRatesFor, type ProviderRates } from "@/lib/stores/pricing";
 
 class DelegationCostBudgetError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "DelegationCostBudgetError";
-  }
+  override name = "DelegationCostBudgetError";
 }
+
+type ChatMessage = { role: "user" | "assistant"; content: string | ContentPart[] };
 
 interface InferenceUsage {
   inputTokens: number;
@@ -63,25 +44,12 @@ function isKnownCanonicalRate(rates: ProviderRates): boolean {
     && typeof rates.outputPer1M === "number" && Number.isFinite(rates.outputPer1M) && rates.outputPer1M >= 0;
 }
 
-function maxInferenceCostUsd(
-  rates: Pick<ProviderRates, "inputPer1M" | "outputPer1M">,
-  contextWindowTokens: number,
-  outputTokens: number,
-): number {
-  return (
-    contextWindowTokens * rates.inputPer1M! * CACHE_CREATION_INPUT_RATE_MULTIPLIER
-    + outputTokens * rates.outputPer1M!
-  ) / 1_000_000;
+function maxInferenceCostUsd(rates: Pick<ProviderRates, "inputPer1M" | "outputPer1M">, contextWindowTokens: number, outputTokens: number): number {
+  return (contextWindowTokens * rates.inputPer1M! * CACHE_CREATION_INPUT_RATE_MULTIPLIER + outputTokens * rates.outputPer1M!) / 1_000_000;
 }
 
-function clipText(text: string, max: number): { value: string; truncated: boolean } {
-  if (text.length <= max) return { value: text, truncated: false };
-  return { value: text.slice(0, max), truncated: true };
-}
-
-// ADR-0090: only the newest message re-reads `image_ref`/`file_ref` bytes from
-// disk; older occurrences collapse to a placeholder. `view_attachment` returns
-// a file's text or an image's URL (never its pixels) on demand.
+// ADR-0090: only the newest message re-reads `image_ref`/`file_ref` bytes from disk;
+// older occurrences collapse to a placeholder that points at `view_attachment`.
 function olderImagePlaceholder(name: string, media_type: string): string {
   return `[image attachment: ${name} (${media_type}) — attached earlier in this conversation and no longer shown here. `
     + `Call view_attachment({name: "${name}", media_type: "${media_type}"}) to get its URL again; you will not regain visual access to its pixels.]`;
@@ -92,38 +60,25 @@ function olderFilePlaceholder(name: string, filename: string, media_type: string
     + `Call view_attachment({name: "${name}", media_type: "${media_type}"}) to read its contents again.]`;
 }
 
-export async function toBaseMessages(
-  messages: Array<{ role: "user" | "assistant"; content: string | ContentPart[] }>,
-  systemPrompt?: string,
-  options?: { includeImages?: boolean },
-): Promise<BaseMessage[]> {
-  const base: BaseMessage[] = systemPrompt ? [new SystemMessage(systemPrompt)] : [];
-  const out: BaseMessage[] = [...base];
-  const lastIndex = messages.length - 1;
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i];
-    const isLatest = i === lastIndex;
+export async function toBaseMessages(messages: ChatMessage[], systemPrompt?: string, options?: { includeImages?: boolean }): Promise<BaseMessage[]> {
+  const out: BaseMessage[] = systemPrompt ? [new SystemMessage(systemPrompt)] : [];
+  for (const [i, m] of messages.entries()) {
     if (typeof m.content === "string") {
       out.push(m.role === "user" ? new HumanMessage(m.content) : new AIMessage(m.content));
       continue;
     }
-    // Images become OpenAI-style `image_url` blocks, which every major
-    // provider accepts; files fall back to text for text-only models.
     // Assistant messages never carry attachments, so flatten them to text.
     if (m.role === "assistant") {
-      const text = m.content
-        .filter((p): p is ContentPart & { type: "text" } => p.type === "text")
-        .map((p) => p.text).join("\n");
-      out.push(new AIMessage(text));
+      out.push(new AIMessage(m.content.filter((p): p is ContentPart & { type: "text" } => p.type === "text").map((p) => p.text).join("\n")));
       continue;
     }
+    // Images become OpenAI-style `image_url` blocks; files fall back to text for text-only models.
     const blocks: ContentBlock[] = [];
     for (const part of m.content) {
-      const block = await contentPartBlock(part, isLatest, options?.includeImages !== false);
+      const block = await contentPartBlock(part, i === messages.length - 1, options?.includeImages !== false);
       if (block) blocks.push(block);
     }
-    // LangChain's block-union type rejects this dynamic shape, but BaseMessage
-    // stores content as-is and each ChatModel maps it to its provider's API.
+    // LangChain's block-union type rejects this dynamic shape; each ChatModel maps it to its provider's API.
     out.push(new HumanMessage({ content: blocks as unknown as string }));
   }
   return out;
@@ -132,18 +87,10 @@ export async function toBaseMessages(
 type ContentBlock = Record<string, unknown>;
 
 const textBlock = (text: string): ContentBlock => ({ type: "text", text });
-const imageBlock = (mediaType: string, base64: string): ContentBlock => ({
-  type: "image_url",
-  image_url: { url: `data:${mediaType};base64,${base64}` },
-});
-const isTextyMediaType = (mediaType: string): boolean =>
-  mediaType.startsWith("text/") || mediaType === "application/json";
+const imageBlock = (mediaType: string, base64: string): ContentBlock => ({ type: "image_url", image_url: { url: `data:${mediaType};base64,${base64}` } });
+const isTextyMediaType = (mediaType: string): boolean => mediaType.startsWith("text/") || mediaType === "application/json";
 
-async function contentPartBlock(
-  part: ContentPart,
-  isLatest: boolean,
-  includeImages: boolean,
-): Promise<ContentBlock | null> {
+async function contentPartBlock(part: ContentPart, isLatest: boolean, includeImages: boolean): Promise<ContentBlock | null> {
   switch (part.type) {
     case "text":
       return part.text ? textBlock(part.text) : null;
@@ -185,9 +132,9 @@ async function imageRefBlock(part: Extract<ContentPart, { type: "image_ref" }>):
 
 async function fileRefBlock(part: Extract<ContentPart, { type: "file_ref" }>): Promise<ContentBlock> {
   try {
-    const buf = await readFileRef({ name: part.name });
-    const clipped = clipText(buf.toString("utf8"), getConfig().filesMaxReadBytes);
-    return textBlock(`[Attached file: ${part.filename}]\n${clipped.value}${clipped.truncated ? "\n[... truncated]" : ""}`);
+    const text = (await readFileRef({ name: part.name })).toString("utf8");
+    const max = getConfig().filesMaxReadBytes;
+    return textBlock(`[Attached file: ${part.filename}]\n${text.slice(0, max)}${text.length > max ? "\n[... truncated]" : ""}`);
   } catch (err) {
     console.warn(`[llm] file_ref ${part.name} unreadable, substituting text:`, errorMessage(err));
     return textBlock(`[Attached file: ${part.filename} (${part.media_type}), unavailable]`);
@@ -199,30 +146,25 @@ function parseToolArgs(raw: unknown): Record<string, unknown> {
   if (typeof raw !== "string" || !raw.trim()) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch {
     return {};
   }
 }
 
+type CollectedToolCall = { id: string; name: string; args: Record<string, unknown> };
+
 // Aggregators whose `tool_call_chunks` lack an `index` never merge into
 // `tool_calls`; fall back to invalid and raw-fragment forms to keep arguments.
-function collectToolCalls(
-  chunk: AIMessageChunk,
-): Array<{ id: string; name: string; args: Record<string, unknown> }> {
-  const out = new Map<string, { id: string; name: string; args: Record<string, unknown> }>();
+function collectToolCalls(chunk: AIMessageChunk): CollectedToolCall[] {
+  const out = new Map<string, CollectedToolCall>();
   for (const tc of chunk.tool_calls ?? []) {
     if (tc.id) out.set(tc.id, { id: tc.id, name: tc.name ?? "", args: tc.args ?? {} });
   }
   for (const tc of chunk.invalid_tool_calls ?? []) {
-    if (tc.id && !out.has(tc.id)) {
-      out.set(tc.id, { id: tc.id, name: tc.name ?? "", args: parseToolArgs(tc.args) });
-    }
+    if (tc.id && !out.has(tc.id)) out.set(tc.id, { id: tc.id, name: tc.name ?? "", args: parseToolArgs(tc.args) });
   }
-  // Raw fragments: same id can appear across several chunks, so join the
-  // argument text in arrival order before parsing.
+  // The same id can span several chunks, so join argument text in arrival order before parsing.
   const fragments = new Map<string, { name: string; args: string }>();
   for (const tc of chunk.tool_call_chunks ?? []) {
     if (!tc.id || out.has(tc.id)) continue;
@@ -231,20 +173,12 @@ function collectToolCalls(
     if (typeof tc.args === "string") slot.args += tc.args;
     fragments.set(tc.id, slot);
   }
-  for (const [id, slot] of fragments) {
-    out.set(id, { id, name: slot.name, args: parseToolArgs(slot.args) });
-  }
+  for (const [id, slot] of fragments) out.set(id, { id, name: slot.name, args: parseToolArgs(slot.args) });
   return [...out.values()];
 }
 
-export function streamWithConfig(
-  threadId: string,
-  messages: Array<{ role: "user" | "assistant"; content: string | ContentPart[] }>,
-  options?: StreamOptions,
-  signal?: AbortSignal,
-): AsyncIterable<StreamChunk> {
-  // The generator and every nested call (model, tools) inherit this
-  // MaskRunContext via AsyncLocalStorage. No-op when redaction is off (ADR-0064).
+export function streamWithConfig(threadId: string, messages: ChatMessage[], options?: StreamOptions, signal?: AbortSignal): AsyncIterable<StreamChunk> {
+  // Every nested call (model, tools) inherits this MaskRunContext; no-op when redaction is off (ADR-0064).
   return withMaskRun(() => streamWithConfigImpl(threadId, messages, options, signal));
 }
 
@@ -253,27 +187,15 @@ type AgentRunConfig = StreamOptions["agent_run_config"];
 
 interface InferenceBudget {
   delegationBudget: DelegationBudget | null;
-  activeInference: {
-    current: {
-      reservation: DelegationCostReservation;
-      rates: ProviderRates;
-      usage: InferenceUsage;
-    } | null;
-  };
+  activeInference: { current: { reservation: DelegationCostReservation; rates: ProviderRates; usage: InferenceUsage } | null };
   settleInferenceReservation: (retainFullReservation?: boolean) => void;
   preModelHook: () => { messages?: HumanMessage[] };
 }
 
-async function prepareInference(
-  threadId: string,
-  cfg: RunnableModelConfig,
-  options?: StreamOptions,
-) {
+async function prepareInference(threadId: string, cfg: RunnableModelConfig, options?: StreamOptions) {
   const runCfg = options?.agent_run_config;
-
   const baseParams: ProviderParams = getModelParams(cfg);
-  // Without an explicit max_tokens, use run-thread's budget-derived output
-  // reserve instead of the provider's flat 4096 default.
+  // Without an explicit max_tokens, use run-thread's budget-derived reserve, not the provider's flat default.
   const strategyOutputCap = runCfg?.max_output_tokens;
   const outputLimit = strategyOutputCap !== undefined
     ? Math.min(baseParams.max_tokens ?? strategyOutputCap, strategyOutputCap)
@@ -288,36 +210,21 @@ async function prepareInference(
 
   const provider = getProvider(cfg.provider);
   const includeImages = modelCapabilities(cfg.provider, cfg.model_id).vision;
-
-  const toolPolicy = runCfg?.allowed_tools?.length
-    ? { allow: runCfg.allowed_tools }
-    : options?.tool_policy;
-  // Credential routing wraps OUTSIDE rehydration so it establishes its
-  // AsyncLocalStorage frame before the rehydrate proxy delegates.
-  const baseTools = await getAllToolsAsync(toolPolicy);
-  const rehydrated = wrapToolsForRehydrate(baseTools);
-  const tools = wrapToolsForCredentialRouting(rehydrated, runCfg?.tool_credentials ?? {});
-
+  const toolPolicy = runCfg?.allowed_tools?.length ? { allow: runCfg.allowed_tools } : options?.tool_policy;
+  // Credential routing wraps OUTSIDE rehydration so its AsyncLocalStorage frame exists before the proxy delegates.
+  const tools = wrapToolsForCredentialRouting(wrapToolsForRehydrate(await getAllToolsAsync(toolPolicy)), runCfg?.tool_credentials ?? {});
   const isDelegatedRun = (runCfg?.delegation?.depth ?? 0) > 0;
-  const model = new JarelaChatModel({
-    provider,
-    modelId: cfg.model_id,
-    params,
-    maxRetries: isDelegatedRun ? 0 : undefined,
-  });
+  const model = new JarelaChatModel({ provider, modelId: cfg.model_id, params, maxRetries: isDelegatedRun ? 0 : undefined });
   const store = new SqliteMemoryStore();
   const checkpointer = getCheckpointer();
 
-  // History is rebuilt from the messages table every turn, so the checkpoint
-  // only buffers in-flight tool state. Without this reset LangGraph's
-  // messages reducer replays every prior turn's tool results until the
-  // context window overflows.
+  // History is rebuilt from the messages table every turn, so the checkpoint only buffers
+  // in-flight tool state; without this reset the reducer replays every prior tool result.
   try {
     await checkpointer.deleteThread(threadId);
   } catch (err) {
     // The table is created lazily on first write; a missing table is a no-op.
-    const msg = errorMessage(err);
-    if (!/no such table:\s*checkpoints/i.test(msg)) {
+    if (!/no such table:\s*checkpoints/i.test(errorMessage(err))) {
       console.error("[llm] checkpoint reset failed for thread", threadId, err);
     }
   }
@@ -333,17 +240,13 @@ function createInferenceBudget(
   signal: AbortSignal | undefined,
   isDelegatedRun: boolean,
 ): InferenceBudget {
-  const delegationBudget = isDelegatedRun
-    && isDelegationBudget(runCfg?.delegation_budget)
-    ? runCfg.delegation_budget
-    : null;
+  const delegationBudget = isDelegatedRun && isDelegationBudget(runCfg?.delegation_budget) ? runCfg.delegation_budget : null;
   const activeInference: InferenceBudget["activeInference"] = { current: null };
   const settleInferenceReservation = (retainFullReservation = false): void => {
     if (!delegationBudget || !activeInference.current) return;
     const active = activeInference.current;
     activeInference.current = null;
-    const hasUsage = !retainFullReservation
-      && (active.usage.inputTokens > 0 || active.usage.outputTokens > 0);
+    const hasUsage = !retainFullReservation && (active.usage.inputTokens > 0 || active.usage.outputTokens > 0);
     const actualCost = hasUsage
       ? estimateProviderCostUsd(cfg.provider, active.usage.inputTokens, active.usage.outputTokens, active.rates, {
           cache_creation_input_tokens: active.usage.cacheCreationTokens,
@@ -355,9 +258,7 @@ function createInferenceBudget(
       actualCost !== null && Number.isFinite(actualCost) && actualCost >= 0 ? actualCost : null,
     );
     if (settled.overrun) {
-      throw new DelegationCostBudgetError(
-        "Provider-reported usage exceeded the reserved per-inference delegation cost; further inference is blocked.",
-      );
+      throw new DelegationCostBudgetError("Provider-reported usage exceeded the reserved per-inference delegation cost; further inference is blocked.");
     }
   };
 
@@ -370,23 +271,13 @@ function createInferenceBudget(
         throw aborted;
       }
       settleInferenceReservation();
-      const contextWindowCaps = [
-        runCfg?.context_window_tokens,
-        params.context_window_tokens,
-        getKnownContextLength(cfg.provider, cfg.model_id),
-      ].filter((value): value is number =>
-        typeof value === "number" && Number.isSafeInteger(value) && value > 0);
-      const contextWindowTokens = contextWindowCaps.length > 0
-        ? Math.min(...contextWindowCaps)
-        : undefined;
+      const isPositiveInt = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+      const contextWindowCaps = [runCfg?.context_window_tokens, params.context_window_tokens, getKnownContextLength(cfg.provider, cfg.model_id)]
+        .filter(isPositiveInt);
+      const contextWindowTokens = contextWindowCaps.length > 0 ? Math.min(...contextWindowCaps) : undefined;
       const outputTokens = params.max_tokens ?? runCfg?.max_output_tokens;
-      if (
-        !contextWindowTokens || !Number.isSafeInteger(contextWindowTokens) || contextWindowTokens <= 0
-        || !outputTokens || !Number.isSafeInteger(outputTokens) || outputTokens <= 0
-      ) {
-        throw new DelegationCostBudgetError(
-          "Delegated inference refused because its context or output token ceiling is unknown.",
-        );
+      if (!isPositiveInt(contextWindowTokens) || !isPositiveInt(outputTokens)) {
+        throw new DelegationCostBudgetError("Delegated inference refused because its context or output token ceiling is unknown.");
       }
       const rates = modelRatesFor(getPricingTables(), cfg.provider, cfg.model_id);
       if (!isKnownCanonicalRate(rates)) {
@@ -410,8 +301,7 @@ function createInferenceBudget(
       };
     }
     const steering = drainSteering(threadId);
-    if (steering.length === 0) return {};
-    return { messages: steering.map((text) => new HumanMessage(text)) };
+    return steering.length === 0 ? {} : { messages: steering.map((text) => new HumanMessage(text)) };
   };
   return { delegationBudget, activeInference, settleInferenceReservation, preModelHook };
 }
@@ -439,9 +329,7 @@ class InferenceStreamProjection {
   private recordUsage(chunk: AIMessageChunk): void {
     const usage = chunk.usage_metadata;
     if (!usage || !(usage.input_tokens > 0 || usage.output_tokens > 0)) return;
-    const targets = this.delegationBudget && this.activeInference.current
-      ? [this.usage, this.activeInference.current.usage]
-      : [this.usage];
+    const targets = this.delegationBudget && this.activeInference.current ? [this.usage, this.activeInference.current.usage] : [this.usage];
     for (const target of targets) {
       target.inputTokens += usage.input_tokens ?? 0;
       target.outputTokens += usage.output_tokens ?? 0;
@@ -458,9 +346,7 @@ class InferenceStreamProjection {
     if (typeof chunk.content === "string" && chunk.content) {
       let delta = this.textRehydrator ? this.textRehydrator.push(chunk.content) : chunk.content;
       if (delta) {
-        if (this.needsParagraphBreak && this.textEmittedSinceLastBreak) {
-          delta = "\n\n" + delta;
-        }
+        if (this.needsParagraphBreak && this.textEmittedSinceLastBreak) delta = "\n\n" + delta;
         this.needsParagraphBreak = false;
         this.textEmittedSinceLastBreak = true;
         this.totalOutputTokens += 1;
@@ -500,10 +386,7 @@ class InferenceStreamProjection {
         if (typeof result === "string") {
           try { result = JSON.parse(result); } catch { /* keep string */ }
         }
-        yield {
-          type: "tool_result",
-          data: { id: chunk.tool_call_id, name: chunk.name ?? "", result, status: chunk.status },
-        };
+        yield { type: "tool_result", data: { id: chunk.tool_call_id, name: chunk.name ?? "", result, status: chunk.status } };
         this.needsParagraphBreak = true;
       }
     } else if (mode === "updates") {
@@ -541,12 +424,7 @@ class InferenceStreamProjection {
   }
 }
 
-async function* streamWithConfigImpl(
-  threadId: string,
-  messages: Array<{ role: "user" | "assistant"; content: string | ContentPart[] }>,
-  options?: StreamOptions,
-  signal?: AbortSignal,
-): AsyncGenerator<StreamChunk> {
+async function* streamWithConfigImpl(threadId: string, messages: ChatMessage[], options?: StreamOptions, signal?: AbortSignal): AsyncGenerator<StreamChunk> {
   const runCfg = options?.agent_run_config;
   const cfg = resolveRunnableModelConfig(runCfg?.model_config_name ?? null);
   if (!cfg) {
@@ -574,8 +452,7 @@ async function* streamWithConfigImpl(
           delegation_budget: runCfg?.delegation_budget,
           tool_permission_map: runCfg?.tool_permission_map,
         },
-        // Every model call and tool call is one step; act-then-verify tasks
-        // need generous headroom while runaway loops stay bounded.
+        // Every model and tool call is one step; generous headroom, but runaway loops stay bounded.
         recursionLimit: getConfig().recursionLimit,
         // Stop / last-client disconnect aborts this and unwinds the loop.
         signal,
@@ -620,28 +497,20 @@ function* inferenceFailure(
   const stack = caughtError instanceof Error && caughtError.stack ? caughtError.stack : "";
   // undici hides actionable network errors under cause; retain the bounded chain.
   const causeChain: string[] = [];
-  let cur: unknown = err;
-  let depth = 0;
-  while (cur && typeof cur === "object" && "cause" in cur && depth < 4) {
+  for (let cur: unknown = err; causeChain.length < 4 && cur && typeof cur === "object" && "cause" in cur;) {
     const c = (cur as { cause?: unknown }).cause;
     if (!c) break;
     const cMsg = c instanceof Error ? `${c.name}: ${c.message}` : String(c);
-    const cCode = c && typeof c === "object" && "code" in c ? ` [${(c as { code?: string }).code}]` : "";
+    const cCode = typeof c === "object" && "code" in c ? ` [${(c as { code?: string }).code}]` : "";
     causeChain.push(`${cMsg}${cCode}`);
     cur = c;
-    depth += 1;
   }
-  const rawMsg = causeChain.length > 0
-    ? `${baseMsg} (cause: ${causeChain.join(" → ")})`
-    : baseMsg;
+  const rawMsg = causeChain.length > 0 ? `${baseMsg} (cause: ${causeChain.join(" → ")})` : baseMsg;
 
-  // Keep the watchdog's typed timeout so it is not mislabelled as a user Stop.
-  // Only this layer knows the model, so merge it into the terminal message
-  // (which ends up in `scheduled_tasks.last_error`).
+  // Keep the watchdog's typed timeout so it is not mislabelled as a user Stop; only
+  // this layer knows the model, so merge it into the terminal message.
   const abortReason = signal?.reason;
-  const watchdog = watchdogTermination(abortReason, {
-    model: `${cfg.provider}/${cfg.model_id}`,
-  });
+  const watchdog = watchdogTermination(abortReason, { model: `${cfg.provider}/${cfg.model_id}` });
   if (watchdog) {
     console.warn(
       `[agent_timeout] ${watchdog.code} thread=${threadId} model=${cfg.provider}/${cfg.model_id} ` +
@@ -655,18 +524,8 @@ function* inferenceFailure(
   // Aborted runs still emit done so queued messages drain; the reason says who stopped it.
   if (signal?.aborted || name === "AbortError" || /aborted/i.test(rawMsg)) {
     const cancel = classifyAbortReason(abortReason);
-    const message = cancel.actor === "user"
-      ? "Run interrupted by user."
-      : `Run cancelled by the system — ${cancel.detail}.`;
-    yield {
-      type: "error",
-      data: {
-        message,
-        code: "aborted",
-        abort_actor: cancel.actor,
-        abort_reason: cancel.code,
-      },
-    };
+    const message = cancel.actor === "user" ? "Run interrupted by user." : `Run cancelled by the system — ${cancel.detail}.`;
+    yield { type: "error", data: { message, code: "aborted", abort_actor: cancel.actor, abort_reason: cancel.code } };
     yield projection.done(threadId, cfg, runCfg, true);
     return;
   }
@@ -710,9 +569,7 @@ function* inferenceFailure(
     code = "stream_error";
   } else if (isRateLimitError(err, rawMsg)) {
     const retryAfterSec = parseRetryAfterSeconds(err, rawMsg);
-    const waitHint = retryAfterSec != null
-      ? ` The provider asked us to wait ~${retryAfterSec}s before retrying.`
-      : "";
+    const waitHint = retryAfterSec != null ? ` The provider asked us to wait ~${retryAfterSec}s before retrying.` : "";
     friendly =
       `${cfg.provider}: rate-limited (HTTP 429). The provider's per-minute/per-day quota for this ` +
       `credential is exhausted.${waitHint} Wait and retry, or switch to a different model / credential ` +
@@ -734,52 +591,39 @@ function* inferenceFailure(
 }
 
 /** Persist a smaller context window; never grows the configured value. */
-function shrinkContextWindow(
-  cfg: RunnableModelConfig,
-  baseParams: ProviderParams,
-  current: number,
-  corrected: number,
-  log: { kind: string; detail: string },
-): void {
-  if (corrected >= current) return;
-  const nextParams = { ...baseParams, context_window_tokens: corrected };
-  upsertModelConfig(cfg.name, cfg.provider, cfg.model_id, nextParams, cfg.is_default === 1);
-  console.warn(`[llm] context-window ${log.kind} for ${cfg.name} (${cfg.provider}/${cfg.model_id}): ${log.detail}`);
+function shrinkContextWindow(cfg: RunnableModelConfig, baseParams: ProviderParams, current: number, corrected: number, kind: string, detail: string, failure: string): void {
+  try {
+    if (corrected >= current) return;
+    upsertModelConfig(cfg.name, cfg.provider, cfg.model_id, { ...baseParams, context_window_tokens: corrected }, cfg.is_default === 1);
+    console.warn(`[llm] context-window ${kind} for ${cfg.name} (${cfg.provider}/${cfg.model_id}): ${detail}`);
+  } catch (persistErr) {
+    console.error(failure, persistErr);
+  }
 }
 
 function correctContextWindow(rawMsg: string, cfg: RunnableModelConfig, baseParams: ProviderParams): string {
+  const configured = baseParams.context_window_tokens;
   const observed = parseContextLimitFromError(rawMsg);
   if (observed && observed.limit > 0) {
     // Keep a margin for tokenizer and tool-result overhead.
-    try {
-      const current = typeof baseParams.context_window_tokens === "number"
-        ? baseParams.context_window_tokens
-        : Number.POSITIVE_INFINITY;
-      const corrected = Math.max(2048, Math.floor(observed.limit * 0.9));
-      shrinkContextWindow(cfg, baseParams, current, corrected, {
-        kind: "self-correct",
-        detail: `provider reported ${observed.limit} tokens; persisted context_window_tokens=${corrected}`,
-      });
-    } catch (persistErr) {
-      console.error("[llm] failed to self-correct context_window_tokens", persistErr);
-    }
+    const corrected = Math.max(2048, Math.floor(observed.limit * 0.9));
+    shrinkContextWindow(
+      cfg, baseParams, typeof configured === "number" ? configured : Number.POSITIVE_INFINITY, corrected, "self-correct",
+      `provider reported ${observed.limit} tokens; persisted context_window_tokens=${corrected}`,
+      "[llm] failed to self-correct context_window_tokens",
+    );
     return `The request exceeded the model's context window (provider reported ~${observed.limit.toLocaleString()} tokens` +
       (observed.requested ? `, request had ~${observed.requested.toLocaleString()}` : "") +
       `). Persisted the corrected window on this model config; retry the turn or trim history.`;
   }
   // Without a parseable limit, converge by halving the persisted assumption.
-  try {
-    const current = typeof baseParams.context_window_tokens === "number" && baseParams.context_window_tokens > 0
-      ? baseParams.context_window_tokens
-      : 128_000;
-    const corrected = Math.max(2048, Math.floor(current / 2));
-    shrinkContextWindow(cfg, baseParams, current, corrected, {
-      kind: "halve-fallback",
-      detail: `no limit parsed from error; halved ${current} -> ${corrected}`,
-    });
-  } catch (persistErr) {
-    console.error("[llm] failed halve-fallback for context_window_tokens", persistErr);
-  }
+  const current = typeof configured === "number" && configured > 0 ? configured : 128_000;
+  const corrected = Math.max(2048, Math.floor(current / 2));
+  shrinkContextWindow(
+    cfg, baseParams, current, corrected, "halve-fallback",
+    `no limit parsed from error; halved ${current} -> ${corrected}`,
+    "[llm] failed halve-fallback for context_window_tokens",
+  );
   return "The request exceeded the model's context window. Halved the model's " +
     "`context_window_tokens` and persisted it — retry the turn. " +
     "If this recurs, trim history (lower `history_limit` / `history_window_hours` on the agent) " +
@@ -812,29 +656,19 @@ function* completeInference(
 }
 
 // Context-window overflow phrasings from OpenAI, Anthropic, Gemini, DeepSeek, and Copilot.
+const CONTEXT_OVERFLOW_PATTERNS = [
+  /context[_ ]length[_ ]exceeded/i, /maximum context length/i, /context window/i, /prompt is too long/i,
+  /input(?:'s)? token count.*exceeds/i, /exceeds the maximum number of tokens/i, /request too large.*tokens/i,
+  /too many input tokens/i, /string too long/i,
+];
+
 export function isContextOverflowError(msg: string): boolean {
-  if (!msg) return false;
-  return (
-    /context[_ ]length[_ ]exceeded/i.test(msg) ||
-    /maximum context length/i.test(msg) ||
-    /context window/i.test(msg) ||
-    /prompt is too long/i.test(msg) ||
-    /input(?:'s)? token count.*exceeds/i.test(msg) ||
-    /exceeds the maximum number of tokens/i.test(msg) ||
-    /request too large.*tokens/i.test(msg) ||
-    /too many input tokens/i.test(msg) ||
-    /string too long/i.test(msg)
-  );
+  return !!msg && CONTEXT_OVERFLOW_PATTERNS.some((re) => re.test(msg));
 }
 
-// Provider phrasings for the context-window size (and request size, when
-// present), tried in order:
-//   OpenAI:     "maximum context length is 128000 tokens. However, your
-//                messages resulted in 213998 tokens" / "... you requested 9000 tokens"
-//   Anthropic:  "prompt is too long: 235812 tokens > 200000 maximum"
-//   Gemini:     "The input token count (1234567) exceeds the maximum number
-//                of tokens allowed (1048576)"
-//   DeepSeek:   "Range of input length should be [1, 65536]"
+// Context-window size (and request size) phrasings, tried in order: OpenAI "maximum context
+// length is N tokens ... resulted in/requested M", Anthropic "prompt is too long: M tokens > N",
+// Gemini "input token count (M) exceeds ... (N)", DeepSeek "Range of input length should be [1, N]".
 const CONTEXT_LIMIT_PATTERNS: ReadonlyArray<{ re: RegExp; limit: number; requested?: number }> = [
   { re: /maximum context length is\s+([\d,_\s]+)\s*tokens?[\s\S]*?(?:resulted in|requested)\s+([\d,_\s]+)/i, limit: 1, requested: 2 },
   { re: /maximum context length is\s+([\d,_\s]+)/i, limit: 1 },
@@ -844,9 +678,7 @@ const CONTEXT_LIMIT_PATTERNS: ReadonlyArray<{ re: RegExp; limit: number; request
 ];
 
 // Returns null when no number pair can be confidently extracted.
-export function parseContextLimitFromError(
-  msg: string,
-): { limit: number; requested?: number } | null {
+export function parseContextLimitFromError(msg: string): { limit: number; requested?: number } | null {
   if (!msg) return null;
   const num = (s: string) => parseInt(s.replace(/[,_\s]/g, ""), 10);
   for (const pattern of CONTEXT_LIMIT_PATTERNS) {
@@ -867,13 +699,7 @@ export function isRateLimitError(err: unknown, msg: string): boolean {
     const status = (err as { status?: unknown }).status;
     if (status === 429 || status === "429") return true;
   }
-  if (!msg) return false;
-  return (
-    /\b429\b/.test(msg) ||
-    /\brate[_\s-]*limit/i.test(msg) ||
-    /\btoo many requests\b/i.test(msg) ||
-    /\bquota exceeded\b/i.test(msg)
-  );
+  return !!msg && [/\b429\b/, /\brate[_\s-]*limit/i, /\btoo many requests\b/i, /\bquota exceeded\b/i].some((re) => re.test(msg));
 }
 
 // The provider's `retry-after` hint in seconds, from SDK `err.headers` or the message.
@@ -897,12 +723,6 @@ export function parseRetryAfterSeconds(err: unknown, msg: string): number | null
       }
     }
   }
-  if (msg) {
-    const m = msg.match(/retry[_\s-]*after[:\s]*(\d+)/i);
-    if (m) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n > 0) return n;
-    }
-  }
-  return null;
+  const n = Number(msg?.match(/retry[_\s-]*after[:\s]*(\d+)/i)?.[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }

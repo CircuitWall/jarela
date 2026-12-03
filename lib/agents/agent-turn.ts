@@ -1,6 +1,5 @@
 import type { ContentPart } from "@/lib/tools/runtime/types";
-import { prepareThreadRun, persistAssistantMessage, snapshotThreadModelConfigName, withInterruptMarker } from "@/lib/agents/run-thread";
-import type { AssistantUsageSnapshot } from "@/lib/agents/run-thread";
+import { prepareThreadRun, persistAssistantMessage, snapshotThreadModelConfigName, withInterruptMarker, type AssistantUsageSnapshot } from "@/lib/agents/run-thread";
 import { createAssistantTranscriptDraft, persistAssistantDraftChunk, type AssistantTranscriptDraft } from "@/lib/agents/transcript-draft";
 import { safeTranscriptFailureReason } from "@/api/message-content";
 import { finalizeRouteDecision } from "@/lib/agents/model-router";
@@ -13,18 +12,10 @@ import { getConfig } from "@/lib/env/config";
 import { resolveTurnProfile, type TurnContextProfile } from "@/lib/agents/turn-profile";
 import type { DeliveryChannel } from "@/lib/agents/prepare/request";
 
-// Silent-mode prompts allow prose before the NO_REPLY sentinel, so match it
-// anywhere. No bare space, so "got no reply yet" does not match.
+// Silent-mode prompts allow prose before NO_REPLY, so match anywhere; no bare space, so "no reply" does not match.
 const NO_REPLY_RE = /\bNO_?REPLY\b/i;
 
-export type AgentTurnQueueSource =
-  | "user"
-  | "scheduler"
-  | "watcher"
-  | "trigger"
-  | "bridge"
-  | "extension"
-  | "delegate";
+export type AgentTurnQueueSource = "user" | "scheduler" | "watcher" | "trigger" | "bridge" | "extension" | "delegate";
 
 export interface RunAgentTurnRequest {
   system_signal_continuation?: boolean;
@@ -54,16 +45,10 @@ export interface RunAgentTurnRequest {
   delivery_channel?: DeliveryChannel | null;
   /** The caller already persisted the user message (e.g. page-capture observer). */
   skip_persist_user_message?: boolean;
-
-  /**
-   * In-memory user content for this turn only, to frame a prompt already in
-   * the transcript (e.g. the steering continuation).
-   */
+  /** In-memory user content for this turn only (e.g. the steering continuation). */
   history_append_message?: string;
-
   /** Partial override of the `queue_source` profile from `@/lib/agents/turn-profile`. */
   context_profile_override?: Partial<TurnContextProfile> | null;
-
   /** Skip the stall-retry and citation-audit wrapper for one-shot raw-text callers. */
   disable_quality_gates?: boolean;
 }
@@ -84,17 +69,10 @@ export class AgentTurnStreamError extends Error {
   readonly code?: string;
   readonly provider?: string;
   readonly credentialId?: string;
-  // False only when no text or tool output was produced, which makes a
-  // watchdog timeout safe to retry without replaying visible work.
+  // False only when no output was produced, so a watchdog timeout is safe to retry.
   readonly producedOutput: boolean;
 
-  constructor(details: {
-    message?: string;
-    code?: string;
-    provider?: string;
-    credentialId?: string;
-    producedOutput?: boolean;
-  }) {
+  constructor(details: { message?: string; code?: string; provider?: string; credentialId?: string; producedOutput?: boolean }) {
     super(details.message?.trim() || "Agent stream failed");
     this.name = "AgentTurnStreamError";
     this.code = details.code;
@@ -104,23 +82,25 @@ export class AgentTurnStreamError extends Error {
   }
 }
 
-// A watchdog kill before any output is retried for unattended turns, so a
-// transient upstream hang does not fail a scheduled job outright.
+// A watchdog kill before any output is retried for unattended turns, so a transient hang does not fail a job.
 const IDLE_TIMEOUT_RETRY_DELAY_MS = 1_000;
 
 function idleTimeoutRetryBudget(req: RunAgentTurnRequest): number {
-  // Users watch their own failures, extension calls stay single-shot, and
-  // delegates use the parent's budget; unattended runs get the stall budget.
-  if (req.queue_source === "user" || req.queue_source === "extension" || req.queue_source === "delegate") {
-    return 1;
-  }
+  // Users, extension calls, and delegates (parent's budget) stay single-shot.
+  if (req.queue_source === "user" || req.queue_source === "extension" || req.queue_source === "delegate") return 1;
   return 1 + Math.max(0, getConfig().maxStallRetries);
 }
 
 export function isRetryableIdleTimeout(err: unknown): boolean {
-  return err instanceof AgentTurnStreamError
-    && err.code === "run_idle_timeout"
-    && err.producedOutput === false;
+  return err instanceof AgentTurnStreamError && err.code === "run_idle_timeout" && err.producedOutput === false;
+}
+
+const wantsTranscript = (req: RunAgentTurnRequest) => !req.silent && req.persist_assistant_message !== false;
+
+// `cancelActor`, plus `cancelDetail` for system stops; empty when the run was not cancelled.
+function cancelFields(actor: AbortActor | undefined, detail: string | undefined): Pick<RunAgentTurnResult, "cancelActor" | "cancelDetail"> {
+  if (!actor) return {};
+  return detail ? { cancelActor: actor, cancelDetail: detail } : { cancelActor: actor };
 }
 
 // Silent-mode and persistence rules shared by every non-UI caller.
@@ -149,9 +129,7 @@ function settleCollectedTurn(
     });
   }
   // Aborted silent turns still need an interruption record for the next turn.
-  const skipSilent = req.silent === true
-    && !collected.aborted
-    && (trimmed.length === 0 || NO_REPLY_RE.test(trimmed));
+  const skipSilent = req.silent === true && !collected.aborted && (trimmed.length === 0 || NO_REPLY_RE.test(trimmed));
   if (!skipSilent && req.persist_assistant_message !== false) {
     const contentToPersist = collected.aborted
       ? withInterruptMarker(collected.assistantContent, cancel?.actor ?? "user", cancel?.detail)
@@ -161,12 +139,8 @@ function settleCollectedTurn(
       && !contentToPersist.trim()
       && !collected.toolEvents.length
       && !prepared.signal_delivery?.signals.length;
-    const transcriptStatus = collected.aborted
-      ? "interrupted"
-      : collected.terminal === "done" && !noResponse ? "completed" : "failed";
-    const cancelReason = cancel?.actor === "system"
-      ? `Cancelled by the system — ${cancel.detail}.`
-      : "Stopped by user.";
+    const transcriptStatus = collected.aborted ? "interrupted" : collected.terminal === "done" && !noResponse ? "completed" : "failed";
+    const cancelReason = cancel?.actor === "system" ? `Cancelled by the system — ${cancel.detail}.` : "Stopped by user.";
     persistAssistantMessage(
       req.thread_id,
       contentToPersist,
@@ -206,15 +180,11 @@ interface TurnAttemptState {
   contextProfile: TurnContextProfile;
   // Reused so a retry streams into the same row instead of abandoning one.
   assistantDraft: AssistantTranscriptDraft | null;
-  // A watchdog kill during prepare can precede the user-row write, and bridge
-  // turns read history back from the DB, so track it rather than assume it.
+  // A watchdog kill during prepare can precede the user-row write, so track it rather than assume it.
   userMessagePersisted: boolean;
 }
 
-/**
- * One attempt: registry slot, prepare, collect, settle. Registering lets the
- * watchdogs bound it, so a hung stream cannot pin the thread queue forever.
- */
+// One attempt: registry slot, prepare, collect, settle; the watchdogs bound it so a hung stream cannot pin the queue.
 async function runTurnAttempt(
   req: RunAgentTurnRequest,
   state: TurnAttemptState,
@@ -242,22 +212,16 @@ async function runTurnAttempt(
       disable_quality_gates: req.disable_quality_gates,
       signal: active.abort.signal,
       _pinned_model_config_name: state.pinnedModelConfigName,
-      _skip_persist_message: req.skip_persist_user_message || req.persist_user_message === false
-        ? true
-        : undefined,
+      _skip_persist_message: req.skip_persist_user_message || req.persist_user_message === false ? true : undefined,
       _user_message_persisted: isRetry && state.userMessagePersisted ? true : undefined,
       _history_append_message: req.history_append_message,
       _onTranscriptUserPersisted: () => {
         state.userMessagePersisted = true;
-        if (!state.assistantDraft && !req.silent && req.persist_assistant_message !== false) {
-          state.assistantDraft = createAssistantTranscriptDraft(req.thread_id);
-        }
+        if (!state.assistantDraft && wantsTranscript(req)) state.assistantDraft = createAssistantTranscriptDraft(req.thread_id);
       },
     });
 
-    if (!req.silent && req.persist_assistant_message !== false && !state.assistantDraft) {
-      state.assistantDraft = createAssistantTranscriptDraft(req.thread_id);
-    }
+    if (wantsTranscript(req) && !state.assistantDraft) state.assistantDraft = createAssistantTranscriptDraft(req.thread_id);
 
     const startedAt = Date.now();
     // From here on, stream silence is the provider's.
@@ -269,9 +233,7 @@ async function runTurnAttempt(
         broadcast(active, chunk);
       },
     });
-    const cancel = collected.aborted
-      ? resolveAbortClassification(collected, active.abort.signal)
-      : null;
+    const cancel = collected.aborted ? resolveAbortClassification(collected, active.abort.signal) : null;
     const skipSilent = settleCollectedTurn(req, prepared, collected, state.assistantDraft, startedAt, cancel);
     transcriptFinalized = !skipSilent || !!prepared.signal_delivery?.signals.length;
 
@@ -281,20 +243,13 @@ async function runTurnAttempt(
       skippedAssistant: skipSilent,
       usage: collected.usage ?? null,
       aborted: collected.aborted === true,
-      ...(cancel
-        ? {
-            cancelActor: cancel.actor,
-            ...(cancel.actor === "system" ? { cancelDetail: cancel.detail } : {}),
-          }
-        : {}),
+      ...cancelFields(cancel?.actor, cancel?.actor === "system" ? cancel.detail : undefined),
     };
   } catch (err) {
     terminal = "error";
     // Leave the draft open when a retry will keep writing into it.
     const willRetry = !isFinalAttempt && isRetryableIdleTimeout(err);
-    if (!willRetry && !transcriptFinalized && (
-      state.assistantDraft || (!req.silent && req.persist_assistant_message !== false)
-    )) {
+    if (!willRetry && !transcriptFinalized && (state.assistantDraft || wantsTranscript(req))) {
       const reason = safeTranscriptFailureReason(err instanceof AgentTurnStreamError ? err.code : undefined);
       try {
         if (state.assistantDraft) {
@@ -360,10 +315,7 @@ export async function runAgentTurn(req: RunAgentTurnRequest): Promise<RunAgentTu
         throw err;
       }
     }
-  }, {
-    lane: req.queue_lane,
-    expiresAt: req.queue_expires_at,
-  });
+  }, { lane: req.queue_lane, expiresAt: req.queue_expires_at });
   if (enqueued.position > 0) req.on_queue_state?.("queued");
 
   const done = await enqueued.result;
@@ -372,14 +324,7 @@ export async function runAgentTurn(req: RunAgentTurnRequest): Promise<RunAgentTu
     skippedAssistant: done.skippedAssistant,
     usage: done.usage,
     aborted: done.aborted,
-    preview: done.skippedAssistant
-      ? ""
-      : done.assistantContent.replace(/\s+/g, " ").trim().slice(0, 120),
-    ...(done.cancelActor
-      ? {
-          cancelActor: done.cancelActor,
-          ...(done.cancelDetail ? { cancelDetail: done.cancelDetail } : {}),
-        }
-      : {}),
+    preview: done.skippedAssistant ? "" : done.assistantContent.replace(/\s+/g, " ").trim().slice(0, 120),
+    ...cancelFields(done.cancelActor, done.cancelDetail),
   };
 }

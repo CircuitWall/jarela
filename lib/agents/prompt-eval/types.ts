@@ -1,9 +1,5 @@
-/**
- * Prompt-behaviour suite shapes (docs/PROMPT_EVALUATION.md). A scenario is one
- * checkable claim: this request and tools call for this tool call plus an
- * answer that survives a rubric, checked against the assembled prompt
- * (deterministic tier) and a real model (live tier).
- */
+// Prompt-behaviour suite shapes (docs/PROMPT_EVALUATION.md): each scenario is one checkable
+// claim, checked against the assembled prompt (deterministic tier) and a real model (live tier).
 import { z } from "zod";
 
 export const judgeCriterionSchema = z.object({
@@ -23,24 +19,12 @@ export const promptScenarioSchema = z.object({
   /** Bind only these tools; the rest stay `proxy_only`, as under a pin list or tool cap. */
   bindOnly: z.array(z.string()).default([]),
   /** Earlier turns a follow-up builds on, so the request need not spell out the mechanic. */
-  prior: z
-    .array(
-      z.object({
-        role: z.enum(["user", "assistant", "tool"]),
-        content: z.string(),
-        tool_calls: z
-          .array(
-            z.object({
-              id: z.string(),
-              name: z.string(),
-              arguments: z.record(z.string(), z.unknown()),
-            }),
-          )
-          .default([]),
-        tool_call_id: z.string().optional(),
-      }),
-    )
-    .default([]),
+  prior: z.array(z.object({
+    role: z.enum(["user", "assistant", "tool"]),
+    content: z.string(),
+    tool_calls: z.array(z.object({ id: z.string(), name: z.string(), arguments: z.record(z.string(), z.unknown()) })).default([]),
+    tool_call_id: z.string().optional(),
+  })).default([]),
   request: z.string().min(1),
   expect: z.object({
     /** At least one of these must be called when `requireToolCall` is true. */
@@ -93,10 +77,7 @@ export interface SelectionVerdict {
 }
 
 /** Deterministic verdict on answer-level rules code can check. */
-export interface GuardrailVerdict {
-  pass: boolean;
-  reasons: string[];
-}
+export type GuardrailVerdict = SelectionVerdict;
 
 export interface JudgeVerdict {
   criteria: Array<{ id: string; score: number; reason: string }>;
