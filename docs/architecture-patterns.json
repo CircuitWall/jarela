@@ -279,6 +279,51 @@
       "exceptions": [
         "Durable or cross-device state belongs in lib/stores; notification cursors and banner dismissals remain browser-local caches."
       ]
+    },
+    {
+      "id": "store-sql-helpers",
+      "operation": "Run store SQL through queryOne/queryAll/runSql and decode JSON columns with the tolerant decoders in lib/stores/sql.ts instead of hand-rolled prepare chains and ad-hoc JSON.parse.",
+      "canonicalSources": [
+        "lib/stores/sql.ts",
+        "lib/stores/delegate-sessions.ts"
+      ],
+      "validationSources": [
+        "lib/stores/watchers.test.ts",
+        "lib/stores/scheduled-tasks.test.ts",
+        "lib/stores/claude-delegate-sessions.test.ts",
+        "lib/stores/codex-delegate-sessions.test.ts"
+      ],
+      "exceptions": [
+        "lib/stores/threads.ts keeps its BEGIN IMMEDIATE compare-and-swap; transactional writes still follow store-transactional-write.",
+        "Strict policy readers that must propagate corruption do not use the tolerant decoders."
+      ]
+    },
+    {
+      "id": "bridge-adapter-base",
+      "operation": "Extend BaseBridgeAdapter for handler registration and InProcessBridgeAdapter for connectionless start/stop and fire-and-forget dispatch.",
+      "canonicalSources": [
+        "lib/bridges/adapter-base.ts"
+      ],
+      "validationSources": [
+        "lib/bridges/modules/system-events/adapter.test.ts",
+        "lib/bridges/modules/webhook/adapter.test.ts"
+      ],
+      "exceptions": [
+        "Transport-specific connection, pairing and reconnect logic stays in each adapter (for example WhatsApp)."
+      ]
+    },
+    {
+      "id": "hook-window-events",
+      "operation": "Subscribe hooks to jarela:* window events with useWindowEvents, build state/command results with unified, and reload after mutations with thenRefresh from hooks/hookUtils.ts.",
+      "canonicalSources": [
+        "hooks/hookUtils.ts"
+      ],
+      "validationSources": [
+        "hooks/useListState.test.ts"
+      ],
+      "exceptions": [
+        "hooks/useListState.ts keeps its own module so tests that mock it do not intercept hookUtils."
+      ]
     }
   ]
 }
