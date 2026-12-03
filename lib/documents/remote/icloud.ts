@@ -4,6 +4,7 @@ import { parseSourceConfig, type DocumentSourceRow } from "@/lib/stores/document
 import { optionalFunction } from "@/lib/tools/packages/optional-package";
 import { parseMailSourceConfig } from "@/lib/documents/mail-source-config";
 import { stripHtml } from "@/lib/utils/html";
+import { recordMailUpsert } from "./flatten";
 import { upsertRemoteDocument, evictMissing } from "./upsert";
 import type { RemoteIndexStats } from "./index";
 
@@ -62,12 +63,7 @@ export async function indexICloudMail(source: DocumentSourceRow): Promise<Remote
     });
     keep.add(path);
     stats.scanned++;
-    stats.added += item.status === "added" ? 1 : 0;
-    stats.updated += item.status === "updated" ? 1 : 0;
-    stats.unchanged += item.status === "unchanged" ? 1 : 0;
-    stats.errors += item.embedError ? 1 : 0;
-    stats.embedFailed = (stats.embedFailed ?? 0) + Math.max(item.chunks - item.embedded, 0);
-    if (item.embedError && !stats.embedError) stats.embedError = item.embedError;
+    recordMailUpsert(stats, item);
   });
   stats.removed = config.retention === "mirror" ? evictMissing(source.id, keep) : 0;
   return stats;

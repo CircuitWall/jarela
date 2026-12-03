@@ -1,25 +1,18 @@
-// Jira remote indexer (ADR-0026).
-//
-// Source kinds handled:
-//   - jira_project  â†’ JQL `project = "<key>"`
-//   - jira_jql      â†’ user-supplied JQL
-//
-// Each indexed "document" is one issue, with its summary, description and
-// comments flattened into one text body. Comments live on the same chunk
-// graph as the issue body so the same retrieval query can surface either.
+// Jira remote indexer (ADR-0026) for `jira_project` (JQL `project = "<key>"`)
+// and `jira_jql` (user-supplied JQL) sources. Each document is one issue with
+// its summary, description, and comments flattened into one body, so one
+// retrieval query can surface either the issue or a comment.
 
 import { optionalFunction } from "@/lib/tools/packages/optional-package";
 import { resolvePackageAuth } from "@/lib/tools/runtime/auth-registry";
-import {
-  parseSourceConfig,
-  updateDocumentSourceCursor,
-  type DocumentSourceRow,
-} from "@/lib/stores/document-sources";
-import { adfToText } from "./flatten";
-import { upsertRemoteDocument, type UpsertResult } from "./upsert";
+import { parseSourceConfig, type DocumentSourceRow } from "@/lib/stores/document-sources";
+import { adfToText, emptyCursorStats, recordCursorUpsert, saveCursor, type CursorIndexStats } from "./flatten";
+import { upsertRemoteDocument, type RemoteDocInput, type UpsertResult } from "./upsert";
 
 interface AtlassianAuth { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string }
-const atlassianFetch = optionalFunction<(auth: AtlassianAuth, path: string, init?: RequestInit) => Promise<unknown>>(
+type AtlassianResult<T> = T & { error?: string };
+/** Shared with the Confluence indexer; both use the Atlassian package. */
+export const atlassianFetch = optionalFunction<(auth: AtlassianAuth, path: string, init?: RequestInit) => Promise<unknown>>(
   "@circuitwall/atlassian-langchain",
   "atlassianFetch",
   () => { throw new Error("Atlassian package is not installed."); },
@@ -37,7 +30,7 @@ interface JiraIssueFields {
   summary?: string;
   description?: unknown;   // ADF
   updated?: string;
-  comment?: { comments?: JiraComment[]; total?: number };
+  comment?: { comments?: JiraComment[] };
 }
 interface JiraIssue {
   key: string;
@@ -75,7 +68,13 @@ function formatJqlDate(iso: string): string {
          `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
-function flattenIssue(issue: JiraIssue, baseUrl: string): { text: string; updatedAt: string } {
+export async function atlassianAuth(): Promise<AtlassianAuth> {
+  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
+  if ("error" in auth) throw new Error(auth.error);
+  return auth;
+}
+
+function issueDocument(issue: JiraIssue, baseUrl: string): RemoteDocInput {
   const f = issue.fields ?? {};
   const parts: string[] = [];
   parts.push(`${issue.key} â€” ${f.summary ?? ""}`.trim());
@@ -90,39 +89,16 @@ function flattenIssue(issue: JiraIssue, baseUrl: string): { text: string; update
     parts.push(`Comment by ${author}${ts}:\n${body}`);
   }
   return {
+    path: `jira://${issue.key}`,
+    title: `${issue.key}: ${f.summary ?? ""}`.trim(),
+    externalUpdatedAt: f.updated ?? new Date().toISOString(),
     text: parts.join("\n\n"),
-    updatedAt: f.updated ?? new Date().toISOString(),
   };
 }
 
-async function fetchIssue(auth: AtlassianAuth, key: string): Promise<JiraIssue | null> {
-  const data = await atlassianFetch(
-    auth,
-    `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,updated,comment`,
-  ) as JiraIssue & { error?: string };
-  if (!data || (data as { error?: string }).error) return null;
-  return data;
-}
-
-export interface JiraIndexStats {
-  scanned: number;
-  added: number;
-  updated: number;
-  unchanged: number;
-  errors: number;
-  cursor: string | null;
-  embedFailed: number;
-  embedError: string | null;
-}
-
-export async function runJiraIndexer(source: DocumentSourceRow): Promise<JiraIndexStats> {
-  const stats: JiraIndexStats = {
-    scanned: 0, added: 0, updated: 0, unchanged: 0, errors: 0,
-    cursor: source.last_cursor,
-    embedFailed: 0, embedError: null,
-  };
-  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
-  if ("error" in auth) throw new Error(auth.error);
+export async function runJiraIndexer(source: DocumentSourceRow): Promise<CursorIndexStats> {
+  const stats = emptyCursorStats(source.last_cursor);
+  const auth = await atlassianAuth();
 
   const jql = buildJql(source, source.last_cursor);
   let nextPageToken: string | undefined;
@@ -137,27 +113,17 @@ export async function runJiraIndexer(source: DocumentSourceRow): Promise<JiraInd
         maxResults: PAGE_LIMIT,
         nextPageToken,
       }),
-    }) as JiraSearchResp & { error?: string };
-    if ((data as { error?: string }).error) throw new Error((data as { error?: string }).error);
+    }) as AtlassianResult<JiraSearchResp>;
+    if (data.error) throw new Error(data.error);
     const issues = data.issues ?? [];
     if (issues.length === 0) break;
 
     for (const issue of issues) {
       stats.scanned++;
       try {
-        const { text, updatedAt } = flattenIssue(issue, auth.url ?? "");
-        const res = await upsertRemoteDocument(source.id, {
-          path: `jira://${issue.key}`,
-          title: `${issue.key}: ${issue.fields?.summary ?? ""}`.trim(),
-          externalUpdatedAt: updatedAt,
-          text,
-        });
-        if (res.status === "added") stats.added++;
-        else if (res.status === "updated") stats.updated++;
-        else stats.unchanged++;
-        stats.embedFailed += res.chunks - res.embedded;
-        if (res.embedError && !stats.embedError) stats.embedError = res.embedError;
-        if (!highWater || updatedAt > highWater) highWater = updatedAt;
+        const doc = issueDocument(issue, auth.url ?? "");
+        recordCursorUpsert(stats, await upsertRemoteDocument(source.id, doc));
+        if (!highWater || doc.externalUpdatedAt > highWater) highWater = doc.externalUpdatedAt;
       } catch {
         stats.errors++;
       }
@@ -166,10 +132,7 @@ export async function runJiraIndexer(source: DocumentSourceRow): Promise<JiraInd
     if (!nextPageToken) break;
   }
 
-  if (highWater && highWater !== source.last_cursor) {
-    updateDocumentSourceCursor(source.id, highWater);
-    stats.cursor = highWater;
-  }
+  saveCursor(stats, source, highWater);
   return stats;
 }
 
@@ -179,15 +142,11 @@ export async function indexJiraIssueByKey(
   sourceId: string,
   key: string,
 ): Promise<UpsertResult> {
-  const auth = await resolvePackageAuth<AtlassianAuth>("atlassian");
-  if ("error" in auth) throw new Error(auth.error);
-  const issue = await fetchIssue(auth, key);
-  if (!issue) throw new Error(`jira issue ${key} not found`);
-  const { text, updatedAt } = flattenIssue(issue, auth.url ?? "");
-  return upsertRemoteDocument(sourceId, {
-    path: `jira://${issue.key}`,
-    title: `${issue.key}: ${issue.fields?.summary ?? ""}`.trim(),
-    externalUpdatedAt: updatedAt,
-    text,
-  });
+  const auth = await atlassianAuth();
+  const issue = await atlassianFetch(
+    auth,
+    `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,updated,comment`,
+  ) as AtlassianResult<JiraIssue> | null;
+  if (!issue || issue.error) throw new Error(`jira issue ${key} not found`);
+  return upsertRemoteDocument(sourceId, issueDocument(issue, auth.url ?? ""));
 }

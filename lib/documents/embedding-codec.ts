@@ -1,10 +1,7 @@
-// Document-chunk embedding storage (ADR-0134).
-//
-// Embeddings are stored as little-endian float32 BLOBs. The previous format
-// was JSON decimal text: a 384-dimension vector took ~8.0 KB instead of 1.5 KB,
-// and search parsed that text on every scored row. `decodeEmbedding` still
-// accepts the JSON text so existing rows remain searchable until the explicit
-// rewrite action converts them.
+// Document-chunk embedding storage (ADR-0134): little-endian float32 BLOBs.
+// The legacy JSON text took ~8.0 KB per 384-dimension vector instead of 1.5 KB
+// and was parsed on every scored row; `decodeEmbedding` still reads it until
+// the explicit rewrite action converts existing rows.
 
 export type StoredEmbedding = string | Uint8Array | null;
 

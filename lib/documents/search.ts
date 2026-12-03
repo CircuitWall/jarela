@@ -1,12 +1,8 @@
 // Semantic search over document_chunks (ADR-0024). Cosine over embedded
-// chunks; substring fallback for chunks without embeddings (covers the
-// "no embedding provider configured" case and the brief window before
-// async embed completes after indexing).
-//
-// When a dimension mismatch is detected (old embeddings incompatible with
-// new query vector), the search falls back to substring matching and queues
-// an async reindex of that document's chunks so the semantic index is
-// eventually repaired (see queueDocumentReindex).
+// chunks; substring fallback for chunks without embeddings (no embedding
+// provider configured, or embedding still pending after indexing). A chunk
+// whose vector dimension no longer matches the query falls back to substring
+// matching and has its document's embeddings cleared for the next sweep.
 
 import { getDb } from "@/lib/db";
 import { readAppRows } from "@/lib/db/read-pool";
@@ -16,8 +12,7 @@ import { withBlockingWork } from "@/lib/diagnostics/event-loop";
 import { decodeEmbedding, type StoredEmbedding } from "./embedding-codec";
 import { DocumentExclusionUnavailableError } from "./recall-policy";
 
-// Track documents we've already queued for reindexing this session to avoid
-// repeated work. This is session-scoped; the Set resets on app restart.
+// Documents already queued for re-embedding this session (resets on restart).
 const reindexQueued = new Set<string>();
 export const DEFAULT_DOCUMENT_MIN_SIMILARITY = 0.86;
 
@@ -179,29 +174,23 @@ export async function searchDocumentsWithMeta(
     });
   }
 
-  // Queue mismatched documents for reindexing if we haven't already in this session.
   for (const docId of mismatched) {
-    if (!reindexQueued.has(docId)) {
-      reindexQueued.add(docId);
-      clearEmbeddingsForDocument(docId).catch((err) => {
-        console.error(
-          `[search] failed to queue document ${docId} for reindexing:`,
-          err,
-        );
-      });
-    }
+    if (reindexQueued.has(docId)) continue;
+    reindexQueued.add(docId);
+    clearEmbeddingsForDocument(docId).catch((err) => {
+      console.error(`[search] failed to queue document ${docId} for reindexing:`, err);
+    });
   }
 
-  scored.sort((a, b) => b.score - a.score);
+  // Identical content indexed under several sources surfaces once.
   const seen = new Set<string>();
-  const hits: DocumentHit[] = [];
-  for (const hit of scored) {
+  const hits = scored.sort((a, b) => b.score - a.score).filter((hit) => {
     const hash = contentHashes.get(hit.document_id);
     const identity = `${hash && hash.length > 0 ? hash : hit.document_id}:${hit.chunk_index}`;
-    if (seen.has(identity)) continue;
+    if (seen.has(identity)) return false;
     seen.add(identity);
-    hits.push(hit);
-  }
+    return true;
+  });
   return {
     hits: hits.slice(0, limit),
     coverage: {
@@ -218,26 +207,16 @@ export interface CandidateSource {
   chunks: number;
 }
 
-/**
- * Enabled sources and their maintained chunk counts. This is an index-only
- * aggregate over `documents`; counting `document_chunks` rows reads the whole
- * multi-GB table.
- */
+/** Enabled sources' maintained chunk counts; counting `document_chunks` would read the whole table. */
 async function listCandidateSources(sourceId: string | undefined): Promise<CandidateSource[]> {
-  const params: unknown[] = [];
-  let where = "WHERE ds.enabled = 1";
-  if (sourceId) {
-    where += " AND d.source_id = ?";
-    params.push(sourceId);
-  }
   const rows = await readAppRows<{ source_id: string; chunks: number | string }>(
     `SELECT d.source_id, COALESCE(SUM(d.chunk_count), 0) AS chunks
        FROM documents d
        JOIN document_sources ds ON ds.id = d.source_id
-       ${where}
+       WHERE ds.enabled = 1${sourceId ? " AND d.source_id = ?" : ""}
        GROUP BY d.source_id
        ORDER BY d.source_id`,
-    params,
+    sourceId ? [sourceId] : [],
   );
   return rows
     .map((row) => ({ source_id: row.source_id, chunks: Number(row.chunks) || 0 }))
@@ -322,22 +301,17 @@ async function* readCandidatePages(
   let cursor: { document_id: string; chunk_index: number } | null = null;
   while (scanned < maxScannedRows) {
     const pageSize = Math.min(SEARCH_PAGE_ROWS, maxScannedRows - scanned);
-    const params: unknown[] = [sourceId];
-    let where = "WHERE ds.enabled = 1 AND d.source_id = ?";
-    if (cursor) {
-      where += " AND (dc.document_id, dc.chunk_index) > (?, ?)";
-      params.push(cursor.document_id, cursor.chunk_index);
-    }
-    const page = await readAppRows<Row>(
+    const keyset = cursor ? [cursor.document_id, cursor.chunk_index] : [];
+    const page: Row[] = await readAppRows<Row>(
       `SELECT dc.id AS chunk_id, dc.document_id, dc.chunk_index, dc.text, dc.embedding, dc.embedding_model_signature,
               d.source_id, ds.label AS source_label, d.rel_path, d.path AS abs_path, d.content_hash
        FROM document_chunks dc
        JOIN documents d ON dc.document_id = d.id
        JOIN document_sources ds ON d.source_id = ds.id
-       ${where}
+       WHERE ds.enabled = 1 AND d.source_id = ?${cursor ? " AND (dc.document_id, dc.chunk_index) > (?, ?)" : ""}
        ORDER BY dc.document_id, dc.chunk_index
        LIMIT ?`,
-      [...params, pageSize],
+      [sourceId, ...keyset, pageSize],
     );
     if (page.length === 0) return;
     scanned += page.length;
@@ -365,15 +339,11 @@ function substringScore(haystack: string, needleLower: string): number {
 }
 
 /**
- * Clear embeddings for a document's chunks so they can be re-embedded.
- * Called when a dimension mismatch is detected during search.
- * Fire-and-forget: the next scheduler tick's indexAllSources() will
- * re-embed these chunks via backfillDocumentEmbeddings().
+ * Clear a document's embeddings after a dimension mismatch. Fire-and-forget:
+ * the next scheduler tick's indexAllSources() backfills them.
  */
 async function clearEmbeddingsForDocument(documentId: string): Promise<void> {
-  const db = getDb();
-  const count = db
-    .prepare("UPDATE document_chunks SET embedding=NULL WHERE document_id=?")
+  const count = getDb().prepare("UPDATE document_chunks SET embedding=NULL WHERE document_id=?")
     .run(documentId).changes;
   if (count > 0) {
     console.log(
