@@ -44,55 +44,45 @@ interface EmbeddingClient {
   embed: (texts: string[]) => Promise<number[][]>;
 }
 
-// Embedding model resolution:
+function clientFromConfig(cfg: ModelConfigRow | null): EmbeddingClient | null {
+  if (!cfg) return null;
+  const params: ProviderParams = getModelParams(cfg);
+  const provider = getProvider(cfg.provider);
+  if (!provider.embed) return null;
+  // Default to a small embedding model for the OpenAI-compatible providers if
+  // the chat model_id was used (e.g. "gpt-4o", "claude-..."). Override via
+  // params.embedding_model_id.
+  const overridden = (params as Record<string, unknown>).embedding_model_id;
+  const modelId = typeof overridden === "string" && overridden
+    ? overridden
+    : isChatModelId(cfg.model_id)
+      ? "text-embedding-3-small"
+      : cfg.model_id;
+  return { modelId, signature: `${cfg.provider}:${modelId}`, embed: (texts) => provider.embed!(modelId, texts, params) };
+}
+
+function clientFromName(name: string | null | undefined): EmbeddingClient | null {
+  return name ? clientFromConfig(getModelConfig(name)) : null;
+}
+
+// Embedding model resolution, first match wins:
 // 1. EMBEDDING_MODEL_CONFIG env var → name of a row in model_configs
-// 2. Else: same provider as the default chat model + a sane default model_id
-//    (text-embedding-3-small for OpenAI-compatible providers).
+// 2. the persisted app-level embedding model selection
+// 3. the default chat model if it also supports embeddings
+// 4. any configured model with embed support. This avoids "silent 0
+//    embeddings forever" when the default chat provider (e.g. github-copilot)
+//    has no embed API but another model is configured.
 // Embedding generation is best-effort: any failure returns null and the caller
 // falls back to substring search.
 async function resolveConfiguredEmbeddingClient(): Promise<EmbeddingClient | null> {
-  function fromConfig(cfg: ModelConfigRow | null): EmbeddingClient | null {
-    if (!cfg) return null;
-    const params: ProviderParams = getModelParams(cfg);
-    const provider = getProvider(cfg.provider);
-    if (!provider.embed) return null;
-    // Default to a small embedding model for the OpenAI-compatible providers if
-    // the chat model_id was used (e.g. "gpt-4o", "claude-..."). Override via
-    // params.embedding_model_id.
-    const overridden = (params as Record<string, unknown>).embedding_model_id;
-    const modelId = typeof overridden === "string" && overridden
-      ? overridden
-      : isChatModelId(cfg.model_id)
-        ? "text-embedding-3-small"
-        : cfg.model_id;
-    return { modelId, signature: `${cfg.provider}:${modelId}`, embed: (texts) => provider.embed!(modelId, texts, params) };
-  }
-
   const explicitName = process.env.EMBEDDING_MODEL_CONFIG;
-  // 1) explicit embedding model name (if provided).
-  if (explicitName) {
-    const explicit = fromConfig(getModelConfig(explicitName));
-    if (explicit) return explicit;
-  }
-
-  // 2) persisted app-level embedding model selection.
-  const configuredName = getEmbeddingModelConfigName();
-  if (configuredName) {
-    const configured = fromConfig(getModelConfig(configuredName));
-    if (configured) return configured;
-  }
-
-  // 3) default chat model if it also supports embeddings.
-  const fromDefault = fromConfig(getDefaultModelConfig());
-  if (fromDefault) return fromDefault;
-
-  // 4) installation-safe fallback: any configured model with embed support.
-  // This avoids "silent 0 embeddings forever" when default chat provider
-  // (e.g. github-copilot) has no embed API but another model is configured.
-  const configs = listModelConfigs();
-  for (const cfg of configs) {
+  const preferred = clientFromName(explicitName)
+    ?? clientFromName(getEmbeddingModelConfigName())
+    ?? clientFromConfig(getDefaultModelConfig());
+  if (preferred) return preferred;
+  for (const cfg of listModelConfigs()) {
     if (explicitName && cfg.name === explicitName) continue;
-    const candidate = fromConfig(cfg);
+    const candidate = clientFromConfig(cfg);
     if (candidate) return candidate;
   }
   return null;
@@ -138,36 +128,25 @@ async function embedWithClient(
   if (!client) return null;
 
   const keys = texts.map((t) => embeddingCacheKey(client.cacheScope ?? client.signature, t));
-  const results = new Array<number[] | undefined>(texts.length);
-  const missIndexes: number[] = [];
-  for (let i = 0; i < texts.length; i++) {
-    const hit = embeddingCache.get(keys[i]);
-    if (hit) results[i] = hit;
-    else missIndexes.push(i);
-  }
-  if (missIndexes.length === 0) return results as number[][];
+  const results = keys.map((key) => embeddingCache.get(key));
+  // Only misses go over the wire; duplicates inside one batch collapse too.
+  const misses = new Map<string, string>();
+  keys.forEach((key, i) => {
+    if (!results[i]) misses.set(key, texts[i]);
+  });
+  if (misses.size === 0) return results as number[][];
 
   try {
-    // Only misses go over the wire; duplicates inside one batch collapse too.
-    const uniqueMissTexts: string[] = [];
-    const uniqueMissKeyToIndex = new Map<string, number>();
-    for (const i of missIndexes) {
-      if (!uniqueMissKeyToIndex.has(keys[i])) {
-        uniqueMissKeyToIndex.set(keys[i], uniqueMissTexts.length);
-        uniqueMissTexts.push(texts[i]);
-      }
-    }
-
-    const fetched = await client.embed(uniqueMissTexts);
+    const fetched = await client.embed([...misses.values()]);
     if (!fetched) return null;
-
-    for (const i of missIndexes) {
-      const vector = fetched[uniqueMissKeyToIndex.get(keys[i]) as number];
-      if (!vector) return null;
-      results[i] = vector;
-      embeddingCache.set(keys[i], vector);
+    const missKeys = [...misses.keys()];
+    const fresh = new Map<string, number[]>();
+    for (let j = 0; j < missKeys.length; j++) {
+      if (!fetched[j]) return null;
+      fresh.set(missKeys[j], fetched[j]);
+      embeddingCache.set(missKeys[j], fetched[j]);
     }
-    return results as number[][];
+    return results.map((hit, i) => hit ?? fresh.get(keys[i])) as number[][];
   } catch (err) {
     console.warn("[embeddings] failed:", errorMessage(err));
     return null;
@@ -290,28 +269,22 @@ async function embedBestEffortInternal(
   client: EmbeddingClient,
   texts: string[],
 ): Promise<EmbedBestEffortResult> {
+  const modelSignature = client.signature;
   try {
     const vectors = await callEmbedWithRetry(client, texts);
-    if (vectors.length === texts.length) {
-      return { vectors, error: null, failed: 0, terminal: texts.map(() => false), modelSignature: client.signature };
-    }
+    const terminal = texts.map(() => false);
+    if (vectors.length === texts.length) return { vectors, error: null, failed: 0, terminal, modelSignature };
     // Provider returned a short array — pad with nulls so indices line up.
     // Which input the provider dropped is not knowable here, so treat this
     // as retryable rather than guessing which slot to mark terminal.
     const padded: (number[] | null)[] = texts.map((_, i) => vectors[i] ?? null);
-    const failed = padded.filter((v) => v === null).length;
-    return {
-      vectors: padded,
-      error: `embedding provider returned ${vectors.length}/${texts.length} vectors`,
-      failed,
-      terminal: padded.map(() => false),
-      modelSignature: client.signature,
-    };
+    const error = `embedding provider returned ${vectors.length}/${texts.length} vectors`;
+    return { vectors: padded, error, failed: padded.filter((v) => v === null).length, terminal, modelSignature };
   } catch (err) {
     const msg = errorMessage(err);
     if (texts.length === 1) {
       console.warn("[embeddings] failed:", msg);
-      return { vectors: [null], error: msg, failed: 1, terminal: [!isTransient(err)], modelSignature: client.signature };
+      return { vectors: [null], error: msg, failed: 1, terminal: [!isTransient(err)], modelSignature };
     }
     // Halve and recurse: a single oversized input shouldn't poison its
     // batchmates. The two halves run sequentially because the typical
@@ -324,7 +297,7 @@ async function embedBestEffortInternal(
       error: left.error ?? right.error,
       failed: left.failed + right.failed,
       terminal: [...left.terminal, ...right.terminal],
-      modelSignature: client.signature,
+      modelSignature,
     };
   }
 }
@@ -349,8 +322,8 @@ export function cosine(a: number[], b: number[]): number {
 // lib/stores/threads.ts keep it current via the upsert/evict calls below right
 // after they persist a new embedding, so recall() never re-scans SQLite after
 // the first lazy load. Message vectors are never loaded into process memory
-// (ADR-0119): recall reads candidates from the read pool, msgEmbedCache stays
-// null, and its exported hooks below are deliberate no-ops.
+// (ADR-0119): recall reads candidates from the read pool, and the exported
+// message-cache hooks below are deliberate no-ops.
 interface CachedMemoryEmbedding {
   namespace: string; key: string; value: string; embedding: number[]; created_at: string;
 }
@@ -359,7 +332,6 @@ interface CachedMessageEmbedding {
 }
 
 let memEmbedCache: Map<string, CachedMemoryEmbedding> | null = null;
-let msgEmbedCache: Map<string, CachedMessageEmbedding> | null = null;
 
 function memCacheKey(namespace: string, key: string): string {
   return `${namespace}\u0000${key}`;
@@ -381,22 +353,14 @@ function loadMemEmbedCache(): Map<string, CachedMemoryEmbedding> {
   return cache;
 }
 
-interface CandidateMessageRow {
-  msg_id: string;
-  thread_id: string;
-  role: string;
-  content: string;
-  embedding: string;
-  created_at: string;
-}
+type CandidateMessageRow = Omit<CachedMessageEmbedding, "embedding"> & { embedding: string };
 
-function toCachedMessage(row: CandidateMessageRow): CachedMessageEmbedding | null {
-  const vec = parseEmbedding(row.embedding);
-  if (!vec) return null;
-  return {
-    msg_id: row.msg_id, thread_id: row.thread_id, role: row.role,
-    content: row.content, embedding: vec, created_at: row.created_at,
-  };
+function addMessageCandidates(byId: Map<string, CachedMessageEmbedding>, rows: CandidateMessageRow[]): void {
+  for (const row of rows) {
+    if (byId.has(row.msg_id)) continue;
+    const vec = parseEmbedding(row.embedding);
+    if (vec) byId.set(row.msg_id, { ...row, embedding: vec });
+  }
 }
 
 /** FTS5 MATCH expression from the query's meaningful tokens; null when unusable. */
@@ -425,43 +389,24 @@ export async function loadMessageCandidates(
 ): Promise<CachedMessageEmbedding[]> {
   const byId = new Map<string, CachedMessageEmbedding>();
   const limit = scope.deep ? DEEP_MESSAGE_CANDIDATES : AUTO_MESSAGE_CANDIDATES;
-  const params: unknown[] = [];
-  let where = "embedding IS NOT NULL AND transcript_status != 'in_progress'";
-  if (!scope.deep) {
-    const since = new Date(Date.now() - RECALL_RECENT_WINDOW_MS).toISOString();
-    if (scope.threadId) {
-      where += " AND (thread_id = ? OR created_at >= ?)";
-      params.push(scope.threadId, since);
-    } else {
-      where += " AND created_at >= ?";
-      params.push(since);
-    }
-  }
-  const rows = await readAppRows<CandidateMessageRow>(
+  const scopeClause = messageScopeClause(scope);
+  addMessageCandidates(byId, await readAppRows<CandidateMessageRow>(
     `SELECT msg_id, thread_id, role, content, embedding, created_at
-     FROM messages WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
-    [...params, limit],
-  );
-  for (const row of rows) {
-    const cached = toCachedMessage(row);
-    if (cached) byId.set(cached.msg_id, cached);
-  }
+     FROM messages WHERE embedding IS NOT NULL AND transcript_status != 'in_progress'${scopeClause.sql}
+     ORDER BY created_at DESC LIMIT ?`,
+    [...scopeClause.params, limit],
+  ));
 
   const expression = messageFtsExpression(query);
   if (expression) {
     try {
-      const ftsRows = await readAppRows<CandidateMessageRow>(
+      addMessageCandidates(byId, await readAppRows<CandidateMessageRow>(
         `SELECT m.msg_id, m.thread_id, m.role, m.content, m.embedding, m.created_at
          FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
          WHERE messages_fts MATCH ? AND m.embedding IS NOT NULL AND m.transcript_status != 'in_progress'
          ORDER BY m.created_at DESC LIMIT ?`,
         [expression, FTS_CANDIDATE_LIMIT],
-      );
-      for (const row of ftsRows) {
-        if (byId.has(row.msg_id)) continue;
-        const cached = toCachedMessage(row);
-        if (cached) byId.set(cached.msg_id, cached);
-      }
+      ));
     } catch (error) {
       // A malformed expression or a pre-migration database must not break recall.
       console.warn("[embeddings] full-text candidate pass skipped:", errorMessage(error));
@@ -470,7 +415,7 @@ export async function loadMessageCandidates(
   return [...byId.values()];
 }
 
-/** Scope predicate for the keyword/literal message fallbacks. */
+/** Scope predicate for chat-history message queries. */
 function messageScopeClause(scope: RecallScope): { sql: string; params: string[] } {
   if (scope.deep) return { sql: "", params: [] };
   const since = new Date(Date.now() - RECALL_RECENT_WINDOW_MS).toISOString();
@@ -492,30 +437,25 @@ export function evictMemoryEmbedCache(namespace: string, key: string): void {
   memEmbedCache?.delete(memCacheKey(namespace, key));
 }
 
-export function upsertMessageEmbedCache(msg_id: string, thread_id: string, role: string, content: string, embedding: number[], created_at: string): void {
-  if (!msgEmbedCache) return;
-  msgEmbedCache.set(msg_id, { msg_id, thread_id, role, content, embedding, created_at });
-}
+/** Deliberate no-op: message vectors are never held in process memory (ADR-0119). */
+export const upsertMessageEmbedCache: (
+  msg_id: string, thread_id: string, role: string, content: string, embedding: number[], created_at: string,
+) => void = () => {};
 
-// Bulk removals (thread delete, /compact pruning) don't track which msg_ids
-// they removed at the call site — dropping the whole cache is cheap and
-// correct; the next recall() lazily rebuilds it from the now-smaller table.
-export function resetMessageEmbedCache(): void {
-  msgEmbedCache = null;
-}
+/** Deliberate no-op, kept for the bulk-removal callers (ADR-0119). */
+export function resetMessageEmbedCache(): void {}
 
-// Same pattern for bulk memory_store writes — pruneThreadMessages inserts
-// a batch of chat_archive rows at /compact time, so dropping the memory
-// cache lets the next recall() pick them up from SQLite in one scan
-// rather than threading a parsed-vector upsert through two modules.
+// Bulk memory_store writes — pruneThreadMessages inserts a batch of
+// chat_archive rows at /compact time, so dropping the memory cache lets the
+// next recall() pick them up from SQLite in one scan rather than threading a
+// parsed-vector upsert through two modules.
 export function resetMemoryEmbedCache(): void {
   memEmbedCache = null;
 }
 
-/** @internal — test-only: force both caches to rebuild from SQLite. */
+/** @internal — test-only: force the memory cache to rebuild from SQLite. */
 export function _resetEmbedCaches(): void {
   memEmbedCache = null;
-  msgEmbedCache = null;
 }
 
 export interface RecalledMemory {
@@ -570,6 +510,7 @@ const FTS_CANDIDATE_LIMIT = 200;
 
 const LITERAL_SCORE = 0.9;
 const LITERAL_ROW_LIMIT = 50;
+const KEYWORD_ROW_LIMIT = 50;
 export const DEFAULT_LOCAL_CHAT_MIN_SIMILARITY = 0.84;
 
 export function getDefaultChatMinSimilarity(): number {
@@ -577,135 +518,133 @@ export function getDefaultChatMinSimilarity(): number {
 }
 
 type MemoryRowLike = { namespace: string; key: string; value: string; created_at: string };
+type MessageRowLike = { thread_id: string; role: string; content: string; created_at: string };
+
+interface SearchContext {
+  policy: MemoryPolicy;
+  namespace?: string;
+  scope: RecallScope;
+  wantMem: boolean;
+  wantMsg: boolean;
+  minSimilarity: number;
+  minMessageSimilarity: number;
+}
 
 // Archived chat turns live in memory_store but are surfaced as chat hits so
 // buildRecallContext renders them exactly like a live message (role, thread
 // tag, date). A malformed archive key falls through to a plain memory hit.
-function toRecalled(r: MemoryRowLike, score: number, policy: MemoryPolicy, wantMem: boolean, wantMsg: boolean): RecalledMemory | null {
+function toRecalled(r: MemoryRowLike, score: number, ctx: SearchContext): RecalledMemory | null {
   if (isAdvertisementMemory(r.namespace, r.key)) return null;
   if (r.namespace === "app-settings" && r.key === "document_recall_policy") return null;
   if (r.namespace === CHAT_ARCHIVE_NAMESPACE) {
     const parsed = parseChatArchiveKey(r.key);
     if (parsed) {
-      return wantMsg
+      return ctx.wantMsg
         ? { source: "message", thread_id: parsed.thread_id, role: parsed.role, content: r.value, score, created_at: r.created_at }
         : null;
     }
   }
-  if (!wantMem) return null;
+  if (!ctx.wantMem) return null;
   const structured = parseStructuredMemory(r.value);
-  if (structured && !isStructuredMemoryEligible(structured, policy)) return null;
-  if (!structured && policy === "important") return null;
+  if (structured && !isStructuredMemoryEligible(structured, ctx.policy)) return null;
+  if (!structured && ctx.policy === "important") return null;
   const content = memoryRecallText(r.namespace, r.key, r.value);
   if (content === null) return null;
   return { source: "memory", namespace: r.namespace, key: r.key, content, score, created_at: r.created_at };
 }
 
-// The one search behind proactive recall, memory_search, memory_list with a
-// search term, and the Memory panel. Compares the query embedding against
-// every embedded memory entry and chat message, adds keyword overlap for rows
-// still pending embedding, and (when `literal`) exact text matches.
-export async function searchMemory(query: string, opts: MemorySearchOptions = {}): Promise<RecalledMemory[]> {
-  const { limit = 5, policy = getMemoryPolicy(), sources = "all", namespace, literal = false } = opts;
-  const scope: RecallScope = opts.scope ?? { deep: true };
-  const minSimilarity = Math.max(0, Math.min(1, opts.minSimilarity ?? 0.25));
-  const minMessageSimilarity = Math.max(0, Math.min(1, opts.minMessageSimilarity ?? minSimilarity));
-  const wantMem = sources !== "messages";
-  const wantMsg = sources !== "memory" && !namespace;
-  const qVec = await embedQueryOne(query);
-  const db = getDb();
-  const scored: RecalledMemory[] = [];
+function messageHit(r: MessageRowLike, score: number, match: RecalledMemory["match"]): RecalledMemory {
+  return { source: "message", thread_id: r.thread_id, role: r.role, content: r.content, score, created_at: r.created_at, match };
+}
 
-  // Memory entries are small and few; messages are neither, so they come from
-  // a scoped candidate query on the read pool (ADR-0119).
-  if (qVec) {
-    for (const r of loadMemEmbedCache().values()) {
-      if (namespace && r.namespace !== namespace) continue;
+/** Memory rows outside the sensitive namespaces that match `condition`, newest first. */
+function queryMemoryRows(condition: string, params: string[], namespace: string | undefined, limit: number): MemoryRowLike[] {
+  return getDb().prepare(
+    `SELECT namespace, key, value, created_at FROM memory_store
+      WHERE ${condition} AND namespace NOT IN (${EXCLUDED_NS_PLACEHOLDERS})${namespace ? " AND namespace=?" : ""}
+      ORDER BY updated_at DESC LIMIT ?`,
+  ).all(...params, ...EXCLUDED_NS, ...(namespace ? [namespace] : []), limit) as MemoryRowLike[];
+}
+
+/** Finished messages inside the recall scope that match `condition`, newest first. */
+function queryMessageRows(condition: string, params: string[], scope: RecallScope, limit: number): MessageRowLike[] {
+  const scopeClause = messageScopeClause(scope);
+  return getDb().prepare(
+    `SELECT thread_id, role, content, created_at FROM messages
+      WHERE ${condition} AND transcript_status != 'in_progress'${scopeClause.sql}
+      ORDER BY created_at DESC LIMIT ?`,
+  ).all(...params, ...scopeClause.params, limit) as MessageRowLike[];
+}
+
+// Memory entries are small and few; messages are neither, so they come from
+// a scoped candidate query on the read pool (ADR-0119).
+async function semanticHits(query: string, qVec: number[], ctx: SearchContext): Promise<RecalledMemory[]> {
+  const hits: RecalledMemory[] = [];
+  for (const r of loadMemEmbedCache().values()) {
+    if (ctx.namespace && r.namespace !== ctx.namespace) continue;
+    const score = cosine(qVec, r.embedding);
+    const hit = score > ctx.minSimilarity ? toRecalled(r, score, ctx) : null;
+    if (hit) hits.push({ ...hit, match: "semantic" });
+  }
+  if (ctx.wantMsg) {
+    for (const r of await loadMessageCandidates(query, ctx.scope)) {
       const score = cosine(qVec, r.embedding);
-      const hit = score > minSimilarity ? toRecalled(r, score, policy, wantMem, wantMsg) : null;
-      if (hit) scored.push({ ...hit, match: "semantic" });
-    }
-    if (wantMsg) {
-      for (const r of await loadMessageCandidates(query, scope)) {
-        const score = cosine(qVec, r.embedding);
-        if (score <= minMessageSimilarity) continue;
-        scored.push({
-          source: "message", thread_id: r.thread_id, role: r.role,
-          content: r.content, score, created_at: r.created_at,
-          match: "semantic",
-        });
-      }
+      if (score > ctx.minMessageSimilarity) hits.push(messageHit(r, score, "semantic"));
     }
   }
+  return hits;
+}
 
-  // Keyword overlap on rows still pending embedding (write-then-query case).
-  // Capped below the embedding floor so a real semantic match always wins.
+// Keyword overlap on rows still pending embedding (write-then-query case).
+// Capped below the embedding floor so a real semantic match always wins.
+function keywordHits(query: string, ctx: SearchContext): RecalledMemory[] {
   const tokens = tokenize(query);
-  if (tokens.length > 0) {
-    const nsClause = namespace ? " AND namespace=?" : "";
-    const recentMem = db.prepare(
-      `SELECT namespace, key, value, created_at FROM memory_store
-        WHERE embedding IS NULL AND namespace NOT IN (${EXCLUDED_NS_PLACEHOLDERS})${nsClause}
-        ORDER BY updated_at DESC LIMIT 50`,
-    ).all(...EXCLUDED_NS, ...(namespace ? [namespace] : [])) as MemoryRowLike[];
-    for (const r of recentMem) {
-      const probe = toRecalled(r, 0, policy, wantMem, wantMsg);
-      if (!probe) continue;
-      const overlap = keywordOverlap(tokens, probe.content);
-      if (overlap > 0) scored.push({ ...probe, score: 0.26 + overlap * 0.1, match: "keyword" });
-    }
-    if (wantMsg) {
-      const scopeClause = messageScopeClause(scope);
-      const recentMsg = db.prepare(
-        `SELECT thread_id, role, content, created_at FROM messages
-          WHERE embedding IS NULL AND transcript_status != 'in_progress'${scopeClause.sql}
-          ORDER BY created_at DESC LIMIT 50`,
-      ).all(...scopeClause.params) as Array<{ thread_id: string; role: string; content: string; created_at: string }>;
-      for (const r of recentMsg) {
-        const overlap = keywordOverlap(tokens, r.content);
-        if (overlap > 0) {
-          scored.push({ source: "message", thread_id: r.thread_id, role: r.role, content: r.content, score: 0.26 + overlap * 0.1, created_at: r.created_at, match: "keyword" });
-        }
-      }
+  if (tokens.length === 0) return [];
+  const hits: RecalledMemory[] = [];
+  for (const r of queryMemoryRows("embedding IS NULL", [], ctx.namespace, KEYWORD_ROW_LIMIT)) {
+    const probe = toRecalled(r, 0, ctx);
+    if (!probe) continue;
+    const overlap = keywordOverlap(tokens, probe.content);
+    if (overlap > 0) hits.push({ ...probe, score: 0.26 + overlap * 0.1, match: "keyword" });
+  }
+  if (ctx.wantMsg) {
+    for (const r of queryMessageRows("embedding IS NULL", [], ctx.scope, KEYWORD_ROW_LIMIT)) {
+      const overlap = keywordOverlap(tokens, r.content);
+      if (overlap > 0) hits.push(messageHit(r, 0.26 + overlap * 0.1, "keyword"));
     }
   }
+  return hits;
+}
 
-  // Exact text matches (keys, ids, error codes) that similarity can miss.
+// Exact text matches (keys, ids, error codes) that similarity can miss.
+function literalHits(query: string, ctx: SearchContext): RecalledMemory[] {
   const needle = query.trim();
-  if (literal && needle.length >= 2) {
-    const like = `%${needle.replace(/[\\%_]/g, "\\$&")}%`;
-    if (wantMem || wantMsg) {
-      const rows = db.prepare(
-        `SELECT namespace, key, value, created_at FROM memory_store
-          WHERE (key LIKE ? ESCAPE '\\' OR value LIKE ? ESCAPE '\\')
-            AND namespace NOT IN (${EXCLUDED_NS_PLACEHOLDERS})${namespace ? " AND namespace=?" : ""}
-          ORDER BY updated_at DESC LIMIT ?`,
-      ).all(like, like, ...EXCLUDED_NS, ...(namespace ? [namespace] : []), LITERAL_ROW_LIMIT) as MemoryRowLike[];
-      for (const r of rows) {
-        const hit = toRecalled(r, LITERAL_SCORE, policy, wantMem, wantMsg);
-        if (hit) scored.push({ ...hit, match: "literal" });
-      }
-    }
-    if (wantMsg) {
-      const scopeClause = messageScopeClause(scope);
-      const rows = db.prepare(
-        `SELECT thread_id, role, content, created_at FROM messages
-          WHERE content LIKE ? ESCAPE '\\' AND transcript_status != 'in_progress'${scopeClause.sql}
-          ORDER BY created_at DESC LIMIT ?`,
-      ).all(like, ...scopeClause.params, LITERAL_ROW_LIMIT) as Array<{ thread_id: string; role: string; content: string; created_at: string }>;
-      for (const r of rows) {
-        scored.push({ source: "message", thread_id: r.thread_id, role: r.role, content: r.content, score: LITERAL_SCORE, created_at: r.created_at, match: "literal" });
-      }
+  if (needle.length < 2) return [];
+  const like = `%${needle.replace(/[\\%_]/g, "\\$&")}%`;
+  const hits: RecalledMemory[] = [];
+  if (ctx.wantMem || ctx.wantMsg) {
+    const condition = "(key LIKE ? ESCAPE '\\' OR value LIKE ? ESCAPE '\\')";
+    for (const r of queryMemoryRows(condition, [like, like], ctx.namespace, LITERAL_ROW_LIMIT)) {
+      const hit = toRecalled(r, LITERAL_SCORE, ctx);
+      if (hit) hits.push({ ...hit, match: "literal" });
     }
   }
+  if (ctx.wantMsg) {
+    for (const r of queryMessageRows("content LIKE ? ESCAPE '\\'", [like], ctx.scope, LITERAL_ROW_LIMIT)) {
+      hits.push(messageHit(r, LITERAL_SCORE, "literal"));
+    }
+  }
+  return hits;
+}
 
-  // Dedup by a short content prefix. When several entries share the same prefix
-  // (e.g. multiple revisions of the same fact: "My codename for X is..."),
-  // keep the most recently updated one rather than the highest-scoring one —
-  // semantically they're "the same fact" and the user wants the latest version.
+// Dedup by a short content prefix. When several entries share the same prefix
+// (e.g. multiple revisions of the same fact: "My codename for X is..."),
+// keep the most recently updated one rather than the highest-scoring one —
+// semantically they're "the same fact" and the user wants the latest version.
+function dedupeHits(scored: RecalledMemory[], ctx: SearchContext): RecalledMemory[] {
   const groups = new Map<string, RecalledMemory>();
   for (const s of scored) {
-    const floor = s.source === "message" ? minMessageSimilarity : minSimilarity;
+    const floor = s.source === "message" ? ctx.minMessageSimilarity : ctx.minSimilarity;
     if (s.match === "semantic" ? s.score <= floor : s.score <= 0.25) continue;
     const key = `${s.source}:${normalizeForDedup(s.content)}`;
     const existing = groups.get(key);
@@ -720,7 +659,32 @@ export async function searchMemory(query: string, opts: MemorySearchOptions = {}
       groups.set(key, { ...existing, score: s.score });
     }
   }
-  const results = Array.from(groups.values())
+  return [...groups.values()];
+}
+
+// The one search behind proactive recall, memory_search, memory_list with a
+// search term, and the Memory panel. Compares the query embedding against
+// every embedded memory entry and chat message, adds keyword overlap for rows
+// still pending embedding, and (when `literal`) exact text matches.
+export async function searchMemory(query: string, opts: MemorySearchOptions = {}): Promise<RecalledMemory[]> {
+  const { limit = 5, policy = getMemoryPolicy(), sources = "all", namespace, literal = false } = opts;
+  const minSimilarity = Math.max(0, Math.min(1, opts.minSimilarity ?? 0.25));
+  const ctx: SearchContext = {
+    policy,
+    namespace,
+    scope: opts.scope ?? { deep: true },
+    wantMem: sources !== "messages",
+    wantMsg: sources !== "memory" && !namespace,
+    minSimilarity,
+    minMessageSimilarity: Math.max(0, Math.min(1, opts.minMessageSimilarity ?? minSimilarity)),
+  };
+  const qVec = await embedQueryOne(query);
+  const scored = [
+    ...(qVec ? await semanticHits(query, qVec, ctx) : []),
+    ...keywordHits(query, ctx),
+    ...(literal ? literalHits(query, ctx) : []),
+  ];
+  const results = dedupeHits(scored, ctx)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
   // Kick maintenance after the ranking reads so a background re-embed can
@@ -758,6 +722,10 @@ const NULL_BACKFILL_LIMIT = 500;
 const MESSAGE_CANDIDATE_LIMIT = 200;
 // Raw-SQL settings rows are intentionally stored without a vector.
 const NULL_BACKFILL_SKIP_NS = [...EXCLUDED_NS, "app-settings"];
+// json_array_length() raises "malformed JSON" in node:sqlite instead of
+// returning NULL, so guard it with CASE; invalid JSON counts as a mismatch
+// worth re-embedding.
+const DIMENSION_MISMATCH_SQL = "(CASE WHEN json_valid(embedding) THEN json_array_length(embedding) != ? ELSE 1 END)";
 
 export interface ReembedStatus {
   running: boolean;
@@ -768,14 +736,12 @@ export interface ReembedStatus {
 
 const reembedStatus: ReembedStatus = { running: false, total: 0, done: 0, error: null };
 let reembedBlockedUntil = 0;
-let nullScanAt = 0;
-// The null-embedding and dimension-mismatch message scans have independent
-// cooldowns because searchMemory passes `dim` on every recall.
-let messageNullScanAt = 0;
-let messageDimScanAt = 0;
-// Same cooldown for the SQL-only memory dimension scan; the full memory cache
-// is only loaded on a signature change.
-let memoryDimScanAt = 0;
+// Each paged scan has its own cooldown: the null-embedding and
+// dimension-mismatch scans are independent because searchMemory passes `dim`
+// on every recall, and the memory dimension scan is SQL-only (the full memory
+// cache is only loaded on a signature change).
+const IDLE_SCANS = { messageNull: 0, messageDim: 0, memoryNull: 0, memoryDim: 0 };
+const scanAt = { ...IDLE_SCANS };
 // Memory rows already rewritten under this model signature are skipped when
 // a retry resumes after a partial failure.
 const memoryReembedDone = new Set<string>();
@@ -799,59 +765,49 @@ function scheduleMessageEmbeddingRetry(): void {
   messageEmbeddingRetryTimer.unref?.();
 }
 
+type MessageEmbeddingJob = ReturnType<typeof claimMessageEmbeddingJobs>[number];
+
+/** Embeds one claimed batch and records each outcome; returns how many completed. */
+async function embedMessageJobs(jobs: MessageEmbeddingJob[]): Promise<number> {
+  const result = await embedBestEffort(jobs.map((job) => extractEmbeddableText(job.content)));
+  let completed = 0;
+  jobs.forEach((job, index) => {
+    const vector = result.vectors[index];
+    if (vector && result.modelSignature) {
+      if (completeMessageEmbeddingJob(job, vector, result.modelSignature)) completed++;
+    } else {
+      failMessageEmbeddingJob(job, result.error ?? "embedding failed", result.terminal[index] ?? false, result.modelSignature);
+    }
+  });
+  return completed;
+}
+
+async function drainMessageEmbeddingJobs(): Promise<number> {
+  let completed = 0;
+  while (true) {
+    const jobs = claimMessageEmbeddingJobs();
+    if (jobs.length === 0) {
+      scheduleMessageEmbeddingRetry();
+      return completed;
+    }
+    const currentJobs = jobs.filter((job) => {
+      if (messageEmbeddingSourceHash(job.content) === job.source_hash) return true;
+      enqueueMessageEmbeddingJob(job.message_id, job.content, true);
+      return false;
+    });
+    const embeddable = currentJobs.filter((job) => extractEmbeddableText(job.content).trim().length > 0);
+    for (const job of currentJobs) {
+      if (!embeddable.includes(job)) skipMessageEmbeddingJob(job);
+    }
+    if (embeddable.length > 0) completed += await embedMessageJobs(embeddable);
+  }
+}
+
 export function processMessageEmbeddingJobs(): Promise<number> {
   if (messageEmbeddingQueuePromise) return messageEmbeddingQueuePromise;
   if (messageEmbeddingRetryTimer) clearTimeout(messageEmbeddingRetryTimer);
   messageEmbeddingRetryTimer = null;
-  const drain = async () => {
-    let completed = 0;
-    while (true) {
-      const jobs = claimMessageEmbeddingJobs();
-      if (jobs.length === 0) {
-        scheduleMessageEmbeddingRetry();
-        break;
-      }
-      const currentJobs = jobs.filter((job) => {
-        if (messageEmbeddingSourceHash(job.content) === job.source_hash) return true;
-        enqueueMessageEmbeddingJob(job.message_id, job.content, true);
-        return false;
-      });
-      const embeddable = currentJobs.filter((job) => extractEmbeddableText(job.content).trim().length > 0);
-      for (const job of currentJobs) {
-        if (!embeddable.includes(job)) skipMessageEmbeddingJob(job);
-      }
-      if (embeddable.length === 0) continue;
-
-      const result = await embedBestEffort(embeddable.map((job) => extractEmbeddableText(job.content)));
-      for (let index = 0; index < embeddable.length; index++) {
-        const job = embeddable[index];
-        const vector = result.vectors[index];
-        if (vector && result.modelSignature) {
-          const message = completeMessageEmbeddingJob(job, vector, result.modelSignature);
-          if (message) {
-            upsertMessageEmbedCache(
-              message.message_id,
-              message.thread_id,
-              message.role,
-              message.content,
-              vector,
-              message.created_at,
-            );
-            completed++;
-          }
-        } else {
-          failMessageEmbeddingJob(
-            job,
-            result.error ?? "embedding failed",
-            result.terminal[index] ?? false,
-            result.modelSignature,
-          );
-        }
-      }
-    }
-    return completed;
-  };
-  messageEmbeddingQueuePromise = drain().catch((err) => {
+  messageEmbeddingQueuePromise = drainMessageEmbeddingJobs().catch((err) => {
     scheduleMessageEmbeddingRetry();
     throw err;
   }).finally(() => {
@@ -862,15 +818,9 @@ export function processMessageEmbeddingJobs(): Promise<number> {
 
 /** @internal — test-only. */
 export function _resetReembedState(): void {
-  reembedStatus.running = false;
-  reembedStatus.total = 0;
-  reembedStatus.done = 0;
-  reembedStatus.error = null;
+  Object.assign(reembedStatus, { running: false, total: 0, done: 0, error: null });
+  Object.assign(scanAt, IDLE_SCANS);
   reembedBlockedUntil = 0;
-  nullScanAt = 0;
-  messageNullScanAt = 0;
-  messageDimScanAt = 0;
-  memoryDimScanAt = 0;
   memoryReembedDone.clear();
   memoryReembedDoneSignature = null;
 }
@@ -883,9 +833,90 @@ function memoryEmbedText(r: { namespace: string; key: string; value: string }): 
   return `${r.namespace}/${r.key}: ${memorySearchText(r.namespace, r.key, parsed)}`;
 }
 
+function memoryDoneKey(r: MemoryRowLike): string {
+  return `m\0${r.namespace}\0${r.key}`;
+}
+
 interface MessageCandidateRow {
   msg_id: string;
   content: string;
+}
+
+/**
+ * Runs `scan` at most once per scan interval. A full page means more may be
+ * waiting, so it clears the cooldown and the next call scans again.
+ */
+async function pagedScan<T>(name: keyof typeof scanAt, limit: number, scan: () => T[] | Promise<T[]>): Promise<T[]> {
+  if (Date.now() - scanAt[name] < NULL_SCAN_INTERVAL_MS) return [];
+  scanAt[name] = Date.now();
+  const rows = await scan();
+  if (rows.length === limit) scanAt[name] = 0;
+  return rows;
+}
+
+// Message candidates are selected in SQL on the read pool instead of parsing
+// every stored vector in JS (12k+ rows froze the event loop).
+async function staleMessageTargets(changed: boolean, dim: number | undefined): Promise<MessageCandidateRow[]> {
+  const targets = [...await pagedScan("messageNull", MESSAGE_CANDIDATE_LIMIT, () => readAppRows<MessageCandidateRow>(
+    `SELECT msg_id, content FROM messages
+      WHERE embedding IS NULL AND transcript_status != 'in_progress' AND TRIM(content) != ''
+      ORDER BY created_at DESC LIMIT ?`,
+    [MESSAGE_CANDIDATE_LIMIT],
+  ))];
+  if (changed) {
+    // Explicit model swap: every embedded message is stale, so enqueue all
+    // of them (rare path, not paged).
+    targets.push(...await readAppRows<MessageCandidateRow>(
+      `SELECT msg_id, content FROM messages
+        WHERE embedding IS NOT NULL AND transcript_status != 'in_progress' AND TRIM(content) != ''
+        ORDER BY created_at DESC`,
+    ));
+  } else if (dim !== undefined) {
+    targets.push(...await pagedScan("messageDim", MESSAGE_CANDIDATE_LIMIT, () => readAppRows<MessageCandidateRow>(
+      `SELECT msg_id, content FROM messages
+        WHERE embedding IS NOT NULL AND transcript_status != 'in_progress' AND ${DIMENSION_MISMATCH_SQL}
+        ORDER BY created_at DESC LIMIT ?`,
+      [dim, MESSAGE_CANDIDATE_LIMIT],
+    )));
+  }
+  return targets;
+}
+
+async function staleMemoryTargets(changed: boolean, dim: number | undefined): Promise<MemoryRowLike[]> {
+  // Only a model swap rewrites every memory vector, so that is the only path
+  // that needs the parsed-vector cache in process memory. The common path
+  // never loads it; the scans below are SQL-only.
+  const targets: MemoryRowLike[] = changed ? [...loadMemEmbedCache().values()] : [];
+  const skip = NULL_BACKFILL_SKIP_NS.map(() => "?").join(",");
+  targets.push(...await pagedScan("memoryNull", NULL_BACKFILL_LIMIT, () => getDb().prepare(
+    `SELECT namespace, key, value, created_at FROM memory_store
+      WHERE embedding IS NULL AND namespace NOT IN (${skip}) ORDER BY updated_at DESC LIMIT ?`,
+  ).all(...NULL_BACKFILL_SKIP_NS, NULL_BACKFILL_LIMIT) as MemoryRowLike[]));
+  if (!changed && dim !== undefined) {
+    targets.push(...await pagedScan("memoryDim", NULL_BACKFILL_LIMIT, () => readAppRows<MemoryRowLike>(
+      `SELECT namespace, key, value, created_at FROM memory_store
+        WHERE embedding IS NOT NULL AND namespace NOT IN (${EXCLUDED_NS_PLACEHOLDERS}) AND ${DIMENSION_MISMATCH_SQL}
+        ORDER BY updated_at DESC LIMIT ?`,
+      [...EXCLUDED_NS, dim, NULL_BACKFILL_LIMIT],
+    )));
+  }
+  return targets.filter((r) => !memoryReembedDone.has(memoryDoneKey(r)));
+}
+
+async function rewriteMemoryVectors(targets: MemoryRowLike[]): Promise<void> {
+  const db = getDb();
+  for (let i = 0; i < targets.length; i += REEMBED_BATCH) {
+    const batch = targets.slice(i, i + REEMBED_BATCH);
+    const vecs = await embed(batch.map(memoryEmbedText));
+    if (!vecs) throw new Error("embedding provider unavailable");
+    batch.forEach((r, j) => {
+      const rows = db.prepare("UPDATE memory_store SET embedding=? WHERE namespace=? AND key=? AND value=?")
+        .run(JSON.stringify(vecs[j]), r.namespace, r.key, r.value).changes;
+      if (rows > 0) upsertMemoryEmbedCache(r.namespace, r.key, r.value, vecs[j], r.created_at);
+      memoryReembedDone.add(memoryDoneKey(r));
+    });
+    reembedStatus.done += batch.length;
+  }
 }
 
 /**
@@ -911,108 +942,18 @@ export async function reembedStaleVectors(dim?: number): Promise<void> {
       memoryReembedDoneSignature = signature;
     }
 
-    // Only a model swap rewrites every memory vector, so that is the only path
-    // that needs the parsed-vector cache in process memory. The common path
-    // never loads it; the null-embedding scan below is the only memory read.
-    const memTargets: MemoryRowLike[] = [];
-    if (changed) {
-      for (const r of loadMemEmbedCache().values()) {
-        if (!memoryReembedDone.has(`m\0${r.namespace}\0${r.key}`)) memTargets.push(r);
-      }
-    }
-
-    // Message candidates are selected in SQL on the read pool instead of
-    // parsing every stored vector in JS (12k+ rows froze the event loop).
     // force=true resets a previously failed or attempted job to pending, which
     // is how messages terminally failed by a missing runtime get recovered.
-    const msgTargets: MessageCandidateRow[] = [];
-    const now = Date.now();
-    if (now - messageNullScanAt >= NULL_SCAN_INTERVAL_MS) {
-      messageNullScanAt = now;
-      const nullMsg = await readAppRows<MessageCandidateRow>(
-        `SELECT msg_id, content FROM messages
-          WHERE embedding IS NULL AND transcript_status != 'in_progress' AND TRIM(content) != ''
-          ORDER BY created_at DESC LIMIT ?`,
-        [MESSAGE_CANDIDATE_LIMIT],
-      );
-      msgTargets.push(...nullMsg);
-      // A full page means more may be waiting; scan again on the next call.
-      if (nullMsg.length === MESSAGE_CANDIDATE_LIMIT) messageNullScanAt = 0;
-    }
-    if (changed) {
-      // Explicit model swap: every embedded message is stale, so enqueue all
-      // of them (rare path, not paged).
-      const allMsg = await readAppRows<MessageCandidateRow>(
-        `SELECT msg_id, content FROM messages
-          WHERE embedding IS NOT NULL AND transcript_status != 'in_progress' AND TRIM(content) != ''
-          ORDER BY created_at DESC`,
-      );
-      msgTargets.push(...allMsg);
-    } else if (dim !== undefined && now - messageDimScanAt >= NULL_SCAN_INTERVAL_MS) {
-      messageDimScanAt = now;
-      // json_array_length() raises "malformed JSON" in node:sqlite instead of
-      // returning NULL, so guard it with CASE; invalid JSON counts as a
-      // mismatch worth re-embedding.
-      const dimMsg = await readAppRows<MessageCandidateRow>(
-        `SELECT msg_id, content FROM messages
-          WHERE embedding IS NOT NULL AND transcript_status != 'in_progress'
-            AND (CASE WHEN json_valid(embedding) THEN json_array_length(embedding) != ? ELSE 1 END)
-          ORDER BY created_at DESC LIMIT ?`,
-        [dim, MESSAGE_CANDIDATE_LIMIT],
-      );
-      msgTargets.push(...dimMsg);
-      if (dimMsg.length === MESSAGE_CANDIDATE_LIMIT) messageDimScanAt = 0;
-    }
-
-    const db = getDb();
+    const msgTargets = await staleMessageTargets(changed, dim);
     for (const message of msgTargets) {
       enqueueMessageEmbeddingJob(message.msg_id, message.content, true, signature);
     }
-    if (Date.now() - nullScanAt >= NULL_SCAN_INTERVAL_MS) {
-      nullScanAt = Date.now();
-      const skip = NULL_BACKFILL_SKIP_NS.map(() => "?").join(",");
-      const nullMem = db.prepare(
-        `SELECT namespace, key, value, created_at FROM memory_store
-          WHERE embedding IS NULL AND namespace NOT IN (${skip}) ORDER BY updated_at DESC LIMIT ?`,
-      ).all(...NULL_BACKFILL_SKIP_NS, NULL_BACKFILL_LIMIT) as MemoryRowLike[];
-      memTargets.push(...nullMem.filter((r) => !memoryReembedDone.has(`m\0${r.namespace}\0${r.key}`)));
-      // A full page means more may be waiting; scan again on the next call.
-      if (nullMem.length === NULL_BACKFILL_LIMIT) nullScanAt = 0;
-    }
-    if (!changed && dim !== undefined && Date.now() - memoryDimScanAt >= NULL_SCAN_INTERVAL_MS) {
-      memoryDimScanAt = Date.now();
-      // SQL-only dimension check so the common path never parses every stored
-      // memory vector in JS (the cache above is only loaded on a signature
-      // change). Invalid JSON counts as a mismatch, and the CASE guard keeps
-      // node:sqlite from raising "malformed JSON".
-      const dimMem = await readAppRows<MemoryRowLike>(
-        `SELECT namespace, key, value, created_at FROM memory_store
-          WHERE embedding IS NOT NULL AND namespace NOT IN (${EXCLUDED_NS_PLACEHOLDERS})
-            AND (CASE WHEN json_valid(embedding) THEN json_array_length(embedding) != ? ELSE 1 END)
-          ORDER BY updated_at DESC LIMIT ?`,
-        [...EXCLUDED_NS, dim, NULL_BACKFILL_LIMIT],
-      );
-      memTargets.push(...dimMem.filter((r) => !memoryReembedDone.has(`m\0${r.namespace}\0${r.key}`)));
-      // A full page means more may be waiting; scan again on the next call.
-      if (dimMem.length === NULL_BACKFILL_LIMIT) memoryDimScanAt = 0;
-    }
+    const memTargets = await staleMemoryTargets(changed, dim);
 
     reembedStatus.total = memTargets.length + msgTargets.length;
     reembedStatus.done = 0;
     reembedStatus.error = null;
-
-    for (let i = 0; i < memTargets.length; i += REEMBED_BATCH) {
-      const batch = memTargets.slice(i, i + REEMBED_BATCH);
-      const vecs = await embed(batch.map(memoryEmbedText));
-      if (!vecs) throw new Error("embedding provider unavailable");
-      batch.forEach((r, j) => {
-        const rows = db.prepare("UPDATE memory_store SET embedding=? WHERE namespace=? AND key=? AND value=?")
-          .run(JSON.stringify(vecs[j]), r.namespace, r.key, r.value).changes;
-        if (rows > 0) upsertMemoryEmbedCache(r.namespace, r.key, r.value, vecs[j], r.created_at);
-        memoryReembedDone.add(`m\0${r.namespace}\0${r.key}`);
-      });
-      reembedStatus.done += batch.length;
-    }
+    await rewriteMemoryVectors(memTargets);
     reembedStatus.done += Math.min(msgTargets.length, await processMessageEmbeddingJobs());
     if (changed) {
       // Do not adopt the new signature while any message vector still belongs
