@@ -9,11 +9,7 @@ export interface CollapseChevronProps {
   "aria-hidden"?: boolean;
 }
 
-/**
- * Right-pointing chevron that rotates 90deg when `open`. Use as the leading
- * affordance of an expandable trigger (button/summary) row. The trigger
- * itself owns aria-expanded; this icon is decorative.
- */
+/** Decorative chevron that rotates when `open`; the trigger owns aria-expanded. */
 export function CollapseChevron({
   open,
   size = 11,

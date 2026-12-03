@@ -11,25 +11,10 @@ const VAR_NAME = "JARELA_WEB_SEARCH_PROVIDER_ORDER";
 const GOOGLE_ENGINE_VAR = "JARELA_GOOGLE_SEARCH_ENGINE_ID";
 const VALID = ["tavily", "google", "duckduckgo"] as const;
 
-const PRESETS: Array<{ id: string; label: string; value: string; description: string }> = [
-  {
-    id: "tavily-first",
-    label: "Tavily first",
-    value: "tavily,google,duckduckgo",
-    description: "Best quality with Tavily; Google and DDG as fallback.",
-  },
-  {
-    id: "google-first",
-    label: "Google first",
-    value: "google,tavily,duckduckgo",
-    description: "Uses Google Custom Search when a key and search engine id are configured.",
-  },
-  {
-    id: "ddg-first",
-    label: "DuckDuckGo first",
-    value: "duckduckgo,google,tavily",
-    description: "No-key path first; Google or Tavily only if DDG fails.",
-  },
+const PRESETS = [
+  { id: "tavily-first", label: "Tavily first", value: "tavily,google,duckduckgo", description: "Best quality with Tavily; Google and DDG as fallback." },
+  { id: "google-first", label: "Google first", value: "google,tavily,duckduckgo", description: "Uses Google Custom Search when a key and search engine id are configured." },
+  { id: "ddg-first", label: "DuckDuckGo first", value: "duckduckgo,google,tavily", description: "No-key path first; Google or Tavily only if DDG fails." },
 ];
 
 function useWebSearchConfig() {
@@ -49,27 +34,20 @@ function useWebSearchConfig() {
     }
   }, [googleEngineRow, row]);
 
-  const normalized = useMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const token of value.split(",")) {
-      const v = token.trim().toLowerCase();
-      if (!v || seen.has(v)) continue;
-      seen.add(v);
-      out.push(v);
-    }
-    return out;
-  }, [value]);
+  const normalized = useMemo(
+    () => [...new Set(value.split(",").map((token) => token.trim().toLowerCase()).filter(Boolean))],
+    [value],
+  );
 
   const invalid = normalized.filter((v) => !VALID.includes(v as (typeof VALID)[number]));
 
-  async function save(next: string) {
+  async function persist(run: () => Promise<unknown>, success: string) {
     setSaving(true);
     setError(null);
     setStatus(null);
     try {
-      await saveEnv(VAR_NAME, next);
-      setStatus("Saved. New order applies immediately.");
+      await run();
+      setStatus(success);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -77,34 +55,15 @@ function useWebSearchConfig() {
     }
   }
 
-  async function saveGoogleEngine() {
-    setSaving(true);
-    setError(null);
-    setStatus(null);
-    try {
-      await saveEnv(GOOGLE_ENGINE_VAR, googleEngineId.trim() || null);
-      setStatus(googleEngineId.trim() ? "Google search engine id saved." : "Google search engine id cleared.");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function resetToDefault() {
-    setSaving(true);
-    setError(null);
-    setStatus(null);
-    try {
-      await saveEnv(VAR_NAME, null);
-      await saveEnv(GOOGLE_ENGINE_VAR, null);
-      setStatus("Reset to default provider order.");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
+  const save = (next: string) => persist(() => saveEnv(VAR_NAME, next), "Saved. New order applies immediately.");
+  const saveGoogleEngine = () => persist(
+    () => saveEnv(GOOGLE_ENGINE_VAR, googleEngineId.trim() || null),
+    googleEngineId.trim() ? "Google search engine id saved." : "Google search engine id cleared.",
+  );
+  const resetToDefault = () => persist(async () => {
+    await saveEnv(VAR_NAME, null);
+    await saveEnv(GOOGLE_ENGINE_VAR, null);
+  }, "Reset to default provider order.");
 
   function clearGoogleEngine() {
     setGoogleEngineId("");
@@ -130,7 +89,6 @@ export function WebSearchConfigCard() {
       description="Configure provider order for the built-in web_search tool. Supported providers: tavily, google, duckduckgo."
       icon={<Globe2 size={14} className="text-accent" />}
     >
-
       <div className="grid gap-2 sm:grid-cols-3">
         {PRESETS.map((p) => (
           <button

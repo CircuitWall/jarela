@@ -1,9 +1,6 @@
 "use client";
 
-// Small subdued badge that shows the running Jarela version. Reads from
-// /api/v1/update, which is already the source of truth for the update
-// banner, so the number here matches what the "Update available" banner
-// compares against.
+// Running version badge, read from /api/v1/update so it matches the update banner.
 
 import { useEffect, useState } from "react";
 

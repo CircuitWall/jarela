@@ -1,28 +1,28 @@
 "use client";
 
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentConfig, SSEEventType, VersionAdoptionAction, VersionAdoptionChecklistStatus, VersionAdoptionState } from "@/api/types";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import type {
+  AgentConfig,
+  SSEEventType,
+  VersionAdoptionAction,
+  VersionAdoptionChecklistStatus,
+  VersionAdoptionPhase,
+  VersionAdoptionState,
+} from "@/api/types";
 import { api, submitRun, subscribeRun } from "@/api/client";
 import { Logo } from "@/components/ui/Logo";
 import { VersionTag } from "@/components/ui/VersionTag";
 import { PoweredBy } from "@/components/ui/PoweredBy";
 import { WorkflowChecklist } from "@/components/ui/WorkflowChecklist";
+import { agentGradient as gradientFor } from "@/components/ui/agentGradient";
 
-// Hash an agent id to a deterministic gradient so the same agent always
-// renders the same color, but the colors are spread across the agent set.
-const GRADIENTS = [
-  "from-violet-500 to-indigo-600",
-  "from-blue-500 to-cyan-600",
-  "from-emerald-500 to-teal-600",
-  "from-orange-500 to-amber-600",
-  "from-rose-500 to-pink-600",
-  "from-fuchsia-500 to-purple-600",
-];
-function gradientFor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return GRADIENTS[Math.abs(h) % GRADIENTS.length];
+const PROGRESS_PHASES = new Set<unknown>(["impact_radius", "adoption", "complete"]);
+const CHECKLIST_STATUSES = new Set<unknown>(["pending", "checking", "done", "needs_attention", "skipped"]);
+const RUN_FILTERS = { filters: { include_tools: true, include_thinking: false } };
+
+function safeJson(text: string): unknown {
+  try { return JSON.parse(text) as unknown; } catch { return null; }
 }
 
 function workflowAdoptionState(result: unknown): VersionAdoptionState | null {
@@ -37,20 +37,12 @@ function workflowAdoptionState(result: unknown): VersionAdoptionState | null {
   return maybe as VersionAdoptionState;
 }
 
-function safeJson(text: string): unknown {
-  try { return JSON.parse(text) as unknown; } catch { return null; }
-}
-
 function applyWorkflowProgressPreview(state: VersionAdoptionState, args: unknown): VersionAdoptionState {
   if (!args || typeof args !== "object") return state;
   const input = args as { workflow_id?: unknown; phase?: unknown; item_id?: unknown; status?: unknown };
   if (input.workflow_id !== "version_adoption") return state;
-  const phase = input.phase === "impact_radius" || input.phase === "adoption" || input.phase === "complete"
-    ? input.phase
-    : state.phase;
-  const status: VersionAdoptionChecklistStatus | null = input.status === "pending" || input.status === "checking" || input.status === "done" || input.status === "needs_attention" || input.status === "skipped"
-    ? input.status
-    : null;
+  const phase = PROGRESS_PHASES.has(input.phase) ? input.phase as VersionAdoptionPhase : state.phase;
+  const status = CHECKLIST_STATUSES.has(input.status) ? input.status as VersionAdoptionChecklistStatus : null;
   const itemId = typeof input.item_id === "string" ? input.item_id : null;
   const checklist = itemId && status
     ? state.checklist.map((item) => item.id === itemId ? { ...item, status } : item)
@@ -71,43 +63,20 @@ interface Props {
   suppressed?: boolean;
 }
 
-// Three-phase first-screen experience:
-//   1. `loading` — agents haven't resolved yet. Logo + startup checklist.
-//   2. `pick`    — agents resolved, no active selection. Logo + default agent
-//                  big tile + up to 3 recent agents in a row.
-//   3. `opening` — user clicked an agent (or one was persisted). Logo + just
-//                  that agent's icon + animated "opening <name>…" text. Fades
-//                  out 600ms after the active agent is set, giving ChatView
-//                  time to mount and request the session.
-//
-// Replaces the previous splash + ChatView empty-state agent picker. The
-// header (z-40) is hidden while this is visible so the user lands on a
-// focused, one-purpose screen.
+type Phase = "loading" | "pick" | "opening";
+
+// First screen: `loading` (startup checklist) → `pick` (default tile + up to 3 recent agents)
+// → `opening` (picked agent's tile, fades out once chat data is warm). The header is hidden meanwhile.
 export function BootScreen({ agents, agentsLoaded, activeAgentId, preferredThreadId, onPickAgent, onCreateAgent, agentsError = null, onRetryAgents, suppressed }: Props) {
   const { pickedId, dismissing, done, steps, handlePick } = useBootSelection({ agentsLoaded, activeAgentId, preferredThreadId, onPickAgent });
+  const defaultAgent = useMemo(() => agents.find((a) => a.is_default) ?? null, [agents]);
+  const recentAgents = useMemo(() => agents.filter((a) => !a.is_default).slice(0, 3), [agents]);
+  const adoptionControls = useBootAdoption(agentsLoaded, defaultAgent, handlePick);
 
-const defaultAgent = useMemo(
-    () => agents.find((a) => a.is_default) ?? null,
-    [agents],
-  );
-  const recentAgents = useMemo(
-    () =>
-      agents
-        .filter((a) => !a.is_default)
-        .slice(0, 3),
-    [agents],
-  );
-
-  const { adoption, adoptionBusy, adoptionLiveLabel, handleAdoptionAction, handleAdoptionItemRetry } = useBootAdoption({ agentsLoaded, defaultAgent, handlePick });
-
-  // The agent whose icon we show during the opening phase. Prefer the
-  // explicitly-picked one (so a click animates that icon even if the
-  // active-agent state changes), fall back to the active agent, then
-  // the default if available.
+  // Prefer the explicitly-picked agent so a click animates that icon even if active state changes.
   const focusAgent = useMemo(() => {
     const id = pickedId ?? activeAgentId;
-    if (!id) return null;
-    return agents.find((a) => a.id === id) ?? null;
+    return id ? agents.find((a) => a.id === id) ?? null : null;
   }, [pickedId, activeAgentId, agents]);
 
   useEffect(() => {
@@ -115,16 +84,9 @@ const defaultAgent = useMemo(
     void api.agents.recentReplies().catch(() => { });
   }, [agentsLoaded, suppressed]);
 
-if (done) return null;
-  if (suppressed) return null;
+  if (done || suppressed) return null;
 
-  const phase: "loading" | "pick" | "opening" =
-    !agentsLoaded
-      ? "loading"
-      : activeAgentId || pickedId
-        ? "opening"
-        : "pick";
-
+  const phase: Phase = !agentsLoaded ? "loading" : activeAgentId || pickedId ? "opening" : "pick";
   const activeStepKey = steps.find((step) => step.status === "active")?.key
     ?? steps.find((step) => step.status === "pending")?.key;
   const activeStepLabel = steps.find((step) => step.key === activeStepKey)?.label;
@@ -136,8 +98,7 @@ if (done) return null;
         : agents.length === 0 && agentsError
           ? "Could not load your agents"
           : "Choose an agent to begin";
-
-const { tileAgent, showAdoption, adoptionBlocksTile, tileClickable, adoptionTitle, adoptionNeedsAttention } = bootPickerState({ focusAgent, defaultAgent, phase, adoption });
+  const adoption = { ...adoptionControls, ...bootPickerState(focusAgent, defaultAgent, phase, adoptionControls.adoption) };
 
   return (
     <div
@@ -159,42 +120,19 @@ const { tileAgent, showAdoption, adoptionBlocksTile, tileClickable, adoptionTitl
         paddingRight: "env(safe-area-inset-right)",
       }}
     >
-      {/*
-        Fixed three-row layout so the Logo and headline never reflow as
-        the phase changes:
-          - Logo + headline pinned in a stable block above center
-          - Tile slot always 11rem tall, centered
-          - Recent list sits in its own slot below the tile and just
-            fades its opacity in/out — it never adds or removes layout
-            height, so the tile and headline stay put.
-      */}
+      {/* Fixed rows (logo, headline, tile slot, recent slot) so nothing reflows as the phase changes. */}
       <div className="boot-screen-stack absolute inset-0 flex flex-col items-center justify-center gap-6 lg:gap-8">
         <Logo className="boot-screen-logo h-16 w-auto" />
         <p className={`inline-flex items-center justify-center font-serif text-base tracking-normal text-fg-muted min-h-[1.5rem] text-center px-6 ${phase !== "pick" ? "animate-pulse motion-reduce:animate-none" : ""}`}>
           {statusText}
         </p>
-
-        <BootAgentTile
-          tileAgent={tileAgent}
-          tileClickable={tileClickable}
-          handlePick={handlePick}
-          adoptionBlocksTile={adoptionBlocksTile}
-          adoption={adoption}
-          phase={phase}
-        />
+        <BootAgentTile phase={phase} adoption={adoption} handlePick={handlePick} />
         <BootAgentChoices
           phase={phase}
           recentAgents={recentAgents}
-          showAdoption={showAdoption}
-          handlePick={handlePick}
-          adoption={adoption}
-          adoptionTitle={adoptionTitle}
-          adoptionLiveLabel={adoptionLiveLabel}
-          handleAdoptionItemRetry={handleAdoptionItemRetry}
-          adoptionBusy={adoptionBusy}
-          adoptionNeedsAttention={adoptionNeedsAttention}
-          handleAdoptionAction={handleAdoptionAction}
           defaultAgent={defaultAgent}
+          adoption={adoption}
+          handlePick={handlePick}
           onCreateAgent={onCreateAgent}
           agentsError={agentsError}
           onRetryAgents={onRetryAgents}
@@ -211,160 +149,307 @@ const { tileAgent, showAdoption, adoptionBlocksTile, tileClickable, adoptionTitl
   );
 }
 
-function useBootWarmup({ activeAgentId, pickedId, agentsLoaded, done, setDismissing, setSteps, markStep, preferredThreadId, dismissTimerRef, setDone }: {
-  activeAgentId: string | null;
-  pickedId: string | null;
+type StepStatus = "pending" | "active" | "done";
+type Step = { key: string; label: string; status: StepStatus };
+type MarkStep = (key: string, status: StepStatus) => void;
+
+const STEP_LABELS = [
+  ["agents", "Loading your agents"],
+  ["profile", "Setting up your profile"],
+  ["agent", "Getting your agent ready"],
+  ["thread", "Preparing your conversation"],
+  ["messages", "Loading recent messages"],
+] as const;
+
+function initialSteps(agentsLoaded: boolean, opening: boolean): Step[] {
+  return STEP_LABELS.map(([key, label]) => {
+    if (key === "agents") return { key, label, status: agentsLoaded ? "done" : "active" };
+    return { key, label, status: opening && key !== "messages" ? "active" : "pending" };
+  });
+}
+
+function warmRead(read: Promise<unknown>, label: string, onSettled: () => void) {
+  return read
+    .catch((error: unknown) => console.error(`startup ${label} warmup failed`, error))
+    .finally(onSettled);
+}
+
+// Starts the recent-message read once the thread is known; ChatView's loader covers the rest.
+async function warmConversation(id: string, preferredThreadId: string | null | undefined, markStep: MarkStep, isCancelled: () => boolean) {
+  let threadId: string | null = null;
+  try {
+    if (preferredThreadId) {
+      try {
+        const preferred = await api.threads.metadata(preferredThreadId);
+        if (preferred.agent_id === id) threadId = preferredThreadId;
+      } catch (error) {
+        console.error("startup selected conversation warmup failed", error);
+      }
+    }
+    if (!threadId) threadId = (await api.agents.getThread(id, { startup: true })).thread_id;
+    if (isCancelled() || !threadId) return;
+    markStep("thread", "done");
+    markStep("messages", "active");
+  } catch (error) {
+    // Non-fatal: ChatView surfaces conversation errors with its own retry path.
+    console.error("startup conversation warmup failed", error);
+  } finally {
+    if (!isCancelled()) markStep("thread", "done");
+  }
+  if (!isCancelled() && threadId) {
+    void warmRead(api.threads.get(threadId, { startup: true }), "messages", () => {
+      if (!isCancelled()) markStep("messages", "done");
+    });
+  }
+}
+
+function useBootSelection({ agentsLoaded, activeAgentId, preferredThreadId, onPickAgent }: {
   agentsLoaded: boolean;
-  done: boolean;
-  setDismissing: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  setSteps: import("react").Dispatch<import("react").SetStateAction<{ key: string; label: string; status: "pending" | "done" | "active"; }[]>>;
-  markStep: (key: string, status: "pending" | "done" | "active") => void;
-  preferredThreadId: string | null | undefined;
-  dismissTimerRef: import("react").RefObject<NodeJS.Timeout | null>;
-  setDone: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+  activeAgentId: string | null;
+  preferredThreadId: Props["preferredThreadId"];
+  onPickAgent: Props["onPickAgent"];
 }) {
-  // Warm the profile, config, and thread before handing over to chat. Start
-  // the recent-message read as soon as the thread is known, but let ChatView's
-  // loading state cover that read instead of keeping the full-screen boot UI.
+  // Keeps the transitioning agent's icon visible during the fade-out.
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const [dismissing, setDismissing] = useState(false);
+  const [done, setDone] = useState(false);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [steps, setSteps] = useState(() => initialSteps(agentsLoaded, agentsLoaded && Boolean(activeAgentId)));
+  const markStep = useCallback<MarkStep>((key, status) => {
+    setSteps((prev) => prev.map((s) => (s.key === key ? { ...s, status } : s)));
+  }, []);
+
+  const handlePick = useCallback((id: string, threadId?: string) => {
+    if (pickedId) return;
+    setPickedId(id);
+    if (threadId) onPickAgent(id, threadId);
+    else onPickAgent(id);
+  }, [onPickAgent, pickedId]);
+
+  // Warm the profile, config, and thread before handing over to chat.
   useEffect(() => {
     const id = activeAgentId ?? pickedId;
     if (!id || !agentsLoaded || done) return;
     setDismissing(false);
-
-    setSteps([
-      { key: "agents", label: "Loading your agents", status: "done" },
-      { key: "profile", label: "Setting up your profile", status: "active" },
-      { key: "agent", label: "Getting your agent ready", status: "active" },
-      { key: "thread", label: "Preparing your conversation", status: "active" },
-      { key: "messages", label: "Loading recent messages", status: "pending" },
-    ]);
+    setSteps(initialSteps(true, true));
 
     let cancelled = false;
-
+    const settle = (key: string) => () => {
+      if (!cancelled) markStep(key, "done");
+    };
     void (async () => {
       await Promise.allSettled([
-        api.profile.get({ startup: true }).catch((error: unknown) => {
-          console.error("startup profile warmup failed", error);
-        }).finally(() => {
-          if (!cancelled) markStep("profile", "done");
-        }),
-        api.agents
-          .get(id, { startup: true })
-          .catch((error: unknown) => {
-            console.error("startup agent warmup failed", error);
-          })
-          .finally(() => {
-            if (!cancelled) markStep("agent", "done");
-          }),
-        (async () => {
-          let threadId: string | null = null;
-          try {
-            if (preferredThreadId) {
-              try {
-                const preferred = await api.threads.metadata(preferredThreadId);
-                if (preferred.agent_id === id) threadId = preferredThreadId;
-              } catch (error) {
-                console.error("startup selected conversation warmup failed", error);
-              }
-            }
-            if (!threadId) {
-              const t = await api.agents.getThread(id, { startup: true });
-              threadId = t.thread_id;
-            }
-            if (cancelled || !threadId) return;
-            markStep("thread", "done");
-            markStep("messages", "active");
-          } catch (error) {
-            console.error("startup conversation warmup failed", error);
-            // Errors here are non-fatal for boot — ChatView will surface
-            // them with its own retry path. Just mark the steps done so
-            // we don't block the user behind the splash forever.
-          } finally {
-            if (!cancelled) {
-              markStep("thread", "done");
-            }
-          }
-          if (!cancelled && threadId) {
-            void api.threads.get(threadId, { startup: true })
-              .catch((error: unknown) => console.error("startup messages warmup failed", error))
-              .finally(() => { if (!cancelled) markStep("messages", "done"); });
-          }
-        })(),
+        warmRead(api.profile.get({ startup: true }), "profile", settle("profile")),
+        warmRead(api.agents.get(id, { startup: true }), "agent", settle("agent")),
+        warmConversation(id, preferredThreadId, markStep, () => cancelled),
       ]);
       if (cancelled) return;
-      // Brief grace period so the user sees the ready state before the screen
-      // fades. Recent messages can continue loading behind ChatView's loader.
-      const settleTimer = setTimeout(() => {
+      // Brief grace period so the user sees the ready state before the screen fades.
+      dismissTimerRef.current = setTimeout(() => {
         if (cancelled) return;
         setDismissing(true);
         dismissTimerRef.current = setTimeout(() => setDone(true), 500);
       }, 250);
-      dismissTimerRef.current = settleTimer;
     })();
 
     return () => {
       cancelled = true;
       if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
     };
-  }, [activeAgentId, pickedId, preferredThreadId, agentsLoaded, markStep, done, setDismissing, setSteps, dismissTimerRef, setDone]);
+  }, [activeAgentId, pickedId, preferredThreadId, agentsLoaded, markStep, done]);
 
+  return { pickedId, dismissing, done, steps, handlePick };
 }
 
-function useAdoptionActions({ adoptionBusy, adoption, handlePick, setAdoptionBusy, setAdoption, adoptionRunStartedRef }: {
-  adoptionBusy: VersionAdoptionAction | null;
-  adoption: VersionAdoptionState | null;
-  handlePick: (id: string) => void;
-  setAdoptionBusy: import("react").Dispatch<import("react").SetStateAction<VersionAdoptionAction | null>>;
-  setAdoption: import("react").Dispatch<import("react").SetStateAction<VersionAdoptionState | null>>;
-  adoptionRunStartedRef: import("react").RefObject<string | null>;
-}) {
+interface AdoptionSetters {
+  setAdoption: Dispatch<SetStateAction<VersionAdoptionState | null>>;
+  setLiveLabel: Dispatch<SetStateAction<string | null>>;
+  setBusy: Dispatch<SetStateAction<VersionAdoptionAction | null>>;
+}
+
+// Returns whether a workflow result marked the adoption complete, or undefined when the event says nothing.
+function applyRunEvent(event: SSEEventType, { setAdoption, setLiveLabel }: AdoptionSetters): boolean | undefined {
+  if (event.type === "status") {
+    setLiveLabel(event.label);
+  } else if (event.type === "tool_progress") {
+    if (event.name === "workflow_progress") setLiveLabel(event.text);
+  } else if (event.type === "tool_call") {
+    const progress = event.name === "workflow_progress";
+    if (progress) setAdoption((prev) => prev ? applyWorkflowProgressPreview(prev, event.arguments) : prev);
+    setLiveLabel(progress ? "updating workflow" : `checking ${event.name}`);
+  } else if (event.type === "tool_result" && event.name === "workflow_progress") {
+    const next = workflowAdoptionState(event.result);
+    if (next) {
+      setAdoption(next);
+      setLiveLabel(null);
+      return next.status === "done" || next.phase === "complete";
+    }
+  }
+  return undefined;
+}
+
+async function runAdoption(started: VersionAdoptionState, signal: AbortSignal, isCancelled: () => boolean, setters: AdoptionSetters) {
+  const { setAdoption, setLiveLabel, setBusy } = setters;
+  setBusy("start");
+  setLiveLabel("analyzing impact radius");
+  let completedByWorkflow = false;
+  try {
+    if (isCancelled()) return;
+    setAdoption(started);
+    if (!started.adoption_thread_id || !started.adoption_prompt) {
+      setLiveLabel(null);
+      return;
+    }
+
+    await submitRun(started.adoption_thread_id, started.adoption_prompt, signal, RUN_FILTERS);
+    for await (const raw of subscribeRun(started.adoption_thread_id, signal, RUN_FILTERS)) {
+      if (isCancelled()) return;
+      let event: SSEEventType;
+      try { event = JSON.parse(raw) as SSEEventType; } catch { continue; }
+      if (event.type === "error") throw new Error(event.message);
+      if (event.type === "done") {
+        if (!completedByWorkflow) {
+          const doneState = await api.lifecycle.adoption.action("mark_done");
+          if (!isCancelled()) setAdoption(doneState);
+        }
+        if (!isCancelled()) setLiveLabel(null);
+        break;
+      }
+      completedByWorkflow = applyRunEvent(event, setters) ?? completedByWorkflow;
+    }
+  } catch {
+    if (!isCancelled()) {
+      setAdoption((prev) => prev ? { ...prev, status: "failed", error: "Version adoption run failed." } : prev);
+      setLiveLabel(null);
+    }
+  } finally {
+    if (!isCancelled()) setBusy(null);
+  }
+}
+
+function useBootAdoption(agentsLoaded: boolean, defaultAgent: AgentConfig | null, handlePick: (id: string) => void) {
+  const [adoption, setAdoption] = useState<VersionAdoptionState | null>(null);
+  const [adoptionBusy, setBusy] = useState<VersionAdoptionAction | null>(null);
+  const [adoptionLiveLabel, setLiveLabel] = useState<string | null>(null);
+  const adoptionRef = useRef<VersionAdoptionState | null>(null);
+  const runStartedRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  adoptionRef.current = adoption;
+
+  useEffect(() => {
+    if (!agentsLoaded || !defaultAgent) return;
+    let cancelled = false;
+    void api.lifecycle.adoption.get()
+      .then((state) => {
+        if (!cancelled) setAdoption(state);
+      })
+      .catch(() => {
+        if (!cancelled) setAdoption(null);
+      });
+    return () => { cancelled = true; };
+  }, [agentsLoaded, defaultAgent]);
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+  }, []);
+
+  const {
+    status, adoption_thread_id: threadId, adoption_prompt: prompt,
+    default_agent_id: agentId, current_version: version,
+  }: Partial<VersionAdoptionState> = adoption ?? {};
+
+  useEffect(() => {
+    const snapshot = adoptionRef.current;
+    if (!agentsLoaded || !defaultAgent || !snapshot) return;
+    if (status !== "running" || !threadId || !prompt || agentId !== defaultAgent.id) return;
+    const key = `${version}:${agentId}:${threadId}`;
+    if (runStartedRef.current === key) return;
+    runStartedRef.current = key;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    let cancelled = false;
+    void runAdoption(snapshot, ctrl.signal, () => cancelled, { setAdoption, setLiveLabel, setBusy });
+    return () => { cancelled = true; };
+  }, [status, threadId, prompt, agentId, version, agentsLoaded, defaultAgent]);
+
   async function handleAdoptionAction(action: VersionAdoptionAction) {
     if (adoptionBusy) return;
-    if ((action === "start" || action === "retry") && adoption?.status === "running" && adoption.default_agent_id) {
+    const starting = action === "start" || action === "retry";
+    if (starting && adoption?.status === "running" && adoption.default_agent_id) {
       handlePick(adoption.default_agent_id);
       return;
     }
-    setAdoptionBusy(action);
+    setBusy(action);
     try {
       const next = await api.lifecycle.adoption.action(action);
       setAdoption(next);
-      if ((action === "start" || action === "retry") && next.default_agent_id) {
-        adoptionRunStartedRef.current = null;
-      }
+      if (starting && next.default_agent_id) runStartedRef.current = null;
     } catch {
       setAdoption((prev) => prev ? { ...prev, status: "failed", error: "Could not update adoption status." } : prev);
     } finally {
-      setAdoptionBusy(null);
+      setBusy(null);
     }
   }
 
   async function handleAdoptionItemRetry(itemId: string) {
     if (adoptionBusy || adoption?.status === "running") return;
-    setAdoptionBusy("retry");
+    setBusy("retry");
     try {
-      const next = await api.lifecycle.adoption.retryItem(itemId);
-      setAdoption(next);
-      adoptionRunStartedRef.current = null;
+      setAdoption(await api.lifecycle.adoption.retryItem(itemId));
+      runStartedRef.current = null;
     } catch {
       setAdoption((prev) => prev ? { ...prev, error: "Could not retry that step." } : prev);
     } finally {
-      setAdoptionBusy(null);
+      setBusy(null);
     }
   }
 
-  return { handleAdoptionAction, handleAdoptionItemRetry };
+  return { adoption, adoptionBusy, adoptionLiveLabel, handleAdoptionAction, handleAdoptionItemRetry };
 }
 
-function BootAgentTile({ tileAgent, tileClickable, handlePick, adoptionBlocksTile, adoption, phase }: {
-  tileAgent: AgentConfig | null;
-  tileClickable: boolean;
+function bootPickerState(focusAgent: AgentConfig | null, defaultAgent: AgentConfig | null, phase: Phase, adoption: VersionAdoptionState | null) {
+  // The tile keeps the default agent through loading/pick and the picked agent while opening.
+  const tileAgent = focusAgent ?? defaultAgent;
+  const showAdoption =
+    phase === "pick" &&
+    adoption !== null &&
+    adoption.default_agent_id === defaultAgent?.id &&
+    (adoption.status === "pending" || adoption.status === "running" || adoption.status === "failed" || adoption.status === "done");
+  // Pending/running adoption blocks the tile so the review gate can't be bypassed; first adoption is exempt.
+  const adoptionBlocksTile = showAdoption
+    && !adoption?.is_first_adoption
+    && (adoption?.status === "pending" || adoption?.status === "running");
+  const tileClickable = phase === "pick" && tileAgent !== null && !adoptionBlocksTile;
+  const adoptionTitle = adoption?.is_first_adoption
+    ? `Adopting ${adoption.current_version}`
+    : `Updated to ${adoption?.current_version ?? "new version"}`;
+  const adoptionNeedsAttention = adoption?.checklist.some((item) => item.status === "needs_attention") === true;
+
+  return { tileAgent, showAdoption, adoptionBlocksTile, tileClickable, adoptionTitle, adoptionNeedsAttention };
+}
+
+type AdoptionView = ReturnType<typeof useBootAdoption> & ReturnType<typeof bootPickerState>;
+
+function AgentAvatar({ agent, className }: { agent: AgentConfig; className: string }) {
+  return (
+    <div className={`bg-gradient-to-br ${gradientFor(agent.id)} flex items-center justify-center font-bold text-white select-none ${className}`}>
+      {agent.icon ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={agent.icon} alt="" className="w-full h-full object-cover" />
+      ) : (
+        agent.name.charAt(0).toUpperCase()
+      )}
+    </div>
+  );
+}
+
+function BootAgentTile({ phase, adoption, handlePick }: {
+  phase: Phase;
+  adoption: AdoptionView;
   handlePick: (id: string) => void;
-  adoptionBlocksTile: boolean;
-  adoption: VersionAdoptionState | null;
-  phase: "loading" | "pick" | "opening";
 }) {
-  return (<>
-    {/* Tile slot — always reserves the same 11rem so neighbours don't shift. */}
+  const { tileAgent, tileClickable, adoptionBlocksTile } = adoption;
+  return (
     <div className="boot-screen-tile relative z-10 h-44 w-44 lg:h-56 lg:w-56">
       {tileAgent ? (
         <button
@@ -375,7 +460,7 @@ function BootAgentTile({ tileAgent, tileClickable, handlePick, adoptionBlocksTil
             tileClickable
               ? `Open ${tileAgent.name}`
               : adoptionBlocksTile
-                ? `Review the ${adoption?.current_version ?? "update"} adoption checklist below before opening ${tileAgent.name}`
+                ? `Review the ${adoption.adoption?.current_version ?? "update"} adoption checklist below before opening ${tileAgent.name}`
                 : `Opening ${tileAgent.name}`
           }
           className={[
@@ -387,39 +472,18 @@ function BootAgentTile({ tileAgent, tileClickable, handlePick, adoptionBlocksTil
               : "cursor-default",
           ].join(" ")}
         >
-          <div
-            className={`absolute inset-0 bg-gradient-to-br ${gradientFor(tileAgent.id)} flex items-center justify-center text-5xl font-bold text-white select-none`}
-          >
-            {tileAgent.icon ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={tileAgent.icon}
-                alt=""
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              tileAgent.name.charAt(0).toUpperCase()
-            )}
-          </div>
-
-          {/*
-                "default" pill — only meaningful in the picker. Fades
-                out as we transition to opening so the same tile keeps
-                showing without a remount flash.
-              */}
+          <AgentAvatar agent={tileAgent} className="absolute inset-0 text-5xl" />
+          {/* "default" pill fades rather than unmounts so the tile never flashes. */}
           <span
             className={[
               "absolute top-2 right-2 text-[10px] font-medium",
               "px-1.5 py-0.5 rounded-full text-white bg-accent/80",
               "backdrop-blur-sm shadow transition-opacity duration-200 motion-reduce:transition-none",
-              phase === "pick" && tileAgent.is_default
-                ? "opacity-100"
-                : "opacity-0",
+              phase === "pick" && tileAgent.is_default ? "opacity-100" : "opacity-0",
             ].join(" ")}
           >
             default
           </span>
-
           <div className="absolute inset-x-0 bottom-0 pt-10 pb-3 px-3 bg-gradient-to-t from-black/85 via-black/55 to-transparent">
             <p className="text-base font-semibold text-white drop-shadow-sm truncate text-center">
               {tileAgent.name}
@@ -433,45 +497,28 @@ function BootAgentTile({ tileAgent, tileClickable, handlePick, adoptionBlocksTil
         />
       )}
     </div>
-
-</>);
+  );
 }
 
-function BootAgentChoices({
-  phase, recentAgents, showAdoption, handlePick,
-  adoption, adoptionTitle, adoptionLiveLabel, handleAdoptionItemRetry,
-  adoptionBusy, adoptionNeedsAttention, handleAdoptionAction, defaultAgent,
-  onCreateAgent, agentsError, onRetryAgents,
-}: {
-  phase: "loading" | "pick" | "opening";
+function BootAgentChoices({ phase, recentAgents, defaultAgent, adoption, handlePick, onCreateAgent, agentsError, onRetryAgents }: {
+  phase: Phase;
   recentAgents: AgentConfig[];
-  showAdoption: boolean;
-  handlePick: (id: string, threadId?: string) => void;
-  adoption: VersionAdoptionState | null;
-  adoptionTitle: string;
-  adoptionLiveLabel: string | null;
-  handleAdoptionItemRetry: (itemId: string) => Promise<void>;
-  adoptionBusy: VersionAdoptionAction | null;
-  adoptionNeedsAttention: boolean;
-  handleAdoptionAction: (action: VersionAdoptionAction) => Promise<void>;
   defaultAgent: AgentConfig | null;
+  adoption: AdoptionView;
+  handlePick: (id: string, threadId?: string) => void;
   onCreateAgent: () => void;
   agentsError: string | null;
   onRetryAgents?: () => void;
 }) {
-  return (<>
-    {/*
-          Recent list slot. Fixed size (so neighbours don't reflow when
-          phase changes). Opacity-toggled instead of conditionally
-          rendered so the picker→opening transition is a fade, not a
-          layout shift.
-        */}
+  const state = adoption.adoption;
+  return (
+    // Fixed-size slot; the recent list toggles opacity so picker → opening is a fade, not a layout shift.
     <div className="boot-screen-recent-slot w-48 min-h-[12rem] relative lg:w-72 lg:min-h-[13rem]">
       <div
         className={[
           "absolute inset-x-0 top-0 flex flex-col items-center gap-2",
           "transition-opacity duration-200 motion-reduce:transition-none",
-          phase === "pick" && recentAgents.length > 0 && !showAdoption
+          phase === "pick" && recentAgents.length > 0 && !adoption.showAdoption
             ? "opacity-100"
             : "opacity-0 pointer-events-none",
         ].join(" ")}
@@ -490,20 +537,7 @@ function BootAgentChoices({
               disabled={phase !== "pick"}
               className="flex items-center gap-3 px-3 py-2 rounded-xl border border-border/60 bg-surface-2/60 hover:bg-surface-3 hover:border-border transition-colors text-left"
             >
-              <div
-                className={`w-9 h-9 shrink-0 rounded-lg bg-gradient-to-br ${gradientFor(a.id)} flex items-center justify-center text-sm font-bold text-white select-none overflow-hidden`}
-              >
-                {a.icon ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={a.icon}
-                    alt=""
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  a.name.charAt(0).toUpperCase()
-                )}
-              </div>
+              <AgentAvatar agent={a} className="w-9 h-9 shrink-0 rounded-lg text-sm overflow-hidden" />
               <p className="text-sm text-fg-muted truncate flex-1">
                 {a.name}
               </p>
@@ -513,365 +547,113 @@ function BootAgentChoices({
       </div>
 
       <AdoptionChecklist
-        showAdoption={showAdoption}
         adoption={adoption}
-        adoptionTitle={adoptionTitle}
-        adoptionLiveLabel={adoptionLiveLabel}
-        handleAdoptionItemRetry={handleAdoptionItemRetry}
-        adoptionBusy={adoptionBusy}
-        adoptionNeedsAttention={adoptionNeedsAttention}
-        handleAdoptionAction={handleAdoptionAction}
         onOpenAdoption={() => {
-          const agentId = adoption?.default_agent_id;
-          if (agentId) handlePick(agentId, adoption?.adoption_thread_id ?? undefined);
+          const agentId = state?.default_agent_id;
+          if (agentId) handlePick(agentId, state?.adoption_thread_id ?? undefined);
         }}
       />
-      {phase === "pick" &&
-        !defaultAgent &&
-        recentAgents.length === 0 && (
-          agentsError ? (
-            <div role="alert" className="absolute inset-x-0 top-0 flex flex-col items-center gap-2 px-3 text-center">
-              <p className="text-xs text-red-700 dark:text-red-400">
-                Could not load agents: {agentsError}
-              </p>
-              {onRetryAgents && (
-                <button
-                  type="button"
-                  onClick={onRetryAgents}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-fg transition-colors hover:bg-surface-3"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="absolute inset-x-0 top-0 flex flex-col items-center gap-2 px-3 text-center">
-              <p className="text-xs text-fg-faint">
-                Create an agent to start chatting.
-              </p>
+      {phase === "pick" && !defaultAgent && recentAgents.length === 0 && (
+        agentsError ? (
+          <div role="alert" className="absolute inset-x-0 top-0 flex flex-col items-center gap-2 px-3 text-center">
+            <p className="text-xs text-red-700 dark:text-red-400">
+              Could not load agents: {agentsError}
+            </p>
+            {onRetryAgents && (
               <button
                 type="button"
-                onClick={onCreateAgent}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-medium text-fg transition-colors hover:bg-accent/20"
+                onClick={onRetryAgents}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-fg transition-colors hover:bg-surface-3"
               >
-                <Plus size={14} /> Create an agent
+                Retry
               </button>
-            </div>
-          )
-        )}
+            )}
+          </div>
+        ) : (
+          <div className="absolute inset-x-0 top-0 flex flex-col items-center gap-2 px-3 text-center">
+            <p className="text-xs text-fg-faint">
+              Create an agent to start chatting.
+            </p>
+            <button
+              type="button"
+              onClick={onCreateAgent}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-xs font-medium text-fg transition-colors hover:bg-accent/20"
+            >
+              <Plus size={14} /> Create an agent
+            </button>
+          </div>
+        )
+      )}
     </div>
-
-  </>);
+  );
 }
 
-function AdoptionChecklist({
-  showAdoption, adoption, adoptionTitle, adoptionLiveLabel,
-  handleAdoptionItemRetry, adoptionBusy, adoptionNeedsAttention, handleAdoptionAction,
-  onOpenAdoption,
-}: {
-  showAdoption: boolean;
-  adoption: VersionAdoptionState | null;
-  adoptionTitle: string;
-  adoptionLiveLabel: string | null;
-  handleAdoptionItemRetry: (itemId: string) => Promise<void>;
-  adoptionBusy: VersionAdoptionAction | null;
-  adoptionNeedsAttention: boolean;
-  handleAdoptionAction: (action: VersionAdoptionAction) => Promise<void>;
-  onOpenAdoption: () => void;
-}) {
-  // When a step is waiting on the user, dismissing would close the workflow
-  // and mark the version adopted even though the item is unresolved. Send the
-  // user into the adoption conversation instead; Dismiss remains available
-  // only when nothing needs them.
-  const needsUserAction = adoptionNeedsAttention && Boolean(adoption?.default_agent_id);
-  const showOpenAdoption = needsUserAction && adoption?.status !== "pending";
-  return (<>
-    {showAdoption && adoption && (
-      <WorkflowChecklist
-        eyebrow="Version check"
-        title={adoptionTitle}
-        phaseLabel={adoption.phase === "impact_radius" ? "phase 1" : adoption.phase === "adoption" ? "phase 2" : adoption.status === "failed" ? "attention" : adoption.status}
-        summary={adoptionLiveLabel ?? adoption.summary}
-        items={adoption.checklist}
-        error={adoption.error}
-        onRetryItem={(item) => void handleAdoptionItemRetry(item.id)}
-        canRetryItem={(item) => item.id !== "fetch-changes"}
-        retryDisabled={adoptionBusy !== null || adoption.status === "running"}
-      >
-        {adoption.status === "done" && (
-          <p className="mt-2 rounded-lg border border-border/50 bg-surface px-2 py-1 text-[10px] leading-snug text-fg-muted">
-            {needsUserAction
-              ? "Summary ready. Open the adaptation to review the actions that still need you."
-              : "Summary ready. No pending adoption actions were flagged."}
-          </p>
+const ADAPT_BUTTON_CLASS =
+  "flex-1 rounded-lg border border-accent/40 bg-accent/15 px-2 py-1 text-[10px] font-medium text-fg hover:bg-accent/20 disabled:opacity-60";
+
+function AdoptionChecklist({ adoption: view, onOpenAdoption }: { adoption: AdoptionView; onOpenAdoption: () => void }) {
+  const { adoption, adoptionBusy, adoptionTitle, adoptionLiveLabel, adoptionNeedsAttention, handleAdoptionAction, handleAdoptionItemRetry } = view;
+  if (!view.showAdoption || !adoption) return null;
+  // Dismissing would mark the version adopted with unresolved items, so route the user to the conversation instead.
+  const needsUserAction = adoptionNeedsAttention && Boolean(adoption.default_agent_id);
+  const showOpenAdoption = needsUserAction && adoption.status !== "pending";
+  const busy = adoptionBusy !== null;
+  return (
+    <WorkflowChecklist
+      eyebrow="Version check"
+      title={adoptionTitle}
+      phaseLabel={adoption.phase === "impact_radius" ? "phase 1" : adoption.phase === "adoption" ? "phase 2" : adoption.status === "failed" ? "attention" : adoption.status}
+      summary={adoptionLiveLabel ?? adoption.summary}
+      items={adoption.checklist}
+      error={adoption.error}
+      onRetryItem={(item) => void handleAdoptionItemRetry(item.id)}
+      canRetryItem={(item) => item.id !== "fetch-changes"}
+      retryDisabled={busy || adoption.status === "running"}
+    >
+      {adoption.status === "done" && (
+        <p className="mt-2 rounded-lg border border-border/50 bg-surface px-2 py-1 text-[10px] leading-snug text-fg-muted">
+          {needsUserAction
+            ? "Summary ready. Open the adaptation to review the actions that still need you."
+            : "Summary ready. No pending adoption actions were flagged."}
+        </p>
+      )}
+      <div className="mt-2 flex gap-1.5">
+        {adoption.status === "running" ? (
+          <span className="flex-1 rounded-lg border border-border/60 bg-surface px-2 py-1 text-center text-[10px] font-medium text-fg-muted">
+            Running
+          </span>
+        ) : adoption.status === "done" ? null : (
+          <button
+            type="button"
+            onClick={() => void handleAdoptionAction(adoption.status === "failed" ? "retry" : "start")}
+            disabled={busy}
+            className={ADAPT_BUTTON_CLASS}
+          >
+            {adoptionBusy ? "Working" : adoption.status === "failed" ? "Retry" : "Adapt"}
+          </button>
         )}
-        <div className="mt-2 flex gap-1.5">
-          {adoption.status === "running" ? (
-            <span className="flex-1 rounded-lg border border-border/60 bg-surface px-2 py-1 text-center text-[10px] font-medium text-fg-muted">
-              Running
-            </span>
-          ) : adoption.status === "done" ? null : (
-            <button
-              type="button"
-              onClick={() => void handleAdoptionAction(adoption.status === "failed" ? "retry" : "start")}
-              disabled={adoptionBusy !== null}
-              className="flex-1 rounded-lg border border-accent/40 bg-accent/15 px-2 py-1 text-[10px] font-medium text-fg hover:bg-accent/20 disabled:opacity-60"
-            >
-              {adoptionBusy ? "Working" : adoption.status === "failed" ? "Retry" : "Adapt"}
-            </button>
-          )}
-          {showOpenAdoption && (
-            <button
-              type="button"
-              onClick={onOpenAdoption}
-              disabled={adoptionBusy !== null}
-              title="Open the adoption conversation to act on items that need you"
-              className="flex-1 rounded-lg border border-accent/40 bg-accent/15 px-2 py-1 text-[10px] font-medium text-fg hover:bg-accent/20 disabled:opacity-60"
-            >
-              Adapt
-            </button>
-          )}
-          {!needsUserAction && (
-            <button
-              type="button"
-              onClick={() => void handleAdoptionAction("dismiss")}
-              disabled={adoptionBusy !== null}
-              className="rounded-lg border border-border/60 bg-surface px-2 py-1 text-[10px] text-fg-muted hover:bg-surface-3 disabled:opacity-60"
-            >
-              Dismiss
-            </button>
-          )}
-        </div>
-      </WorkflowChecklist>
-    )}
-
-</>);
-}
-
-function useAdoptionRun({
-  adoptionRef, agentsLoaded, defaultAgent, adoptionRunStatus,
-  adoptionThreadId, adoptionPrompt, adoptionDefaultAgentId, adoptionCurrentVersion,
-  adoptionRunStartedRef, adoptionAbortRef, setAdoptionBusy, setAdoptionLiveLabel,
-  setAdoption,
-}: {
-  adoptionRef: import("react").RefObject<VersionAdoptionState | null>;
-  agentsLoaded: boolean;
-  defaultAgent: AgentConfig | null;
-  adoptionRunStatus: import("@/api/types").VersionAdoptionStatus | undefined;
-  adoptionThreadId: string | null | undefined;
-  adoptionPrompt: string | null | undefined;
-  adoptionDefaultAgentId: string | null | undefined;
-  adoptionCurrentVersion: string | undefined;
-  adoptionRunStartedRef: import("react").RefObject<string | null>;
-  adoptionAbortRef: import("react").RefObject<AbortController | null>;
-  setAdoptionBusy: import("react").Dispatch<import("react").SetStateAction<VersionAdoptionAction | null>>;
-  setAdoptionLiveLabel: import("react").Dispatch<import("react").SetStateAction<string | null>>;
-  setAdoption: import("react").Dispatch<import("react").SetStateAction<VersionAdoptionState | null>>;
-}) {
-  useEffect(() => {
-    const adoptionRunSnapshot = adoptionRef.current;
-    if (!agentsLoaded || !defaultAgent || !adoptionRunSnapshot) return;
-    const canAttach = adoptionRunStatus === "running" && adoptionThreadId && adoptionPrompt;
-    if (!canAttach) return;
-    if (adoptionDefaultAgentId !== defaultAgent.id) return;
-    const key = `${adoptionCurrentVersion}:${adoptionDefaultAgentId}:${adoptionThreadId}`;
-    if (adoptionRunStartedRef.current === key) return;
-    adoptionRunStartedRef.current = key;
-    const ctrl = new AbortController();
-    adoptionAbortRef.current = ctrl;
-    let cancelled = false;
-
-    void (async () => {
-      setAdoptionBusy("start");
-      setAdoptionLiveLabel("analyzing impact radius");
-      let completedByWorkflow = false;
-      try {
-        const started = adoptionRunSnapshot;
-        if (cancelled) return;
-        setAdoption(started);
-        if (!started.adoption_thread_id || !started.adoption_prompt) {
-          setAdoptionLiveLabel(null);
-          return;
-        }
-
-        await submitRun(
-          started.adoption_thread_id,
-          started.adoption_prompt,
-          ctrl.signal,
-          { filters: { include_tools: true, include_thinking: false } },
-        );
-        for await (const raw of subscribeRun(started.adoption_thread_id, ctrl.signal, { filters: { include_tools: true, include_thinking: false } })) {
-          if (cancelled) return;
-          let event: SSEEventType;
-          try { event = JSON.parse(raw) as SSEEventType; } catch { continue; }
-          if (event.type === "status") {
-            setAdoptionLiveLabel(event.label);
-          } else if (event.type === "tool_progress") {
-            if (event.name === "workflow_progress") setAdoptionLiveLabel(event.text);
-          } else if (event.type === "tool_call") {
-            if (event.name === "workflow_progress") {
-              setAdoption((prev) => prev ? applyWorkflowProgressPreview(prev, event.arguments) : prev);
-            }
-            setAdoptionLiveLabel(event.name === "workflow_progress" ? "updating workflow" : `checking ${event.name}`);
-          } else if (event.type === "tool_result") {
-            if (event.name === "workflow_progress") {
-              const next = workflowAdoptionState(event.result);
-              if (next) {
-                completedByWorkflow = next.status === "done" || next.phase === "complete";
-                setAdoption(next);
-                setAdoptionLiveLabel(null);
-              }
-            }
-          } else if (event.type === "done") {
-            if (completedByWorkflow) {
-              if (!cancelled) setAdoptionLiveLabel(null);
-            } else {
-              const doneState = await api.lifecycle.adoption.action("mark_done");
-              if (!cancelled) {
-                setAdoption(doneState);
-                setAdoptionLiveLabel(null);
-              }
-            }
-            break;
-          } else if (event.type === "error") {
-            throw new Error(event.message);
-          }
-        }
-      } catch {
-        if (!cancelled) {
-          setAdoption((prev) => prev ? { ...prev, status: "failed", error: "Version adoption run failed." } : prev);
-          setAdoptionLiveLabel(null);
-        }
-      } finally {
-        if (!cancelled) setAdoptionBusy(null);
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [adoptionRunStatus, adoptionThreadId, adoptionPrompt, adoptionDefaultAgentId, adoptionCurrentVersion, agentsLoaded, defaultAgent, adoptionRef, adoptionRunStartedRef, adoptionAbortRef, setAdoptionBusy, setAdoptionLiveLabel, setAdoption]);
-
-}
-
-function useBootSelection({ agentsLoaded, activeAgentId, preferredThreadId, onPickAgent }: {
-  agentsLoaded: boolean;
-  activeAgentId: string | null;
-  preferredThreadId: Props["preferredThreadId"];
-  onPickAgent: Props["onPickAgent"];
-}) {
-  // Capture which agent we transitioned through so the icon can keep
-  // showing during the fade-out, even if a parent state shift would
-  // otherwise clear it.
-  const [pickedId, setPickedId] = useState<string | null>(null);
-  const [dismissing, setDismissing] = useState(false);
-  const [done, setDone] = useState(false);
-  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Prefetch checklist. Drives both the step display and the dismiss
-  // gate — we don't fade out until every step is settled so ChatView
-  // mounts onto warm data instead of showing its own loading spinners.
-  type StepStatus = "pending" | "active" | "done";
-  type Step = { key: string; label: string; status: StepStatus };
-  const [steps, setSteps] = useState<Step[]>(() => {
-    const opening = agentsLoaded && Boolean(activeAgentId);
-    return [
-      { key: "agents", label: "Loading your agents", status: agentsLoaded ? "done" : "active" },
-      { key: "profile", label: "Setting up your profile", status: opening ? "active" : "pending" },
-      { key: "agent", label: "Getting your agent ready", status: opening ? "active" : "pending" },
-      { key: "thread", label: "Preparing your conversation", status: opening ? "active" : "pending" },
-      { key: "messages", label: "Loading recent messages", status: "pending" },
-    ];
-  });
-  const markStep = useCallback((key: string, status: StepStatus) => {
-    setSteps((prev) => prev.map((s) => (s.key === key ? { ...s, status } : s)));
-  }, []);
-
-  const handlePick = useCallback((id: string, threadId?: string) => {
-    if (pickedId) return;
-    setPickedId(id);
-    if (threadId) onPickAgent(id, threadId);
-    else onPickAgent(id);
-  }, [onPickAgent, pickedId]);
-
-  useBootWarmup({ activeAgentId, pickedId, agentsLoaded, done, setDismissing, setSteps, markStep, preferredThreadId, dismissTimerRef, setDone });
-  return { pickedId, dismissing, done, steps, handlePick };
-}
-
-function useBootAdoption({ agentsLoaded, defaultAgent, handlePick }: {
-  agentsLoaded: boolean;
-  defaultAgent: AgentConfig | null;
-  handlePick: (id: string) => void;
-}) {
-  const [adoption, setAdoption] = useState<VersionAdoptionState | null>(null);
-  const [adoptionBusy, setAdoptionBusy] = useState<VersionAdoptionAction | null>(null);
-  const [adoptionLiveLabel, setAdoptionLiveLabel] = useState<string | null>(null);
-  const adoptionRef = useRef<VersionAdoptionState | null>(null);
-  const adoptionRunStartedRef = useRef<string | null>(null);
-  const adoptionAbortRef = useRef<AbortController | null>(null);
-  adoptionRef.current = adoption;
-
-  useEffect(() => {
-    if (!agentsLoaded || !defaultAgent) return;
-    let cancelled = false;
-    void api.lifecycle.adoption.get()
-      .then((state) => {
-        if (!cancelled) setAdoption(state);
-      })
-      .catch(() => {
-        if (!cancelled) setAdoption(null);
-      });
-    return () => { cancelled = true; };
-  }, [agentsLoaded, defaultAgent]);
-
-  useEffect(() => () => {
-    adoptionAbortRef.current?.abort();
-  }, []);
-
-  const adoptionRunStatus = adoption?.status;
-  const adoptionThreadId = adoption?.adoption_thread_id;
-  const adoptionPrompt = adoption?.adoption_prompt;
-  const adoptionDefaultAgentId = adoption?.default_agent_id;
-  const adoptionCurrentVersion = adoption?.current_version;
-
-  useAdoptionRun({ adoptionRef, agentsLoaded, defaultAgent, adoptionRunStatus, adoptionThreadId, adoptionPrompt, adoptionDefaultAgentId, adoptionCurrentVersion, adoptionRunStartedRef, adoptionAbortRef, setAdoptionBusy, setAdoptionLiveLabel, setAdoption });
-
-  const { handleAdoptionAction, handleAdoptionItemRetry } = useAdoptionActions({ adoptionBusy, adoption, handlePick, setAdoptionBusy, setAdoption, adoptionRunStartedRef });
-  return { adoption, adoptionBusy, adoptionLiveLabel, handleAdoptionAction, handleAdoptionItemRetry };
-}
-
-function bootPickerState({ focusAgent, defaultAgent, phase, adoption }: {
-  focusAgent: AgentConfig | null;
-  defaultAgent: AgentConfig | null;
-  phase: "loading" | "pick" | "opening";
-  adoption: VersionAdoptionState | null;
-}) {
-  // The agent rendered in the centered tile. During `loading` and
-  // `pick` it's the default (so the user sees the same artwork as soon
-  // as agents resolve). During `opening` it's whatever was picked.
-  // Keeping this slot stable across phases is what makes the transition
-  // feel seamless — only the surrounding chrome (pill, recent list)
-  // fades in or out.
-  const tileAgent = focusAgent ?? defaultAgent;
-  const showAdoption =
-    phase === "pick" &&
-    adoption !== null &&
-    adoption.default_agent_id === defaultAgent?.id &&
-    (adoption.status === "pending" || adoption.status === "running" || adoption.status === "failed" || adoption.status === "done");
-  // Block the direct-tile bypass while adoption hasn't been started or is
-  // actively running — otherwise a user can click straight past the review
-  // gate before the deterministic fetch-changes step (or the agent's own
-  // build-todo-list work) has finished. "failed"/"done" are terminal (the
-  // adoption already ran, or errored out with its own Retry affordance in
-  // the card) so the tile stays usable there; dismissing the card is the
-  // one intentional escape hatch out of "pending"/"running". First-time
-  // adoption (fresh install, nothing to diff against) is exempt — there's
-  // no prior behavior to catch up on, so gating it would just add friction.
-  const adoptionBlocksTile = showAdoption
-    && !adoption?.is_first_adoption
-    && (adoption?.status === "pending" || adoption?.status === "running");
-  const tileClickable = phase === "pick" && tileAgent !== null && !adoptionBlocksTile;
-  const adoptionTitle = adoption?.is_first_adoption
-    ? `Adopting ${adoption.current_version}`
-    : `Updated to ${adoption?.current_version ?? "new version"}`;
-  const adoptionNeedsAttention = adoption?.checklist.some((item) => item.status === "needs_attention") === true;
-
-  return { tileAgent, showAdoption, adoptionBlocksTile, tileClickable, adoptionTitle, adoptionNeedsAttention };
+        {showOpenAdoption && (
+          <button
+            type="button"
+            onClick={onOpenAdoption}
+            disabled={busy}
+            title="Open the adoption conversation to act on items that need you"
+            className={ADAPT_BUTTON_CLASS}
+          >
+            Adapt
+          </button>
+        )}
+        {!needsUserAction && (
+          <button
+            type="button"
+            onClick={() => void handleAdoptionAction("dismiss")}
+            disabled={busy}
+            className="rounded-lg border border-border/60 bg-surface px-2 py-1 text-[10px] text-fg-muted hover:bg-surface-3 disabled:opacity-60"
+          >
+            Dismiss
+          </button>
+        )}
+      </div>
+    </WorkflowChecklist>
+  );
 }

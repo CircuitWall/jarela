@@ -25,15 +25,7 @@ function prettyJson(value: string): string | null {
   }
 }
 
-export function MarkdownTextarea({
-  value,
-  onChange,
-  className = "",
-  placeholder,
-  rows,
-  maxLength,
-  monospace,
-}: Props) {
+export function MarkdownTextarea({ value, onChange, className = "", placeholder, rows, maxLength, monospace }: Props) {
   const [mode, setMode] = useState<"edit" | "preview">(() => (value.trim() ? "preview" : "edit"));
   const fontClass = monospace ? "font-mono" : "";
   return (

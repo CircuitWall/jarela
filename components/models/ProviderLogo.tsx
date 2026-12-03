@@ -22,13 +22,7 @@ import {
   type SimpleIcon,
 } from "simple-icons";
 
-// Map Jarela provider slugs → CC0 brand-mark SVGs from simple-icons. We use
-// the path data only and force currentColor for a monochrome look that
-// tracks the surrounding text color.
-//
-// Covers LLM providers, credential integrations, and bridge kinds — any
-// surface that represents a third-party brand should render through here
-// so the icon stays consistent.
+// Provider slug → CC0 simple-icons path, rendered in currentColor. Every third-party brand renders through here.
 const ICONS: Record<string, SimpleIcon> = {
   anthropic: siAnthropic,
   atlassian: siAtlassian,
@@ -54,18 +48,13 @@ const ICONS: Record<string, SimpleIcon> = {
   grok: siX,
 };
 
-// Lucide stand-ins for providers simple-icons no longer ships a brand mark
-// for. Microsoft pulled Outlook/Microsoft/Office from simple-icons at brand
-// request, so we use a generic envelope glyph that still reads as "mail" in
-// the credentials list.
+// Lucide stand-ins where simple-icons removed the brand mark (e.g. Outlook).
 const LUCIDE_ICONS: Record<string, LucideIcon> = {
   outlook: Mail,
   "system-events": Bell,
 };
 
-// Two-letter monograms for providers we have neither a brand mark nor a
-// sensible lucide stand-in for (e.g. OpenAI, Cohere had their icons removed
-// at brand request).
+// Monograms for brands with neither a mark nor a lucide stand-in.
 const FALLBACK_INITIALS: Record<string, string> = {
   openai: "Ai",
   cohere: "Co",
@@ -80,100 +69,43 @@ function initialsFor(name: string): string {
   return (trimmed.slice(0, 2) || "·").toLowerCase();
 }
 
-// Slugs we know how to render a brand glyph (or branded monogram) for.
-// Sorted longest-first so multi-segment slugs like `jira_align` beat the
-// shorter `jira` when we prefix-match a tool name.
-export const KNOWN_BRAND_SLUGS: readonly string[] = Object.keys({
-  ...ICONS,
-  ...LUCIDE_ICONS,
-  ...FALLBACK_INITIALS,
-})
+// Longest-first so `jira_align` beats `jira` when prefix-matching a tool name.
+export const KNOWN_BRAND_SLUGS: readonly string[] = Object.keys({ ...ICONS, ...LUCIDE_ICONS, ...FALLBACK_INITIALS })
   .filter((s) => s !== "mock")
   .sort((a, b) => b.length - a.length);
 
-// Alias map: some tool families use a shorter brand prefix than the
-// canonical simple-icons slug we render logos for. Register the short
-// prefix here and the resolver will return the canonical slug so both
-// `<ProviderLogo>` and `provider-grouping` treat them as the same brand.
-// Currently:
-//   - `ms_todo_*`, `ms_graph_*`, `ms_search`, `ms_people_resolve` belong
-//     to the Microsoft brand (canonical slug `microsoft`).
-//   - `calendar_*` are the bare-prefixed Google Calendar tools (Outlook
-//     and iCloud carry `outlook_calendar_*` / `icloud_calendar_*` and
-//     already group via their own slug); alias `calendar` → `google` so
-//     they render in the Google box instead of falling into Other.
+// Short tool prefixes mapped to their canonical brand slug: `ms_*` → Microsoft, bare `calendar_*` → Google.
 const BRAND_ALIASES: Record<string, string> = {
   ms: "microsoft",
   calendar: "google",
 };
 
-const BRAND_ALIAS_KEYS: readonly string[] = Object.keys(BRAND_ALIASES).sort(
-  (a, b) => b.length - a.length,
-);
+const BRAND_ALIAS_KEYS: readonly string[] = Object.keys(BRAND_ALIASES).sort((a, b) => b.length - a.length);
 
-/**
- * Recognize a third-party brand from an underscore-separated tool name.
- *
- * Tool names follow the convention `<brand>_<verb>_<noun>` (e.g.
- * `gmail_send_email`, `github_create_issue`, `jira_align_list_objectives`).
- * Returns the matching `ProviderLogo` slug if the prefix is one we have
- * an icon for, otherwise `null` — callers should fall back to a generic
- * tool icon.
- */
+const matchesPrefix = (name: string, prefix: string) => name === prefix || name.startsWith(prefix + "_");
+
+/** Brand slug from a `<brand>_<verb>_<noun>` tool name, or null when no icon is known. */
 export function brandSlugForToolName(name: string): string | null {
   const lower = name.toLowerCase();
-  for (const slug of KNOWN_BRAND_SLUGS) {
-    if (lower === slug || lower.startsWith(slug + "_")) return slug;
-  }
-  for (const alias of BRAND_ALIAS_KEYS) {
-    if (lower === alias || lower.startsWith(alias + "_")) return BRAND_ALIASES[alias]!;
-  }
-  return null;
+  const slug = KNOWN_BRAND_SLUGS.find((s) => matchesPrefix(lower, s));
+  if (slug) return slug;
+  const alias = BRAND_ALIAS_KEYS.find((a) => matchesPrefix(lower, a));
+  return alias ? BRAND_ALIASES[alias]! : null;
 }
 
-export function ProviderLogo({
-  name,
-  size = 16,
-  className = "",
-}: {
-  name: string;
-  size?: number;
-  className?: string;
-}) {
+export function ProviderLogo({ name, size = 16, className = "" }: { name: string; size?: number; className?: string }) {
   const icon = ICONS[name];
   if (icon) {
     return (
-      <svg
-        role="img"
-        aria-label={name}
-        viewBox="0 0 24 24"
-        width={size}
-        height={size}
-        className={`inline-block shrink-0 ${className}`}
-        fill="currentColor"
-      >
+      <svg role="img" aria-label={name} viewBox="0 0 24 24" width={size} height={size} className={`inline-block shrink-0 ${className}`} fill="currentColor">
         <title>{name}</title>
         <path d={icon.path} />
       </svg>
     );
   }
   const Lucide = LUCIDE_ICONS[name];
-  if (Lucide) {
-    return (
-      <Lucide
-        aria-label={name}
-        size={size}
-        className={`inline-block shrink-0 ${className}`}
-      />
-    );
-  }
-  const initials = initialsFor(name);
-  const style: CSSProperties = {
-    width: size,
-    height: size,
-    fontSize: Math.max(8, Math.round(size * 0.46)),
-    lineHeight: 1,
-  };
+  if (Lucide) return <Lucide aria-label={name} size={size} className={`inline-block shrink-0 ${className}`} />;
+  const style: CSSProperties = { width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.46)), lineHeight: 1 };
   return (
     <span
       aria-label={name}
@@ -181,7 +113,7 @@ export function ProviderLogo({
       style={style}
       className={`inline-flex items-center justify-center rounded-md border border-current bg-transparent font-semibold uppercase tracking-tight ${className}`}
     >
-      {initials}
+      {initialsFor(name)}
     </span>
   );
 }

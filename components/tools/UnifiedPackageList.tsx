@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CollapseChevron } from "@/components/ui/CollapseChevron";
 import {
   AlertTriangle,
@@ -33,11 +33,7 @@ import { errorMessage } from "@/lib/utils/error";
 
 import { confirmAction } from "@/lib/ui/confirm";
 
-// One unified row covering every "package-like" surface: built-in
-// category, bundled @circuitwall LangChain package, npm-installed
-// LangChain manifest, drop-in `.cjs` tool file. All four end up as
-// LangChain tools in the agent's pool — this list reflects that.
-
+// Built-in categories, bundled defaults, npm manifests and drop-in `.cjs` files all become LangChain tools.
 type Kind = "builtin" | "default" | "npm" | "dropin";
 
 interface UnifiedRow {
@@ -47,7 +43,6 @@ interface UnifiedRow {
   description: string;
   toolNames: string[];
   toolCount: number;
-  // per-kind extras for badges / actions
   capability?: "read" | "write" | "execute";
   toolCounts?: { read: number; write: number; execute: number };
   enabled?: boolean;
@@ -80,6 +75,8 @@ const SOURCE_BADGE_CLASS: Record<Kind, string> = {
     "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900",
 };
 
+const NEUTRAL_BADGE_CLASS = "bg-surface-3 text-fg-subtle border-border";
+
 const CATEGORY_BLURB: Record<string, string> = {
   Memory: "Long-term recall: remember/recall facts across sessions.",
   Documents: "Semantic search over folders you indexed (RAG).",
@@ -100,9 +97,7 @@ const CATEGORY_BLURB: Record<string, string> = {
   Skills: "Read/write markdown playbooks agents load on demand.",
 };
 
-// Every agent can always list/read/write skills, regardless of its own tool
-// selection (lib/agents/run-thread.ts#SELF_CONFIG_TOOLS) — so unlike other
-// builtin categories, this one can't be turned off.
+// Every agent can always use skills (lib/agents/run-thread.ts#SELF_CONFIG_TOOLS), so this category can't be turned off.
 const ALWAYS_ON_BUILTIN_CATEGORY = "Skills";
 
 const SECRET_MASK = "********";
@@ -116,16 +111,28 @@ const KIND_LABEL: Record<Kind, string> = {
   dropin: "Drop-in tools",
 };
 
+const TOGGLE_ERROR: Record<Kind, { title: string; field: string }> = {
+  builtin: { title: "Couldn't toggle category", field: "category" },
+  default: { title: "Couldn't toggle package", field: "id" },
+  npm: { title: "Couldn't toggle package", field: "name" },
+  dropin: { title: "Couldn't toggle tool", field: "name" },
+};
+
+const FIELD_CLASS =
+  "rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint";
+
+function isAlwaysOn(row: UnifiedRow) {
+  return row.kind === "builtin" && row.category === ALWAYS_ON_BUILTIN_CATEGORY;
+}
+
 function buildRows(
   builtins: BuiltinToolCategoryInfo[],
   defaults: DefaultLangChainPackageInfo[],
   manifests: LangChainPackageManifestRecord[],
   ext: ExtensionsListResponse | null,
 ): UnifiedRow[] {
-  const rows: UnifiedRow[] = [];
-
-  for (const r of builtins) {
-    rows.push({
+  return [
+    ...builtins.map((r): UnifiedRow => ({
       kind: "builtin",
       id: `builtin:${r.category}`,
       title: r.category,
@@ -134,31 +141,23 @@ function buildRows(
       toolCount: r.toolCount,
       enabled: r.enabled,
       category: r.category,
-    });
-  }
-
-  for (const p of defaults) {
-    const total = p.toolCounts.read + p.toolCounts.write + p.toolCounts.execute;
-    rows.push({
+    })),
+    ...defaults.map((p): UnifiedRow => ({
       kind: "default",
       id: `default:${p.id}`,
       title: p.label,
-      // Uninstalled bundles stay listed so the toggle can install them on
-      // enable (ADR-0121) instead of the capability silently disappearing.
+      // Uninstalled bundles stay listed so the toggle can install them on enable (ADR-0121).
       description: p.installed ? p.description : `${p.description} — not installed (${p.npmPackage})`,
       toolNames: [],
-      toolCount: total,
+      toolCount: p.toolCounts.read + p.toolCounts.write + p.toolCounts.execute,
       toolCounts: p.toolCounts,
       enabled: p.enabled,
       installed: p.installed,
       npmPackage: p.npmPackage,
       category: p.category,
       integrationId: p.integrationId,
-    });
-  }
-
-  for (const m of manifests) {
-    rows.push({
+    })),
+    ...manifests.map((m): UnifiedRow => ({
       kind: "npm",
       id: `npm:${m.name}`,
       title: m.name,
@@ -169,33 +168,22 @@ function buildRows(
       packageImport: `${m.manifest.package}#${m.manifest.export}`,
       category: m.manifest.category,
       enabled: m.enabled,
-    });
-  }
-
-  if (ext) {
-    for (const t of ext.tools) {
-      const requiredMissing = t.secrets.some((s) => s.required && !s.is_set);
-      const configMissing = t.config.some(
-        (s) => s.required && s.value === null && !s.default,
-      );
-      rows.push({
-        kind: "dropin",
-        id: `dropin:${t.name}`,
-        title: t.name,
-        description: t.description,
-        toolNames: [t.name],
-        toolCount: 1,
-        category: t.category ?? undefined,
-        file: t.file ?? undefined,
-        enabled: t.enabled,
-        external: t,
-        hasSecretIssues: requiredMissing,
-        hasConfigIssues: configMissing,
-      });
-    }
-  }
-
-  return rows;
+    })),
+    ...(ext?.tools ?? []).map((t): UnifiedRow => ({
+      kind: "dropin",
+      id: `dropin:${t.name}`,
+      title: t.name,
+      description: t.description,
+      toolNames: [t.name],
+      toolCount: 1,
+      category: t.category ?? undefined,
+      file: t.file ?? undefined,
+      enabled: t.enabled,
+      external: t,
+      hasSecretIssues: t.secrets.some((s) => s.required && !s.is_set),
+      hasConfigIssues: t.config.some((s) => s.required && s.value === null && !s.default),
+    })),
+  ];
 }
 
 function usePackageSources() {
@@ -208,10 +196,7 @@ function usePackageSources() {
   async function loadExtras() {
     setLoadingExtras(true);
     try {
-      const [cats, exts] = await Promise.all([
-        api.builtinTools.list(),
-        api.extensions.list(),
-      ]);
+      const [cats, exts] = await Promise.all([api.builtinTools.list(), api.extensions.list()]);
       setBuiltins(cats);
       setExt(exts);
     } catch (e) {
@@ -250,8 +235,7 @@ function usePackageFilters(rows: UnifiedRow[]) {
     });
   }, [rows, query, kindFilter]);
 
-  // Searching or filtering shows every match; otherwise sources are
-  // collapsible drawers and long ones preview the first few rows.
+  // Searching or filtering shows every match; otherwise sources are collapsible previews.
   const searching = query.trim() !== "" || kindFilter !== "all";
   const groups = useMemo(
     () => KIND_ORDER
@@ -259,12 +243,9 @@ function usePackageFilters(rows: UnifiedRow[]) {
       .filter((g) => g.rows.length > 0),
     [filtered],
   );
-  const counts: Record<Kind, number> = {
-    builtin: rows.filter((r) => r.kind === "builtin").length,
-    default: rows.filter((r) => r.kind === "default").length,
-    npm: rows.filter((r) => r.kind === "npm").length,
-    dropin: rows.filter((r) => r.kind === "dropin").length,
-  };
+  const counts = Object.fromEntries(
+    KIND_ORDER.map((kind) => [kind, rows.filter((r) => r.kind === kind).length]),
+  ) as Record<Kind, number>;
   return { query, setQuery, kindFilter, setKindFilter, filtered, searching, groups, counts };
 }
 
@@ -288,51 +269,28 @@ function usePackageRowActions(sources: ReturnType<typeof usePackageSources>) {
     }
   }
 
-  function toggleBuiltin(row: UnifiedRow) {
-    const category = row.category;
-    if (!category) return;
+  function toggle(row: UnifiedRow) {
+    const key = row.id.slice(row.kind.length + 1);
     const next = !row.enabled;
-    return mutate(row, "Couldn't toggle category", {
-      action: "toggle-builtin", category, target_enabled: next,
-    }, async () => {
-      await api.builtinTools.setEnabled(category, next);
-      setBuiltins((prev) =>
-        prev.map((r) => (r.category === category ? { ...r, enabled: next } : r)),
-      );
-    });
-  }
-
-  function toggleDefault(row: UnifiedRow) {
-    const id = row.id.slice("default:".length);
-    return mutate(row, "Couldn't toggle package", {
-      action: "toggle-default", id, target_enabled: !row.enabled,
-    }, () => setDefaultEnabled(id, !row.enabled));
-  }
-
-  function toggleNpm(row: UnifiedRow) {
-    const name = row.id.slice("npm:".length);
-    return mutate(row, "Couldn't toggle package", {
-      action: "toggle-npm", name, target_enabled: !row.enabled,
-    }, () => setManifestEnabled(name, !row.enabled));
-  }
-
-  function toggleDropin(row: UnifiedRow) {
-    const name = row.id.slice("dropin:".length);
-    return mutate(row, "Couldn't toggle tool", {
-      action: "toggle-dropin", name, target_enabled: !row.enabled,
-    }, async () => {
-      await api.extensions.setDropinEnabled(name, !row.enabled);
-      setExt((prev) =>
-        prev
-          ? {
-            ...prev,
-            tools: prev.tools.map((t) =>
-              t.name === name ? { ...t, enabled: !row.enabled } : t,
-            ),
-          }
-          : prev,
-      );
-    });
+    const operations: Record<Kind, () => Promise<void>> = {
+      builtin: async () => {
+        await api.builtinTools.setEnabled(key, next);
+        setBuiltins((prev) => prev.map((r) => (r.category === key ? { ...r, enabled: next } : r)));
+      },
+      default: () => setDefaultEnabled(key, next),
+      npm: () => setManifestEnabled(key, next),
+      dropin: async () => {
+        await api.extensions.setDropinEnabled(key, next);
+        setExt((prev) => prev && {
+          ...prev,
+          tools: prev.tools.map((t) => (t.name === key ? { ...t, enabled: next } : t)),
+        });
+      },
+    };
+    const { title, field } = TOGGLE_ERROR[row.kind];
+    return mutate(row, title, {
+      action: `toggle-${row.kind}`, [field]: key, target_enabled: next,
+    }, operations[row.kind]);
   }
 
   async function removeManifest(row: UnifiedRow) {
@@ -357,7 +315,7 @@ function usePackageRowActions(sources: ReturnType<typeof usePackageSources>) {
     }
   }
 
-  return { busy, toggleBuiltin, toggleDefault, toggleNpm, toggleDropin, removeManifest, openCredentials };
+  return { busy, toggle, removeManifest, openCredentials };
 }
 
 export function UnifiedPackageList() {
@@ -365,12 +323,14 @@ export function UnifiedPackageList() {
   const { packages: { loadResult, refresh }, ext, loadingExtras, loadExtras, rows } = sources;
   const actions = usePackageRowActions(sources);
   const { query, setQuery, kindFilter, setKindFilter, filtered, searching, groups, counts } = usePackageFilters(rows);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [openGroups, setOpenGroups] = useState<Partial<Record<Kind, boolean>>>({});
-  const [showAll, setShowAll] = useState<Partial<Record<Kind, boolean>>>({});
   const dropInDir = ext?.directories.tools;
   const manifestErrors = loadResult?.errors ?? [];
   const extErrors = ext?.errors.filter((e) => e.kind === "tool") ?? [];
+  const view = {
+    expanded: useState<Record<string, boolean>>({}),
+    openGroups: useState<GroupFlags>({}),
+    showAll: useState<GroupFlags>({}),
+  };
 
   return (
     <section className="space-y-3">
@@ -391,19 +351,18 @@ export function UnifiedPackageList() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter by name, package, or category"
-          className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint"
+          className={FIELD_CLASS}
         />
         <select
           value={kindFilter}
           onChange={(e) => setKindFilter(e.target.value as typeof kindFilter)}
-          className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint"
+          className={FIELD_CLASS}
           aria-label="Source filter"
         >
           <option value="all">All sources ({rows.length})</option>
-          <option value="builtin">Built-in ({counts.builtin})</option>
-          <option value="default">Default ({counts.default})</option>
-          <option value="npm">npm ({counts.npm})</option>
-          <option value="dropin">Drop-in ({counts.dropin})</option>
+          {KIND_ORDER.map((kind) => (
+            <option key={kind} value={kind}>{SOURCE_LABELS[kind]} ({counts[kind]})</option>
+          ))}
         </select>
       </div>
 
@@ -414,18 +373,7 @@ export function UnifiedPackageList() {
           No packages match the current filters.
         </p>
       ) : (
-        <PackageGroups
-          groups={groups}
-          searching={searching}
-          openGroups={openGroups}
-          setOpenGroups={setOpenGroups}
-          showAll={showAll}
-          setShowAll={setShowAll}
-          expanded={expanded}
-          setExpanded={setExpanded}
-          actions={actions}
-          loadExtras={loadExtras}
-        />
+        <PackageGroups groups={groups} searching={searching} view={view} actions={actions} loadExtras={loadExtras} />
       )}
 
       {(manifestErrors.length > 0 || extErrors.length > 0) && (
@@ -434,14 +382,12 @@ export function UnifiedPackageList() {
             <AlertTriangle size={13} /> Load errors
           </div>
           <ul className="space-y-1 text-xs text-fg-muted">
-            {manifestErrors.map((e) => (
-              <li key={`m-${e.manifest}`} className="break-words">
-                <span className="font-mono break-all">{e.manifest}</span>: {e.error}
-              </li>
-            ))}
-            {extErrors.map((e, i) => (
-              <li key={`x-${e.file}-${i}`} className="break-words">
-                <span className="font-mono break-all">{e.file}</span>: {e.error}
+            {[
+              ...manifestErrors.map((e) => ({ key: `m-${e.manifest}`, source: e.manifest, error: e.error })),
+              ...extErrors.map((e, i) => ({ key: `x-${e.file}-${i}`, source: e.file, error: e.error })),
+            ].map((e) => (
+              <li key={e.key} className="break-words">
+                <span className="font-mono break-all">{e.source}</span>: {e.error}
               </li>
             ))}
           </ul>
@@ -462,23 +408,18 @@ export function UnifiedPackageList() {
 }
 
 type GroupFlags = Partial<Record<Kind, boolean>>;
-type FlagSetter<T> = React.Dispatch<React.SetStateAction<T>>;
 
-function PackageGroups({
-  groups, searching, openGroups, setOpenGroups, showAll, setShowAll, expanded, setExpanded, actions, loadExtras,
-}: {
+type StatePair<T> = [T, React.Dispatch<React.SetStateAction<T>>];
+
+function PackageGroups({ groups, searching, view, actions, loadExtras }: {
   groups: Array<{ kind: Kind; rows: UnifiedRow[] }>;
   searching: boolean;
-  openGroups: GroupFlags;
-  setOpenGroups: FlagSetter<GroupFlags>;
-  showAll: GroupFlags;
-  setShowAll: FlagSetter<GroupFlags>;
-  expanded: Record<string, boolean>;
-  setExpanded: FlagSetter<Record<string, boolean>>;
+  view: { expanded: StatePair<Record<string, boolean>>; openGroups: StatePair<GroupFlags>; showAll: StatePair<GroupFlags> };
   actions: ReturnType<typeof usePackageRowActions>;
   loadExtras: () => Promise<void>;
 }) {
-  const { busy, toggleBuiltin, toggleDefault, toggleNpm, toggleDropin, removeManifest, openCredentials } = actions;
+  const { busy, toggle, removeManifest, openCredentials } = actions;
+  const { expanded: [expanded, setExpanded], openGroups: [openGroups, setOpenGroups], showAll: [showAll, setShowAll] } = view;
   return (
     <div className="space-y-3">
       {groups.map((g) => {
@@ -505,19 +446,8 @@ function PackageGroups({
                     row={row}
                     busy={Boolean(busy[row.id])}
                     expanded={Boolean(expanded[row.id])}
-                    onToggleExpand={() =>
-                      setExpanded((m) => ({ ...m, [row.id]: !m[row.id] }))
-                    }
-                    onToggleEnabled={
-                      row.kind === "builtin" && row.category === ALWAYS_ON_BUILTIN_CATEGORY
-                        ? undefined
-                        : () => {
-                          if (row.kind === "builtin") return toggleBuiltin(row);
-                          if (row.kind === "default") return toggleDefault(row);
-                          if (row.kind === "npm") return toggleNpm(row);
-                          if (row.kind === "dropin") return toggleDropin(row);
-                        }
-                    }
+                    onToggleExpand={() => setExpanded((m) => ({ ...m, [row.id]: !m[row.id] }))}
+                    onToggleEnabled={isAlwaysOn(row) ? undefined : () => toggle(row)}
                     onRemove={row.kind === "npm" ? () => removeManifest(row) : undefined}
                     onConfigureCredentials={
                       row.kind === "default" && row.integrationId
@@ -535,13 +465,21 @@ function PackageGroups({
                 onClick={() => setShowAll((m) => ({ ...m, [g.kind]: true }))}
                 className="control-tap touch-manipulation mt-1 text-[11px] text-accent hover:text-accent-hover"
               >
-                    Show all {g.rows.length}
+                Show all {g.rows.length}
               </button>
             )}
           </div>
         );
       })}
     </div>
+  );
+}
+
+function Tag({ className, children }: { className: string; children: ReactNode }) {
+  return (
+    <span className={`text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border ${className}`}>
+      {children}
+    </span>
   );
 }
 
@@ -579,29 +517,15 @@ function PackageListRow({
           className="shrink-0 mt-0.5 text-fg-faint hover:text-fg disabled:opacity-30 disabled:cursor-default"
           aria-label={expanded ? "Collapse" : "Expand"}
         >
-          {canExpand ? (
-            expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />
-          ) : (
-            <Package size={14} />
-          )}
+          {!canExpand ? <Package size={14} /> : expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-semibold text-fg break-words">{row.title}</span>
-            <span
-              className={`text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border ${SOURCE_BADGE_CLASS[row.kind]}`}
-            >
-              {SOURCE_LABELS[row.kind]}
-            </span>
-            {row.capability && (
-              <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border bg-surface-3 text-fg-subtle border-border">
-                {row.capability}
-              </span>
-            )}
+            <Tag className={SOURCE_BADGE_CLASS[row.kind]}>{SOURCE_LABELS[row.kind]}</Tag>
+            {row.capability && <Tag className={NEUTRAL_BADGE_CLASS}>{row.capability}</Tag>}
             {row.category && row.kind !== "builtin" && (
-              <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border bg-surface-3 text-fg-subtle border-border">
-                {row.category}
-              </span>
+              <Tag className={NEUTRAL_BADGE_CLASS}>{row.category}</Tag>
             )}
             <span className="text-[11px] text-fg-faint">
               {row.toolCount} tool{row.toolCount === 1 ? "" : "s"}
@@ -611,31 +535,16 @@ function PackageListRow({
                 ({row.toolCounts.read} r · {row.toolCounts.write} w · {row.toolCounts.execute} x)
               </span>
             )}
-            {row.hasSecretIssues && (
-              <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900">
-                missing secrets
-              </span>
-            )}
-            {row.hasConfigIssues && (
-              <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded border bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900">
-                missing config
-              </span>
-            )}
+            {row.hasSecretIssues && <Tag className={SOURCE_BADGE_CLASS.dropin}>missing secrets</Tag>}
+            {row.hasConfigIssues && <Tag className={SOURCE_BADGE_CLASS.dropin}>missing config</Tag>}
           </div>
           {row.description && (
             <p className="text-xs text-fg-muted mt-0.5 break-words">{row.description}</p>
           )}
           <div className="flex items-center gap-2 mt-1.5 flex-wrap min-w-0">
-            {row.npmPackage && (
-              <code className="text-[10px] text-fg-faint font-mono break-all">
-                {row.npmPackage}
-              </code>
-            )}
-            {row.file && (
-              <code className="text-[10px] text-fg-faint font-mono break-all">
-                {row.file}
-              </code>
-            )}
+            {[row.npmPackage, row.file].filter(Boolean).map((text) => (
+              <code key={text} className="text-[10px] text-fg-faint font-mono break-all">{text}</code>
+            ))}
             {onConfigureCredentials && (
               <button
                 type="button"
@@ -658,7 +567,7 @@ function PackageListRow({
               />
               enabled
             </label>
-          ) : row.kind === "builtin" && row.category === ALWAYS_ON_BUILTIN_CATEGORY ? (
+          ) : isAlwaysOn(row) ? (
             <span
               className="text-[11px] text-fg-faint flex items-center gap-1"
               title="Every agent can always list/read/write skills — this category can't be turned off"
@@ -680,9 +589,7 @@ function PackageListRow({
         </div>
       </div>
 
-      {expanded && row.toolNames.length > 0 && (
-        <ExpandedToolList toolNames={row.toolNames} />
-      )}
+      {expanded && row.toolNames.length > 0 && <ExpandedToolList toolNames={row.toolNames} />}
       {expanded && row.kind === "npm" && row.packageImport && (
         <div className="mt-2 ml-6 text-[11px] text-fg-faint font-mono break-all">
           {row.packageImport}
@@ -695,11 +602,7 @@ function PackageListRow({
   );
 }
 
-// Renders the flat list of tool names under an expanded row, grouped by
-// third-party provider (Gmail / Outlook / iCloud / Other). Categories
-// that span a single provider render as one box; wide categories like
-// "Mail" that touch several vendors break out into per-provider blocks
-// so the user can eyeball which brand each tool belongs to.
+// Tool names grouped by third-party provider so multi-vendor categories (e.g. Mail) break out per brand.
 function ExpandedToolList({ toolNames }: { toolNames: string[] }) {
   const groups = groupByProvider(toolNames, (n) => n);
   return (
@@ -707,9 +610,7 @@ function ExpandedToolList({ toolNames }: { toolNames: string[] }) {
       {groups.map((g) => (
         <div key={g.provider} className="rounded-md border border-border/60 bg-surface-3/40 p-1.5">
           <div className="flex items-center gap-1.5 mb-1 text-[10px] uppercase tracking-wide text-fg-subtle">
-            {g.provider !== OTHER_PROVIDER_KEY && (
-              <ProviderLogo name={g.provider} size={11} />
-            )}
+            {g.provider !== OTHER_PROVIDER_KEY && <ProviderLogo name={g.provider} size={11} />}
             <span className="font-medium">{g.label}</span>
             <span className="text-fg-faint normal-case tracking-normal">({g.items.length})</span>
           </div>
@@ -732,92 +633,72 @@ function ExpandedToolList({ toolNames }: { toolNames: string[] }) {
   );
 }
 
-interface DropInEditorProps {
-  tool: ExternalToolInfo;
-  onSaved: () => void | Promise<void>;
-}
+type SecretField = ExternalToolInfo["secrets"][number];
+type ConfigField = ExternalToolInfo["config"][number];
+type Values = Record<string, string>;
 
-function useDropInSettings({ tool, onSaved }: DropInEditorProps) {
-  const [secretValues, setSecretValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(tool.secrets.map((s) => [s.key, s.is_set ? SECRET_MASK : ""])),
-  );
-  const [savingSecrets, setSavingSecrets] = useState(false);
-  const [secretErr, setSecretErr] = useState<string | null>(null);
-  const [secretStatus, setSecretStatus] = useState<string | null>(null);
+const secretInitial = (s: SecretField) => (s.is_set ? SECRET_MASK : "");
+const configInitial = (s: ConfigField) => s.value ?? s.default ?? "";
 
-  const [configValues, setConfigValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(tool.config.map((s) => [s.key, s.value ?? s.default ?? ""])),
-  );
-  const [savingConfig, setSavingConfig] = useState(false);
-  const [configErr, setConfigErr] = useState<string | null>(null);
-  const [configStatus, setConfigStatus] = useState<string | null>(null);
+function useFieldForm<F extends { key: string }>(toolName: string, fields: F[], initial: (field: F) => string) {
+  const toValues = () => Object.fromEntries(fields.map((f) => [f.key, initial(f)]));
+  const [values, setValues] = useState<Values>(toValues);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    setSecretValues(
-      Object.fromEntries(tool.secrets.map((s) => [s.key, s.is_set ? SECRET_MASK : ""])),
-    );
-  }, [tool.name, tool.secrets]);
+    setValues(Object.fromEntries(fields.map((f) => [f.key, initial(f)])));
+  }, [toolName, fields, initial]);
 
-  useEffect(() => {
-    setConfigValues(
-      Object.fromEntries(tool.config.map((s) => [s.key, s.value ?? s.default ?? ""])),
-    );
-  }, [tool.name, tool.config]);
-
-  async function saveSecrets() {
-    setSavingSecrets(true);
-    setSecretErr(null);
-    setSecretStatus(null);
+  async function save(persist: (values: Values) => Promise<void>, success: string) {
+    setSaving(true);
+    setError(null);
+    setStatus(null);
     try {
-      const payload: Record<string, string> = {};
-      for (const s of tool.secrets) {
-        const v = secretValues[s.key];
-        if (v === undefined) continue;
-        if (v === SECRET_MASK) continue;
-        payload[s.key] = v;
-      }
-      await api.extensions.saveToolSecrets(tool.name, payload);
-      await onSaved();
-      setSecretStatus("Credentials saved.");
+      await persist(values);
+      setStatus(success);
     } catch (e) {
-      setSecretErr(errorMessage(e));
+      setError(errorMessage(e));
     } finally {
-      setSavingSecrets(false);
+      setSaving(false);
     }
   }
 
-  async function saveConfig() {
-    setSavingConfig(true);
-    setConfigErr(null);
-    setConfigStatus(null);
-    try {
-      const payload: Record<string, string> = {};
-      for (const s of tool.config) {
-        const v = configValues[s.key];
-        if (v !== undefined) payload[s.key] = v;
-      }
-      await api.extensions.saveToolConfig(tool.name, payload);
-      await onSaved();
-      setConfigStatus("Configuration saved.");
-    } catch (e) {
-      setConfigErr(errorMessage(e));
-    } finally {
-      setSavingConfig(false);
-    }
-  }
-
-  return {
-    secretValues, setSecretValues, savingSecrets, secretErr, secretStatus, saveSecrets,
-    configValues, setConfigValues, savingConfig, configErr, configStatus, saveConfig,
-  };
+  const setValue = (key: string, value: string) => setValues((v) => ({ ...v, [key]: value }));
+  return { values, setValue, saving, error, status, save };
 }
 
-function DropInSecretsEditor(props: DropInEditorProps) {
-  const { tool } = props;
-  const {
-    secretValues, setSecretValues, savingSecrets, secretErr, secretStatus, saveSecrets,
-    configValues, setConfigValues, savingConfig, configErr, configStatus, saveConfig,
-  } = useDropInSettings(props);
+function FieldBlock({ icon, title, form, onSave, saveLabel, hint, children }: {
+  icon: ReactNode;
+  title: string;
+  form: { saving: boolean; error: string | null; status: string | null };
+  onSave: () => void;
+  saveLabel: string;
+  hint: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1 text-[11px] text-fg-faint">
+        {icon} {title}
+      </div>
+      {children}
+      <ToolSettingsStatus status={form.status} error={form.error} />
+      <ToolSettingsActionRow
+        onSave={onSave}
+        saving={form.saving}
+        saveLabel={saveLabel}
+        savingLabel="Saving..."
+        hint={hint}
+      />
+    </div>
+  );
+}
+
+function DropInSecretsEditor({ tool, onSaved }: { tool: ExternalToolInfo; onSaved: () => void | Promise<void> }) {
+  const secrets = useFieldForm(tool.name, tool.secrets, secretInitial);
+  const config = useFieldForm(tool.name, tool.config, configInitial);
   if (tool.secrets.length === 0 && tool.config.length === 0) {
     return (
       <p className="mt-2 ml-6 text-[11px] text-fg-faint">
@@ -825,20 +706,39 @@ function DropInSecretsEditor(props: DropInEditorProps) {
       </p>
     );
   }
+
+  const saveSecrets = () => secrets.save(async (values) => {
+    const payload = Object.fromEntries(tool.secrets
+      .map((s) => [s.key, values[s.key]] as const)
+      .filter(([, v]) => v !== undefined && v !== SECRET_MASK));
+    await api.extensions.saveToolSecrets(tool.name, payload);
+    await onSaved();
+  }, "Credentials saved.");
+
+  const saveConfig = () => config.save(async (values) => {
+    const payload = Object.fromEntries(tool.config
+      .map((s) => [s.key, values[s.key]] as const)
+      .filter(([, v]) => v !== undefined));
+    await api.extensions.saveToolConfig(tool.name, payload);
+    await onSaved();
+  }, "Configuration saved.");
+
   return (
     <div className="mt-2 ml-6 border-l border-border/60 pl-3 space-y-4">
       {tool.secrets.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1 text-[11px] text-fg-faint">
-            <KeyRound size={11} /> Credentials
-          </div>
+        <FieldBlock
+          icon={<KeyRound size={11} />}
+          title="Credentials"
+          form={secrets}
+          onSave={() => { void saveSecrets(); }}
+          saveLabel="Save credentials"
+          hint="Leave a field empty to clear it. Stored encrypted at rest."
+        >
           {tool.secrets.map((s) => (
             <label key={s.key} className="block">
               <span className="text-xs text-fg-subtle">
                 {s.label ?? s.key}
-                {s.required && (
-                  <span className="text-rose-600 dark:text-rose-400 ml-0.5">*</span>
-                )}
+                {s.required && <span className="text-rose-600 dark:text-rose-400 ml-0.5">*</span>}
               </span>
               {s.description && (
                 <span className="block text-[11px] text-fg-faint">{s.description}</span>
@@ -846,10 +746,8 @@ function DropInSecretsEditor(props: DropInEditorProps) {
               <input
                 type="password"
                 autoComplete="off"
-                value={secretValues[s.key] ?? ""}
-                onChange={(e) =>
-                  setSecretValues((v) => ({ ...v, [s.key]: e.target.value }))
-                }
+                value={secrets.values[s.key] ?? ""}
+                onChange={(e) => secrets.setValue(s.key, e.target.value)}
                 onFocus={(e) => {
                   if (e.currentTarget.value === SECRET_MASK) e.currentTarget.select();
                 }}
@@ -858,22 +756,18 @@ function DropInSecretsEditor(props: DropInEditorProps) {
               />
             </label>
           ))}
-          <ToolSettingsStatus status={secretStatus} error={secretErr} />
-          <ToolSettingsActionRow
-            onSave={() => { void saveSecrets(); }}
-            saving={savingSecrets}
-            saveLabel="Save credentials"
-            savingLabel="Saving..."
-            hint="Leave a field empty to clear it. Stored encrypted at rest."
-          />
-        </div>
+        </FieldBlock>
       )}
 
       {tool.config.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1 text-[11px] text-fg-faint">
-            <Settings size={11} /> Configuration
-          </div>
+        <FieldBlock
+          icon={<Settings size={11} />}
+          title="Configuration"
+          form={config}
+          onSave={() => { void saveConfig(); }}
+          saveLabel="Save configuration"
+          hint="Leave a field empty to reset to default."
+        >
           {tool.config.map((s) => (
             <ToolSettingInput
               key={s.key}
@@ -881,20 +775,12 @@ function DropInSecretsEditor(props: DropInEditorProps) {
               hint={s.description}
               required={s.required}
               type={s.type}
-              value={configValues[s.key] ?? ""}
-              onChange={(v) => setConfigValues((prev) => ({ ...prev, [s.key]: v }))}
+              value={config.values[s.key] ?? ""}
+              onChange={(v) => config.setValue(s.key, v)}
               placeholder={s.default ?? "not configured"}
             />
           ))}
-          <ToolSettingsStatus status={configStatus} error={configErr} />
-          <ToolSettingsActionRow
-            onSave={() => { void saveConfig(); }}
-            saving={savingConfig}
-            saveLabel="Save configuration"
-            savingLabel="Saving..."
-            hint="Leave a field empty to reset to default."
-          />
-        </div>
+        </FieldBlock>
       )}
     </div>
   );

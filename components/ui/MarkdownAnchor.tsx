@@ -9,10 +9,7 @@ export type MarkdownAnchorProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   node?: unknown;
 };
 
-// Rendered markdown links leave the app in a new window so a click can never
-// navigate the SPA away from its state. In-app links (tab/hash/thread routes)
-// keep switching in place, and in-app actions (image lightbox, local-file
-// preview) keep their own handlers in MessageContent's renderer.
+// External markdown links open in a new window; in-app links and actions keep their own handling.
 export function MarkdownAnchor({ href, children, ...rest }: MarkdownAnchorProps): ReactNode {
   if (!href) return children;
   const anchorProps = { ...rest };

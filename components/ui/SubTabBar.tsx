@@ -3,17 +3,9 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
-// Shared horizontal sub-tab strip used by Settings / Tools / Credentials.
-// Two iOS-Safari-PWA contracts the hand-rolled strips kept getting wrong:
-//   - tabs MUST be `shrink-0` so the strip overflows when the labels
-//     don't fit, otherwise flexbox compresses them and there is nothing
-//     for the user to scroll to.
-//   - container MUST have `touch-pan-x` so horizontal swipes scroll the
-//     strip while vertical swipes bubble up to scroll the page. With
-//     `pan-y` the browser only consumes vertical panning on this element
-//     and horizontal swipes do nothing — the strip looked stuck.
-// The scrollbar is hidden, so mouse users get wheel-to-horizontal mapping and
-// edge arrows that appear only while there is more to reveal.
+// Shared horizontal sub-tab strip. iOS-Safari-PWA contracts: tabs stay `shrink-0` so the strip
+// overflows, and the container keeps `touch-pan-x` so horizontal swipes scroll it.
+// The scrollbar is hidden; mouse users get wheel-to-horizontal mapping and edge arrows.
 
 export interface SubTabItem<T extends string> {
   id: T;
@@ -29,12 +21,7 @@ export interface SubTabBarProps<T extends string> {
   ariaLabel: string;
 }
 
-export function SubTabBar<T extends string>({
-  tabs,
-  active,
-  onChange,
-  ariaLabel,
-}: SubTabBarProps<T>) {
+export function SubTabBar<T extends string>({ tabs, active, onChange, ariaLabel }: SubTabBarProps<T>) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
@@ -53,9 +40,7 @@ export function SubTabBar<T extends string>({
     el.addEventListener("scroll", measure, { passive: true });
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     ro?.observe(el);
-    // Vertical wheel ticks scroll the strip sideways; trackpad horizontal
-    // gestures (deltaX) are left alone, and the page scrolls normally once
-    // the strip hits an end.
+    // Vertical wheel ticks scroll the strip sideways until it hits an end; deltaX gestures are left alone.
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
       const max = el.scrollWidth - el.clientWidth;
@@ -73,8 +58,7 @@ export function SubTabBar<T extends string>({
     };
   }, [measure, tabs.length]);
 
-  // Reveal the active tab by moving only the strip; scrollIntoView can also
-  // scroll ancestors and jump the page.
+  // Reveal the active tab by moving only the strip (scrollIntoView could jump the page).
   useEffect(() => {
     const el = scrollerRef.current;
     const tab = el?.querySelector<HTMLElement>('[aria-selected="true"]');
@@ -96,12 +80,13 @@ export function SubTabBar<T extends string>({
   const onKeyDown = (e: KeyboardEvent) => {
     if (tabs.length === 0) return;
     const idx = Math.max(0, tabs.findIndex((t) => t.id === active));
-    let next = -1;
-    if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = tabs.length - 1;
-    if (next < 0) return;
+    const next = ({
+      ArrowRight: (idx + 1) % tabs.length,
+      ArrowLeft: (idx - 1 + tabs.length) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    } as Record<string, number>)[e.key];
+    if (next === undefined) return;
     e.preventDefault();
     onChange(tabs[next].id);
     scrollerRef.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
@@ -120,10 +105,7 @@ export function SubTabBar<T extends string>({
           const selected = t.id === active;
           // Keep the strip reachable by keyboard even if `active` isn't listed.
           const tabbable = selected || (i === 0 && !tabs.some((x) => x.id === active));
-          // Pin the accessible name to the textual label so a transient
-          // badge (StatusDot with aria-label="Needs setup") can't append
-          // to the tab's accessible name and break `getByRole("tab",
-          // { name, exact: true })` once the attention hook resolves.
+          // Pin the accessible name to the text label so a transient badge can't change it.
           const ariaLabelText = typeof t.label === "string" ? t.label : undefined;
           return (
             <button
@@ -134,12 +116,10 @@ export function SubTabBar<T extends string>({
               aria-label={ariaLabelText}
               tabIndex={tabbable ? 0 : -1}
               onClick={() => onChange(t.id)}
-              className={
-                "control-tap touch-manipulation shrink-0 inline-flex items-center gap-1.5 py-2.5 text-sm whitespace-nowrap border-b-2 -mb-px transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent " +
-                (selected
+              className={`control-tap touch-manipulation shrink-0 inline-flex items-center gap-1.5 py-2.5 text-sm whitespace-nowrap border-b-2 -mb-px transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
+                selected
                   ? "border-[var(--accent)] text-[var(--text-primary)] font-medium"
-                  : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]")
-              }
+                  : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
             >
               {t.icon && <span className="text-fg-subtle">{t.icon}</span>}
               <span>{t.label}</span>
@@ -161,12 +141,8 @@ function EdgeArrow({ side, onClick }: { side: "left" | "right"; onClick: () => v
       type="button"
       aria-label={`Scroll tabs ${side}`}
       onClick={onClick}
-      className={
-        "absolute inset-y-0 w-8 flex items-center text-fg-muted hover:text-fg from-[var(--bg-secondary)] via-[var(--bg-secondary)] to-transparent " +
-        (side === "left"
-          ? "bg-gradient-to-r left-0 justify-start pl-1"
-          : "bg-gradient-to-l right-0 justify-end pr-1")
-      }
+      className={`absolute inset-y-0 w-8 flex items-center text-fg-muted hover:text-fg from-[var(--bg-secondary)] via-[var(--bg-secondary)] to-transparent ${
+        side === "left" ? "bg-gradient-to-r left-0 justify-start pl-1" : "bg-gradient-to-l right-0 justify-end pr-1"}`}
     >
       <Icon size={14} />
     </button>

@@ -7,9 +7,7 @@ interface Props {
   selectedModel: ModelConfig | undefined;
 }
 
-// ADR-0043. Per-agent override of the hot / warm / facts split.
-// Bar shows the effective value (override or model fallback);
-// "Inherit from model" link clears the override.
+// ADR-0043. Per-agent hot / warm / facts override; "Inherit from model" clears it.
 export function TierOverrideField({ form, selectedModel }: Props) {
   const fallback = {
     hot: selectedModel?.params?.context_tier_proportions?.hot ?? 60,

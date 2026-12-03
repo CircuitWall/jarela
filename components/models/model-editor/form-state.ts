@@ -17,9 +17,7 @@ export function useIdentityState(model: ModelConfig | undefined, initialProvider
   return { isEdit, model, name, setName, nameTouched, setNameTouched, provider, setProvider, providers, modelId, setModelId };
 }
 
-export function useCredentialState(
-  model: ModelConfig | undefined, provider: string, isEdit: boolean,
-) {
+export function useCredentialState(model: ModelConfig | undefined, provider: string, isEdit: boolean) {
   const [credentialId, setCredentialId] = useState<string | null>(model?.credential_id ?? null);
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [credentialDialogOpen, setCredentialDialogOpen] = useState(false);
@@ -29,8 +27,7 @@ export function useCredentialState(
     () => credentials.filter((c) => c.provider === integrationName),
     [credentials, integrationName],
   );
-  // Default to first matching credential on new configs; drop binding when
-  // provider switch invalidates the current pick.
+  // New configs default to the first matching credential; a provider switch drops an invalid pick.
   useEffect(() => {
     if (isEdit || credentialId || providerCredentials.length === 0) return;
     setCredentialId(providerCredentials[0].id);
@@ -47,8 +44,7 @@ export function useCredentialState(
   };
 }
 
-// max_tools / tool_bind_budget live in the free-form params JSON and are not
-// part of the typed ModelConfig params shape, so read them through a record.
+// max_tools / tool_bind_budget live in the free-form params JSON, outside the typed params shape.
 function paramText(params: ModelConfig["params"] | undefined, key: string): string {
   const value = (params as Record<string, unknown> | undefined)?.[key];
   return value === undefined || value === null ? "" : String(value);
@@ -57,9 +53,7 @@ function paramText(params: ModelConfig["params"] | undefined, key: string): stri
 export function useParamsState(model: ModelConfig | undefined) {
   const [apiKey, setApiKey] = useState(model?.params.api_key === "***" ? "" : (model?.params.api_key ?? ""));
   const [baseUrl, setBaseUrl] = useState(model?.params.base_url ?? "");
-  const [extraHeaders, setExtraHeaders] = useState(
-    model?.params.extra_headers ? JSON.stringify(model.params.extra_headers, null, 2) : "",
-  );
+  const [extraHeaders, setExtraHeaders] = useState(model?.params.extra_headers ? JSON.stringify(model.params.extra_headers, null, 2) : "");
   const [temperature, setTemperature] = useState(String(model?.params.temperature ?? ""));
   const [maxTokens, setMaxTokens] = useState(String(model?.params.max_tokens ?? ""));
   const [contextWindowTokens, setContextWindowTokens] = useState(String(model?.params.context_window_tokens ?? ""));
@@ -121,50 +115,22 @@ function useProviderList(setProviders: (v: string[]) => void) {
     const names = await api.models.providers();
     if (Array.isArray(names) && names.length > 0) setProviders(names);
   }, [setProviders]);
-
-  useRefreshableLoad(
-    run,
-  );
+  useRefreshableLoad(run);
 }
 
 function useIntegrationList(setIntegrations: (v: IntegrationStatus[]) => void) {
-  const run = useCallback(async () => {
-    const res = await api.integrations.list();
-    setIntegrations(res.statuses);
-  }, [setIntegrations]);
-
-  const handleError = useCallback(() => {
-    setIntegrations([]);
-  }, [setIntegrations]);
-
-  useRefreshableLoad(
-    run,
-    handleError,
-  );
+  const run = useCallback(async () => setIntegrations((await api.integrations.list()).statuses), [setIntegrations]);
+  const handleError = useCallback(() => setIntegrations([]), [setIntegrations]);
+  useRefreshableLoad(run, handleError);
 }
 
 function useCredentialList(setCredentials: (v: Credential[]) => void) {
-  const run = useCallback(async () => {
-    setCredentials(await api.credentials.list({ type: "integration" }));
-  }, [setCredentials]);
-
-  const handleError = useCallback(() => {
-    setCredentials([]);
-  }, [setCredentials]);
-
-  const refresh = useRefreshableLoad(
-    run,
-    handleError,
-    "jarela:credentials-changed",
-  );
-  return refresh;
+  const run = useCallback(async () => setCredentials(await api.credentials.list({ type: "integration" })), [setCredentials]);
+  const handleError = useCallback(() => setCredentials([]), [setCredentials]);
+  return useRefreshableLoad(run, handleError, "jarela:credentials-changed");
 }
 
-function useRefreshableLoad(
-  run: () => Promise<void>,
-  onError?: () => void,
-  eventName?: string,
-) {
+function useRefreshableLoad(run: () => Promise<void>, onError?: () => void, eventName?: string) {
   const refresh = useCallback(async () => {
     try {
       await run();

@@ -101,11 +101,7 @@ function CatalogRow({ model, form }: { model: CatalogModel; form: ModelEditorFor
 export function applyCatalogPick(model: CatalogModel, form: ModelEditorForm) {
   form.setModelId(model.id);
   if (!form.nameTouched && !form.isEdit) form.setName(model.id);
-  // Show the catalog's sizing, but never write it into the saved params: a
-  // stamped number becomes indistinguishable from a deliberate cap, so it
-  // stops following the model when the provider raises its limits (every
-  // config picked before 6468c2e6 kept generating 8k tokens for DeepSeek V4).
-  // Empty fields mean "automatic", which the runtime resolves per turn.
+  // Show catalog sizing but never persist it: a stamped number would stop following provider limit changes.
   form.setAutoContextWindowTokens(model.context_length ? String(model.context_length) : null);
   form.setAutoMaxTokens(model.max_output_tokens ? String(model.max_output_tokens) : null);
   form.setShowCatalog(false);

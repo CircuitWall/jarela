@@ -99,14 +99,11 @@ function TokenBar({ point, idx, maxTotal, barsReady, hovered, selected, onHover,
   const totalHeight = hasData && maxTotal > 0 ? Math.max(4, Math.round((total / maxTotal) * 132)) : 0;
   const inputHeight = hasData ? Math.round((point.input_tokens_est / total) * totalHeight) : 0;
   const outputHeight = hasData ? Math.max(0, totalHeight - inputHeight) : 0;
-  // Subdivide the input portion by measured tier breakdown when the day
-  // has at least one snapshotted assistant turn. Legacy days (measured
-  // input == 0) fall back to a solid violet block.
+  // Days with measured tier data split the input block by tier; legacy days render solid violet.
   const tier = point.tier_tokens;
   const tierTotal = tier?.measured_input_tokens ?? 0;
-  const hotPx = tierTotal > 0 ? Math.round((tier.hot_tokens / tierTotal) * inputHeight) : 0;
-  const warmPx = tierTotal > 0 ? Math.round((tier.warm_tokens / tierTotal) * inputHeight) : 0;
-  const factsPx = tierTotal > 0 ? Math.round((tier.facts_tokens / tierTotal) * inputHeight) : 0;
+  const share = (tokens: number) => (tierTotal > 0 ? Math.round((tokens / tierTotal) * inputHeight) : 0);
+  const [hotPx, warmPx, factsPx] = [share(tier?.hot_tokens), share(tier?.warm_tokens), share(tier?.facts_tokens)];
   const overheadPx = tierTotal > 0 ? Math.max(0, inputHeight - hotPx - warmPx - factsPx) : 0;
   const clickable = !!onSelectDay && hasData;
   const tieredSegments = [
@@ -116,6 +113,10 @@ function TokenBar({ point, idx, maxTotal, barsReady, hovered, selected, onHover,
     { color: TIER_COLORS.overhead, height: overheadPx, delay: 66 },
   ];
   const stagger = Math.min(idx * 8, 160);
+  const grow = (height: number, delay: number) => ({
+    height: barsReady ? `${height}px` : "0px",
+    transition: `height 360ms cubic-bezier(0.2, 0.8, 0.2, 1) ${stagger + delay}ms`,
+  });
 
   return (
     <div
@@ -143,33 +144,13 @@ function TokenBar({ point, idx, maxTotal, barsReady, hovered, selected, onHover,
       }`}>
         {hasData ? (
           <>
-            <div
-              className="w-full bg-gradient-to-t from-amber-500 to-amber-300"
-              style={{
-                height: barsReady ? `${outputHeight}px` : "0px",
-                transition: `height 360ms cubic-bezier(0.2, 0.8, 0.2, 1) ${stagger}ms`,
-              }}
-            />
+            <div className="w-full bg-gradient-to-t from-amber-500 to-amber-300" style={grow(outputHeight, 0)} />
             {tierTotal > 0 ? (
               tieredSegments.map((seg, i) => (
-                <div
-                  key={i}
-                  className="w-full"
-                  style={{
-                    background: seg.color,
-                    height: barsReady ? `${seg.height}px` : "0px",
-                    transition: `height 360ms cubic-bezier(0.2, 0.8, 0.2, 1) ${stagger + seg.delay}ms`,
-                  }}
-                />
+                <div key={i} className="w-full" style={{ background: seg.color, ...grow(seg.height, seg.delay) }} />
               ))
             ) : (
-              <div
-                className="w-full bg-gradient-to-t from-indigo-500 to-violet-400"
-                style={{
-                  height: barsReady ? `${inputHeight}px` : "0px",
-                  transition: `height 360ms cubic-bezier(0.2, 0.8, 0.2, 1) ${stagger + 30}ms`,
-                }}
-              />
+              <div className="w-full bg-gradient-to-t from-indigo-500 to-violet-400" style={grow(inputHeight, 30)} />
             )}
           </>
         ) : null}
@@ -181,10 +162,9 @@ function TokenBar({ point, idx, maxTotal, barsReady, hovered, selected, onHover,
 function TokenChartLegend({ active }: { active: DashboardMetrics["series"][number] | null }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
-      <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: TIER_COLORS.hot }} />hot</span>
-      <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: TIER_COLORS.warm }} />warm</span>
-      <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: TIER_COLORS.facts }} />facts</span>
-      <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: TIER_COLORS.overhead }} />overhead</span>
+      {(["hot", "warm", "facts", "overhead"] as const).map((key) => (
+        <span key={key} className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: TIER_COLORS[key] }} />{key}</span>
+      ))}
       <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-violet-400" />input (est)</span>
       <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-400" />output</span>
       {active && (
@@ -214,15 +194,14 @@ export function InteractiveCostChart({ series, currencyInfo, selectedDay, onSele
   const padX = 24;
   const padY = 22;
   const maxCost = Math.max(0.000001, ...series.map((s) => convertUsd(s.estimated_cost_usd, currencyInfo)));
+  const gridY = (frac: number) => padY + (1 - frac) * (height - padY * 2);
 
-  const points = series.map((p, idx) => {
-    const x = series.length <= 1
-      ? width / 2
-      : padX + (idx / (series.length - 1)) * (width - (padX * 2));
-    const converted = convertUsd(p.estimated_cost_usd, currencyInfo);
-    const y = height - padY - ((converted / maxCost) * (height - (padY * 2)));
-    return { x, y, p, idx };
-  });
+  const points = series.map((p, idx) => ({
+    x: series.length <= 1 ? width / 2 : padX + (idx / (series.length - 1)) * (width - (padX * 2)),
+    y: height - padY - ((convertUsd(p.estimated_cost_usd, currencyInfo) / maxCost) * (height - (padY * 2))),
+    p,
+    idx,
+  }));
 
   const polyline = points.map((pt) => `${pt.x},${pt.y}`).join(" ");
   const active = hovered != null ? points[hovered] : null;
@@ -241,21 +220,14 @@ export function InteractiveCostChart({ series, currencyInfo, selectedDay, onSele
     <div>
       <div className="relative rounded-xl bg-[var(--bg-primary)]/35 p-2">
         <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-48" role="img" aria-label="Estimated cost over time">
-          {[0.25, 0.5, 0.75].map((frac) => {
-            const y = padY + (1 - frac) * (height - padY * 2);
-            return (
-              <line key={frac} x1={padX} y1={y} x2={width - padX} y2={y} stroke="rgba(148,163,184,0.12)" strokeWidth="1" strokeDasharray="3 4" />
-            );
-          })}
-          {[0.25, 0.5, 0.75, 1].map((frac) => {
-            const y = padY + (1 - frac) * (height - padY * 2);
-            const value = maxCost * frac;
-            return (
-              <text key={`tick-${frac}`} x={padX - 4} y={y + 3} textAnchor="end" fill="currentColor" className="fill-[var(--text-secondary)] text-[8px]">
-                {formatMoneyCompact(value / (currencyInfo.rate_from_usd || 1), currencyInfo)}
-              </text>
-            );
-          })}
+          {[0.25, 0.5, 0.75].map((frac) => (
+            <line key={frac} x1={padX} y1={gridY(frac)} x2={width - padX} y2={gridY(frac)} stroke="rgba(148,163,184,0.12)" strokeWidth="1" strokeDasharray="3 4" />
+          ))}
+          {[0.25, 0.5, 0.75, 1].map((frac) => (
+            <text key={`tick-${frac}`} x={padX - 4} y={gridY(frac) + 3} textAnchor="end" fill="currentColor" className="fill-[var(--text-secondary)] text-[8px]">
+              {formatMoneyCompact((maxCost * frac) / (currencyInfo.rate_from_usd || 1), currencyInfo)}
+            </text>
+          ))}
           <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="rgba(148,163,184,0.45)" strokeWidth="1" />
           <line x1={padX} y1={padY} x2={padX} y2={height - padY} stroke="rgba(148,163,184,0.25)" strokeWidth="1" />
           <polyline
@@ -307,9 +279,7 @@ export function InteractiveCostChart({ series, currencyInfo, selectedDay, onSele
           window total {formatMoney(series.reduce((sum, s) => sum + s.estimated_cost_usd, 0), currencyInfo)}
         </span>
       </div>
-      {detailPoint ? (
-        <CostBreakdown costs={detailPoint.p.cost_breakdown} currencyInfo={currencyInfo} />
-      ) : null}
+      {detailPoint && <CostBreakdown costs={detailPoint.p.cost_breakdown} currencyInfo={currencyInfo} />}
     </div>
   );
 }

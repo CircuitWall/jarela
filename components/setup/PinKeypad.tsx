@@ -4,13 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Logo } from "@/components/ui/Logo";
 import { errorMessage } from "@/lib/utils/error";
 
-// Shared 6-digit PIN keypad used by both the decrypt splash (master key
-// locked at boot) and the screen-lock overlay (idle timer fired). The
-// only differences between the two states are (a) the endpoint hit
-// (b) the copy on screen and (c) what happens after success. Everything
-// else — keypad layout, dot strip, rate-limit handling, keyboard
-// support, error mapping — is identical, so the two were collapsed into
-// one component to avoid drift.
+// Shared 6-digit PIN keypad for the decrypt splash and the screen-lock overlay; only endpoint, copy and onSuccess differ.
 
 const PIN_LENGTH = 6;
 
@@ -27,6 +21,11 @@ interface ModeConfig {
   subtitle: string;
   busyLabel: string;
 }
+
+const STATUS_ERRORS: Record<number, string> = {
+  401: "Wrong PIN. Try again.",
+  400: "Invalid PIN format.",
+};
 
 const MODES: Record<PinKeypadMode, ModeConfig> = {
   decrypt: {
@@ -45,20 +44,7 @@ const MODES: Record<PinKeypadMode, ModeConfig> = {
 
 export function PinKeypad({ mode, onSuccess }: PinKeypadProps) {
   const cfg = MODES[mode];
-  const { digits, error, submitting, retryAfterSec, append, backspace } = usePinEntry(cfg.endpoint, onSuccess);
-
-  return (
-    <PinKeypadView
-      mode={mode}
-      cfg={cfg}
-      digits={digits}
-      error={error}
-      submitting={submitting}
-      retryAfterSec={retryAfterSec}
-      append={append}
-      backspace={backspace}
-    />
-  );
+  return <PinKeypadView mode={mode} cfg={cfg} {...usePinEntry(cfg.endpoint, onSuccess)} />;
 }
 
 function usePinEntry(endpoint: string, onSuccess: () => void) {
@@ -66,11 +52,7 @@ function usePinEntry(endpoint: string, onSuccess: () => void) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [retryAfterSec, setRetryAfterSec] = useState(0);
-  // Hard guard against parallel submits. setState updaters can run more
-  // than once (dev StrictMode, concurrent rendering), so if `submit`
-  // were called from inside `setDigits` we'd POST twice and the second
-  // request would race the first into `unlockMasterKey()` after state
-  // already flipped to unlocked — the route would 500.
+  // Hard guard against parallel submits: a duplicate POST would race `unlockMasterKey()` and 500.
   const submittingRef = useRef(false);
 
   const submit = useCallback(
@@ -89,14 +71,8 @@ function usePinEntry(endpoint: string, onSuccess: () => void) {
           onSuccess();
           return;
         }
-        const body = (await res.json().catch(() => ({}))) as {
-          error?: string;
-          retry_after_ms?: number;
-        };
-        // Goal-state convergence: both endpoints can return 409 when the
-        // server already reached the target state (decrypt → master key
-        // already unlocked; unlock → screen not locked). Treat as success
-        // rather than surfacing a confusing error.
+        const body = (await res.json().catch(() => ({}))) as { error?: string; retry_after_ms?: number };
+        // 409 means the server already reached the target state; treat it as success.
         if (res.status === 409 && (body.error === "not-locked" || body.error === "no-pin")) {
           onSuccess();
           return;
@@ -104,12 +80,8 @@ function usePinEntry(endpoint: string, onSuccess: () => void) {
         if (res.status === 429 && typeof body.retry_after_ms === "number") {
           setRetryAfterSec(Math.ceil(body.retry_after_ms / 1000));
           setError("Too many attempts. Try again later.");
-        } else if (res.status === 401) {
-          setError("Wrong PIN. Try again.");
-        } else if (res.status === 400) {
-          setError("Invalid PIN format.");
         } else {
-          setError(body.error ?? `Error (${res.status})`);
+          setError(STATUS_ERRORS[res.status] ?? body.error ?? `Error (${res.status})`);
         }
         setDigits("");
       } catch (err) {
@@ -161,9 +133,7 @@ function usePinEntry(endpoint: string, onSuccess: () => void) {
 
   useEffect(() => {
     if (retryAfterSec <= 0) return;
-    const t = setInterval(() => {
-      setRetryAfterSec((s) => (s > 0 ? s - 1 : 0));
-    }, 1000);
+    const t = setInterval(() => setRetryAfterSec((s) => (s > 0 ? s - 1 : 0)), 1000);
     return () => clearInterval(t);
   }, [retryAfterSec]);
 
@@ -179,10 +149,7 @@ function PinKeypadView({
   return (
     <div
       className="fixed inset-0 z-[1000] flex flex-col items-center justify-center gap-6 bg-surface text-fg animate-in fade-in duration-200"
-      style={{
-        paddingTop: "env(safe-area-inset-top)",
-        paddingBottom: "env(safe-area-inset-bottom)",
-      }}
+      style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}
       data-pin-mode={mode}
     >
       <Logo className="h-16 w-auto" />
@@ -202,35 +169,13 @@ function PinKeypadView({
         </div>
 
         <div className="grid grid-cols-3 gap-2">
-          {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-            <PinKey
-              key={d}
-              digit={d}
-              onPress={() => append(d)}
-              disabled={submitting || retryAfterSec > 0}
-            />
-          ))}
-          <div />
-          <PinKey
-            digit="0"
-            onPress={() => append("0")}
-            disabled={submitting || retryAfterSec > 0}
-          />
-          <PinKey
-            digit={"\u2190"}
-            onPress={backspace}
-            disabled={submitting || digits.length === 0}
-            ariaLabel="Backspace"
-          />
+          {["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0"].map((d) => (d
+            ? <PinKey key={d} digit={d} onPress={() => append(d)} disabled={submitting || retryAfterSec > 0} />
+            : <div key="spacer" />))}
+          <PinKey digit={"\u2190"} onPress={backspace} disabled={submitting || digits.length === 0} ariaLabel="Backspace" />
         </div>
 
-        <p
-          className={`mt-4 min-h-[1.5rem] text-center text-xs ${
-            error ? "text-red-400" : "text-fg-faint"
-          }`}
-          role="status"
-          aria-live="polite"
-        >
+        <p className={`mt-4 min-h-[1.5rem] text-center text-xs ${error ? "text-red-400" : "text-fg-faint"}`} role="status" aria-live="polite">
           {retryAfterSec > 0
             ? `Try again in ${retryAfterSec}s`
             : error ?? (submitting ? cfg.busyLabel : "\u00A0")}
@@ -240,17 +185,7 @@ function PinKeypadView({
   );
 }
 
-function PinKey({
-  digit,
-  onPress,
-  disabled,
-  ariaLabel,
-}: {
-  digit: string;
-  onPress: () => void;
-  disabled: boolean;
-  ariaLabel?: string;
-}) {
+function PinKey({ digit, onPress, disabled, ariaLabel }: { digit: string; onPress: () => void; disabled: boolean; ariaLabel?: string }) {
   return (
     <button
       type="button"

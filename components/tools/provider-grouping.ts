@@ -1,23 +1,10 @@
-// Group a flat list of tool names (or tool objects) by the third-party
-// provider each one belongs to. Providers are detected from the tool's
-// underscore-separated name via `brandSlugForToolName` — the same helper
-// the model provider surface uses to render brand marks. Tools whose
-// prefix doesn't match a known provider fall into an "Other" bucket.
-//
-// Used by both the Tools panel (built-in category rows) and the agent-
-// permissions editor to break wide categories like "Mail" into visually
-// distinct provider boxes (Gmail / Outlook / iCloud / Other).
+// Groups tools by third-party provider (detected via `brandSlugForToolName`); unknown prefixes go to "Other".
 
 import { brandSlugForToolName } from "@/components/models/ProviderLogo";
 
 export const OTHER_PROVIDER_KEY = "__other__";
 
-/**
- * Display labels for provider slugs. Missing slugs fall back to the raw
- * slug title-cased. Keep in sync with `KNOWN_BRAND_SLUGS` in
- * `components/models/ProviderLogo.tsx` — new brands added there should
- * gain a label here so the header reads nicely.
- */
+/** Display labels for provider slugs (keep in sync with `KNOWN_BRAND_SLUGS`); others are title-cased. */
 export const PROVIDER_LABELS: Record<string, string> = {
   gmail: "Gmail",
   outlook: "Outlook",
@@ -57,7 +44,6 @@ export function providerForToolName(name: string): string {
 export function labelForProvider(slug: string): string {
   if (slug === OTHER_PROVIDER_KEY) return "Other";
   if (PROVIDER_LABELS[slug]) return PROVIDER_LABELS[slug];
-  // Fallback: title-case the slug (`some_thing` -> `Some Thing`).
   return slug
     .split(/[_\-]+/)
     .filter(Boolean)
@@ -73,37 +59,16 @@ export interface ProviderGroup<T> {
   items: T[];
 }
 
-/**
- * Group items by provider, derived from `getName(item)`. Provider order
- * follows first appearance in the input except that the "Other" bucket
- * is always appended last (empty groups are omitted). Stable within each
- * group — items keep their original relative order.
- */
-export function groupByProvider<T>(
-  items: readonly T[],
-  getName: (item: T) => string,
-): ProviderGroup<T>[] {
+/** Groups in first-appearance order with "Other" always last; items keep their relative order. */
+export function groupByProvider<T>(items: readonly T[], getName: (item: T) => string): ProviderGroup<T>[] {
   const buckets = new Map<string, T[]>();
-  const order: string[] = [];
   for (const item of items) {
     const slug = providerForToolName(getName(item));
-    let list = buckets.get(slug);
-    if (!list) {
-      list = [];
-      buckets.set(slug, list);
-      order.push(slug);
-    }
-    list.push(item);
+    const list = buckets.get(slug);
+    if (list) list.push(item);
+    else buckets.set(slug, [item]);
   }
-  // Move OTHER to the end so it always renders last.
-  const otherIdx = order.indexOf(OTHER_PROVIDER_KEY);
-  if (otherIdx !== -1 && otherIdx !== order.length - 1) {
-    order.splice(otherIdx, 1);
-    order.push(OTHER_PROVIDER_KEY);
-  }
-  return order.map((slug) => ({
-    provider: slug,
-    label: labelForProvider(slug),
-    items: buckets.get(slug)!,
-  }));
+  const order = [...buckets.keys()].filter((slug) => slug !== OTHER_PROVIDER_KEY);
+  if (buckets.has(OTHER_PROVIDER_KEY)) order.push(OTHER_PROVIDER_KEY);
+  return order.map((slug) => ({ provider: slug, label: labelForProvider(slug), items: buckets.get(slug)! }));
 }

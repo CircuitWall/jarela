@@ -41,27 +41,29 @@ function BrowserStatusPill({ status }: { status: BrowserExtensionStatus | null }
   );
 }
 
-function TabBadge({ children, tone = "muted" }: { children: React.ReactNode; tone?: "muted" | "accent" | "success" | "warn" }) {
-  const cls = {
-    muted: "bg-fg-faint/10 text-fg-subtle border-fg-faint/20",
-    accent: "bg-accent/15 text-accent border-accent/30",
-    success: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-    warn: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-  }[tone];
-  return <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9px] uppercase tracking-wide ${cls}`}>{children}</span>;
+const TONE_CLASS = {
+  muted: "bg-fg-faint/10 text-fg-subtle border-fg-faint/20",
+  accent: "bg-accent/15 text-accent border-accent/30",
+  success: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+  warn: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+};
+type Tone = keyof typeof TONE_CLASS;
+const STATUS_TONE: Partial<Record<BrowserCommandLogEntry["status"], Tone>> = {
+  succeeded: "success",
+  failed: "warn",
+  running: "accent",
+};
+
+function TabBadge({ children, tone = "muted" }: { children: React.ReactNode; tone?: Tone }) {
+  return <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full border text-[9px] uppercase tracking-wide ${TONE_CLASS[tone]}`}>{children}</span>;
 }
 
-function statusTone(status: BrowserCommandLogEntry["status"]): "muted" | "accent" | "success" | "warn" {
-  if (status === "succeeded") return "success";
-  if (status === "failed") return "warn";
-  if (status === "running") return "accent";
-  return "muted";
+function commandDetail(command: BrowserCommandLogEntry): string {
+  const phase = command.last_phase?.replace(/_/g, " ");
+  return [command.type, command.host, phase, command.error].filter(Boolean).join(" · ");
 }
 
-function humanPhase(phase: string | null): string | null {
-  if (!phase) return null;
-  return phase.replace(/_/g, " ");
-}
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function useBrowserPanel() {
   const [status, setStatus] = useState<BrowserExtensionStatus | null>(null);
@@ -88,8 +90,7 @@ function useBrowserPanel() {
       const nextHistory = await api.browser.history({ limit: 12 });
       setHistory(nextHistory.commands);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message);
+      setError(errorText(err));
       setTabs(null);
     } finally {
       setLoading(false);
@@ -103,52 +104,40 @@ function useBrowserPanel() {
     return () => clearInterval(timer);
   }, [load]);
 
-  async function activate(tab: BrowserTabInfo) {
-    setActivating(tab.tab_id);
+  async function runCommand(
+    run: () => Promise<unknown>,
+    toast: { title: string; body: string; ttl: number },
+    failure: { title: string; context: Record<string, unknown> },
+  ) {
     setError(null);
     try {
-      await api.browser.activateTab(tab.tab_id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Browser",
-        title: "Focused tab",
-        body: tabTitle(tab),
-        agent_id: null,
-        thread_id: null,
-        ttl: 2500,
-      });
+      await run();
+      pushToast({ kind: "info", source: "system", sourceLabel: "Browser", agent_id: null, thread_id: null, ...toast });
       await load(true);
     } catch (err) {
-      pushErrorToast({ title: "Couldn't focus browser tab", error: err, context: { panel: "browser", tab_id: tab.tab_id } });
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActivating(null);
+      pushErrorToast({ title: failure.title, error: err, context: { panel: "browser", ...failure.context } });
+      setError(errorText(err));
     }
+  }
+
+  async function activate(tab: BrowserTabInfo) {
+    setActivating(tab.tab_id);
+    await runCommand(
+      () => api.browser.activateTab(tab.tab_id),
+      { title: "Focused tab", body: tabTitle(tab), ttl: 2500 },
+      { title: "Couldn't focus browser tab", context: { tab_id: tab.tab_id } },
+    );
+    setActivating(null);
   }
 
   async function retry(command: BrowserCommandLogEntry) {
     setRetrying(command.cmd_id);
-    setError(null);
-    try {
-      await api.browser.retry(command.cmd_id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Browser",
-        title: "Retried browser command",
-        body: command.summary,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
-      await load(true);
-    } catch (err) {
-      pushErrorToast({ title: "Couldn't retry browser command", error: err, context: { panel: "browser", cmd_id: command.cmd_id } });
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRetrying(null);
-    }
+    await runCommand(
+      () => api.browser.retry(command.cmd_id),
+      { title: "Retried browser command", body: command.summary, ttl: 3000 },
+      { title: "Couldn't retry browser command", context: { cmd_id: command.cmd_id } },
+    );
+    setRetrying(null);
   }
 
   return { status, tabs, history, loading, refreshing, activating, retrying, error, load, activate, retry };
@@ -174,18 +163,16 @@ export function BrowserPanel() {
       <div className="workspace-gutter flex-1 overflow-y-auto no-scrollbar py-3 space-y-3">
         <div className="rounded-lg border border-border bg-surface-2 p-3">
           <div className="grid grid-cols-3 gap-2 text-xs">
-            <div>
-              <div className="text-[10px] uppercase tracking-wide text-fg-faint">Last seen</div>
-              <div className="mt-1 font-medium text-fg">{formatLastSeen(status)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wide text-fg-faint">Pending</div>
-              <div className="mt-1 font-medium text-fg">{status?.pendingCommands ?? 0}</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wide text-fg-faint">Tabs</div>
-              <div className="mt-1 font-medium text-fg">{tabs?.total ?? 0}</div>
-            </div>
+            {([
+              ["Last seen", formatLastSeen(status)],
+              ["Pending", status?.pendingCommands ?? 0],
+              ["Tabs", tabs?.total ?? 0],
+            ] as const).map(([label, value]) => (
+              <div key={label}>
+                <div className="text-[10px] uppercase tracking-wide text-fg-faint">{label}</div>
+                <div className="mt-1 font-medium text-fg">{value}</div>
+              </div>
+            ))}
           </div>
           {!status?.connected && (
             <div className="mt-3 px-2 py-1.5 rounded bg-amber-950/30 border border-amber-800 text-[11px] text-amber-700 dark:text-amber-300 inline-flex items-start gap-1.5">
@@ -259,12 +246,10 @@ export function BrowserPanel() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-medium text-fg truncate">{command.summary}</span>
-                        <TabBadge tone={statusTone(command.status)}>{command.status}</TabBadge>
+                        <TabBadge tone={STATUS_TONE[command.status] ?? "muted"}>{command.status}</TabBadge>
                         {command.risk_level === "sensitive" && <TabBadge tone="warn">sensitive</TabBadge>}
                       </div>
-                      <p className="text-[11px] text-fg-faint truncate mt-0.5">
-                        {command.type}{command.host ? ` · ${command.host}` : ""}{humanPhase(command.last_phase) ? ` · ${humanPhase(command.last_phase)}` : ""}{command.error ? ` · ${command.error}` : ""}
-                      </p>
+                      <p className="text-[11px] text-fg-faint truncate mt-0.5">{commandDetail(command)}</p>
                     </div>
                     {command.retryable && (
                       <button

@@ -10,10 +10,7 @@ const ACCENT: Record<MetaRowAccent, string> = {
   neutral: "border-border/40 text-fg-faint hover:bg-surface-3/40",
 };
 
-/**
- * Shared visual base for all inline chat metadata rows: thinking, tool calls,
- * routing decisions. Consistent shape, density, and colour vocabulary.
- */
+/** Shared visual base for inline chat metadata rows (thinking, tool calls, routing). */
 export function MetaRow({
   children,
   accent = "neutral",

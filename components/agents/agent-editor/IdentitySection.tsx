@@ -14,12 +14,7 @@ export function IdentitySection({ form }: { form: AgentEditorForm }) {
         <IconPicker form={form} />
         <label className="flex-1 block">
           <span className="text-xs text-fg-subtle mb-1 block">Name</span>
-          <TextInput
-            value={form.name}
-            onChange={(e) => form.setName(e.target.value)}
-            placeholder="e.g. Code Reviewer"
-            autoFocus
-          />
+          <TextInput value={form.name} onChange={(e) => form.setName(e.target.value)} placeholder="e.g. Code Reviewer" autoFocus />
         </label>
       </div>
       <DialogError message={form.iconError} />
@@ -36,11 +31,8 @@ export function IdentitySection({ form }: { form: AgentEditorForm }) {
               type="button"
               aria-pressed={form.usageProfile === value}
               onClick={() => form.selectUsageProfile(value)}
-              className={`text-left px-3 py-2.5 rounded-xl border transition-colors ${
-                form.usageProfile === value
-                  ? "border-accent/60 bg-accent/15 text-fg"
-                  : "border-border bg-surface-3 text-fg-muted hover:text-fg"
-              }`}
+              className={`text-left px-3 py-2.5 rounded-xl border transition-colors ${form.usageProfile === value
+                ? "border-accent/60 bg-accent/15 text-fg" : "border-border bg-surface-3 text-fg-muted hover:text-fg"}`}
             >
               <div className="text-xs font-medium">{USAGE_PROFILES[value].label}</div>
               <div className="text-[10px] text-fg-faint mt-0.5">{USAGE_PROFILES[value].hint}</div>
@@ -56,26 +48,15 @@ export function IdentitySection({ form }: { form: AgentEditorForm }) {
         </p>
         <AdaptivePersonaFields form={form} />
       </fieldset>
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Role and identity</span>
-        <MarkdownTextarea
-          className={`${FIELD_CLASS} min-h-[4rem] resize-y`}
-          value={form.identity}
-          onChange={form.setIdentity}
-          rows={3}
-          placeholder="You are a senior TypeScript engineer with deep expertise in React and Next.js…"
-        />
-      </label>
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Instructions</span>
-        <MarkdownTextarea
-          className={`${FIELD_CLASS} min-h-[4rem] resize-y`}
-          value={form.instructions}
-          onChange={form.setInstructions}
-          rows={3}
-          placeholder="Focus on code review, suggest best practices, and explain your reasoning…"
-        />
-      </label>
+      {([
+        ["Role and identity", form.identity, form.setIdentity, "You are a senior TypeScript engineer with deep expertise in React and Next.js…"],
+        ["Instructions", form.instructions, form.setInstructions, "Focus on code review, suggest best practices, and explain your reasoning…"],
+      ] as const).map(([label, value, onChange, placeholder]) => (
+        <label key={label} className="block">
+          <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
+          <MarkdownTextarea className={`${FIELD_CLASS} min-h-[4rem] resize-y`} value={value} onChange={onChange} rows={3} placeholder={placeholder} />
+        </label>
+      ))}
     </Section>
   );
 }

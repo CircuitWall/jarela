@@ -4,54 +4,36 @@ import type { AgentEditorForm } from "./useAgentEditorForm";
 import { Section } from "./Section";
 import { ToolCategoryBlock, ToolGroupBlock } from "./ToolSelection";
 
-export function ToolsSection({ form, advancedMode }: { form: AgentEditorForm; advancedMode: boolean }) {
-  void advancedMode;
+export function ToolsSection({ form }: { form: AgentEditorForm; advancedMode: boolean }) {
   return (
     <Section step={3} title="Tools">
-      {form.tools.length === 0
-        ? <p className="text-xs text-fg-faint">No tools available.</p>
-        : <ToolsBody form={form} advancedMode={advancedMode} />}
+      {form.tools.length === 0 ? <p className="text-xs text-fg-faint">No tools available.</p> : <ToolsBody form={form} />}
     </Section>
   );
 }
 
-function ToolsBody({ form, advancedMode: _advancedMode }: { form: AgentEditorForm; advancedMode: boolean }) {
+function ToolsBody({ form }: { form: AgentEditorForm }) {
   const [filterText, setFilterText] = useState("");
 
-  // Filter tools and their groups/categories based on search text
   const filteredGroupedTools = useMemo(() => {
     if (!filterText.trim()) return form.groupedTools;
-
     const query = filterText.toLowerCase();
     return form.groupedTools
       .map(({ group, categories }) => ({
         group,
         categories: categories
-          .map(
-            ([category, catTools]) =>
-              [
-                category,
-                catTools.filter(
-                  (t) =>
-                    t.name.toLowerCase().includes(query) ||
-                    t.description?.toLowerCase().includes(query) ||
-                    t.category?.toLowerCase().includes(query) ||
-                    t.mcp_server?.toLowerCase().includes(query),
-                ),
-              ] as [string, typeof catTools],
-          )
+          .map(([category, catTools]) => [
+            category,
+            catTools.filter((t) => [t.name, t.description, t.category, t.mcp_server].some((field) => field?.toLowerCase().includes(query))),
+          ] as [string, typeof catTools])
           .filter(([, tools]) => tools.length > 0),
       }))
       .filter(({ categories }) => categories.length > 0);
   }, [filterText, form.groupedTools]);
 
-  const matchCount = useMemo(
-    () =>
-      filteredGroupedTools.reduce(
-        (sum, { categories }) => sum + categories.reduce((s, [, tools]) => s + tools.length, 0),
-        0,
-      ),
-    [filteredGroupedTools],
+  const matchCount = filteredGroupedTools.reduce(
+    (sum, { categories }) => sum + categories.reduce((s, [, tools]) => s + tools.length, 0),
+    0,
   );
 
   return (
@@ -68,11 +50,7 @@ function ToolsBody({ form, advancedMode: _advancedMode }: { form: AgentEditorFor
             className="w-full pl-8 pr-8 py-1.5 text-xs rounded border border-border bg-surface-3 text-fg placeholder-fg-muted focus:outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/40"
           />
           {filterText && (
-            <button
-              onClick={() => setFilterText("")}
-              className="absolute right-2.5 top-2.5 p-0.5 hover:text-fg transition-colors"
-              title="Clear search"
-            >
+            <button onClick={() => setFilterText("")} className="absolute right-2.5 top-2.5 p-0.5 hover:text-fg transition-colors" title="Clear search">
               <X size={12} />
             </button>
           )}

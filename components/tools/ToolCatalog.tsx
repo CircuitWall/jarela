@@ -6,11 +6,9 @@ import { api } from "@/api/client";
 import type { ToolInfo, ToolUsefulnessStats } from "@/api/types";
 import { pushErrorToast } from "@/lib/ui/error-report";
 
-// Per-tool drill-down view: every individual LangChain tool the agent
-// can call, with its rank score, success / usefulness / call count.
-// The unified package list (UnifiedPackageList) is the
-// package-level surface; this is the tool-level surface — one row per
-// `tool.name`, with search, source filter, and health filter.
+// Tool-level drill-down (one row per tool.name); UnifiedPackageList is the package-level surface.
+const FIELD_CLASS = "rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint";
+const PILL_CLASS = "rounded-full bg-surface-3 px-2 py-0.5 text-[11px] text-fg-faint border border-border";
 
 function useToolCatalog() {
   const [tools, setTools] = useState<ToolInfo[]>([]);
@@ -23,33 +21,25 @@ function useToolCatalog() {
     api.tools.list()
       .then(setTools)
       .catch((e: unknown) => {
-        pushErrorToast({
-          title: "Couldn't load tool catalog",
-          error: e,
-          context: { panel: "tools", action: "list" },
-        });
+        pushErrorToast({ title: "Couldn't load tool catalog", error: e, context: { panel: "tools", action: "list" } });
       })
       .finally(() => setLoading(false));
   }, []);
 
+  const q = query.trim().toLowerCase();
   const filtered = tools.filter((tool) => {
-    const q = query.trim().toLowerCase();
-    if (q) {
-      const haystack = `${tool.name} ${tool.category ?? ""} ${tool.description ?? ""}`.toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
+    if (q && !`${tool.name} ${tool.category ?? ""} ${tool.description ?? ""}`.toLowerCase().includes(q)) return false;
     if (sourceFilter !== "all" && tool.source !== sourceFilter) return false;
-    const stats = tool.stats;
-    if (statusFilter === "new" && !stats?.never_used) return false;
-    const health = classifyToolHealth(stats);
-    if (statusFilter === "healthy" && health !== "healthy") return false;
-    if (statusFilter === "attention" && health !== "problematic") return false;
-    return true;
+    if (statusFilter === "new") return Boolean(tool.stats?.never_used);
+    const health = classifyToolHealth(tool.stats);
+    if (statusFilter === "healthy") return health === "healthy";
+    return statusFilter !== "attention" || health === "problematic";
   });
 
-  const issueHref = buildIssueHref(query);
-
-  return { loading, query, setQuery, sourceFilter, setSourceFilter, statusFilter, setStatusFilter, filtered, issueHref };
+  return {
+    loading, query, setQuery, sourceFilter, setSourceFilter, statusFilter, setStatusFilter, filtered,
+    issueHref: buildIssueHref(query),
+  };
 }
 
 export function ToolCatalog() {
@@ -79,12 +69,12 @@ export function ToolCatalog() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter by name, category, or description"
-          className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint"
+          className={FIELD_CLASS}
         />
         <select
           value={sourceFilter}
           onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}
-          className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint"
+          className={FIELD_CLASS}
         >
           <option value="all">All sources</option>
           <option value="builtin">Built-in + RAG</option>
@@ -93,7 +83,7 @@ export function ToolCatalog() {
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-          className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-fg outline-none focus:border-fg-faint"
+          className={FIELD_CLASS}
         >
           <option value="all">All health states</option>
           <option value="new">New: 100%</option>
@@ -117,9 +107,7 @@ export function ToolCatalog() {
           const usefulness = Math.round((stats?.usefulness_rate ?? 1) * 100);
           const health = classifyToolHealth(stats);
           const errorRate = Math.round(getErrorRate(stats) * 100);
-          const scoreTone = score >= 75
-            ? "text-emerald-700 dark:text-emerald-300"
-            : "text-amber-700 dark:text-amber-300";
+          const scoreTone = score >= 75 ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300";
           return (
             <article
               key={tool.name}
@@ -129,12 +117,8 @@ export function ToolCatalog() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-sm text-fg">{tool.name}</span>
-                    <span className="rounded-full bg-surface-3 px-2 py-0.5 text-[11px] text-fg-faint border border-border">
-                      {tool.category ?? "Other"}
-                    </span>
-                    <span className="rounded-full bg-surface-3 px-2 py-0.5 text-[11px] text-fg-faint border border-border uppercase">
-                      {tool.source ?? "builtin"}
-                    </span>
+                    <span className={PILL_CLASS}>{tool.category ?? "Other"}</span>
+                    <span className={`${PILL_CLASS} uppercase`}>{tool.source ?? "builtin"}</span>
                     {stats?.never_used && (
                       <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
                         new 100%
@@ -211,23 +195,20 @@ function Metric({ label, value, tone = "text-fg" }: { label: string; value: stri
 function buildIssueHref(query: string): string {
   const url = new URL("https://github.com/CircuitWall/jarela/issues/new");
   url.searchParams.set("title", query.trim() ? `tool issue: ${query.trim()}` : "tool issue: describe the failing tool");
-  url.searchParams.set(
-    "body",
-    [
-      "## What happened",
-      "",
-      "Describe the tool, MCP server, or documents/RAG issue.",
-      "",
-      "## Tool name / filter",
-      query.trim() || "(fill in)",
-      "",
-      "## Expected result",
-      "",
-      "## Actual result",
-      "",
-      "## Additional context",
-      "",
-    ].join("\n"),
-  );
+  url.searchParams.set("body", [
+    "## What happened",
+    "",
+    "Describe the tool, MCP server, or documents/RAG issue.",
+    "",
+    "## Tool name / filter",
+    query.trim() || "(fill in)",
+    "",
+    "## Expected result",
+    "",
+    "## Actual result",
+    "",
+    "## Additional context",
+    "",
+  ].join("\n"));
   return url.toString();
 }

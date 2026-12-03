@@ -7,11 +7,7 @@ type LogoProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src" | "alt"> & {
   alt?: string;
 };
 
-// Theme-aware app mark. Renders both color variants and lets CSS pick which
-// one is visible based on the active theme — `dark:` here resolves through
-// the same `data-theme` attribute that ThemeContext writes on <html>, so a
-// manual Light/Dark override is honored alongside the OS preference.
-//
+// Theme-aware mark: both variants render and `dark:` (via ThemeContext's data-theme) picks one.
 export function Logo({ alt = "", className = "", ...rest }: LogoProps) {
   return (
     <>

@@ -3,9 +3,7 @@ import { Bell, BellOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getAppName, getAppIcons } from "@/lib/env/app-config";
 
-// Browsers (Chrome, Safari) require a user gesture for Notification.requestPermission().
-// Keep the permission action in the existing navigation Preferences section rather
-// than overlaying app content with a banner.
+// requestPermission() needs a user gesture, so the action lives in navigation Preferences, not a banner.
 
 type Status = "unsupported" | "default" | "granted" | "denied";
 
@@ -32,10 +30,7 @@ export function NotificationStatus() {
       const result = await Notification.requestPermission();
       setStatus(result as Status);
       if (result === "granted") {
-        // Fire a confirmation so the user sees notifications actually work,
-        // and so the OS notification center is "primed" — some macOS setups
-        // hide the very first notification until the system center registers
-        // the source.
+        // Confirmation notification; also primes the OS center, which can hide the first one.
         new Notification(`${getAppName()} notifications enabled`, {
           body: "You'll see a ping when an agent finishes a turn while you're away.",
           icon: getAppIcons().icon192,
@@ -47,8 +42,7 @@ export function NotificationStatus() {
     }
   }
 
-  // Hide the action after permission is granted; denied permissions must be
-  // changed in browser settings and cannot be requested again from the page.
+  // Hidden once granted; a denied permission can only be changed in browser settings.
   if (!status || status === "unsupported") return null;
   if (status === "granted") return null;
 

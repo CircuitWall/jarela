@@ -2,12 +2,7 @@ import { TextInput, TextArea } from "@/components/ui/TextField";
 import { getKnownModelLimits } from "@/lib/providers/known-context-windows";
 import type { ModelEditorForm } from "./useModelEditorForm";
 
-/**
- * The limit to advertise for the model currently in the form: the catalog value
- * from the last pick, else the curated table. Both are only hints — an empty
- * field means "automatic", and the runtime re-resolves it every turn, so the
- * saved config never freezes a number the provider later changes.
- */
+/** Catalog value from the last pick, else the curated table; only a hint, since empty means "automatic". */
 function suggestedLimit(picked: string | null, known: number | null | undefined): number | null {
   const fromCatalog = Number(picked);
   if (picked && Number.isFinite(fromCatalog) && fromCatalog > 0) return fromCatalog;
@@ -44,72 +39,78 @@ export function TemperatureMaxTokensRow({ form }: { form: ModelEditorForm }) {
   );
 }
 
-function MaxTokensField({ form }: { form: ModelEditorForm }) {
-  const known = getKnownModelLimits(form.provider, form.modelId)?.max_output_tokens;
-  const suggested = suggestedLimit(form.autoMaxTokens, known);
+function LimitField({ label, value, onChange, auto, known, unit, min }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  auto: string | null;
+  known: number | null | undefined;
+  unit: string;
+  min?: string;
+}) {
+  const suggested = suggestedLimit(auto, known);
   return (
     <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">Max tokens</span>
+      <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
       <TextInput
-        type="number"
-        value={form.maxTokens}
-        onChange={(e) => form.setMaxTokens(e.target.value)}
+        type="number" min={min}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
         placeholder={suggested ? `Automatic (${suggested})` : "Automatic"}
       />
-      <LimitHint suggested={suggested} current={form.maxTokens} unit="output tokens" />
+      <LimitHint suggested={suggested} current={value} unit={unit} />
     </label>
+  );
+}
+
+function MaxTokensField({ form }: { form: ModelEditorForm }) {
+  return (
+    <LimitField
+      label="Max tokens"
+      value={form.maxTokens}
+      onChange={form.setMaxTokens}
+      auto={form.autoMaxTokens}
+      known={getKnownModelLimits(form.provider, form.modelId)?.max_output_tokens}
+      unit="output tokens"
+    />
   );
 }
 
 export function ContextWindowField({ form }: { form: ModelEditorForm }) {
-  const known = getKnownModelLimits(form.provider, form.modelId)?.context_length;
-  const suggested = suggestedLimit(form.autoContextWindowTokens, known);
   return (
-    <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">Context window tokens</span>
-      <TextInput
-        type="number" min="1"
-        value={form.contextWindowTokens}
-        onChange={(e) => form.setContextWindowTokens(e.target.value)}
-        placeholder={suggested ? `Automatic (${suggested})` : "Automatic"}
-      />
-      <LimitHint suggested={suggested} current={form.contextWindowTokens} unit="context tokens" />
-    </label>
+    <LimitField
+      label="Context window tokens"
+      min="1"
+      value={form.contextWindowTokens}
+      onChange={form.setContextWindowTokens}
+      auto={form.autoContextWindowTokens}
+      known={getKnownModelLimits(form.provider, form.modelId)?.context_length}
+      unit="context tokens"
+    />
   );
 }
 
-/**
- * Per-model tool bounds. They persist as free-form params and only ever narrow
- * the global settings; blank or malformed input inherits the global value.
- */
+/** Per-model tool bounds: free-form params that only narrow the globals; blank inherits. */
 export function ToolLimitsFields({ form }: { form: ModelEditorForm }) {
+  const fields = [
+    {
+      label: "Max tools per turn", min: "1", value: form.maxTools, onChange: form.setMaxTools, placeholder: "Global limit",
+      hint: "Blank inherits JARELA_PROVIDER_TOOL_LIMIT. The provider hard cap (128 on OpenAI-compatible APIs) still applies.",
+    },
+    {
+      label: "Tool bind budget", min: "0", value: form.toolBindBudget, onChange: form.setToolBindBudget, placeholder: "Global budget",
+      hint: "Blank inherits JARELA_TOOL_BIND_BUDGET. 0 binds every pinned tool.",
+    },
+  ];
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Max tools per turn</span>
-        <TextInput
-          type="number" min="1" step="1"
-          value={form.maxTools}
-          onChange={(e) => form.setMaxTools(e.target.value)}
-          placeholder="Global limit"
-        />
-        <span className="text-[10px] text-fg-faint mt-0.5 block">
-          Blank inherits JARELA_PROVIDER_TOOL_LIMIT. The provider hard cap (128 on
-          OpenAI-compatible APIs) still applies.
-        </span>
-      </label>
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Tool bind budget</span>
-        <TextInput
-          type="number" min="0" step="1"
-          value={form.toolBindBudget}
-          onChange={(e) => form.setToolBindBudget(e.target.value)}
-          placeholder="Global budget"
-        />
-        <span className="text-[10px] text-fg-faint mt-0.5 block">
-          Blank inherits JARELA_TOOL_BIND_BUDGET. 0 binds every pinned tool.
-        </span>
-      </label>
+      {fields.map((f) => (
+        <label key={f.label} className="block">
+          <span className="text-xs text-fg-subtle mb-1 block">{f.label}</span>
+          <TextInput type="number" min={f.min} step="1" value={f.value} onChange={(e) => f.onChange(e.target.value)} placeholder={f.placeholder} />
+          <span className="text-[10px] text-fg-faint mt-0.5 block">{f.hint}</span>
+        </label>
+      ))}
     </div>
   );
 }

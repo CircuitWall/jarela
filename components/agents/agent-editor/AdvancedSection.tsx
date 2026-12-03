@@ -50,10 +50,7 @@ export function AdvancedSection({ form, models, integrations, isFullMode, onClos
       <Divider />
       <div className="space-y-2">
         <p className="text-[11px] text-fg-subtle leading-snug font-medium">Usage strategy</p>
-        <Select
-          value={form.usageStrategy}
-          onChange={(e) => form.setUsageStrategy(e.target.value as typeof form.usageStrategy)}
-        >
+        <Select value={form.usageStrategy} onChange={(e) => form.setUsageStrategy(e.target.value as typeof form.usageStrategy)}>
           <option value="">Inherit global strategy</option>
           <option value="cost_saving">Economical</option>
           <option value="fast">Fast</option>
@@ -69,44 +66,20 @@ export function AdvancedSection({ form, models, integrations, isFullMode, onClos
       <Divider />
       <div className="space-y-2">
         <p className="text-[11px] text-fg-subtle leading-snug font-medium">Conversation history</p>
-        <div className="grid grid-cols-2 gap-2">
-          <HistoryNumberField
-            id="hot-turn-limit"
-            label="Full-text turns"
-            description="Recent turns sent as-is. 0 = token budget only."
-            value={form.hotTurnLimit}
-            onChange={form.setHotTurnLimit}
-          />
-          <HistoryNumberField
-            id="warm-summary-limit"
-            label="Prior-topic messages"
-            description="Recent earlier messages summarized. 0 = off."
-            value={form.warmSummaryLimit}
-            onChange={form.setWarmSummaryLimit}
-          />
-        </div>
+        <HistoryNumberGrid fields={[
+          ["hot-turn-limit", "Full-text turns", "Recent turns sent as-is. 0 = token budget only.", form.hotTurnLimit, form.setHotTurnLimit],
+          ["warm-summary-limit", "Prior-topic messages", "Recent earlier messages summarized. 0 = off.", form.warmSummaryLimit, form.setWarmSummaryLimit],
+        ]} />
         <p className="text-[10px] text-fg-faint leading-snug">
           Compaction starts near the full-text token budget and preserves topic boundaries. Older chats can surface through memory recall when enabled.
         </p>
       </div>
       <details className="space-y-2">
         <summary className="cursor-pointer text-[10px] text-fg-faint">Source limits</summary>
-        <div className="grid grid-cols-2 gap-2">
-          <HistoryNumberField
-            id="history-limit"
-            label="Message limit"
-            description="Maximum source messages. 0 = unlimited."
-            value={form.historyLimit}
-            onChange={form.setHistoryLimit}
-          />
-          <HistoryNumberField
-            id="history-window-hours"
-            label="History age (hours)"
-            description="Ignore older source messages. 0 = no age limit."
-            value={form.historyWindowHours}
-            onChange={form.setHistoryWindowHours}
-          />
-        </div>
+        <HistoryNumberGrid fields={[
+          ["history-limit", "Message limit", "Maximum source messages. 0 = unlimited.", form.historyLimit, form.setHistoryLimit],
+          ["history-window-hours", "History age (hours)", "Ignore older source messages. 0 = no age limit.", form.historyWindowHours, form.setHistoryWindowHours],
+        ]} />
       </details>
       <Divider />
       <ToolCredentialsSection form={form} embedded />
@@ -121,44 +94,32 @@ export function AdvancedSection({ form, models, integrations, isFullMode, onClos
           <Divider />
         </>
       )}
-      <VoiceFields
-        form={form}
-        models={models}
-        integrations={integrations}
-        selectedModel={selectedModel}
-        onClose={onClose}
-      />
+      <VoiceFields form={form} models={models} integrations={integrations} selectedModel={selectedModel} onClose={onClose} />
     </Section>
   );
 }
 
-function HistoryNumberField({
-  id,
-  label,
-  description,
-  value,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  description: string;
-  value: number;
-  onChange: (value: number) => void;
-}) {
+type HistoryField = [id: string, label: string, description: string, value: number, onChange: (value: number) => void];
+
+function HistoryNumberGrid({ fields }: { fields: HistoryField[] }) {
   return (
-    <div className="space-y-1">
-      <label className="text-[10px] text-fg-faint" htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        aria-describedby={`${id}-description`}
-        type="number"
-        min={0}
-        step={1}
-        value={value}
-        onChange={(e) => onChange(Math.max(0, Number.parseInt(e.target.value, 10) || 0))}
-        className="w-full rounded-md border border-border bg-surface-1 px-2 py-1.5 text-xs text-fg"
-      />
-      <p id={`${id}-description`} className="min-h-8 text-[10px] leading-snug text-fg-faint">{description}</p>
+    <div className="grid grid-cols-2 gap-2">
+      {fields.map(([id, label, description, value, onChange]) => (
+        <div key={id} className="space-y-1">
+          <label className="text-[10px] text-fg-faint" htmlFor={id}>{label}</label>
+          <input
+            id={id}
+            aria-describedby={`${id}-description`}
+            type="number"
+            min={0}
+            step={1}
+            value={value}
+            onChange={(e) => onChange(Math.max(0, Number.parseInt(e.target.value, 10) || 0))}
+            className="w-full rounded-md border border-border bg-surface-1 px-2 py-1.5 text-xs text-fg"
+          />
+          <p id={`${id}-description`} className="min-h-8 text-[10px] leading-snug text-fg-faint">{description}</p>
+        </div>
+      ))}
     </div>
   );
 }

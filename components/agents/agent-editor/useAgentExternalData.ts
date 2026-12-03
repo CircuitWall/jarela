@@ -6,9 +6,7 @@ export interface ExternalAgentData {
   harnesses: Harness[];
   defaultHarnessId: string;
   integrations: IntegrationStatus[];
-  // Every integration credential the user has stored. The agent editor
-  // needs the full list (not just the default per provider) so the
-  // per-tool credential picker can offer non-default rows.
+  // Every stored integration credential, so the per-tool picker can offer non-default rows.
   integrationCredentials: Credential[];
   otherAgents: AgentConfig[];
 }

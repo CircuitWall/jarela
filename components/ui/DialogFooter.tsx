@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import { Button } from "./Button";
 
-// Standard editor footer, pinned by Dialog so it never scrolls away.
-// Clean: [start ...... Cancel Save]. Dirty: an "Unsaved changes" note appears
-// and Cancel becomes Discard (explicit intent, so no second prompt).
+// Pinned editor footer. When dirty, an "Unsaved changes" note appears and Cancel becomes Discard.
 export function DialogFooter({
   onCancel,
   onSave,
