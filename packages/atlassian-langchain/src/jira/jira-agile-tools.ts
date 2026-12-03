@@ -1,6 +1,5 @@
-import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import { atlassianFetch, resolveAuth } from "../shared";
+import { api, atlassianFetch, atlassianTool, compact, dig, enc, rows, send, type Rec } from "../shared";
 export function validateSprintTransition(
   current: string | undefined,
   target: SprintState,
@@ -20,38 +19,51 @@ export function validateSprintTransition(
   return { ok: true };
 }
 
-
 const SPRINT_STATES = ["future", "active", "closed"] as const;
 
 type SprintState = (typeof SPRINT_STATES)[number];
 
+const sprintPath = (id: string | number, suffix = "") => `/rest/agile/1.0/sprint/${enc(id)}${suffix}`;
 
-export const jiraListBoardsTool = tool(
-  async ({ project, name, type, max_results }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
+const sprintSummary = (s: Rec) => ({
+  id: s.id,
+  name: s.name,
+  state: s.state,
+  goal: s.goal ?? null,
+  start_date: s.startDate ?? null,
+  end_date: s.endDate ?? null,
+  complete_date: s.completeDate ?? null,
+  origin_board_id: s.originBoardId ?? null,
+});
+
+/** Shared guard for agile endpoints that take at most 50 issues per call. */
+function issueBatchError(issues: string[], emptyMessage: string): { error: string } | undefined {
+  if (!issues.length) return { error: emptyMessage };
+  if (issues.length > 50) return { error: `agile API accepts up to 50 issues per call (got ${issues.length})` };
+  return undefined;
+}
+
+export const jiraListBoardsTool = atlassianTool(
+  async ({ project, name, type, max_results }, auth) => {
     const params = new URLSearchParams();
     if (project) params.set("projectKeyOrId", project);
     if (name) params.set("name", name);
     if (type) params.set("type", type);
     params.set("maxResults", String(Math.min(max_results ?? 50, 100)));
-    const data = await atlassianFetch(auth, `/rest/agile/1.0/board?${params}`) as
-      | { values?: Array<Record<string, unknown>>; isLast?: boolean; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      boards: (data.values ?? []).map((b) => ({
+    const data = await api<{ values?: Rec[]; isLast?: boolean }>(auth, `/rest/agile/1.0/board?${params}`);
+    return {
+      boards: rows(data.values).map((b) => ({
         id: b.id,
         name: b.name,
         type: b.type,
-        project_key: ((b.location as Record<string, unknown>)?.projectKey) ?? null,
+        project_key: dig(b, "location", "projectKey") ?? null,
       })),
       is_last: data.isLast ?? null,
-    });
+    };
   },
   {
     name: "jira_list_boards",
-    description:
-      "List Jira agile boards (Scrum or Kanban). Filter by project key, name fragment, or board type. " +
+    description: "List Jira agile boards (Scrum or Kanban). Filter by project key, name fragment, or board type. " +
       "Returns id, name, type, project_key. Use the id with jira_list_sprints / jira_get_backlog / etc.",
     schema: z.object({
       project: z.string().optional().describe("Project key or id to filter by"),
@@ -62,33 +74,29 @@ export const jiraListBoardsTool = tool(
   },
 );
 
-
-export const jiraGetBoardTool = tool(
-  async ({ board_id }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
+export const jiraGetBoardTool = atlassianTool(
+  async ({ board_id }, auth) => {
     const [meta, config] = await Promise.all([
-      atlassianFetch(auth, `/rest/agile/1.0/board/${encodeURIComponent(board_id)}`),
-      atlassianFetch(auth, `/rest/agile/1.0/board/${encodeURIComponent(board_id)}/configuration`),
-    ]) as [Record<string, unknown> & { error?: string }, Record<string, unknown> & { error?: string }];
-    if (meta.error) return JSON.stringify(meta);
-    return JSON.stringify({
+      atlassianFetch(auth, `/rest/agile/1.0/board/${enc(board_id)}`),
+      atlassianFetch(auth, `/rest/agile/1.0/board/${enc(board_id)}/configuration`),
+    ]) as [Rec, Rec];
+    if (meta.error) return meta;
+    return {
       id: meta.id,
       name: meta.name,
       type: meta.type,
-      project_key: ((meta.location as Record<string, unknown>)?.projectKey) ?? null,
+      project_key: dig(meta, "location", "projectKey") ?? null,
       configuration: config.error ? null : {
-        filter_id: ((config.filter as Record<string, unknown>)?.id) ?? null,
-        sub_query: ((config.subQuery as Record<string, unknown>)?.query) ?? null,
-        estimation_field: ((config.estimation as Record<string, unknown>)?.field as Record<string, unknown>)?.fieldId ?? null,
-        ranking_field: ((config.ranking as Record<string, unknown>)?.rankCustomFieldId) ?? null,
+        filter_id: dig(config, "filter", "id") ?? null,
+        sub_query: dig(config, "subQuery", "query") ?? null,
+        estimation_field: dig(config, "estimation", "field", "fieldId") ?? null,
+        ranking_field: dig(config, "ranking", "rankCustomFieldId") ?? null,
       },
-    });
+    };
   },
   {
     name: "jira_get_board",
-    description:
-      "Fetch board metadata and configuration in one call: id, name, type, project_key, plus filter id, " +
+    description: "Fetch board metadata and configuration in one call: id, name, type, project_key, plus filter id, " +
       "sub-query JQL, estimation field, and ranking custom field. Use this when you need to know how " +
       "issues are estimated or ranked on a specific board.",
     schema: z.object({
@@ -97,37 +105,19 @@ export const jiraGetBoardTool = tool(
   },
 );
 
-
-export const jiraListSprintsTool = tool(
-  async ({ board_id, state, max_results }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
+export const jiraListSprintsTool = atlassianTool(
+  async ({ board_id, state, max_results }, auth) => {
     const params = new URLSearchParams();
     if (state) params.set("state", state);
     params.set("maxResults", String(Math.min(max_results ?? 50, 100)));
-    const data = await atlassianFetch(
-      auth,
-      `/rest/agile/1.0/board/${encodeURIComponent(board_id)}/sprint?${params}`,
-    ) as { values?: Array<Record<string, unknown>>; isLast?: boolean; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      sprints: (data.values ?? []).map((s) => ({
-        id: s.id,
-        name: s.name,
-        state: s.state,
-        goal: s.goal ?? null,
-        start_date: s.startDate ?? null,
-        end_date: s.endDate ?? null,
-        complete_date: s.completeDate ?? null,
-        origin_board_id: s.originBoardId ?? null,
-      })),
-      is_last: data.isLast ?? null,
-    });
+    const data = await api<{ values?: Rec[]; isLast?: boolean }>(
+      auth, `/rest/agile/1.0/board/${enc(board_id)}/sprint?${params}`,
+    );
+    return { sprints: rows(data.values).map(sprintSummary), is_last: data.isLast ?? null };
   },
   {
     name: "jira_list_sprints",
-    description:
-      "List sprints on a board. Filter by state ('active', 'closed', 'future'). Returns sprint id, name, " +
+    description: "List sprints on a board. Filter by state ('active', 'closed', 'future'). Returns sprint id, name, " +
       "state, goal, dates, origin_board_id. To list issues IN a sprint, use jira_search with " +
       "JQL `sprint = {id}` — that's faster and supports custom field selection.",
     schema: z.object({
@@ -138,53 +128,28 @@ export const jiraListSprintsTool = tool(
   },
 );
 
-
-export const jiraGetSprintTool = tool(
-  async ({ sprint_id }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const data = await atlassianFetch(auth, `/rest/agile/1.0/sprint/${encodeURIComponent(sprint_id)}`) as Record<string, unknown> & { error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      id: data.id,
-      name: data.name,
-      state: data.state,
-      goal: data.goal ?? null,
-      start_date: data.startDate ?? null,
-      end_date: data.endDate ?? null,
-      complete_date: data.completeDate ?? null,
-      origin_board_id: data.originBoardId ?? null,
-    });
-  },
+export const jiraGetSprintTool = atlassianTool(
+  async ({ sprint_id }, auth) => sprintSummary(await api(auth, sprintPath(sprint_id))),
   {
     name: "jira_get_sprint",
-    description:
-      "Fetch a single sprint by id. Returns name, state, goal, start/end/complete dates. Use jira_search " +
+    description: "Fetch a single sprint by id. Returns name, state, goal, start/end/complete dates. Use jira_search " +
       "with `sprint = {id}` to list its issues.",
     schema: z.object({ sprint_id: z.union([z.string(), z.number()]) }),
   },
 );
 
-
-export const jiraCreateSprintTool = tool(
-  async ({ board_id, name, goal, start_date, end_date }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const body: Record<string, unknown> = { originBoardId: Number(board_id), name };
+export const jiraCreateSprintTool = atlassianTool(
+  async ({ board_id, name, goal, start_date, end_date }, auth) => {
+    const body: Rec = { originBoardId: Number(board_id), name };
     if (goal) body.goal = goal;
     if (start_date) body.startDate = start_date;
     if (end_date) body.endDate = end_date;
-    const data = await atlassianFetch(auth, `/rest/agile/1.0/sprint`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }) as { id?: number; self?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, sprint_id: data.id, board_id });
+    const data = await api(auth, `/rest/agile/1.0/sprint`, send("POST", body));
+    return { ok: true, sprint_id: data.id, board_id };
   },
   {
     name: "jira_create_sprint",
-    description:
-      "Create a future sprint on a board. New sprints always start in 'future' state — use " +
+    description: "Create a future sprint on a board. New sprints always start in 'future' state — use " +
       "jira_update_sprint with state='active' to start it. start_date/end_date are ISO 8601 strings; " +
       "they're optional but required by Atlassian before you can start the sprint.",
     schema: z.object({
@@ -197,59 +162,34 @@ export const jiraCreateSprintTool = tool(
   },
 );
 
-
-export const jiraUpdateSprintTool = tool(
-  async ({ sprint_id, name, goal, start_date, end_date, state }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-
+export const jiraUpdateSprintTool = atlassianTool(
+  async ({ sprint_id, name, goal, start_date, end_date, state }, auth) => {
     if (state) {
-      const current = await atlassianFetch(
-        auth,
-        `/rest/agile/1.0/sprint/${encodeURIComponent(sprint_id)}`,
-      ) as { state?: string; error?: string };
-      if (current.error) return JSON.stringify(current);
+      const current = await api<{ state?: string }>(auth, sprintPath(sprint_id));
       const check = validateSprintTransition(current.state, state);
       if ("error" in check) {
-        return JSON.stringify({
+        return {
           error: check.error,
           current_state: current.state,
           legal_next_states: SPRINT_STATES.filter(
             (s) => !("error" in validateSprintTransition(current.state, s)),
           ),
-        });
+        };
       }
     }
 
-    const body: Record<string, unknown> = {};
-    if (name !== undefined) body.name = name;
-    if (goal !== undefined) body.goal = goal;
-    if (start_date !== undefined) body.startDate = start_date;
-    if (end_date !== undefined) body.endDate = end_date;
-    if (state !== undefined) body.state = state;
+    const body = compact({ name, goal, startDate: start_date, endDate: end_date, state });
     if (Object.keys(body).length === 0) {
-      return JSON.stringify({ error: "no fields to update — pass at least one of name, goal, start_date, end_date, state" });
+      return { error: "no fields to update — pass at least one of name, goal, start_date, end_date, state" };
     }
-
-    const data = await atlassianFetch(auth, `/rest/agile/1.0/sprint/${encodeURIComponent(sprint_id)}`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }) as Record<string, unknown> & { error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      ok: true,
-      sprint_id,
-      state: data.state,
-      updated_fields: Object.keys(body),
-    });
+    const data = await api(auth, sprintPath(sprint_id), send("POST", body));
+    return { ok: true, sprint_id, state: data.state, updated_fields: Object.keys(body) };
   },
   {
     name: "jira_update_sprint",
-    description:
-      "Update a sprint's name, goal, dates, or state. State transitions: future→active (start) or " +
-      "active→closed (complete). Other transitions are rejected client-side with the list of legal " +
-      "next states. Pass only the fields you want to change. **Disable to make the agent unable to " +
-      "start/complete sprints.**",
+    description: "Update a sprint's name, goal, dates, or state. State transitions: future→active (start) or " +
+      "active→closed (complete). Other transitions are rejected client-side with the list of legal next states. " +
+      "Pass only the fields you want to change. **Disable to make the agent unable to start/complete sprints.**",
     schema: z.object({
       sprint_id: z.union([z.string(), z.number()]),
       name: z.string().optional(),
@@ -263,28 +203,20 @@ export const jiraUpdateSprintTool = tool(
   },
 );
 
-
-export const jiraDeleteSprintTool = tool(
-  async ({ sprint_id, confirm }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
+export const jiraDeleteSprintTool = atlassianTool(
+  async ({ sprint_id, confirm }, auth) => {
     if (String(confirm) !== String(sprint_id)) {
-      return JSON.stringify({
-        error:
-          `Refusing to delete sprint ${sprint_id}: pass \`confirm\` set to the same id to proceed. ` +
+      return {
+        error: `Refusing to delete sprint ${sprint_id}: pass \`confirm\` set to the same id to proceed. ` +
           `Sprint deletion is irreversible — the issues are unassigned but historical sprint data is lost.`,
-      });
+      };
     }
-    const data = await atlassianFetch(auth, `/rest/agile/1.0/sprint/${encodeURIComponent(sprint_id)}`, {
-      method: "DELETE",
-    }) as { error?: string } | string;
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, deleted_sprint_id: sprint_id });
+    await api(auth, sprintPath(sprint_id), send("DELETE"));
+    return { ok: true, deleted_sprint_id: sprint_id };
   },
   {
     name: "jira_delete_sprint",
-    description:
-      "Permanently delete a sprint. **Irreversible** — issues are unassigned from the sprint but the " +
+    description: "Permanently delete a sprint. **Irreversible** — issues are unassigned from the sprint but the " +
       "sprint's velocity/burndown data is lost. The agent must pass `confirm` set to the same `sprint_id` " +
       "to proceed (two-arg gate). **Leave this tool disabled unless the user explicitly wants delete capability.**",
     schema: z.object({
@@ -294,27 +226,16 @@ export const jiraDeleteSprintTool = tool(
   },
 );
 
-
-export const jiraMoveIssuesToSprintTool = tool(
-  async ({ sprint_id, issue_keys }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    if (!issue_keys.length) return JSON.stringify({ error: "issue_keys is empty" });
-    if (issue_keys.length > 50) {
-      return JSON.stringify({ error: `agile API accepts up to 50 issues per call (got ${issue_keys.length})` });
-    }
-    const data = await atlassianFetch(
-      auth,
-      `/rest/agile/1.0/sprint/${encodeURIComponent(sprint_id)}/issue`,
-      { method: "POST", body: JSON.stringify({ issues: issue_keys }) },
-    ) as { error?: string } | string;
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, sprint_id, moved: issue_keys });
+export const jiraMoveIssuesToSprintTool = atlassianTool(
+  async ({ sprint_id, issue_keys }, auth) => {
+    const invalid = issueBatchError(issue_keys, "issue_keys is empty");
+    if (invalid) return invalid;
+    await api(auth, sprintPath(sprint_id, "/issue"), send("POST", { issues: issue_keys }));
+    return { ok: true, sprint_id, moved: issue_keys };
   },
   {
     name: "jira_move_issues_to_sprint",
-    description:
-      "Move issues into a sprint. Up to 50 issues per call. Issues already in another sprint are " +
+    description: "Move issues into a sprint. Up to 50 issues per call. Issues already in another sprint are " +
       "transparently moved (no separate remove step needed). Use jira_move_issues_to_backlog to remove " +
       "issues from sprints without putting them in a new one.",
     schema: z.object({
@@ -324,29 +245,19 @@ export const jiraMoveIssuesToSprintTool = tool(
   },
 );
 
-
-export const jiraMoveIssuesToBacklogTool = tool(
-  async ({ issue_keys, board_id }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    if (!issue_keys.length) return JSON.stringify({ error: "issue_keys is empty" });
-    if (issue_keys.length > 50) {
-      return JSON.stringify({ error: `agile API accepts up to 50 issues per call (got ${issue_keys.length})` });
-    }
+export const jiraMoveIssuesToBacklogTool = atlassianTool(
+  async ({ issue_keys, board_id }, auth) => {
+    const invalid = issueBatchError(issue_keys, "issue_keys is empty");
+    if (invalid) return invalid;
     const path = board_id
-      ? `/rest/agile/1.0/backlog/${encodeURIComponent(board_id)}/issue`
+      ? `/rest/agile/1.0/backlog/${enc(board_id)}/issue`
       : `/rest/agile/1.0/backlog/issue`;
-    const data = await atlassianFetch(auth, path, {
-      method: "POST",
-      body: JSON.stringify({ issues: issue_keys }),
-    }) as { error?: string } | string;
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, moved_to_backlog: issue_keys, board_id: board_id ?? null });
+    await api(auth, path, send("POST", { issues: issue_keys }));
+    return { ok: true, moved_to_backlog: issue_keys, board_id: board_id ?? null };
   },
   {
     name: "jira_move_issues_to_backlog",
-    description:
-      "Remove issues from their current sprint and put them back on the backlog. Up to 50 issues per " +
+    description: "Remove issues from their current sprint and put them back on the backlog. Up to 50 issues per " +
       "call. Pass `board_id` for Kanban boards (the unscoped endpoint only works for Scrum). For Scrum, " +
       "board_id is optional but recommended for clarity.",
     schema: z.object({
@@ -358,7 +269,6 @@ export const jiraMoveIssuesToBacklogTool = tool(
   },
 );
 
-
 const normalizeIssueAnchor = (value: string | { issueKey: string } | undefined): { issueKey: string } | undefined => {
   if (value === undefined) return undefined;
   if (typeof value === "string") return { issueKey: value };
@@ -368,45 +278,34 @@ const normalizeIssueAnchor = (value: string | { issueKey: string } | undefined):
   throw new Error("rank anchor must be an issue key string or an object with issueKey");
 };
 
-
-export const jiraRankIssuesTool = tool(
-  async ({ issues, rank_before_issue, rank_after_issue, rank_custom_field_id }) => {
-    const auth = await resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    if (!issues.length) return JSON.stringify({ error: "issues is empty" });
-    if (issues.length > 50) {
-      return JSON.stringify({ error: `agile API accepts up to 50 issues per call (got ${issues.length})` });
-    }
+export const jiraRankIssuesTool = atlassianTool(
+  async ({ issues, rank_before_issue, rank_after_issue, rank_custom_field_id }, auth) => {
+    const invalid = issueBatchError(issues, "issues is empty");
+    if (invalid) return invalid;
     if ((rank_before_issue && rank_after_issue) || (!rank_before_issue && !rank_after_issue)) {
-      return JSON.stringify({
-        error: "pass exactly one of rank_before_issue or rank_after_issue (not both, not neither)",
-      });
+      return { error: "pass exactly one of rank_before_issue or rank_after_issue (not both, not neither)" };
     }
     try {
-      const body: Record<string, unknown> = { issues };
-      const beforeAnchor = normalizeIssueAnchor(rank_before_issue);
-      const afterAnchor = normalizeIssueAnchor(rank_after_issue);
-      if (beforeAnchor) body.rankBeforeIssue = beforeAnchor;
-      if (afterAnchor) body.rankAfterIssue = afterAnchor;
-      if (rank_custom_field_id !== undefined) body.rankCustomFieldId = rank_custom_field_id;
-      const data = await atlassianFetch(auth, `/rest/agile/1.0/issue/rank`, {
-        method: "PUT",
-        body: JSON.stringify(body),
-      }) as { error?: string } | string;
-      if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-      return JSON.stringify({
+      const body = compact({
+        issues,
+        rankBeforeIssue: normalizeIssueAnchor(rank_before_issue),
+        rankAfterIssue: normalizeIssueAnchor(rank_after_issue),
+        rankCustomFieldId: rank_custom_field_id,
+      });
+      const data = await atlassianFetch(auth, `/rest/agile/1.0/issue/rank`, send("PUT", body));
+      if (data && typeof data === "object" && "error" in data) return data;
+      return {
         ok: true,
         ranked: issues,
         relative_to: rank_before_issue ? { before: rank_before_issue } : { after: rank_after_issue },
-      });
+      };
     } catch (error) {
-      return JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
+      return { error: error instanceof Error ? error.message : String(error) };
     }
   },
   {
     name: "jira_rank_issues",
-    description:
-      "Rank up to 50 issues relative to a single anchor issue (before XOR after). Pass " +
+    description: "Rank up to 50 issues relative to a single anchor issue (before XOR after). Pass " +
       "rank_custom_field_id only on sites that have a non-default rank field — get it from " +
       "jira_get_board.configuration.ranking_field. Order within `issues[]` is preserved.",
     schema: z.object({

@@ -1,30 +1,16 @@
 /**
  * Native Jira Align tools — direct REST API calls, no MCP.
  *
- * Jira Align is a separate Atlassian product from Jira/Confluence Cloud with
- * its own API surface, hostname, and auth model:
- *   - URL:  https://<instance>.jiraalign.com
- *   - Auth: Bearer token (NOT email + API token like Jira Cloud)
- *   - API:  /rest/align/api/2/<collection>   per-type collections, no /items
+ * Jira Align is separate from Jira/Confluence Cloud: https://<instance>.jiraalign.com, Bearer-token
+ * auth, and `/rest/align/api/2/<collection>`. v2 has no generic `/items` endpoint — work items live in
+ * per-type collections (/epics, /features, /stories, …), so every item tool takes a `type`.
  *
- * IMPORTANT — v2 has no generic `/items` endpoint. Work items are split by
- * type, each at its own collection: /epics, /capabilities, /features,
- * /stories, /themes, /tasks, /defects. Every tool here therefore requires
- * a `type` argument so we can route to the right collection.
- *
- * Auth resolution defaults to env vars (JIRA_ALIGN_URL, JIRA_ALIGN_TOKEN).
- * Call `setAuthResolver()` to plug in a custom credential source (vault,
- * secrets manager, UI form, etc.) — the resolver is invoked lazily on every
- * tool call, so it's safe to import the tools before configuring auth.
- *
- * Field shapes still vary by instance (custom fields, workflow names,
- * type-specific attributes). Verify exact field names against your
- * instance's Swagger at `<instance>.jiraalign.com/rest/align/api/docs/`.
+ * Auth defaults to JIRA_ALIGN_URL / JIRA_ALIGN_TOKEN; `setAuthResolver()` plugs in a custom source and
+ * is invoked lazily per call. Field shapes vary by instance — check `<instance>.jiraalign.com/rest/align/api/docs/`.
  */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 
-// JSON.parse with a typed fallback for transient HTML responses from proxies.
 function parseJsonSafe<T>(text: string, fallback: T): T {
   try { return JSON.parse(text) as T; } catch { return fallback; }
 }
@@ -49,15 +35,12 @@ export function resolveJiraAlignAuthFromEnv(): JiraAlignAuth | { error: string }
     return { url: stripTrailingSlash(envUrl), apiToken: envToken };
   }
   return {
-    error:
-      "Jira Align not configured. Set JIRA_ALIGN_URL / JIRA_ALIGN_TOKEN env vars, " +
+    error: "Jira Align not configured. Set JIRA_ALIGN_URL / JIRA_ALIGN_TOKEN env vars, " +
       "or call setAuthResolver() with your own credential provider.",
   };
 }
 
-// Logical type → URL collection segment. JA pluralization isn't a regex —
-// "capability" → "capabilities", "story" → "stories" — so map explicitly
-// and reject unknown types up front rather than constructing dead URLs.
+// JA pluralization is irregular, so map types explicitly and reject unknown ones up front.
 const TYPE_TO_COLLECTION: Record<string, string> = {
   epic: "epics",
   capability: "capabilities",
@@ -71,16 +54,6 @@ const TYPE_TO_COLLECTION: Record<string, string> = {
 const KNOWN_TYPES = Object.keys(TYPE_TO_COLLECTION) as ReadonlyArray<keyof typeof TYPE_TO_COLLECTION>;
 const TYPE_ENUM = z.enum(KNOWN_TYPES as [string, ...string[]]);
 
-function collectionFor(type: string): string | { error: string } {
-  const seg = TYPE_TO_COLLECTION[type.toLowerCase()];
-  if (!seg) {
-    return {
-      error: `unknown Jira Align work-item type "${type}". Expected one of: ${KNOWN_TYPES.join(", ")}.`,
-    };
-  }
-  return seg;
-}
-
 export function _resolveJiraAlignAuth(): JiraAlignAuth | { error: string } {
   return resolveAuth();
 }
@@ -91,21 +64,12 @@ function resolveAuth(): JiraAlignAuth | { error: string } {
 
 function stripTrailingSlash(s: string): string { return s.replace(/\/+$/, ""); }
 
-// Low-level escape hatch — callers that need to hit a Jira Align endpoint
-// not yet wrapped as a tool can call this directly.
-export async function jiraAlignFetch(
-  auth: JiraAlignAuth,
-  path: string,
-  init?: RequestInit,
-): Promise<unknown> {
+/** Low-level escape hatch for Jira Align endpoints not yet wrapped as a tool. */
+export async function jiraAlignFetch(auth: JiraAlignAuth, path: string, init?: RequestInit): Promise<unknown> {
   return jaFetch(auth, path, init);
 }
 
-async function jaFetch(
-  auth: JiraAlignAuth,
-  path: string,
-  init?: RequestInit,
-): Promise<unknown> {
+async function jaFetch(auth: JiraAlignAuth, path: string, init?: RequestInit): Promise<unknown> {
   let site: URL;
   let target: URL;
   try {
@@ -128,60 +92,98 @@ async function jaFetch(
     },
   });
   const text = await res.text();
-  if (!res.ok) {
-    return { error: `Jira Align ${res.status}: ${text.slice(0, 500)}`, url };
-  }
+  if (!res.ok) return { error: `Jira Align ${res.status}: ${text.slice(0, 500)}`, url };
   return parseJsonSafe<unknown>(text, text);
 }
 
-// Shape an item payload back into a stable, typeless summary so the agent
-// gets the same fields regardless of which /<type>s endpoint we hit. Field
-// casing varies across JA endpoints (parentId vs parentID etc.), so we
-// fall back through the known variants.
-function summarizeItem(
-  type: string,
-  data: Record<string, unknown>,
-  baseUrl: string,
-): Record<string, unknown> {
-  return {
-    id: data.id,
-    type,
-    url: `${baseUrl}/Item/${data.id}`,
-    title: data.title ?? data.name ?? null,
-    state: data.state ?? data.status ?? null,
-    description: data.description ?? null,
-    parent_id: data.parentId ?? data.parentID ?? null,
-    program_id: data.programId ?? data.programID ?? null,
-    team_id: data.teamId ?? data.teamID ?? null,
-    release_id: data.releaseId ?? data.releaseID ?? null,
-    sprint_id: data.sprintId ?? data.sprintID ?? null,
-    owner: data.owner ?? data.ownerEmail ?? null,
-    created_at: data.createDate ?? data.createdAt ?? null,
-    updated_at: data.lastUpdated ?? data.updatedAt ?? null,
-  };
+type Rec = Record<string, unknown>;
+type Page = { items?: Rec[]; nextPageToken?: string };
+
+class ToolExit {
+  constructor(readonly payload: string) {}
 }
 
-// ── Read tools ──────────────────────────────────────────────────────────────
+function exit(payload: unknown): never {
+  throw new ToolExit(JSON.stringify(payload));
+}
 
-export const jiraAlignGetItemTool = tool(
-  async ({ type, item_id }) => {
+/** `tool()` that resolves auth first, JSON-encodes the result, and honours `exit()`. */
+function jiraAlignTool<S extends z.ZodObject, N extends string>(
+  fn: (input: z.output<S>, auth: JiraAlignAuth) => Promise<unknown>,
+  fields: { name: N; description: string; schema: S },
+) {
+  return tool(async (input: z.output<S>) => {
     const auth = resolveAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+    try {
+      return JSON.stringify(await fn(input, auth));
+    } catch (e) {
+      if (e instanceof ToolExit) return e.payload;
+      throw e;
+    }
+  }, fields);
+}
 
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}`) as Record<string, unknown> & { error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify(summarizeItem(type, data, auth.url));
-  },
+async function api<T = Rec>(auth: JiraAlignAuth, path: string, init?: RequestInit): Promise<T> {
+  const data = await jaFetch(auth, path, init);
+  if (data && typeof data === "object" && (data as { error?: unknown }).error) exit(data);
+  return data as T;
+}
+
+const send = (method: string, body?: unknown): RequestInit =>
+  body === undefined ? { method } : { method, body: JSON.stringify(body) };
+
+const API_ROOT = "/rest/align/api/2";
+
+function collectionPath(map: Record<string, string>, label: string, value: string): string {
+  const seg = map[value.toLowerCase()];
+  if (!seg) {
+    exit({ error: `unknown Jira Align ${label} "${value}". Expected one of: ${Object.keys(map).join(", ")}.` });
+  }
+  return `${API_ROOT}/${seg}`;
+}
+
+/** Collection path for a work-item type; exits on unknown types. */
+const itemCollection = (type: string) => collectionPath(TYPE_TO_COLLECTION, "work-item type", type);
+const itemPath = (type: string, id: string) => `${itemCollection(type)}/${encodeURIComponent(id)}`;
+const itemUrl = (auth: JiraAlignAuth, id: unknown) => `${auth.url}/Item/${id}`;
+
+function present(o: Rec): Rec {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v));
+}
+
+function refusal(what: string, id: string, detail: string) {
+  return { error: `Refusing to delete ${what} ${id}: pass \`confirm\` set to the same ${detail}` };
+}
+
+/** Output key → payload field fallbacks, first defined wins; JA casing varies across endpoints (parentId vs parentID). */
+type FieldMap = Record<string, string[]>;
+
+const pickFields = (data: Rec, fields: FieldMap): Rec => Object.fromEntries(
+  Object.entries(fields).map(([key, names]) => [key, names.reduce<unknown>((value, name) => value ?? data[name], undefined) ?? null]),
+);
+
+const ITEM_FIELDS: FieldMap = {
+  title: ["title", "name"], state: ["state", "status"], description: ["description"],
+  parent_id: ["parentId", "parentID"], program_id: ["programId", "programID"], team_id: ["teamId", "teamID"],
+  release_id: ["releaseId", "releaseID"], sprint_id: ["sprintId", "sprintID"], owner: ["owner", "ownerEmail"],
+  created_at: ["createDate", "createdAt"], updated_at: ["lastUpdated", "updatedAt"],
+};
+
+function summarizeItem(type: string, data: Rec, baseUrl: string): Rec {
+  return { id: data.id, type, url: `${baseUrl}/Item/${data.id}`, ...pickFields(data, ITEM_FIELDS) };
+}
+
+const idValue = (id: string) => (Number.isFinite(Number(id)) ? id : `'${escapeOData(id)}'`);
+
+export const jiraAlignGetItemTool = jiraAlignTool(
+  async ({ type, item_id }, auth) => summarizeItem(type, await api(auth, itemPath(type, item_id)), auth.url),
   {
     name: "jira_align_get_item",
-    description:
-      "Fetch a Jira Align work item by id. **Must specify `type`** — Jira Align v2 has no " +
-      "generic /items endpoint, so the type tells us which collection to hit (epic|capability|" +
-      "feature|story|theme|task|defect|objective). Returns title, state, hierarchy refs " +
-      "(parent/program/team/release/sprint), owner, and timestamps. Use jira_align_list_children " +
-      "to walk the tree.",
+    description: "Fetch a Jira Align work item by id. **Must specify `type`** — Jira Align v2 has no generic /items " +
+      "endpoint, so the type tells us which collection to hit " +
+      "(epic|capability|feature|story|theme|task|defect|objective). Returns title, state, hierarchy refs " +
+      "(parent/program/team/release/sprint), owner, and timestamps. Use jira_align_list_children to walk the tree.",
     schema: z.object({
       type: TYPE_ENUM.describe("Work-item type — required to route to the right /<type>s collection"),
       item_id: z.string().describe("Numeric Jira Align item id (e.g. '12345')"),
@@ -189,54 +191,40 @@ export const jiraAlignGetItemTool = tool(
   },
 );
 
-export const jiraAlignSearchItemsTool = tool(
-  async ({ type, state, owner, program_id, team_id, updated_since, max_results, filter }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-
-    const params = new URLSearchParams();
-    // JA v2 uses OData-style $filter for predicates. Build a conjunction
-    // from the structured args; let callers append via `filter` for things
-    // we don't model (custom fields etc.).
+export const jiraAlignSearchItemsTool = jiraAlignTool(
+  async ({ type, state, owner, program_id, team_id, updated_since, max_results, filter }, auth) => {
+    // JA v2 takes OData $filter predicates; `filter` appends fields this tool doesn't model.
     const clauses: string[] = [];
     if (state) clauses.push(`state eq '${escapeOData(state)}'`);
     if (owner) clauses.push(`owner eq '${escapeOData(owner)}'`);
     if (program_id) {
-      const programValue = Number.isFinite(Number(program_id)) ? program_id : `'${escapeOData(program_id)}'`;
       clauses.push(type === "feature"
-        ? `additionalProgramIds/any(p: p eq ${programValue})`
-        : `programId eq ${programValue}`);
+        ? `additionalProgramIds/any(p: p eq ${idValue(program_id)})`
+        : `programId eq ${idValue(program_id)}`);
     }
-    if (team_id) clauses.push(`teamId eq ${Number.isFinite(Number(team_id)) ? team_id : `'${escapeOData(team_id)}'`}`);
+    if (team_id) clauses.push(`teamId eq ${idValue(team_id)}`);
     if (updated_since) clauses.push(`lastUpdated ge ${normalizeDate(updated_since)}`);
     if (filter) clauses.push(`(${filter})`);
-    if (clauses.length) params.set("$filter", clauses.join(" and "));
-    params.set("limit", String(Math.min(max_results ?? 25, 100)));
-
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}?${params.toString()}`) as { items?: Array<Record<string, unknown>>; nextPageToken?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
+    const params = filterParams(clauses, max_results, 25);
+    const data = await api<Page>(auth, `${itemCollection(type)}?${params.toString()}`);
+    return {
       items: (data.items ?? []).map((i) => ({
         id: i.id,
         type,
         title: i.title ?? i.name ?? null,
         state: i.state ?? null,
         owner: i.owner ?? null,
-        url: `${auth.url}/Item/${i.id}`,
+        url: itemUrl(auth, i.id),
       })),
       next_page_token: data.nextPageToken ?? null,
-    });
+    };
   },
   {
     name: "jira_align_search_items",
-    description:
-      "Search Jira Align work items of a given type, with optional state/owner/program/team " +
-      "filters. **`type` is required** — JA v2 has no cross-type item collection, so each " +
-      "search hits one /<type>s endpoint. Use `filter` to pass an OData expression for fields " +
-      "this tool doesn't model (e.g. custom fields). Returns a compact list (id, title, state, " +
-      "owner). Pass updated_since='-7d' or an ISO date for recency.",
+    description: "Search Jira Align work items of a given type, with optional state/owner/program/team filters. " +
+      "**`type` is required** — JA v2 has no cross-type item collection, so each search hits one /<type>s endpoint. " +
+      "Use `filter` to pass an OData expression for fields this tool doesn't model (e.g. custom fields). Returns a " +
+      "compact list (id, title, state, owner). Pass updated_since='-7d' or an ISO date for recency.",
     schema: z.object({
       type: TYPE_ENUM.describe("Work-item type to search"),
       state: z.string().optional().describe("Workflow state name (e.g. 'In Progress', 'Done')"),
@@ -250,21 +238,19 @@ export const jiraAlignSearchItemsTool = tool(
   },
 );
 
-export const jiraAlignListChildrenTool = tool(
-  async ({ child_type, parent_id, max_results }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(child_type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+function filterParams(clauses: string[], max: number | undefined, def: number): URLSearchParams {
+  const params = new URLSearchParams();
+  if (clauses.length) params.set("$filter", clauses.join(" and "));
+  params.set("limit", String(Math.min(max ?? def, 100)));
+  return params;
+}
 
-    // JA hierarchy is implicit: get children by querying the child collection
-    // with $filter=parentId eq {id}. There is no /<type>/{id}/children sub-route.
-    const params = new URLSearchParams();
-    params.set("$filter", `parentId eq ${parent_id}`);
-    params.set("limit", String(Math.min(max_results ?? 50, 100)));
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}?${params.toString()}`) as { items?: Array<Record<string, unknown>>; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
+export const jiraAlignListChildrenTool = jiraAlignTool(
+  async ({ child_type, parent_id, max_results }, auth) => {
+    // JA hierarchy is implicit: there is no /<type>/{id}/children route, so filter the child collection.
+    const params = filterParams([`parentId eq ${parent_id}`], max_results, 50);
+    const data = await api<Page>(auth, `${itemCollection(child_type)}?${params.toString()}`);
+    return {
       parent_id,
       child_type,
       items: (data.items ?? []).map((i) => ({
@@ -272,18 +258,16 @@ export const jiraAlignListChildrenTool = tool(
         type: child_type,
         title: i.title ?? i.name ?? null,
         state: i.state ?? null,
-        url: `${auth.url}/Item/${i.id}`,
+        url: itemUrl(auth, i.id),
       })),
-    });
+    };
   },
   {
     name: "jira_align_list_children",
-    description:
-      "List the direct children of a Jira Align work item. **Both `parent_id` and `child_type` " +
-      "are required** — the API has no generic `/items/{id}/children` route, so we query the " +
-      "child collection with a parentId filter. Use the standard hierarchy: theme → epic → " +
-      "capability → feature → story (instances may differ; check your portfolio config). For " +
-      "deeper trees, call this once per level.",
+    description: "List the direct children of a Jira Align work item. **Both `parent_id` and `child_type` are " +
+      "required** — the API has no generic `/items/{id}/children` route, so we query the child collection with a " +
+      "parentId filter. Use the standard hierarchy: theme → epic → capability → feature → story (instances may " +
+      "differ; check your portfolio config). For deeper trees, call this once per level.",
     schema: z.object({
       parent_id: z.string().describe("Numeric id of the parent item"),
       child_type: TYPE_ENUM.describe("Type of children to fetch — must match your hierarchy level"),
@@ -292,37 +276,18 @@ export const jiraAlignListChildrenTool = tool(
   },
 );
 
-// ── Write tools ─────────────────────────────────────────────────────────────
-
-export const jiraAlignCreateItemTool = tool(
-  async ({ type, title, description, parent_id, program_id, team_id, owner }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-
-    const body: Record<string, unknown> = { title };
-    if (description) body.description = description;
-    if (parent_id) body.parentId = parent_id;
-    if (program_id) body.programId = program_id;
-    if (team_id) body.teamId = team_id;
-    if (owner) body.owner = owner;
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }) as { id?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      ok: true,
-      id: data.id,
-      type,
-      url: data.id ? `${auth.url}/Item/${data.id}` : null,
-    });
+export const jiraAlignCreateItemTool = jiraAlignTool(
+  async ({ type, title, description, parent_id, program_id, team_id, owner }, auth) => {
+    const body = {
+      title,
+      ...present({ description, parentId: parent_id, programId: program_id, teamId: team_id, owner }),
+    };
+    const data = await api(auth, itemCollection(type), send("POST", body));
+    return { ok: true, id: data.id, type, url: data.id ? itemUrl(auth, data.id) : null };
   },
   {
     name: "jira_align_create_item",
-    description:
-      "Create a Jira Align work item in a given type's collection. Set `type` to one of " +
+    description: "Create a Jira Align work item in a given type's collection. Set `type` to one of " +
       "epic|capability|feature|story|theme|task|defect|objective. Pass `parent_id` to attach " +
       "to an existing hierarchy. **Disable this tool to make the agent read-only.**",
     schema: z.object({
@@ -337,72 +302,43 @@ export const jiraAlignCreateItemTool = tool(
   },
 );
 
-export const jiraAlignUpdateItemTool = tool(
-  async ({ type, item_id, fields }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+export const jiraAlignUpdateItemTool = jiraAlignTool(
+  async ({ type, item_id, fields }, auth) => {
+    const path = itemPath(type, item_id);
     if (!fields || Object.keys(fields).length === 0) {
-      return JSON.stringify({ error: "fields object must contain at least one field to update" });
+      return { error: "fields object must contain at least one field to update" };
     }
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(fields),
-    }) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({
-      ok: true,
-      id: item_id,
-      type,
-      url: `${auth.url}/Item/${item_id}`,
-      updated_fields: Object.keys(fields),
-    });
+    await api(auth, path, send("PATCH", fields));
+    return { ok: true, id: item_id, type, url: itemUrl(auth, item_id), updated_fields: Object.keys(fields) };
   },
   {
     name: "jira_align_update_item",
-    description:
-      "Patch fields on a Jira Align item (title, description, owner, programId, teamId, " +
-      "parentId, custom fields, …). Only the listed fields are touched. **`type` is required** " +
-      "to route the PATCH to the correct /<type>s/{id} resource. **Disable this tool to make " +
-      "the agent read-only.**",
+    description: "Patch fields on a Jira Align item (title, description, owner, programId, teamId, parentId, custom " +
+      "fields, …). Only the listed fields are touched. **`type` is required** to route the PATCH to the correct " +
+      "/<type>s/{id} resource. **Disable this tool to make the agent read-only.**",
     schema: z.object({
       type: TYPE_ENUM,
       item_id: z.string(),
-      fields: z.record(z.string(), z.unknown()).describe(
-        "Map of field name → new value. Use the camelCase JA REST field names.",
-      ),
+      fields: z.record(z.string(), z.unknown()).describe("Map of field name → new value. Use the camelCase JA REST field names."),
     }),
   },
 );
 
-export const jiraAlignTransitionItemTool = tool(
-  async ({ type, item_id, state }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+export const jiraAlignTransitionItemTool = jiraAlignTool(
+  async ({ type, item_id, state }, auth) => {
+    const path = itemPath(type, item_id);
     if (!state) {
-      // List available states for the item type if the agent didn't pass one.
-      const wf = await jaFetch(auth, `/rest/align/api/2/workflows?itemType=${encodeURIComponent(type)}`) as { states?: Array<{ name: string }>; error?: string };
-      if (wf && typeof wf === "object" && "error" in wf) return JSON.stringify(wf);
-      return JSON.stringify({
-        item_id,
-        item_type: type,
-        available_states: (wf.states ?? []).map((s) => s.name),
-      });
+      const wf = await api<{ states?: Array<{ name: string }> }>(
+        auth, `${API_ROOT}/workflows?itemType=${encodeURIComponent(type)}`,
+      );
+      return { item_id, item_type: type, available_states: (wf.states ?? []).map((s) => s.name) };
     }
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ state }),
-    }) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, id: item_id, type, state });
+    await api(auth, path, send("PATCH", { state }));
+    return { ok: true, id: item_id, type, state };
   },
   {
     name: "jira_align_transition_item",
-    description:
-      "Move a Jira Align work item to a new workflow state (e.g. 'In Progress' → 'Done'). " +
+    description: "Move a Jira Align work item to a new workflow state (e.g. 'In Progress' → 'Done'). " +
       "Call without `state` to list valid transitions for the item's type. **`type` is required.**",
     schema: z.object({
       type: TYPE_ENUM,
@@ -412,32 +348,20 @@ export const jiraAlignTransitionItemTool = tool(
   },
 );
 
-export const jiraAlignDeleteItemTool = tool(
-  async ({ type, item_id, confirm }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-    // Refuse without explicit confirm — the agent has to opt in per call,
-    // not just because the tool is enabled. Mirrors the pattern in
-    // exec.ts where destructive shell calls are gated by an extra arg.
+export const jiraAlignDeleteItemTool = jiraAlignTool(
+  async ({ type, item_id, confirm }, auth) => {
+    const path = itemPath(type, item_id);
+    // Destructive: the agent must opt in per call, not just because the tool is enabled.
     if (confirm !== item_id) {
-      return JSON.stringify({
-        error:
-          `Refusing to delete item ${item_id}: pass \`confirm\` set to the same id to proceed. ` +
-          `Deletes are not undoable in Jira Align — verify with the user first.`,
-      });
+      return refusal("item", item_id,
+        "id to proceed. Deletes are not undoable in Jira Align — verify with the user first.");
     }
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}`, {
-      method: "DELETE",
-    }) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, deleted_id: item_id, type });
+    await api(auth, path, send("DELETE"));
+    return { ok: true, deleted_id: item_id, type };
   },
   {
     name: "jira_align_delete_item",
-    description:
-      "Permanently delete a Jira Align work item. **Irreversible.** **`type` is required** to " +
+    description: "Permanently delete a Jira Align work item. **Irreversible.** **`type` is required** to " +
       "route to the correct collection. The agent must also pass `confirm` set to the same " +
       "`item_id` — a deliberate two-arg gate so a mis-issued tool call can't wipe an item. " +
       "**Leave this tool disabled unless the user explicitly wants delete capability.**",
@@ -449,25 +373,16 @@ export const jiraAlignDeleteItemTool = tool(
   },
 );
 
-// ── Comments / discussion (read-write but lower blast-radius than item edits) ──
+const commentsPath = (type: string, itemId: string) => `${itemPath(type, itemId)}/comments`;
 
-export const jiraAlignAddCommentTool = tool(
-  async ({ type, item_id, body }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}/comments`, {
-      method: "POST",
-      body: JSON.stringify({ body }),
-    }) as { id?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, comment_id: data.id, type });
+export const jiraAlignAddCommentTool = jiraAlignTool(
+  async ({ type, item_id, body }, auth) => {
+    const data = await api(auth, commentsPath(type, item_id), send("POST", { body }));
+    return { ok: true, comment_id: data.id, type };
   },
   {
     name: "jira_align_add_comment",
-    description:
-      "Post a comment on a Jira Align work item. **`type` is required** to route to the " +
+    description: "Post a comment on a Jira Align work item. **`type` is required** to route to the " +
       "correct /<type>s/{id}/comments resource. Plain text body. Note: not all instances " +
       "expose comments as a sub-resource on every type — check your Swagger if this 404s.",
     schema: z.object({
@@ -478,20 +393,11 @@ export const jiraAlignAddCommentTool = tool(
   },
 );
 
-export const jiraAlignListCommentsTool = tool(
-  async ({ type, item_id, max_results }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-    const params = new URLSearchParams();
-    params.set("limit", String(Math.min(max_results ?? 25, 100)));
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}/comments?${params.toString()}`,
-    ) as { items?: Array<Record<string, unknown>>; nextPageToken?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
+export const jiraAlignListCommentsTool = jiraAlignTool(
+  async ({ type, item_id, max_results }, auth) => {
+    const path = commentsPath(type, item_id);
+    const data = await api<Page>(auth, `${path}?${filterParams([], max_results, 25).toString()}`);
+    return {
       type, item_id,
       comments: (data.items ?? []).map((c) => ({
         id: c.id,
@@ -501,12 +407,11 @@ export const jiraAlignListCommentsTool = tool(
         updated_at: c.lastUpdated ?? c.updatedAt ?? null,
       })),
       next_page_token: data.nextPageToken ?? null,
-    });
+    };
   },
   {
     name: "jira_align_list_comments",
-    description:
-      "List comments on a Jira Align work item. **`type` is required** to route to the correct " +
+    description: "List comments on a Jira Align work item. **`type` is required** to route to the correct " +
       "/<type>s/{id}/comments resource. Returns id, body, author, and timestamps. Call this to " +
       "discover a comment_id before jira_align_update_comment / jira_align_delete_comment.",
     schema: z.object({
@@ -517,24 +422,14 @@ export const jiraAlignListCommentsTool = tool(
   },
 );
 
-export const jiraAlignUpdateCommentTool = tool(
-  async ({ type, item_id, comment_id, body }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}/comments/${encodeURIComponent(comment_id)}`,
-      { method: "PATCH", body: JSON.stringify({ body }) },
-    ) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, comment_id, type, item_id });
+export const jiraAlignUpdateCommentTool = jiraAlignTool(
+  async ({ type, item_id, comment_id, body }, auth) => {
+    await api(auth, `${commentsPath(type, item_id)}/${encodeURIComponent(comment_id)}`, send("PATCH", { body }));
+    return { ok: true, comment_id, type, item_id };
   },
   {
     name: "jira_align_update_comment",
-    description:
-      "Edit the body of an existing comment on a Jira Align work item. **`type` is required** to " +
+    description: "Edit the body of an existing comment on a Jira Align work item. **`type` is required** to " +
       "route to /<type>s/{item_id}/comments/{comment_id}. Use jira_align_list_comments first to " +
       "find the comment_id. **Disable this tool to make the agent read-only.**",
     schema: z.object({
@@ -546,31 +441,19 @@ export const jiraAlignUpdateCommentTool = tool(
   },
 );
 
-export const jiraAlignDeleteCommentTool = tool(
-  async ({ type, item_id, comment_id, confirm }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = collectionFor(type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+export const jiraAlignDeleteCommentTool = jiraAlignTool(
+  async ({ type, item_id, comment_id, confirm }, auth) => {
+    const path = `${commentsPath(type, item_id)}/${encodeURIComponent(comment_id)}`;
     if (confirm !== comment_id) {
-      return JSON.stringify({
-        error:
-          `Refusing to delete comment ${comment_id}: pass \`confirm\` set to the same comment_id ` +
-          `to proceed. Comment deletes are not undoable in Jira Align — verify with the user first.`,
-      });
+      return refusal("comment", comment_id,
+        "comment_id to proceed. Comment deletes are not undoable in Jira Align — verify with the user first.");
     }
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/${collection}/${encodeURIComponent(item_id)}/comments/${encodeURIComponent(comment_id)}`,
-      { method: "DELETE" },
-    ) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, deleted_comment_id: comment_id, type, item_id });
+    await api(auth, path, send("DELETE"));
+    return { ok: true, deleted_comment_id: comment_id, type, item_id };
   },
   {
     name: "jira_align_delete_comment",
-    description:
-      "Permanently delete a comment from a Jira Align work item. **Irreversible.** **`type` is " +
+    description: "Permanently delete a comment from a Jira Align work item. **Irreversible.** **`type` is " +
       "required.** The agent must also pass `confirm` set to the same `comment_id` — a deliberate " +
       "two-arg gate so a mis-issued tool call can't wipe a comment. **Leave this tool disabled " +
       "unless the user explicitly wants delete capability.**",
@@ -583,14 +466,7 @@ export const jiraAlignDeleteCommentTool = tool(
   },
 );
 
-// ── Hierarchy entities (read-only listing — ADR-0035) ──────────────────────
-//
-// Jira Align organizes work-items inside a hierarchy of programs, teams,
-// releases, sprints (PIs), portfolios, and value streams. The work-item tools
-// above return ids for those entities (programId, teamId, etc.) but until now
-// the agent had no way to resolve those ids to names without a manual lookup.
-// These two tools fill that gap. They mirror TYPE_TO_COLLECTION's discipline:
-// reject unknown entity_type up front, route to the right /<collection>.
+// Hierarchy entities, read-only listing (ADR-0035): resolve the program/team/release/sprint/portfolio/value-stream ids.
 
 const ENTITY_TO_COLLECTION: Record<string, string> = {
   program: "programs",
@@ -604,68 +480,39 @@ const KNOWN_ENTITIES = Object.keys(ENTITY_TO_COLLECTION) as ReadonlyArray<keyof 
 const ENTITY_ENUM = z.enum(KNOWN_ENTITIES as [string, ...string[]]);
 const ENTITY_NAME_FIELD: Record<string, string> = { release: "title" };
 
-function entityCollectionFor(entity_type: string): string | { error: string } {
-  const seg = ENTITY_TO_COLLECTION[entity_type.toLowerCase()];
-  if (!seg) {
-    return {
-      error: `unknown Jira Align entity_type "${entity_type}". Expected one of: ${KNOWN_ENTITIES.join(", ")}.`,
-    };
-  }
-  return seg;
+/** Collection path for an entity type; exits on unknown types. */
+const entityCollection = (entityType: string) =>
+  collectionPath(ENTITY_TO_COLLECTION, "entity_type", entityType);
+const entityPath = (entityType: string, id: string) => `${entityCollection(entityType)}/${encodeURIComponent(id)}`;
+
+const ENTITY_FIELDS: FieldMap = {
+  name: ["name", "title"], description: ["description"], state: ["state", "status"],
+  parent_id: ["parentId", "parentID"], program_id: ["programId", "programID"], portfolio_id: ["portfolioId", "portfolioID"],
+  start_date: ["startDate"], end_date: ["endDate"], active: ["isActive", "active"],
+};
+
+function summarizeEntity(entity_type: string, data: Rec): Rec {
+  return { id: data.id, entity_type, ...pickFields(data, ENTITY_FIELDS) };
 }
 
-function summarizeEntity(
-  entity_type: string,
-  data: Record<string, unknown>,
-): Record<string, unknown> {
-  return {
-    id: data.id,
-    entity_type,
-    name: data.name ?? data.title ?? null,
-    description: data.description ?? null,
-    state: data.state ?? data.status ?? null,
-    parent_id: data.parentId ?? data.parentID ?? null,
-    program_id: data.programId ?? data.programID ?? null,
-    portfolio_id: data.portfolioId ?? data.portfolioID ?? null,
-    start_date: data.startDate ?? null,
-    end_date: data.endDate ?? null,
-    active: data.isActive ?? data.active ?? null,
-  };
-}
-
-export const jiraAlignListEntitiesTool = tool(
-  async ({ entity_type, name_filter, max_results, filter }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = entityCollectionFor(entity_type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-
-    const params = new URLSearchParams();
+export const jiraAlignListEntitiesTool = jiraAlignTool(
+  async ({ entity_type, name_filter, max_results, filter }, auth) => {
     const clauses: string[] = [];
     if (name_filter) {
       const nameField = ENTITY_NAME_FIELD[entity_type] ?? "name";
       clauses.push(`contains(${nameField}, '${escapeOData(name_filter)}')`);
     }
     if (filter) clauses.push(`(${filter})`);
-    if (clauses.length) params.set("$filter", clauses.join(" and "));
-    params.set("limit", String(Math.min(max_results ?? 50, 100)));
-
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}?${params}`) as {
-      items?: Array<Record<string, unknown>>;
-      nextPageToken?: string;
-      error?: string;
-    };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
+    const data = await api<Page>(auth, `${entityCollection(entity_type)}?${filterParams(clauses, max_results, 50)}`);
+    return {
       entity_type,
       items: (data.items ?? []).map((d) => summarizeEntity(entity_type, d)),
       next_page_token: data.nextPageToken ?? null,
-    });
+    };
   },
   {
     name: "jira_align_list_entities",
-    description:
-      "List non-work-item Jira Align entities of a given type: programs, teams, releases, sprints (PIs), " +
+    description: "List non-work-item Jira Align entities of a given type: programs, teams, releases, sprints (PIs), " +
       "portfolios, or value streams. Use to resolve human names → ids before passing to work-item tools, " +
       "or to enumerate available programs/teams when planning work. Filter by `name_filter` (contains-match) " +
       "or by raw OData `filter` for advanced cases.",
@@ -678,21 +525,11 @@ export const jiraAlignListEntitiesTool = tool(
   },
 );
 
-export const jiraAlignGetEntityTool = tool(
-  async ({ entity_type, entity_id }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = entityCollectionFor(entity_type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}/${encodeURIComponent(entity_id)}`) as
-      Record<string, unknown> & { error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify(summarizeEntity(entity_type, data));
-  },
+export const jiraAlignGetEntityTool = jiraAlignTool(
+  async ({ entity_type, entity_id }, auth) => summarizeEntity(entity_type, await api(auth, entityPath(entity_type, entity_id))),
   {
     name: "jira_align_get_entity",
-    description:
-      "Fetch a single Jira Align hierarchy entity by id: program, team, release, sprint (PI), portfolio, " +
+    description: "Fetch a single Jira Align hierarchy entity by id: program, team, release, sprint (PI), portfolio, " +
       "or value stream. Returns id, name, description, state, hierarchy refs, dates.",
     schema: z.object({
       entity_type: ENTITY_ENUM,
@@ -701,37 +538,19 @@ export const jiraAlignGetEntityTool = tool(
   },
 );
 
-// ── Dependencies (cross-item links) ─────────────────────────────────────────
-//
-// JA models cross-item dependencies as a separate /dependencies resource (not
-// a sub-collection of items) — every dependency has its own id, a predecessor,
-// a successor, and a type (FS / SS / FF / blocks / etc., instance-specific).
-// These tools let the agent answer "what blocks X?" / "X must complete before
-// Y" without falling back to manual lookups in the JA web UI.
-//
-// Endpoint shape varies across JA versions; the comment on jira_align_create_dependency
-// flags this. If a 4xx surfaces, the user should consult their Swagger.
+// A separate /dependencies resource (own id, predecessor, successor, instance-specific type);
+// the endpoint shape varies across JA versions, so 4xx responses mean "check your Swagger".
 
-export const jiraAlignListDependenciesTool = tool(
-  async ({ item_id, direction, max_results }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const params = new URLSearchParams();
-    // direction='predecessor' → others are predecessors of this item (i.e.
-    // this item is blocked by them). 'successor' → this item is the predecessor.
-    // 'either' (default) → both inbound and outbound.
+export const jiraAlignListDependenciesTool = jiraAlignTool(
+  async ({ item_id, direction, max_results }, auth) => {
+    // predecessor → this item is blocked by others; successor → this item blocks others; default both.
     let clause: string;
     if (direction === "predecessor") clause = `successorId eq ${item_id}`;
     else if (direction === "successor") clause = `predecessorId eq ${item_id}`;
     else clause = `(predecessorId eq ${item_id} or successorId eq ${item_id})`;
-    params.set("$filter", clause);
-    params.set("limit", String(Math.min(max_results ?? 50, 100)));
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/dependencies?${params.toString()}`,
-    ) as { items?: Array<Record<string, unknown>>; nextPageToken?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
+    const params = filterParams([clause], max_results, 50);
+    const data = await api<Page>(auth, `${API_ROOT}/dependencies?${params.toString()}`);
+    return {
       item_id,
       direction: direction ?? "either",
       dependencies: (data.items ?? []).map((d) => ({
@@ -743,12 +562,11 @@ export const jiraAlignListDependenciesTool = tool(
         state: d.state ?? null,
       })),
       next_page_token: data.nextPageToken ?? null,
-    });
+    };
   },
   {
     name: "jira_align_list_dependencies",
-    description:
-      "List Jira Align dependencies (links between work items) involving a given item. By default " +
+    description: "List Jira Align dependencies (links between work items) involving a given item. By default " +
       "returns both inbound and outbound; pass direction='predecessor' for items the given item " +
       "depends on (blockers), or direction='successor' for items that depend on the given item " +
       "(dependents). Returns id, predecessor_id, successor_id, dependency_type, state. Use this " +
@@ -763,33 +581,25 @@ export const jiraAlignListDependenciesTool = tool(
   },
 );
 
-export const jiraAlignCreateDependencyTool = tool(
-  async ({ predecessor_id, successor_id, dependency_type, description }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const body: Record<string, unknown> = {
+export const jiraAlignCreateDependencyTool = jiraAlignTool(
+  async ({ predecessor_id, successor_id, dependency_type, description }, auth) => {
+    const body = {
       predecessorId: predecessor_id,
       successorId: successor_id,
+      ...present({ dependencyType: dependency_type, description }),
     };
-    if (dependency_type) body.dependencyType = dependency_type;
-    if (description) body.description = description;
-    const data = await jaFetch(auth, `/rest/align/api/2/dependencies`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }) as { id?: string; error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
+    const data = await api(auth, `${API_ROOT}/dependencies`, send("POST", body));
+    return {
       ok: true,
       dependency_id: data.id,
       predecessor_id,
       successor_id,
       dependency_type: dependency_type ?? null,
-    });
+    };
   },
   {
     name: "jira_align_create_dependency",
-    description:
-      "Link two Jira Align work items as a dependency: the predecessor must complete before the " +
+    description: "Link two Jira Align work items as a dependency: the predecessor must complete before the " +
       "successor can. `dependency_type` defaults to the instance default (typically 'FS' / " +
       "finish-to-start) when omitted. Items can be of any type — JA dependencies cross the " +
       "epic/feature/story hierarchy. **Disable this tool to make the agent read-only.** Note: " +
@@ -797,37 +607,24 @@ export const jiraAlignCreateDependencyTool = tool(
     schema: z.object({
       predecessor_id: z.string().describe("Item that must complete first"),
       successor_id: z.string().describe("Item that's blocked by the predecessor"),
-      dependency_type: z.string().optional().describe(
-        "e.g. 'FS' (finish-to-start), 'SS', 'FF', 'blocks'. Instance-specific.",
-      ),
+      dependency_type: z.string().optional().describe("e.g. 'FS' (finish-to-start), 'SS', 'FF', 'blocks'. Instance-specific."),
       description: z.string().optional(),
     }),
   },
 );
 
-export const jiraAlignDeleteDependencyTool = tool(
-  async ({ dependency_id, confirm }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
+export const jiraAlignDeleteDependencyTool = jiraAlignTool(
+  async ({ dependency_id, confirm }, auth) => {
     if (confirm !== dependency_id) {
-      return JSON.stringify({
-        error:
-          `Refusing to delete dependency ${dependency_id}: pass \`confirm\` set to the same id to ` +
-          `proceed. Dependency deletes are not undoable — verify with the user first.`,
-      });
+      return refusal("dependency", dependency_id,
+        "id to proceed. Dependency deletes are not undoable — verify with the user first.");
     }
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/dependencies/${encodeURIComponent(dependency_id)}`,
-      { method: "DELETE" },
-    ) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, deleted_dependency_id: dependency_id });
+    await api(auth, `${API_ROOT}/dependencies/${encodeURIComponent(dependency_id)}`, send("DELETE"));
+    return { ok: true, deleted_dependency_id: dependency_id };
   },
   {
     name: "jira_align_delete_dependency",
-    description:
-      "Permanently remove a Jira Align dependency link. **Irreversible.** Use " +
+    description: "Permanently remove a Jira Align dependency link. **Irreversible.** Use " +
       "jira_align_list_dependencies first to find the dependency_id. The agent must pass " +
       "`confirm` equal to `dependency_id` — a two-arg gate against accidental deletes. " +
       "**Leave this tool disabled unless the user explicitly wants delete capability.**",
@@ -838,46 +635,30 @@ export const jiraAlignDeleteDependencyTool = tool(
   },
 );
 
-// ── Hierarchy entity writes (create / update / delete) ─────────────────────
-//
-// Mirror the read-only entity tools above (jira_align_list_entities,
-// jira_align_get_entity) so the agent can stand up a new program/team/sprint,
-// rename one, or retire one. Reuses ENTITY_TO_COLLECTION + summarizeEntity to
-// stay in lockstep with the read side.
+// Mirrors the read-side entity tools and reuses ENTITY_TO_COLLECTION + summarizeEntity.
 
-export const jiraAlignCreateEntityTool = tool(
-  async ({ entity_type, name, description, parent_id, program_id, portfolio_id, start_date, end_date }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = entityCollectionFor(entity_type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
-    const body: Record<string, unknown> = { name };
-    if (description) body.description = description;
-    if (parent_id) body.parentId = parent_id;
-    if (program_id) body.programId = program_id;
-    if (portfolio_id) body.portfolioId = portfolio_id;
-    if (start_date) body.startDate = start_date;
-    if (end_date) body.endDate = end_date;
-    const data = await jaFetch(auth, `/rest/align/api/2/${collection}`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }) as Record<string, unknown> & { error?: string };
-    if (data.error) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, ...summarizeEntity(entity_type, data) });
+export const jiraAlignCreateEntityTool = jiraAlignTool(
+  async ({ entity_type, name, description, parent_id, program_id, portfolio_id, start_date, end_date }, auth) => {
+    const body = {
+      name,
+      ...present({
+        description, parentId: parent_id, programId: program_id, portfolioId: portfolio_id,
+        startDate: start_date, endDate: end_date,
+      }),
+    };
+    const data = await api(auth, entityCollection(entity_type), send("POST", body));
+    return { ok: true, ...summarizeEntity(entity_type, data) };
   },
   {
     name: "jira_align_create_entity",
-    description:
-      "Create a Jira Align hierarchy entity: program, team, release, sprint (PI), portfolio, or " +
+    description: "Create a Jira Align hierarchy entity: program, team, release, sprint (PI), portfolio, or " +
       "value stream. Use to spin up a new program/team or schedule a new sprint. Optional dates " +
       "must be ISO-8601 (e.g. '2026-07-01'). **Disable this tool to make the agent read-only.**",
     schema: z.object({
       entity_type: ENTITY_ENUM,
       name: z.string(),
       description: z.string().optional(),
-      parent_id: z.string().optional().describe(
-        "Attach under this parent entity (portfolio→value-stream, program→team, etc.)",
-      ),
+      parent_id: z.string().optional().describe("Attach under this parent entity (portfolio→value-stream, program→team, etc.)"),
       program_id: z.string().optional(),
       portfolio_id: z.string().optional(),
       start_date: z.string().optional().describe("ISO date (YYYY-MM-DD)"),
@@ -886,75 +667,45 @@ export const jiraAlignCreateEntityTool = tool(
   },
 );
 
-export const jiraAlignUpdateEntityTool = tool(
-  async ({ entity_type, entity_id, fields }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = entityCollectionFor(entity_type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+export const jiraAlignUpdateEntityTool = jiraAlignTool(
+  async ({ entity_type, entity_id, fields }, auth) => {
+    const path = entityPath(entity_type, entity_id);
     if (!fields || Object.keys(fields).length === 0) {
-      return JSON.stringify({ error: "fields object must contain at least one field to update" });
+      return { error: "fields object must contain at least one field to update" };
     }
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/${collection}/${encodeURIComponent(entity_id)}`,
-      { method: "PATCH", body: JSON.stringify(fields) },
-    ) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({
-      ok: true,
-      id: entity_id,
-      entity_type,
-      updated_fields: Object.keys(fields),
-    });
+    await api(auth, path, send("PATCH", fields));
+    return { ok: true, id: entity_id, entity_type, updated_fields: Object.keys(fields) };
   },
   {
     name: "jira_align_update_entity",
-    description:
-      "Patch fields on a Jira Align hierarchy entity (program/team/release/sprint/portfolio/value " +
-      "stream). Only the listed fields are touched. Use camelCase JA REST field names (name, " +
-      "description, parentId, startDate, endDate, isActive, …). **Disable this tool to make the " +
-      "agent read-only.**",
+    description: "Patch fields on a Jira Align hierarchy entity (program/team/release/sprint/portfolio/value " +
+      "stream). Only the listed fields are touched. Use camelCase JA REST field names (name, description, parentId, " +
+      "startDate, endDate, isActive, …). **Disable this tool to make the agent read-only.**",
     schema: z.object({
       entity_type: ENTITY_ENUM,
       entity_id: z.string(),
-      fields: z.record(z.string(), z.unknown()).describe(
-        "Map of field name → new value. Use the camelCase JA REST field names.",
-      ),
+      fields: z.record(z.string(), z.unknown()).describe("Map of field name → new value. Use the camelCase JA REST field names."),
     }),
   },
 );
 
-export const jiraAlignDeleteEntityTool = tool(
-  async ({ entity_type, entity_id, confirm }) => {
-    const auth = resolveAuth();
-    if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const collection = entityCollectionFor(entity_type);
-    if (typeof collection !== "string") return JSON.stringify(collection);
+export const jiraAlignDeleteEntityTool = jiraAlignTool(
+  async ({ entity_type, entity_id, confirm }, auth) => {
+    const path = entityPath(entity_type, entity_id);
     if (confirm !== entity_id) {
-      return JSON.stringify({
-        error:
-          `Refusing to delete ${entity_type} ${entity_id}: pass \`confirm\` set to the same id to ` +
-          `proceed. Entity deletes can cascade in Jira Align (e.g. a program owns work items) — ` +
-          `verify with the user first.`,
-      });
+      return refusal(entity_type, entity_id,
+        "id to proceed. Entity deletes can cascade in Jira Align (e.g. a program owns work items) — " +
+        "verify with the user first.");
     }
-    const data = await jaFetch(
-      auth,
-      `/rest/align/api/2/${collection}/${encodeURIComponent(entity_id)}`,
-      { method: "DELETE" },
-    ) as { error?: string };
-    if (data && typeof data === "object" && "error" in data) return JSON.stringify(data);
-    return JSON.stringify({ ok: true, deleted_id: entity_id, entity_type });
+    await api(auth, path, send("DELETE"));
+    return { ok: true, deleted_id: entity_id, entity_type };
   },
   {
     name: "jira_align_delete_entity",
-    description:
-      "Permanently delete a Jira Align hierarchy entity (program/team/release/sprint/portfolio/" +
-      "value stream). **Irreversible** and may cascade — deleting a program can affect every " +
-      "work item scoped to it. The agent must pass `confirm` equal to `entity_id` — a two-arg " +
-      "gate against accidental deletes. **Leave this tool disabled unless the user explicitly " +
-      "wants delete capability.**",
+    description: "Permanently delete a Jira Align hierarchy entity (program/team/release/sprint/portfolio/value " +
+      "stream). **Irreversible** and may cascade — deleting a program can affect every work item scoped to it. The " +
+      "agent must pass `confirm` equal to `entity_id` — a two-arg gate against accidental deletes. **Leave this " +
+      "tool disabled unless the user explicitly wants delete capability.**",
     schema: z.object({
       entity_type: ENTITY_ENUM,
       entity_id: z.string(),
@@ -963,11 +714,7 @@ export const jiraAlignDeleteEntityTool = tool(
   },
 );
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
-// JA's $filter accepts ISO-8601 date literals without quotes. Map a small set
-// of relative shorthands so callers can pass "-7d" the same way they do for
-// the Jira Cloud tool, without knowing OData.
+/** Maps relative shorthands ("-7d", "-3h", "-30m") to ISO; JA $filter accepts unquoted ISO dates. */
 function normalizeDate(input: string): string {
   const m = /^-(\d+)([dhm])$/.exec(input);
   if (!m) return input;  // assume caller passed an ISO string
@@ -976,16 +723,10 @@ function normalizeDate(input: string): string {
   return new Date(Date.now() - n * unitMs).toISOString();
 }
 
-// OData string literals double single quotes for escaping. We don't get fancy
-// — JA usernames and state names don't contain backslashes — but we do need
-// to make sure a quote in the input doesn't break the filter.
+/** OData string literals escape single quotes by doubling them. */
 function escapeOData(s: string): string {
   return s.replace(/'/g, "''");
 }
-
-// ── Capability arrays ─────────────────────────────────────────────────────
-// Pre-grouped by capability so downstream registries (e.g. Jarela's tool
-// policy system) can register them without re-listing every tool.
 
 export const jiraAlignReadTools = [
   jiraAlignGetItemTool, jiraAlignSearchItemsTool, jiraAlignListChildrenTool,

@@ -19,13 +19,7 @@ export async function loadJiraFields(auth: AtlassianAuth): Promise<JiraFieldDef[
   return fields;
 }
 
-// Jira Cloud rejects a bare string/array-of-strings for "option" (single
-// select) and "option"-item arrays (multi select / checkboxes) custom
-// fields with "Specify a valid 'id' or 'name' for <field>" — it needs
-// {value: "<label>"} (or {id}), same for each array entry. Every other
-// field type (text, number, date, user, …) already accepts what the
-// caller sends, so this only touches option-shaped fields, and only when
-// the caller passed a raw string rather than already-shaped {id}/{value}.
+/** Wraps raw strings for single/multi-select ("option") custom fields as `{ value }`, which Jira Cloud requires. */
 export function coerceCustomFieldValue(fieldDef: JiraFieldDef | undefined, value: unknown): unknown {
   const schema = fieldDef?.schema;
   if (!schema) return value;
@@ -84,22 +78,15 @@ function coerceItem(item: unknown): unknown {
   return obj;
 }
 
+/** Ordered rewrite rules turning rendered field HTML into plain text. */
+const HTML_TO_TEXT: Array<[RegExp, string]> = [
+  [/<br\s*\/?>/gi, "\n"], [/<\/p>/gi, "\n\n"], [/<\/li>/gi, "\n"], [/<li[^>]*>/gi, "• "], [/<[^>]+>/g, ""],
+  [/&nbsp;/g, " "], [/&amp;/g, "&"], [/&lt;/g, "<"], [/&gt;/g, ">"], [/&#39;/g, "'"], [/&quot;/g, '"'],
+  [/[ \t]+\n/g, "\n"], [/\n{3,}/g, "\n\n"],
+];
+
 function stripHtml(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<\/li>/gi, "\n")
-    .replace(/<li[^>]*>/gi, "• ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&#39;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return HTML_TO_TEXT.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), html).trim();
 }
 
 export function textToADF(text: string): unknown {

@@ -1,40 +1,17 @@
 /**
- * Native Microsoft To Do tools — direct REST calls to
- * `graph.microsoft.com/v1.0/me/todo`, no MCP and no Graph SDK.
+ * Native Microsoft To Do tools — direct REST calls to `graph.microsoft.com/v1.0/me/todo`, no MCP or Graph SDK.
  *
- * Auth resolution defaults to the OAuth2 refresh-token grant against the
- * Microsoft identity platform v2 endpoint. The default env-var resolver
- * accepts `MS_TODO_CLIENT_ID`, `MS_TODO_CLIENT_SECRET`,
- * `MS_TODO_REFRESH_TOKEN`, and an optional `MS_TODO_TENANT` (defaults to
- * `common`, which accepts both personal and M365 accounts). The required
- * delegated Graph scopes are `Tasks.ReadWrite` and `offline_access`.
- *
- * Call `setAuthResolver()` to plug in a custom credential source — most
- * useful for embedders (e.g. Jarela) that already manage the OAuth refresh
- * flow elsewhere and just want to hand the package a fresh access token.
- * The resolver may be sync or async and is invoked lazily on every tool
- * call, so it is safe to import the tools before configuring auth.
+ * Auth defaults to the OAuth2 refresh-token grant (MS_TODO_CLIENT_ID / _CLIENT_SECRET / _REFRESH_TOKEN,
+ * optional MS_TODO_TENANT, default `common`) with delegated scopes `Tasks.ReadWrite` + `offline_access`.
+ * `setAuthResolver()` plugs in a custom source (sync or async), invoked lazily on every tool call.
  */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 
-// ── Auth ────────────────────────────────────────────────────────────────────
-
-/**
- * The credential shape every Graph call ultimately needs. Resolvers may
- * either return a bare access token (Jarela embeds this way — it already
- * runs the refresh dance in `lib/integrations/microsoft-oauth.ts`) or a
- * full refresh-token bundle that the package will exchange for an access
- * token on demand.
- */
+/** Credentials for Graph calls: a bare access token, or a refresh-token bundle exchanged on demand. */
 export type MicrosoftTodoAuth =
   | { access_token: string }
-  | {
-      client_id: string;
-      client_secret: string;
-      refresh_token: string;
-      tenant?: string;
-    };
+  | { client_id: string; client_secret: string; refresh_token: string; tenant?: string };
 
 export type AuthResolver = () =>
   | MicrosoftTodoAuth
@@ -58,36 +35,24 @@ export function resolveTodoAuthFromEnv(): MicrosoftTodoAuth | { error: string } 
     return { client_id, client_secret, refresh_token, tenant };
   }
   return {
-    error:
-      "Microsoft To Do not configured. Set MS_TODO_CLIENT_ID, " +
+    error: "Microsoft To Do not configured. Set MS_TODO_CLIENT_ID, " +
       "MS_TODO_CLIENT_SECRET, MS_TODO_REFRESH_TOKEN (and optionally " +
       "MS_TODO_TENANT), or set MS_TODO_ACCESS_TOKEN, or call " +
       "setAuthResolver() with your own credential provider.",
   };
 }
 
-// Exposed so external probe / test endpoints can verify the resolver works.
+/** Exposed so external probe / test endpoints can verify the resolver works. */
 export async function _resolveTodoAuth(): Promise<MicrosoftTodoAuth | { error: string }> {
   return Promise.resolve(_resolver());
 }
 
-// ── Access-token cache for refresh-token resolvers ─────────────────────────
-
-interface CachedAccessToken {
-  token: string;
-  expires_at: number;
-}
-const accessTokenCache = new Map<string, CachedAccessToken>();
+const accessTokenCache = new Map<string, { token: string; expires_at: number }>();
 
 const SCOPES = ["offline_access", "Tasks.ReadWrite"];
 
 async function exchangeRefreshToken(
-  creds: {
-    client_id: string;
-    client_secret: string;
-    refresh_token: string;
-    tenant?: string;
-  },
+  creds: Exclude<MicrosoftTodoAuth, { access_token: string }>,
 ): Promise<string | { error: string }> {
   const tenant = creds.tenant || "common";
   const key = `${tenant}:${creds.refresh_token.slice(0, 24)}`;
@@ -102,26 +67,18 @@ async function exchangeRefreshToken(
     scope: SCOPES.join(" "),
   });
   try {
-    const res = await fetch(
-      `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
+    const res = await fetch(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
     const text = await res.text();
     if (!res.ok) {
       accessTokenCache.delete(key);
-      return {
-        error: `Microsoft OAuth refresh failed (${res.status}): ${text.slice(0, 300)}`,
-      };
+      return { error: `Microsoft OAuth refresh failed (${res.status}): ${text.slice(0, 300)}` };
     }
-    const parsed = JSON.parse(text) as {
-      access_token?: string;
-      expires_in?: number;
-    };
+    const parsed = JSON.parse(text) as { access_token?: string; expires_in?: number };
     if (!parsed.access_token) return { error: "OAuth response missing access_token" };
     const expires_at = Date.now() + (parsed.expires_in ?? 3000) * 1000;
     accessTokenCache.set(key, { token: parsed.access_token, expires_at });
@@ -138,8 +95,6 @@ async function resolveAccessToken(): Promise<string | { error: string }> {
   return exchangeRefreshToken(auth);
 }
 
-// ── Graph fetch helper ─────────────────────────────────────────────────────
-
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 
 /**
@@ -147,10 +102,7 @@ const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
  * Returns parsed JSON on success, `{ ok: true }` on 204 No Content, or
  * `{ error: string, url?: string }` on a non-2xx response.
  */
-export async function graphFetch(
-  pathOrUrl: string,
-  init?: RequestInit,
-): Promise<unknown> {
+export async function graphFetch(pathOrUrl: string, init?: RequestInit): Promise<unknown> {
   let target: URL;
   try {
     target = pathOrUrl.startsWith("http") ? new URL(pathOrUrl) : new URL(`${GRAPH_BASE}${pathOrUrl}`);
@@ -177,29 +129,16 @@ export async function graphFetch(
     });
     if (res.status === 204) return { ok: true };
     const text = await res.text();
-    if (!res.ok) {
-      return { error: `Graph ${res.status}: ${text.slice(0, 500)}`, url };
-    }
-    try {
-      return JSON.parse(text);
-    } catch {
-      return text;
-    }
+    if (!res.ok) return { error: `Graph ${res.status}: ${text.slice(0, 500)}`, url };
+    try { return JSON.parse(text); } catch { return text; }
   } catch (err) {
     return { error: `Graph fetch threw: ${(err as Error).message}` };
   }
 }
 
-// ── Type shapes (minimal subset of Microsoft Graph todo resources) ─────────
-
 interface GraphDateTimeTimeZone {
   dateTime?: string;
   timeZone?: string;
-}
-
-interface GraphItemBody {
-  content?: string;
-  contentType?: "text" | "html";
 }
 
 interface GraphTodoList {
@@ -213,10 +152,9 @@ interface GraphTodoList {
 interface GraphTodoTask {
   id?: string;
   title?: string;
-  status?: TaskStatus;
-  importance?: TaskImportance;
-  body?: GraphItemBody;
-  bodyLastModifiedDateTime?: string;
+  status?: "notStarted" | "inProgress" | "completed" | "waitingOnOthers" | "deferred";
+  importance?: "low" | "normal" | "high";
+  body?: { content?: string; contentType?: "text" | "html" };
   dueDateTime?: GraphDateTimeTimeZone | null;
   reminderDateTime?: GraphDateTimeTimeZone | null;
   startDateTime?: GraphDateTimeTimeZone | null;
@@ -226,11 +164,7 @@ interface GraphTodoTask {
   isReminderOn?: boolean;
   hasAttachments?: boolean;
   categories?: string[];
-  linkedResources?: Array<{
-    webUrl?: string;
-    applicationName?: string;
-    displayName?: string;
-  }>;
+  linkedResources?: Array<{ webUrl?: string; applicationName?: string; displayName?: string }>;
 }
 
 interface GraphChecklistItem {
@@ -240,14 +174,6 @@ interface GraphChecklistItem {
   createdDateTime?: string;
   checkedDateTime?: string | null;
 }
-
-type TaskStatus =
-  | "notStarted"
-  | "inProgress"
-  | "completed"
-  | "waitingOnOthers"
-  | "deferred";
-type TaskImportance = "low" | "normal" | "high";
 
 function slimList(l: GraphTodoList): Record<string, unknown> {
   return {
@@ -296,58 +222,67 @@ function slimChecklistItem(c: GraphChecklistItem): Record<string, unknown> {
   };
 }
 
-// Build the Graph `dueDateTime` / `reminderDateTime` envelope. Graph wants a
-// naive datetime string ("2026-06-17T15:00:00.000") and a separate timeZone;
-// we accept RFC3339 plus an optional time_zone and split them apart.
+/** Graph `dueDateTime` / `reminderDateTime` envelope: naive dateTime (Graph rejects a "Z" suffix) + zone, default UTC. */
 function dateTimeEnvelope(iso: string, time_zone?: string): GraphDateTimeTimeZone {
-  // Graph rejects "Z" suffix on dateTime — strip it and default the zone to UTC.
-  let dateTime = iso;
-  let tz = time_zone ?? "UTC";
-  if (dateTime.endsWith("Z")) {
-    dateTime = dateTime.slice(0, -1);
-    if (!time_zone) tz = "UTC";
-  }
-  return { dateTime, timeZone: tz };
+  return { dateTime: iso.endsWith("Z") ? iso.slice(0, -1) : iso, timeZone: time_zone ?? "UTC" };
 }
 
-// ── Task-list tools ────────────────────────────────────────────────────────
+class ToolExit {
+  constructor(readonly payload: string) {}
+}
 
-export const msTodoListListsTool = tool(
+/** `tool()` that JSON-encodes the result and returns the payload of a `graph()` failure. */
+function todoTool<S extends z.ZodObject, N extends string>(
+  fn: (input: z.output<S>) => Promise<unknown>,
+  fields: { name: N; description: string; schema: S },
+) {
+  return tool(async (input: z.output<S>) => {
+    try {
+      return JSON.stringify(await fn(input));
+    } catch (e) {
+      if (e instanceof ToolExit) return e.payload;
+      throw e;
+    }
+  }, fields);
+}
+
+/**
+ * `graphFetch` that exits the tool call on failure: with the whole error payload when
+ * `fullError` is set (list endpoints), otherwise with just `{ error }`.
+ */
+async function graph<T>(path: string, init?: RequestInit, fullError = false): Promise<T> {
+  const data = (await graphFetch(path, init)) as { error?: string };
+  if (data.error) throw new ToolExit(JSON.stringify(fullError ? data : { error: data.error }));
+  return data as T;
+}
+
+const send = (method: string, body?: unknown): RequestInit =>
+  body === undefined ? { method } : { method, body: JSON.stringify(body) };
+
+const listPath = (listId: string) => `/me/todo/lists/${encodeURIComponent(listId)}`;
+const taskPath = (listId: string, taskId: string) => `${listPath(listId)}/tasks/${encodeURIComponent(taskId)}`;
+
+
+export const msTodoListListsTool = todoTool(
   async () => {
-    const data = (await graphFetch("/me/todo/lists?$top=100")) as {
-      value?: GraphTodoList[];
-      error?: string;
-    };
-    if ("error" in data && data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      lists: (data.value ?? []).map(slimList),
-    });
+    const data = await graph<{ value?: GraphTodoList[] }>("/me/todo/lists?$top=100", undefined, true);
+    return { lists: (data.value ?? []).map(slimList) };
   },
   {
     name: "ms_todo_list_lists",
-    description:
-      "List the user's Microsoft To Do task lists. Returns id, name, ownership, " +
-      "shared flag, and wellknownListName (e.g. 'defaultList' for the Tasks " +
-      "inbox, 'flaggedEmails' for the auto-list of flagged Outlook mail). " +
-      "Use the returned `id` with the other ms_todo_* tools as `list_id`. " +
-      "Call this first when the user refers to a list by name.",
+    description: "List the user's Microsoft To Do task lists. Returns id, name, ownership, shared flag, and " +
+      "wellknownListName (e.g. 'defaultList' for the Tasks inbox, 'flaggedEmails' for the auto-list of flagged " +
+      "Outlook mail). Use the returned `id` with the other ms_todo_* tools as `list_id`. Call this first when the " +
+      "user refers to a list by name.",
     schema: z.object({}),
   },
 );
 
-export const msTodoCreateListTool = tool(
-  async ({ name }) => {
-    const r = (await graphFetch("/me/todo/lists", {
-      method: "POST",
-      body: JSON.stringify({ displayName: name }),
-    })) as GraphTodoList & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimList(r));
-  },
+export const msTodoCreateListTool = todoTool(
+  async ({ name }) => slimList(await graph<GraphTodoList>("/me/todo/lists", send("POST", { displayName: name }))),
   {
     name: "ms_todo_create_list",
-    description:
-      "Create a new Microsoft To Do task list. Returns the new list's id and " +
+    description: "Create a new Microsoft To Do task list. Returns the new list's id and " +
       "metadata. List names must be unique per user; reusing a name yields a 409.",
     schema: z.object({
       name: z.string().min(1).describe("Display name for the new list"),
@@ -355,19 +290,11 @@ export const msTodoCreateListTool = tool(
   },
 );
 
-export const msTodoUpdateListTool = tool(
-  async ({ list_id, name }) => {
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}`,
-      { method: "PATCH", body: JSON.stringify({ displayName: name }) },
-    )) as GraphTodoList & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimList(r));
-  },
+export const msTodoUpdateListTool = todoTool(
+  async ({ list_id, name }) => slimList(await graph<GraphTodoList>(listPath(list_id), send("PATCH", { displayName: name }))),
   {
     name: "ms_todo_update_list",
-    description:
-      "Rename an existing Microsoft To Do task list. The default 'Tasks' list " +
+    description: "Rename an existing Microsoft To Do task list. The default 'Tasks' list " +
       "(wellknownListName=defaultList) cannot be renamed and returns a 400.",
     schema: z.object({
       list_id: z.string().describe("List id from ms_todo_list_lists"),
@@ -376,80 +303,53 @@ export const msTodoUpdateListTool = tool(
   },
 );
 
-export const msTodoDeleteListTool = tool(
+export const msTodoDeleteListTool = todoTool(
   async ({ list_id }) => {
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}`,
-      { method: "DELETE" },
-    )) as { ok?: boolean; error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify({ ok: true, id: list_id });
+    await graph(listPath(list_id), send("DELETE"));
+    return { ok: true, id: list_id };
   },
   {
     name: "ms_todo_delete_list",
-    description:
-      "Permanently delete a Microsoft To Do task list and all its tasks. The " +
-      "default list and well-known lists cannot be deleted. This action is " +
-      "irreversible — confirm with the user before invoking.",
+    description: "Permanently delete a Microsoft To Do task list and all its tasks. The default list and well-known " +
+      "lists cannot be deleted. This action is irreversible — confirm with the user before invoking.",
     schema: z.object({
       list_id: z.string().describe("List id to delete"),
     }),
   },
 );
 
-// ── Task tools ─────────────────────────────────────────────────────────────
-
-export const msTodoListTasksTool = tool(
+export const msTodoListTasksTool = todoTool(
   async ({ list_id, status, importance, due_before, due_after, max_results }) => {
     const params = new URLSearchParams({
       $top: String(Math.min(Math.max(max_results ?? 50, 1), 100)),
       $orderby: "createdDateTime desc",
     });
-    // Build a Graph $filter clause from the structured filters. Multiple
-    // clauses are combined with `and`. Wrapping dueDateTime/dateTime in
-    // single quotes is required by Graph's OData parser.
+    // Graph's OData parser requires single quotes around dueDateTime/dateTime values.
     const filters: string[] = [];
     if (status) filters.push(`status eq '${status}'`);
     if (importance) filters.push(`importance eq '${importance}'`);
-    if (due_before) {
-      filters.push(
-        `dueDateTime/dateTime lt '${due_before.replace(/Z$/, "")}'`,
-      );
-    }
-    if (due_after) {
-      filters.push(
-        `dueDateTime/dateTime ge '${due_after.replace(/Z$/, "")}'`,
-      );
-    }
+    if (due_before) filters.push(`dueDateTime/dateTime lt '${due_before.replace(/Z$/, "")}'`);
+    if (due_after) filters.push(`dueDateTime/dateTime ge '${due_after.replace(/Z$/, "")}'`);
     if (filters.length > 0) params.set("$filter", filters.join(" and "));
 
-    const data = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks?${params.toString()}`,
-    )) as { value?: GraphTodoTask[]; "@odata.nextLink"?: string; error?: string };
-    if ("error" in data && data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      tasks: (data.value ?? []).map(slimTask),
-      next_link: data["@odata.nextLink"] ?? null,
-    });
+    const data = await graph<{ value?: GraphTodoTask[]; "@odata.nextLink"?: string }>(
+      `${listPath(list_id)}/tasks?${params.toString()}`, undefined, true,
+    );
+    return { tasks: (data.value ?? []).map(slimTask), next_link: data["@odata.nextLink"] ?? null };
   },
   {
     name: "ms_todo_list_tasks",
-    description:
-      "List tasks in a Microsoft To Do list with optional filters. Defaults: " +
-      "newest first, top 50, no filter. Filter by `status` (notStarted | " +
-      "inProgress | completed | waitingOnOthers | deferred), `importance` (low " +
-      "| normal | high), and/or a `due_before`/`due_after` window (RFC3339). " +
-      "Call ms_todo_list_lists first to resolve the user's list name to an id.",
+    description: "List tasks in a Microsoft To Do list with optional filters. Defaults: newest first, top 50, no " +
+      "filter. Filter by `status` (notStarted | inProgress | completed | waitingOnOthers | deferred), `importance` " +
+      "(low | normal | high), and/or a `due_before`/`due_after` window (RFC3339). Call ms_todo_list_lists first to " +
+      "resolve the user's list name to an id.",
     schema: z.object({
       list_id: z.string().describe("List id from ms_todo_list_lists"),
       status: z
         .enum(["notStarted", "inProgress", "completed", "waitingOnOthers", "deferred"])
         .optional()
         .describe("Filter by task status"),
-      importance: z
-        .enum(["low", "normal", "high"])
-        .optional()
-        .describe("Filter by importance"),
+      importance: z.enum(["low", "normal", "high"]).optional().describe("Filter by importance"),
       due_before: z.string().optional().describe("RFC3339 upper bound on dueDateTime"),
       due_after: z.string().optional().describe("RFC3339 lower bound on dueDateTime"),
       max_results: z.number().int().optional().describe("Max tasks (default 50, max 100)"),
@@ -457,18 +357,11 @@ export const msTodoListTasksTool = tool(
   },
 );
 
-export const msTodoGetTaskTool = tool(
-  async ({ list_id, task_id }) => {
-    const t = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks/${encodeURIComponent(task_id)}`,
-    )) as GraphTodoTask & { error?: string };
-    if (t.error) return JSON.stringify({ error: t.error });
-    return JSON.stringify(slimTask(t));
-  },
+export const msTodoGetTaskTool = todoTool(
+  async ({ list_id, task_id }) => slimTask(await graph<GraphTodoTask>(taskPath(list_id, task_id))),
   {
     name: "ms_todo_get_task",
-    description:
-      "Fetch one Microsoft To Do task by id. Returns the same slim shape as " +
+    description: "Fetch one Microsoft To Do task by id. Returns the same slim shape as " +
       "ms_todo_list_tasks but with the full body field included.",
     schema: z.object({
       list_id: z.string().describe("List id containing the task"),
@@ -482,34 +375,19 @@ const TASK_BODY_SCHEMA = z.object({
   title: z.string().min(1).describe("Task title"),
   body: z.string().optional().describe("Long-form notes (plain text)"),
   importance: z.enum(["low", "normal", "high"]).optional().describe("Importance (default 'normal')"),
-  due_iso: z
-    .string()
-    .optional()
-    .describe("Due datetime, RFC3339. Defaults to UTC unless `due_time_zone` is set"),
-  due_time_zone: z
-    .string()
-    .optional()
-    .describe("IANA timezone for due_iso (e.g. 'America/Los_Angeles')"),
+  due_iso: z.string().optional().describe("Due datetime, RFC3339. Defaults to UTC unless `due_time_zone` is set"),
+  due_time_zone: z.string().optional().describe("IANA timezone for due_iso (e.g. 'America/Los_Angeles')"),
   reminder_iso: z.string().optional().describe("Reminder datetime, RFC3339"),
   reminder_time_zone: z.string().optional().describe("IANA timezone for reminder_iso"),
   categories: z.array(z.string()).optional().describe("Outlook categories to tag the task with"),
 });
 
-export const msTodoCreateTaskTool = tool(
+export const msTodoCreateTaskTool = todoTool(
   async ({
     list_id, title, body, importance, due_iso, due_time_zone,
     reminder_iso, reminder_time_zone, categories,
   }) => {
-    interface CreateBody {
-      title: string;
-      importance?: TaskImportance;
-      body?: GraphItemBody;
-      dueDateTime?: GraphDateTimeTimeZone;
-      reminderDateTime?: GraphDateTimeTimeZone;
-      isReminderOn?: boolean;
-      categories?: string[];
-    }
-    const payload: CreateBody = { title };
+    const payload: Record<string, unknown> = { title };
     if (importance) payload.importance = importance;
     if (body) payload.body = { content: body, contentType: "text" };
     if (due_iso) payload.dueDateTime = dateTimeEnvelope(due_iso, due_time_zone);
@@ -518,27 +396,19 @@ export const msTodoCreateTaskTool = tool(
       payload.isReminderOn = true;
     }
     if (categories?.length) payload.categories = categories;
-
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks`,
-      { method: "POST", body: JSON.stringify(payload) },
-    )) as GraphTodoTask & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimTask(r));
+    return slimTask(await graph<GraphTodoTask>(`${listPath(list_id)}/tasks`, send("POST", payload)));
   },
   {
     name: "ms_todo_create_task",
-    description:
-      "Create a new Microsoft To Do task. `due_iso` and `reminder_iso` are " +
-      "RFC3339 strings interpreted in UTC unless paired with an IANA timezone. " +
-      "Setting `reminder_iso` automatically turns on the reminder. Use " +
-      "ms_todo_list_lists to find the target list_id; pass the default list's " +
-      "id to put the task in the user's main 'Tasks' inbox.",
+    description: "Create a new Microsoft To Do task. `due_iso` and `reminder_iso` are RFC3339 strings interpreted " +
+      "in UTC unless paired with an IANA timezone. Setting `reminder_iso` automatically turns on the reminder. Use " +
+      "ms_todo_list_lists to find the target list_id; pass the default list's id to put the task in the user's main " +
+      "'Tasks' inbox.",
     schema: TASK_BODY_SCHEMA,
   },
 );
 
-export const msTodoUpdateTaskTool = tool(
+export const msTodoUpdateTaskTool = todoTool(
   async ({
     list_id, task_id, title, body, status, importance, due_iso, due_time_zone,
     reminder_iso, reminder_time_zone, categories, clear_due, clear_reminder,
@@ -560,33 +430,21 @@ export const msTodoUpdateTaskTool = tool(
       patch.reminderDateTime = null;
       patch.isReminderOn = false;
     }
-    if (Object.keys(patch).length === 0) {
-      return JSON.stringify({ error: "Provide at least one field to update" });
-    }
-
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks/${encodeURIComponent(task_id)}`,
-      { method: "PATCH", body: JSON.stringify(patch) },
-    )) as GraphTodoTask & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimTask(r));
+    if (Object.keys(patch).length === 0) return { error: "Provide at least one field to update" };
+    return slimTask(await graph<GraphTodoTask>(taskPath(list_id, task_id), send("PATCH", patch)));
   },
   {
     name: "ms_todo_update_task",
-    description:
-      "Patch a Microsoft To Do task. Only supplied fields are changed; omit " +
-      "fields to leave them alone. Pass `clear_due: true` or `clear_reminder: " +
-      "true` to remove a date that was previously set. Use ms_todo_complete_task " +
-      "for the common 'mark done' case — it's a thin wrapper over this with " +
+    description: "Patch a Microsoft To Do task. Only supplied fields are changed; omit fields to leave them alone. " +
+      "Pass `clear_due: true` or `clear_reminder: true` to remove a date that was previously set. Use " +
+      "ms_todo_complete_task for the common 'mark done' case — it's a thin wrapper over this with " +
       "status='completed'.",
     schema: z.object({
       list_id: z.string(),
       task_id: z.string(),
       title: z.string().optional(),
       body: z.string().optional(),
-      status: z
-        .enum(["notStarted", "inProgress", "completed", "waitingOnOthers", "deferred"])
-        .optional(),
+      status: z.enum(["notStarted", "inProgress", "completed", "waitingOnOthers", "deferred"]).optional(),
       importance: z.enum(["low", "normal", "high"]).optional(),
       due_iso: z.string().optional(),
       due_time_zone: z.string().optional(),
@@ -599,21 +457,13 @@ export const msTodoUpdateTaskTool = tool(
   },
 );
 
-export const msTodoCompleteTaskTool = tool(
-  async ({ list_id, task_id }) => {
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks/${encodeURIComponent(task_id)}`,
-      { method: "PATCH", body: JSON.stringify({ status: "completed" }) },
-    )) as GraphTodoTask & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimTask(r));
-  },
+export const msTodoCompleteTaskTool = todoTool(
+  async ({ list_id, task_id }) =>
+    slimTask(await graph<GraphTodoTask>(taskPath(list_id, task_id), send("PATCH", { status: "completed" }))),
   {
     name: "ms_todo_complete_task",
-    description:
-      "Mark a Microsoft To Do task as completed (status='completed'). Convenience " +
-      "wrapper around ms_todo_update_task for the dominant 'tick it off' case. " +
-      "Graph automatically populates completedDateTime.",
+    description: "Mark a Microsoft To Do task as completed (status='completed'). Convenience wrapper around " +
+      "ms_todo_update_task for the dominant 'tick it off' case. Graph automatically populates completedDateTime.",
     schema: z.object({
       list_id: z.string().describe("List id containing the task"),
       task_id: z.string().describe("Task id to complete"),
@@ -621,21 +471,15 @@ export const msTodoCompleteTaskTool = tool(
   },
 );
 
-export const msTodoDeleteTaskTool = tool(
+export const msTodoDeleteTaskTool = todoTool(
   async ({ list_id, task_id }) => {
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks/${encodeURIComponent(task_id)}`,
-      { method: "DELETE" },
-    )) as { ok?: boolean; error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify({ ok: true, id: task_id });
+    await graph(taskPath(list_id, task_id), send("DELETE"));
+    return { ok: true, id: task_id };
   },
   {
     name: "ms_todo_delete_task",
-    description:
-      "Permanently delete a Microsoft To Do task. This action is irreversible — " +
-      "confirm with the user before invoking. For 'mark as done' use " +
-      "ms_todo_complete_task instead.",
+    description: "Permanently delete a Microsoft To Do task. This action is irreversible — confirm with the user " +
+      "before invoking. For 'mark as done' use ms_todo_complete_task instead.",
     schema: z.object({
       list_id: z.string().describe("List id containing the task"),
       task_id: z.string().describe("Task id to delete"),
@@ -643,24 +487,17 @@ export const msTodoDeleteTaskTool = tool(
   },
 );
 
-// ── Checklist (sub-item) tools ─────────────────────────────────────────────
-
-export const msTodoListChecklistItemsTool = tool(
+export const msTodoListChecklistItemsTool = todoTool(
   async ({ list_id, task_id }) => {
-    const data = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks/${encodeURIComponent(task_id)}/checklistItems`,
-    )) as { value?: GraphChecklistItem[]; error?: string };
-    if ("error" in data && data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      items: (data.value ?? []).map(slimChecklistItem),
-    });
+    const data = await graph<{ value?: GraphChecklistItem[] }>(
+      `${taskPath(list_id, task_id)}/checklistItems`, undefined, true,
+    );
+    return { items: (data.value ?? []).map(slimChecklistItem) };
   },
   {
     name: "ms_todo_list_checklist_items",
-    description:
-      "List the checklist sub-items (steps) of a Microsoft To Do task. Each " +
-      "item has its own id, display name, and is_checked flag. Useful for " +
-      "breaking a complex task into ordered steps.",
+    description: "List the checklist sub-items (steps) of a Microsoft To Do task. Each item has its own id, display " +
+      "name, and is_checked flag. Useful for breaking a complex task into ordered steps.",
     schema: z.object({
       list_id: z.string(),
       task_id: z.string(),
@@ -668,22 +505,17 @@ export const msTodoListChecklistItemsTool = tool(
   },
 );
 
-export const msTodoAddChecklistItemTool = tool(
+export const msTodoAddChecklistItemTool = todoTool(
   async ({ list_id, task_id, name, is_checked }) => {
-    const r = (await graphFetch(
-      `/me/todo/lists/${encodeURIComponent(list_id)}/tasks/${encodeURIComponent(task_id)}/checklistItems`,
-      {
-        method: "POST",
-        body: JSON.stringify({ displayName: name, isChecked: is_checked === true }),
-      },
-    )) as GraphChecklistItem & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimChecklistItem(r));
+    const item = await graph<GraphChecklistItem>(
+      `${taskPath(list_id, task_id)}/checklistItems`,
+      send("POST", { displayName: name, isChecked: is_checked === true }),
+    );
+    return slimChecklistItem(item);
   },
   {
     name: "ms_todo_add_checklist_item",
-    description:
-      "Append a checklist sub-item (step) to a Microsoft To Do task. Pass " +
+    description: "Append a checklist sub-item (step) to a Microsoft To Do task. Pass " +
       "`is_checked: true` to add an already-completed step (rare; usually omit).",
     schema: z.object({
       list_id: z.string(),
@@ -694,23 +526,13 @@ export const msTodoAddChecklistItemTool = tool(
   },
 );
 
-// ── Capability groups ──────────────────────────────────────────────────────
-
 export const msTodoReadTools = [
-  msTodoListListsTool,
-  msTodoListTasksTool,
-  msTodoGetTaskTool,
-  msTodoListChecklistItemsTool,
+  msTodoListListsTool, msTodoListTasksTool, msTodoGetTaskTool, msTodoListChecklistItemsTool,
 ] as const;
 
 export const msTodoWriteTools = [
-  msTodoCreateListTool,
-  msTodoUpdateListTool,
-  msTodoDeleteListTool,
-  msTodoCreateTaskTool,
-  msTodoUpdateTaskTool,
-  msTodoCompleteTaskTool,
-  msTodoDeleteTaskTool,
+  msTodoCreateListTool, msTodoUpdateListTool, msTodoDeleteListTool,
+  msTodoCreateTaskTool, msTodoUpdateTaskTool, msTodoCompleteTaskTool, msTodoDeleteTaskTool,
   msTodoAddChecklistItemTool,
 ] as const;
 
