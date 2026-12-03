@@ -18,7 +18,7 @@ import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-argument
 // without importing from openai/helpers/zod directly.
 export { zodResponseFormat };
 
-function pickOpenAICompatOptions(params: ProviderParams): Record<string, unknown> {
+export function pickOpenAICompatOptions(params: ProviderParams): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const p = params as Record<string, unknown>;
   const keys = [
@@ -69,6 +69,29 @@ function makeClient(
     defaultHeaders: { ...params.extra_headers, ...extraHeaders },
     maxRetries: 0,
   });
+}
+
+// Shared Chat Completions body. `extras` (stream flag, tools) sit between the
+// messages and the sampling options so every caller sends the same key order.
+export function openAIChatBody<E extends object>(
+  model_id: string,
+  messages: InvokeMessage[],
+  params: ProviderParams,
+  extras: E,
+) {
+  return {
+    model: model_id,
+    messages: toOpenAIMessages(messages),
+    ...extras,
+    temperature: params.temperature,
+    ...openaiTokenLimitParams(model_id, params),
+    ...pickOpenAICompatOptions(params),
+  };
+}
+
+// Ask for the trailing usage chunk while keeping any caller stream_options.
+export function withUsageStreamOptions<B extends Record<string, unknown>>(body: B): B {
+  return { ...body, stream_options: { include_usage: true, ...(body.stream_options as object | undefined) } };
 }
 
 // Convert ContentPart[] to OpenAI multipart content
@@ -124,11 +147,6 @@ function toOpenAIMessages(
     } as OpenAI.Chat.ChatCompletionMessageParam;
   });
 }
-
-// Re-export so other OpenAI-compatible providers (github-copilot, etc.) can
-// share the same ContentPart -> wire-format conversion instead of casting
-// raw InvokeMessage shapes that the OpenAI SDK then rejects for images/files.
-export { toOpenAIContent, toOpenAIMessages };
 
 type OpenAIUrlCitation = {
   type?: string;
@@ -246,11 +264,13 @@ interface OpenAIUsageDetails {
   completion_tokens_details?: { reasoning_tokens?: number };
 }
 
+export type OpenAIStreamChunk = {
+  choices?: OpenAIStreamChoice[];
+  usage?: OpenAIUsageDetails | null;
+};
+
 export async function* streamOpenAIEvents(
-  stream: AsyncIterable<{
-    choices?: OpenAIStreamChoice[];
-    usage?: OpenAIUsageDetails | null;
-  }>,
+  stream: AsyncIterable<OpenAIStreamChunk>,
 ): AsyncIterable<ProviderStreamEvent> {
   for await (const chunk of stream) {
     if (chunk.usage) {
@@ -294,7 +314,7 @@ export async function* streamOpenAIEvents(
   }
 }
 
-async function streamOpenAIText(
+export async function streamOpenAIText(
   stream: AsyncIterable<{ choices?: Array<{ delta?: { content?: string | null } }> }>,
 ): Promise<ProviderStreamResult> {
   return {
@@ -341,58 +361,6 @@ function isModelNotFoundError(err: unknown): boolean {
   return /\b404\b|model.*not found|unsupported.*embed/i.test(msg);
 }
 
-export const openaiProvider: ModelProvider = {
-  name: "openai",
-
-  async chat(model_id, messages, params, signal): Promise<ProviderStreamResult> {
-    const client = makeClient(params);
-    const mapped = messages.map((m): InvokeMessage => ({
-      role: m.role,
-      content: m.content,
-    }));
-    const stream = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(mapped),
-      stream: true,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-    }, { signal });
-    return streamOpenAIText(stream);
-  },
-
-  async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
-    const client = makeClient(params);
-    const body: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming = {
-      model: model_id,
-      messages: toOpenAIMessages(messages),
-      tools: tools as OpenAI.Chat.ChatCompletionTool[],
-      tool_choice: "auto",
-      stream: false,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-    };
-    const requestBody = withOpenAIWebSearch(body, params);
-    const { response: resp, fallbackReason } = await createOpenAICompletion(
-      (request) => client.chat.completions.create(request, { signal }),
-      requestBody,
-    );
-    const result = parseOpenAIInvokeChoice(resp.choices[0] as OpenAIInvokeChoice);
-    return fallbackReason
-      ? { ...result, text: `${result.text ?? ""}${OPENAI_WEB_SEARCH_FALLBACK_NOTE}` }
-      : result;
-  },
-
-  streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
-    return openaiStreamInvoke(makeClient(params), model_id, messages, params, tools, signal);
-  },
-
-  async embed(model_id, inputs, params): Promise<number[][]> {
-    return openaiEmbed(makeClient(params), model_id, inputs, params);
-  },
-};
-
 async function openaiEmbed(
   client: OpenAI,
   model_id: string,
@@ -400,16 +368,16 @@ async function openaiEmbed(
   params: ProviderParams,
 ): Promise<number[][]> {
   if (inputs.length === 0) return [];
-  try {
+  const embed = async () => {
     const resp = await client.embeddings.create({ model: model_id, input: inputs });
     return resp.data.map((d) => d.embedding);
+  };
+  try {
+    return await embed();
   } catch (err) {
     // Self-host ergonomics: when pointed at local Ollama and the embedding
     // model isn't present yet, pull it on-demand and retry once.
-    if (isModelNotFoundError(err) && await tryPullOllamaModel(model_id, params)) {
-      const resp = await client.embeddings.create({ model: model_id, input: inputs });
-      return resp.data.map((d) => d.embedding);
-    }
+    if (isModelNotFoundError(err) && await tryPullOllamaModel(model_id, params)) return embed();
     throw err;
   }
 }
@@ -421,26 +389,17 @@ async function* openaiStreamInvoke(
   params: ProviderParams,
   tools: OpenAITool[],
   signal?: AbortSignal,
-  allowWebSearch = true,
 ): AsyncIterable<ProviderStreamEvent> {
-  const compatOptions = pickOpenAICompatOptions(params) as Record<string, unknown>;
-  const body: OpenAI.Chat.ChatCompletionCreateParamsStreaming = {
-    model: model_id,
-    messages: toOpenAIMessages(messages),
-    stream: true,
-    temperature: params.temperature,
-    ...openaiTokenLimitParams(model_id, params),
-    ...compatOptions,
-    stream_options: { include_usage: true, ...(compatOptions.stream_options as object | undefined) },
-  };
+  const body: OpenAI.Chat.ChatCompletionCreateParamsStreaming = withUsageStreamOptions(
+    openAIChatBody(model_id, messages, params, { stream: true as const }),
+  );
   if (tools.length > 0) {
     body.tools = tools as OpenAI.Chat.ChatCompletionTool[];
     body.tool_choice = "auto";
   }
-  const requestBody = withOpenAIWebSearch(body, allowWebSearch ? params : { ...params, openai_web_search: false });
   const { response: stream, fallbackReason } = await createOpenAICompletion(
     (request) => client.chat.completions.create(request, { signal }),
-    requestBody,
+    withOpenAIWebSearch(body, params),
   );
   if (fallbackReason) {
     yield {
@@ -450,63 +409,69 @@ async function* openaiStreamInvoke(
     };
     yield { type: "text", delta: OPENAI_WEB_SEARCH_FALLBACK_NOTE };
   }
-  yield* streamOpenAIEvents(
-    stream as AsyncIterable<{
-      choices?: OpenAIStreamChoice[];
-      usage?: OpenAIUsageDetails | null;
-    }>,
-  );
+  yield* streamOpenAIEvents(stream as AsyncIterable<OpenAIStreamChunk>);
 }
+
+function buildOpenAIProvider(
+  providerName: string,
+  defaultBaseURL: string | undefined,
+  fixedHeaders: Record<string, string>,
+  hostedSearch: boolean,
+): ModelProvider {
+  const client = (params: ProviderParams) => makeClient(params, defaultBaseURL, fixedHeaders, providerName);
+  // Provider-hosted web search is an OpenAI API option, not a shared
+  // OpenAI-compatible feature. Compat proxies must not receive it even
+  // when a saved config carries the OpenAI-only opt-in.
+  const searchParams = (params: ProviderParams): ProviderParams =>
+    hostedSearch ? params : { ...params, openai_web_search: false };
+  return {
+    name: providerName,
+
+    async chat(model_id, messages, params, signal): Promise<ProviderStreamResult> {
+      const mapped = messages.map((m): InvokeMessage => ({
+        role: m.role,
+        content: m.content,
+      }));
+      const stream = await client(params).chat.completions.create(
+        openAIChatBody(model_id, mapped, params, { stream: true as const }),
+        { signal },
+      );
+      return streamOpenAIText(stream);
+    },
+
+    async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
+      const openai = client(params);
+      const body: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming = openAIChatBody(model_id, messages, params, {
+        tools: tools as OpenAI.Chat.ChatCompletionTool[],
+        tool_choice: "auto" as const,
+        stream: false as const,
+      });
+      const { response: resp, fallbackReason } = await createOpenAICompletion(
+        (request) => openai.chat.completions.create(request, { signal }),
+        withOpenAIWebSearch(body, searchParams(params)),
+      );
+      const result = parseOpenAIInvokeChoice(resp.choices[0] as OpenAIInvokeChoice);
+      return fallbackReason
+        ? { ...result, text: `${result.text ?? ""}${OPENAI_WEB_SEARCH_FALLBACK_NOTE}` }
+        : result;
+    },
+
+    streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
+      return openaiStreamInvoke(client(params), model_id, messages, searchParams(params), tools, signal);
+    },
+
+    async embed(model_id, inputs, params): Promise<number[][]> {
+      return openaiEmbed(client(params), model_id, inputs, params);
+    },
+  };
+}
+
+export const openaiProvider: ModelProvider = buildOpenAIProvider("openai", undefined, {}, true);
 
 export function makeOpenAICompatProvider(
   providerName: string,
   defaultBaseURL: string,
   fixedHeaders: Record<string, string>,
 ): ModelProvider {
-  return {
-    name: providerName,
-
-    async chat(model_id, messages, params, signal): Promise<ProviderStreamResult> {
-      const client = makeClient(params, defaultBaseURL, fixedHeaders, providerName);
-      const mapped = messages.map((m): InvokeMessage => ({
-        role: m.role,
-        content: m.content,
-      }));
-      const stream = await client.chat.completions.create({
-        model: model_id,
-        messages: toOpenAIMessages(mapped),
-        stream: true,
-        temperature: params.temperature,
-        ...openaiTokenLimitParams(model_id, params),
-        ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-      }, { signal });
-      return streamOpenAIText(stream);
-    },
-
-    async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
-      const client = makeClient(params, defaultBaseURL, fixedHeaders, providerName);
-      const resp = await client.chat.completions.create({
-        model: model_id,
-        messages: toOpenAIMessages(messages),
-        tools: tools as OpenAI.Chat.ChatCompletionTool[],
-        tool_choice: "auto",
-        stream: false,
-        temperature: params.temperature,
-        ...openaiTokenLimitParams(model_id, params),
-        ...(pickOpenAICompatOptions(params) as Record<string, unknown>),
-      }, { signal });
-      return parseOpenAIInvokeChoice(resp.choices[0] as OpenAIInvokeChoice);
-    },
-
-    streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
-      // Provider-hosted web search is an OpenAI API option, not a shared
-      // OpenAI-compatible feature. Compat proxies must not receive it even
-      // when a saved config carries the OpenAI-only opt-in.
-      return openaiStreamInvoke(makeClient(params, defaultBaseURL, fixedHeaders, providerName), model_id, messages, params, tools, signal, false);
-    },
-
-    async embed(model_id, inputs, params): Promise<number[][]> {
-      return openaiEmbed(makeClient(params, defaultBaseURL, fixedHeaders, providerName), model_id, inputs, params);
-    },
-  };
+  return buildOpenAIProvider(providerName, defaultBaseURL, fixedHeaders, false);
 }

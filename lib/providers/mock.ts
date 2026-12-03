@@ -132,6 +132,17 @@ async function* streamText(text: string, slowMs?: number, signal?: AbortSignal):
   }
 }
 
+function readDirectives(
+  messages: ProviderMessage[] | InvokeMessage[],
+  signal?: AbortSignal,
+): { userText: string; directives: MockDirectives } {
+  const userText = lastUserText(messages);
+  const directives = parseMockDirectives(userText);
+  if (directives.error) throw new Error(directives.error);
+  signal?.throwIfAborted();
+  return { userText, directives };
+}
+
 export const mockProvider: ModelProvider = {
   name: "mock",
 
@@ -144,22 +155,12 @@ export const mockProvider: ModelProvider = {
         output: "A checked plain-language summary", tools: [],
       }), undefined, signal) };
     }
-    const userText = lastUserText(messages as ProviderMessage[]);
-    const directives = parseMockDirectives(userText);
-    if (directives.error) throw new Error(directives.error);
-    signal?.throwIfAborted();
-    const reply = pickReply(directives, userText);
-    return {
-      stream: streamText(reply, directives.slowMs, signal),
-    };
+    const { userText, directives } = readDirectives(messages, signal);
+    return { stream: streamText(pickReply(directives, userText), directives.slowMs, signal) };
   },
 
   async invoke(_model_id, messages, _params, _tools: OpenAITool[], signal): Promise<InvokeResult> {
-    const userText = lastUserText(messages as InvokeMessage[]);
-    const directives = parseMockDirectives(userText);
-    if (directives.error) throw new Error(directives.error);
-    signal?.throwIfAborted();
-
+    const { userText, directives } = readDirectives(messages, signal);
     if (directives.tool) {
       return {
         text: null,
@@ -185,16 +186,9 @@ export const mockProvider: ModelProvider = {
     _tools: OpenAITool[],
     signal,
   ): AsyncIterable<ProviderStreamEvent> {
-    const userText = lastUserText(messages as InvokeMessage[]);
-    const directives = parseMockDirectives(userText);
-    if (directives.error) throw new Error(directives.error);
-    signal?.throwIfAborted();
-
+    const { userText, directives } = readDirectives(messages, signal);
     if (directives.think) {
-      for (const chunk of tokenize(directives.think)) {
-        signal?.throwIfAborted();
-        if (directives.slowMs) await sleep(directives.slowMs);
-        signal?.throwIfAborted();
+      for await (const chunk of streamText(directives.think, directives.slowMs, signal)) {
         yield { type: "thinking", delta: chunk };
       }
     }
@@ -207,11 +201,7 @@ export const mockProvider: ModelProvider = {
       return;
     }
 
-    const reply = pickReply(directives, userText);
-    for (const chunk of tokenize(reply)) {
-      signal?.throwIfAborted();
-      if (directives.slowMs) await sleep(directives.slowMs);
-      signal?.throwIfAborted();
+    for await (const chunk of streamText(pickReply(directives, userText), directives.slowMs, signal)) {
       yield { type: "text", delta: chunk };
     }
     yield { type: "stop", reason: directives.stopReason ?? "stop" };

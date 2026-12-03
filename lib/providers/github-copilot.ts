@@ -9,10 +9,19 @@ import type {
 } from "./types";
 import { getStoredOAuthToken } from "./github-copilot-auth";
 import { readErrorBody } from "@/lib/utils/error";
-import { openaiTokenLimitParams, parseOpenAIInvokeChoice, streamOpenAIEvents, toOpenAIMessages } from "./openai";
+import {
+  openAIChatBody,
+  parseOpenAIInvokeChoice,
+  streamOpenAIEvents,
+  streamOpenAIText,
+  withUsageStreamOptions,
+  type OpenAIStreamChunk,
+} from "./openai";
 import {
   ANTHROPIC_API_VERSION,
+  anthropicTextStream,
   buildAnthropicMessageBody,
+  parseAnthropicMessage,
   translateAnthropicStreamEvents,
 } from "./anthropic";
 
@@ -24,29 +33,6 @@ export function isCopilotClaudeModel(model_id: string): boolean {
   if (!model_id) return false;
   const n = model_id.replace(/^(?:Github-|copilot-)/i, "").toLowerCase();
   return n.startsWith("claude") || n.startsWith("opus") || n.startsWith("sonnet") || n.startsWith("haiku");
-}
-
-function pickGitHubCompatOptions(params: ProviderParams): Record<string, unknown> {
-  const p = params as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  const keys = [
-    "top_p",
-    "presence_penalty",
-    "frequency_penalty",
-    "stop",
-    "response_format",
-    "logprobs",
-    "top_logprobs",
-    "reasoning_effort",
-    "thinking",
-    "stream_options",
-    "user",
-    "user_id",
-  ];
-  for (const k of keys) {
-    if (p[k] !== undefined) out[k] = p[k];
-  }
-  return out;
 }
 
 interface SessionToken {
@@ -125,24 +111,16 @@ type CopilotAuth = { baseURL: string; apiKey: string; headers: Record<string, st
 async function resolveCopilotAuth(params: ProviderParams): Promise<CopilotAuth> {
   const apiKey = (params.api_key as string | undefined) ?? "";
   const explicitSessionToken = (params.copilot_session_token as string | undefined)?.trim();
+  const auth = (token: string): CopilotAuth => ({
+    baseURL: params.base_url ?? "https://api.githubcopilot.com",
+    apiKey: token,
+    headers: { ...FIXED_HEADERS },
+  });
 
-  if (explicitSessionToken && explicitSessionToken.length > 0) {
-    return {
-      baseURL: params.base_url ?? "https://api.githubcopilot.com",
-      apiKey: explicitSessionToken,
-      headers: { ...FIXED_HEADERS },
-    };
-  }
+  if (explicitSessionToken && explicitSessionToken.length > 0) return auth(explicitSessionToken);
 
   const oauthToken = getStoredOAuthToken();
-  if (oauthToken) {
-    const token = await exchangeCopilotSessionToken(oauthToken);
-    return {
-      baseURL: params.base_url ?? "https://api.githubcopilot.com",
-      apiKey: token,
-      headers: { ...FIXED_HEADERS },
-    };
-  }
+  if (oauthToken) return auth(await exchangeCopilotSessionToken(oauthToken));
 
   if (apiKey && isGitHubPat(apiKey)) {
     throw new Error(
@@ -156,12 +134,7 @@ async function resolveCopilotAuth(params: ProviderParams): Promise<CopilotAuth> 
       "GitHub Copilot: not signed in. Use the in-app device-flow login, or set api_key / copilot_session_token.",
     );
   }
-  const token = await exchangeCopilotSessionToken(apiKey);
-  return {
-    baseURL: params.base_url ?? "https://api.githubcopilot.com",
-    apiKey: token,
-    headers: { ...FIXED_HEADERS },
-  };
+  return auth(await exchangeCopilotSessionToken(apiKey));
 }
 
 // Anthropic SDK client pointed at Copilot's native `/v1/messages` endpoint.
@@ -190,65 +163,30 @@ export const githubCopilotProvider: ModelProvider = {
     if (isCopilotClaudeModel(model_id)) {
       const client = await resolvedAnthropicClient(params);
       const body = buildAnthropicMessageBody(model_id, messages, params, []);
-      const stream = client.messages.stream(body, { signal });
-      return {
-        stream: (async function* () {
-          for await (const event of stream) {
-            if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-              yield event.delta.text;
-            }
-          }
-        })(),
-      };
+      return anthropicTextStream(client.messages.stream(body, { signal }));
     }
     const client = await resolvedClient(params);
-    const stream = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(messages),
-      stream: true,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickGitHubCompatOptions(params) as Record<string, unknown>),
-    }, { signal });
-    return {
-      stream: (async function* () {
-        for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content;
-          if (delta) yield delta;
-        }
-      })(),
-    };
+    const stream = await client.chat.completions.create(
+      openAIChatBody(model_id, messages, params, { stream: true as const }),
+      { signal },
+    );
+    return streamOpenAIText(stream);
   },
 
   async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
     if (isCopilotClaudeModel(model_id)) {
       const client = await resolvedAnthropicClient(params);
       const body = buildAnthropicMessageBody(model_id, messages, params, tools);
-      const resp = await client.messages.create(body as Anthropic.Messages.MessageCreateParamsNonStreaming, { signal });
-      const textContent = resp.content
-        .filter((b): b is Anthropic.TextBlock => b.type === "text")
-        .map((b) => b.text)
-        .join("");
-      const toolCalls = resp.content
-        .filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use")
-        .map((b) => ({ id: b.id, name: b.name, arguments: b.input as Record<string, unknown> }));
-      return {
-        text: textContent || null,
-        tool_calls: toolCalls,
-        stop_reason: resp.stop_reason === "tool_use" ? "tool_use" : resp.stop_reason === "max_tokens" ? "length" : "stop",
-      };
+      return parseAnthropicMessage(
+        await client.messages.create(body as Anthropic.Messages.MessageCreateParamsNonStreaming, { signal }),
+      );
     }
     const client = await resolvedClient(params);
-    const resp = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(messages),
+    const resp = await client.chat.completions.create(openAIChatBody(model_id, messages, params, {
       tools: tools as OpenAI.Chat.ChatCompletionTool[],
-      tool_choice: "auto",
-      stream: false,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...(pickGitHubCompatOptions(params) as Record<string, unknown>),
-    }, { signal });
+      tool_choice: "auto" as const,
+      stream: false as const,
+    }), { signal });
     return parseOpenAIInvokeChoice(resp.choices[0]);
   },
 
@@ -256,37 +194,16 @@ export const githubCopilotProvider: ModelProvider = {
     if (isCopilotClaudeModel(model_id)) {
       const client = await resolvedAnthropicClient(params);
       const body = buildAnthropicMessageBody(model_id, messages, params, tools);
-      const stream = client.messages.stream(body, { signal });
-      yield* translateAnthropicStreamEvents(stream);
+      yield* translateAnthropicStreamEvents(client.messages.stream(body, { signal }));
       return;
     }
     const client = await resolvedClient(params);
-    const compat = pickGitHubCompatOptions(params) as Record<string, unknown>;
-    const stream = await client.chat.completions.create({
-      model: model_id,
-      messages: toOpenAIMessages(messages),
+    const stream = await client.chat.completions.create(withUsageStreamOptions(openAIChatBody(model_id, messages, params, {
       tools: tools as OpenAI.Chat.ChatCompletionTool[],
-      tool_choice: "auto",
-      stream: true,
-      temperature: params.temperature,
-      ...openaiTokenLimitParams(model_id, params),
-      ...compat,
-      stream_options: { include_usage: true, ...(compat.stream_options as object | undefined) },
-    }, { signal });
-
-    yield* streamOpenAIEvents(
-      stream as AsyncIterable<{
-        choices?: Array<{
-          delta?: {
-            content?: string | null;
-            reasoning_content?: string | null;
-            tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
-          };
-          finish_reason?: string | null;
-        }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
-      }>,
-    );
+      tool_choice: "auto" as const,
+      stream: true as const,
+    })), { signal });
+    yield* streamOpenAIEvents(stream as AsyncIterable<OpenAIStreamChunk>);
   },
 
   async embed(model_id, inputs, params): Promise<number[][]> {

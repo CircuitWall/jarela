@@ -37,7 +37,6 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import type { Runnable } from "@langchain/core/runnables";
 import type {
   ModelProvider,
-  ProviderMessage,
   ProviderParams,
   ProviderStreamResult,
   ProviderStreamEvent,
@@ -46,6 +45,7 @@ import type {
   OpenAITool,
 } from "./types";
 import type { ContentPart } from "@/lib/tools/runtime/types";
+import { parseJsonOrEmpty } from "./tool-arguments";
 
 // ── Module-cached model instances ────────────────────────────────────────────
 // LangChain model classes are usually cheap to construct, but caching keeps
@@ -66,14 +66,8 @@ async function loadLangChainModel(model_id: string, params: ProviderParams): Pro
   // Strip our control fields from the args we pass to the class constructor.
   // max_tools / tool_bind_budget are consumed by the provider tool-limit
   // resolver, not by the bridged vendor class.
-  const {
-    lc_class: _ignore1,
-    lc_module: _ignore2,
-    max_tools: _ignore3,
-    tool_bind_budget: _ignore4,
-    ...ctorArgs
-  } = params as Record<string, unknown>;
-  void _ignore1; void _ignore2; void _ignore3; void _ignore4;
+  const ctorArgs: Record<string, unknown> = { ...params };
+  for (const key of ["lc_class", "lc_module", "max_tools", "tool_bind_budget"]) delete ctorArgs[key];
   // Convention: if the user puts `model_id` on the config row, forward it as
   // `model` to the class (LangChain's standard option name).
   const args: Record<string, unknown> = { ...ctorArgs, model: model_id };
@@ -120,20 +114,12 @@ export function toLangChainTextContent(
 }
 
 function modelLabel(params: ProviderParams): string {
-  const cls = typeof params.lc_class === "string" ? params.lc_class : "langchain model";
-  return cls;
+  return typeof params.lc_class === "string" ? params.lc_class : "langchain model";
 }
 
-function toLCMessages(messages: ProviderMessage[], modelLabelText: string): BaseMessage[] {
-  return messages.map((m) => {
-    const content = toLangChainTextContent(m.content, m.role, modelLabelText);
-    if (m.role === "system") return new SystemMessage(content);
-    if (m.role === "assistant") return new AIMessage(content);
-    return new HumanMessage(content);
-  });
-}
-
-function toLCInvokeMessages(messages: InvokeMessage[], modelLabelText: string): BaseMessage[] {
+// ProviderMessage is the tool-free subset of InvokeMessage, so chat() and the
+// structured paths share one converter.
+function toLCMessages(messages: InvokeMessage[], modelLabelText: string): BaseMessage[] {
   return messages.map((m) => {
     const content = toLangChainTextContent(m.content, m.role, modelLabelText);
     if (m.role === "system") return new SystemMessage(content);
@@ -141,19 +127,25 @@ function toLCInvokeMessages(messages: InvokeMessage[], modelLabelText: string): 
       return new ToolMessage({ content, tool_call_id: m.tool_call_id ?? "" });
     }
     if (m.role === "assistant") {
-      const ai = new AIMessage({
+      return new AIMessage({
         content,
         tool_calls: m.tool_calls?.map((tc) => ({
           id: tc.id,
           name: tc.function?.name ?? "",
-          args: (() => { try { return JSON.parse(tc.function?.arguments ?? "{}"); } catch { return {}; } })(),
+          args: parseJsonOrEmpty(tc.function?.arguments) as Record<string, unknown>,
           type: "tool_call" as const,
         })) ?? [],
       });
-      return ai;
     }
     return new HumanMessage(content);
   });
+}
+
+async function loadBoundModel(model_id: string, params: ProviderParams, tools: OpenAITool[]): Promise<Runnable> {
+  const model = await loadLangChainModel(model_id, params);
+  return tools.length > 0 && (model as { bindTools?: unknown }).bindTools
+    ? (model as unknown as { bindTools: (t: unknown) => Runnable }).bindTools(toLCTools(tools))
+    : model;
 }
 
 function toLCTools(tools: OpenAITool[]): Array<{ name: string; description: string; schema: unknown }> {
@@ -185,11 +177,8 @@ export const langchainProvider: ModelProvider = {
   },
 
   async invoke(model_id, messages, params, tools): Promise<InvokeResult> {
-    const lcMessages = toLCInvokeMessages(messages, modelLabel(params));
-    const model = await loadLangChainModel(model_id, params);
-    const bound: Runnable = tools.length > 0 && (model as { bindTools?: unknown }).bindTools
-      ? (model as unknown as { bindTools: (t: unknown) => Runnable }).bindTools(toLCTools(tools))
-      : model;
+    const lcMessages = toLCMessages(messages, modelLabel(params));
+    const bound = await loadBoundModel(model_id, params, tools);
     const result = await bound.invoke(lcMessages) as AIMessage;
 
     const text = typeof result.content === "string" ? result.content : extractText(result.content);
@@ -208,16 +197,10 @@ export const langchainProvider: ModelProvider = {
   streamInvoke(model_id, messages, params, tools): AsyncIterable<ProviderStreamEvent> {
     const modelLabelText = modelLabel(params);
     return (async function* () {
-      const lcMessages = toLCInvokeMessages(messages, modelLabelText);
-      const model = await loadLangChainModel(model_id, params);
-      const bound: Runnable = tools.length > 0 && (model as { bindTools?: unknown }).bindTools
-        ? (model as unknown as { bindTools: (t: unknown) => Runnable }).bindTools(toLCTools(tools))
-        : model;
-
+      const lcMessages = toLCMessages(messages, modelLabelText);
+      const bound = await loadBoundModel(model_id, params, tools);
       const stream = await bound.stream(lcMessages) as AsyncIterable<AIMessageChunk>;
 
-      // Track which tool_call_chunk indices we've already announced an id for —
-      // some providers send id once at start, others repeat it on every chunk.
       for await (const chunk of stream) {
         if (typeof chunk.content === "string" && chunk.content) {
           yield { type: "text", delta: chunk.content };

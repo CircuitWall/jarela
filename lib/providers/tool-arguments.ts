@@ -18,3 +18,13 @@ export function parseToolArguments(raw: string): Record<string, unknown> {
   }
   return value as Record<string, unknown>;
 }
+
+// Lenient replay parse for adapters that re-send prior tool calls: malformed
+// stored arguments degrade to `{}` instead of failing the whole request.
+export function parseJsonOrEmpty(raw: string | undefined): unknown {
+  try {
+    return JSON.parse(raw ?? "{}");
+  } catch {
+    return {};
+  }
+}

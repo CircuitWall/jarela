@@ -69,6 +69,13 @@ const DEEPSEEK: Record<string, KnownModelLimits> = {
   "deepseek-v4-pro": { context_length: 1_000_000, max_output_tokens: 393_216 },
 };
 
+const TABLES: Record<string, Record<string, KnownModelLimits>> = {
+  anthropic: ANTHROPIC,
+  gemini: GEMINI,
+  openai: OPENAI,
+  deepseek: DEEPSEEK,
+};
+
 // GitHub Copilot proxies vendor models — sometimes under a transformed id
 // (e.g. `Github-Opus4.6`, `copilot-claude-3.5-sonnet`). Strip the proxy
 // prefix and dispatch to the underlying vendor table.
@@ -106,14 +113,9 @@ function matchPrefix(table: Record<string, KnownModelLimits>, id: string): Known
 
 export function getKnownModelLimits(provider: string, model_id: string): KnownModelLimits | null {
   if (!provider || !model_id) return null;
-  switch (provider) {
-    case "anthropic": return matchPrefix(ANTHROPIC, model_id);
-    case "gemini": return matchPrefix(GEMINI, model_id);
-    case "openai": return matchPrefix(OPENAI, model_id);
-    case "deepseek": return matchPrefix(DEEPSEEK, model_id);
-    case "github-copilot": return resolveCopilot(model_id);
-    default: return null;
-  }
+  if (provider === "github-copilot") return resolveCopilot(model_id);
+  const table = Object.hasOwn(TABLES, provider) ? TABLES[provider] : undefined;
+  return table ? matchPrefix(table, model_id) : null;
 }
 
 export function getKnownContextLength(provider: string, model_id: string): number | null {
@@ -174,14 +176,8 @@ export function stripSupersededLimits<T extends Record<string, unknown>>(
 export function listKnownModels(
   provider: string,
 ): Array<{ model_id: string; context_length: number; max_output_tokens: number | null }> {
-  let table: Record<string, KnownModelLimits> | null = null;
-  switch (provider) {
-    case "anthropic": table = ANTHROPIC; break;
-    case "gemini": table = GEMINI; break;
-    case "openai": table = OPENAI; break;
-    case "deepseek": table = DEEPSEEK; break;
-    default: return [];
-  }
+  const table = Object.hasOwn(TABLES, provider) ? TABLES[provider] : undefined;
+  if (!table) return [];
   return Object.entries(table).map(([model_id, l]) => ({
     model_id,
     context_length: l.context_length,

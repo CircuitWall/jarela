@@ -142,16 +142,18 @@ export function withProviderRateLimits(provider: ModelProvider, limiter: Provide
       }
     },
   };
+  const leased = async <T>(params: ProviderParams, signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> => {
+    const release = await limiter.acquire(provider.name, params, signal);
+    try {
+      signal?.throwIfAborted();
+      return await run();
+    } finally {
+      release();
+    }
+  };
   if (provider.invoke) {
-    wrapped.invoke = async (modelId, messages, params, tools, signal) => {
-      const release = await limiter.acquire(provider.name, params, signal);
-      try {
-        signal?.throwIfAborted();
-        return await provider.invoke!(modelId, messages, params, tools, signal);
-      } finally {
-        release();
-      }
-    };
+    wrapped.invoke = (modelId, messages, params, tools, signal) =>
+      leased(params, signal, () => provider.invoke!(modelId, messages, params, tools, signal));
   }
   if (provider.streamInvoke) {
     wrapped.streamInvoke = async function* (modelId, messages, params, tools, signal) {
@@ -168,14 +170,8 @@ export function withProviderRateLimits(provider: ModelProvider, limiter: Provide
     };
   }
   if (provider.embed) {
-    wrapped.embed = async (modelId, inputs, params) => {
-      const release = await limiter.acquire(provider.name, params);
-      try {
-        return await provider.embed!(modelId, inputs, params);
-      } finally {
-        release();
-      }
-    };
+    wrapped.embed = (modelId, inputs, params) =>
+      leased(params, undefined, () => provider.embed!(modelId, inputs, params));
   }
   if (provider.listModels) wrapped.listModels = provider.listModels.bind(provider);
   return wrapped;

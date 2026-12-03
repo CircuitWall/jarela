@@ -20,6 +20,11 @@ type GeminiPart =
   | { functionCall: { name: string; args?: Record<string, unknown> }; thoughtSignature?: string }
   | { functionResponse: { name: string; response: Record<string, unknown> } };
 
+type GeminiRequest = {
+  systemInstruction?: { parts: GeminiPart[] };
+  contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }>;
+};
+
 function isCompatMode(params: ProviderParams): boolean {
   return (params as Record<string, unknown>).gemini_use_openai_compat === true;
 }
@@ -51,38 +56,32 @@ function geminiApiKey(params: ProviderParams): string {
   return key;
 }
 
-function contentToGeminiParts(content: string | ContentPart[]): GeminiPart[] {
-  if (typeof content === "string") return [{ text: content }];
-  const parts: GeminiPart[] = [];
-  for (const p of content) {
-    if (p.type === "text") {
-      parts.push({ text: p.text });
-      continue;
-    }
-    if (p.type === "image") {
-      parts.push({ inlineData: { mimeType: p.media_type, data: p.data } });
-      continue;
-    }
-    if (p.type === "image_ref") {
+function partToGemini(p: ContentPart): GeminiPart[] {
+  switch (p.type) {
+    case "text":
+      return [{ text: p.text }];
+    case "image":
+      return [{ inlineData: { mimeType: p.media_type, data: p.data } }];
+    case "image_ref":
       // See ADR-0065. Refs are normally unwrapped by `toBaseMessages` in
       // `lib/agents/llm.ts` before providers see them; this is a defensive
       // fallback for any caller that bypasses that path.
-      parts.push({ text: `[image attachment: ${p.media_type}]` });
-      continue;
-    }
-    // Files map to inlineData when possible; otherwise tool-agnostic text fallback.
-    if (p.type === "file") {
-      if (p.media_type && p.data) {
-        parts.push({ inlineData: { mimeType: p.media_type, data: p.data } });
-      } else {
-        parts.push({ text: `[File: ${p.name}]` });
-      }
-      continue;
-    }
-    if (p.type === "file_ref") {
-      parts.push({ text: `[File: ${p.filename} (${p.media_type})]` });
-    }
+      return [{ text: `[image attachment: ${p.media_type}]` }];
+    case "file":
+      // Files map to inlineData when possible; otherwise tool-agnostic text fallback.
+      return p.media_type && p.data
+        ? [{ inlineData: { mimeType: p.media_type, data: p.data } }]
+        : [{ text: `[File: ${p.name}]` }];
+    case "file_ref":
+      return [{ text: `[File: ${p.filename} (${p.media_type})]` }];
+    default:
+      return [];
   }
+}
+
+function contentToGeminiParts(content: string | ContentPart[]): GeminiPart[] {
+  if (typeof content === "string") return [{ text: content }];
+  const parts = content.flatMap(partToGemini);
   return parts.length > 0 ? parts : [{ text: "" }];
 }
 
@@ -104,10 +103,7 @@ function getGeminiThoughtSignature(part: Record<string, unknown>): string | unde
   return undefined;
 }
 
-function providerMessagesToGemini(messages: ProviderMessage[]): {
-  systemInstruction?: { parts: GeminiPart[] };
-  contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }>;
-} {
+function providerMessagesToGemini(messages: ProviderMessage[]): GeminiRequest {
   const system = messages.find((m) => m.role === "system");
   const contents = messages
     .filter((m) => m.role !== "system")
@@ -121,12 +117,9 @@ function providerMessagesToGemini(messages: ProviderMessage[]): {
   };
 }
 
-function invokeMessagesToGemini(messages: InvokeMessage[]): {
-  systemInstruction?: { parts: GeminiPart[] };
-  contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }>;
-} {
+function invokeMessagesToGemini(messages: InvokeMessage[]): GeminiRequest {
   const toolNameById = new Map<string, string>();
-  const contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }> = [];
+  const contents: GeminiRequest["contents"] = [];
   let systemInstruction: { parts: GeminiPart[] } | undefined;
 
   for (const m of messages) {
@@ -207,11 +200,7 @@ function sanitizeGeminiSchema(value: unknown): unknown {
     }
     if (!GEMINI_SCHEMA_KEYS.has(k)) continue;
     if (k === "properties" && v && typeof v === "object") {
-      const props: Record<string, unknown> = {};
-      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
-        props[pk] = sanitizeGeminiSchema(pv);
-      }
-      out[k] = props;
+      out[k] = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, sanitizeGeminiSchema(pv)]));
     } else if (k === "items" || k === "anyOf") {
       out[k] = sanitizeGeminiSchema(v);
     } else {
@@ -235,11 +224,7 @@ function toGeminiTools(tools: OpenAITool[], params: ProviderParams): unknown[] |
     });
   }
   const builtins = (params as Record<string, unknown>).gemini_builtin_tools;
-  if (Array.isArray(builtins)) {
-    for (const t of builtins) {
-      if (t && typeof t === "object") out.push(t);
-    }
-  }
+  if (Array.isArray(builtins)) out.push(...builtins.filter((t) => t && typeof t === "object"));
   return out.length > 0 ? out : undefined;
 }
 
@@ -252,51 +237,107 @@ function toGenerationConfig(params: ProviderParams): Record<string, unknown> | u
   if (p.top_k !== undefined) base.topK = p.top_k;
   if (Array.isArray(p.stop)) base.stopSequences = p.stop;
   const rf = p.response_format as Record<string, unknown> | undefined;
-  if (rf?.type === "json_object") {
-    base.responseMimeType = "application/json";
-  }
-  if (typeof p.gemini_response_mime_type === "string") {
-    base.responseMimeType = p.gemini_response_mime_type;
-  }
+  if (rf?.type === "json_object") base.responseMimeType = "application/json";
+  if (typeof p.gemini_response_mime_type === "string") base.responseMimeType = p.gemini_response_mime_type;
   if (p.gemini_response_schema && typeof p.gemini_response_schema === "object") {
     base.responseSchema = p.gemini_response_schema;
     if (!base.responseMimeType) base.responseMimeType = "application/json";
   }
-  if (p.gemini_thinking_config && typeof p.gemini_thinking_config === "object") {
-    base.thinkingConfig = p.gemini_thinking_config;
-  }
+  if (p.gemini_thinking_config && typeof p.gemini_thinking_config === "object") base.thinkingConfig = p.gemini_thinking_config;
   const merged = p.gemini_generation_config && typeof p.gemini_generation_config === "object"
     ? { ...base, ...(p.gemini_generation_config as Record<string, unknown>) }
     : base;
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-async function geminiNativeGenerate(
+// Tools and toolConfig only apply to the structured (invoke) paths; chat()
+// sends contents, system, generation config, and safety settings.
+function geminiRequestBody(
+  { systemInstruction, contents }: GeminiRequest,
+  params: ProviderParams,
+  tools?: OpenAITool[],
+): Record<string, unknown> {
+  const geminiTools = tools ? toGeminiTools(tools, params) : undefined;
+  const generationConfig = toGenerationConfig(params);
+  const body: Record<string, unknown> = {
+    contents,
+    ...(systemInstruction ? { systemInstruction } : {}),
+    ...(geminiTools ? { tools: geminiTools } : {}),
+    ...(generationConfig ? { generationConfig } : {}),
+  };
+  const p = params as Record<string, unknown>;
+  if (tools && p.gemini_tool_config && typeof p.gemini_tool_config === "object") body.toolConfig = p.gemini_tool_config;
+  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
+  return body;
+}
+
+function postGemini(url: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: nativeFetchSignal(signal),
+  });
+}
+
+// POST to a native model method and classify failures. `label` names the
+// call in error messages (e.g. "generateContent", "chat stream").
+async function geminiNativeRequest(
   model_id: string,
+  method: "generateContent" | "streamGenerateContent",
+  label: string,
   body: Record<string, unknown>,
   params: ProviderParams,
   signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
+): Promise<Response> {
   const apiKey = geminiApiKey(params);
-  const res = await fetch(
-    `${nativeBaseUrl(params)}/models/${encodeURIComponent(model_id)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: nativeFetchSignal(signal),
-    },
+  const stream = method === "streamGenerateContent";
+  const res = await postGemini(
+    `${nativeBaseUrl(params)}/models/${encodeURIComponent(model_id)}:${method}?${stream ? "alt=sse&" : ""}key=${encodeURIComponent(apiKey)}`,
+    body,
+    signal,
   );
-  if (!res.ok) {
+  if (!res.ok || (stream && !res.body)) {
     const msg = await res.text().catch(() => res.statusText);
     // 400 with API_KEY_INVALID is the Google-specific auth-fail shape; the
     // rest of the auth status set is the standard 401/403.
     if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
-      throw new ProviderAuthError("gemini", `Gemini generateContent auth error: ${res.status} ${msg}`, res.status);
+      throw new ProviderAuthError("gemini", `Gemini ${label} auth error: ${res.status} ${msg}`, res.status);
     }
-    throw new Error(`Gemini generateContent error: ${res.status} ${msg}`);
+    throw new Error(`Gemini ${label} error: ${res.status} ${msg}`);
   }
-  return await res.json() as Record<string, unknown>;
+  return res;
+}
+
+function candidateParts(data: Record<string, unknown>): {
+  first: Record<string, unknown>;
+  parts: Array<Record<string, unknown>>;
+} {
+  const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
+  const first = candidates[0] ?? {};
+  const content = (first.content as Record<string, unknown> | undefined) ?? {};
+  return { first, parts: (content.parts as Array<Record<string, unknown>> | undefined) ?? [] };
+}
+
+async function* readGeminiSSE(body: ReadableStream<Uint8Array>): AsyncIterable<Record<string, unknown>> {
+  for await (const line of readSSELines(body)) {
+    if (!line || line === "[DONE]") continue;
+    try {
+      yield JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+  }
+}
+
+function readFunctionCall(part: Record<string, unknown>): { id?: string; name: string; args: Record<string, unknown> } | null {
+  if (!part.functionCall || typeof part.functionCall !== "object") return null;
+  const fc = part.functionCall as Record<string, unknown>;
+  return {
+    id: typeof fc.id === "string" ? fc.id : undefined,
+    name: typeof fc.name === "string" ? fc.name : "tool",
+    args: fc.args && typeof fc.args === "object" ? fc.args as Record<string, unknown> : {},
+  };
 }
 
 function mapGeminiStopReason(reason: string | undefined): "stop" | "tool_use" | "length" {
@@ -305,11 +346,7 @@ function mapGeminiStopReason(reason: string | undefined): "stop" | "tool_use" | 
 }
 
 function extractGeminiInvokeResult(data: Record<string, unknown>): InvokeResult {
-  const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
-  const first = candidates[0] ?? {};
-  const content = (first.content as Record<string, unknown> | undefined) ?? {};
-  const parts = (content.parts as Array<Record<string, unknown>> | undefined) ?? [];
-
+  const { first, parts } = candidateParts(data);
   let text = "";
   const tool_calls: InvokeResult["tool_calls"] = [];
   let pendingThoughtSignature: string | undefined;
@@ -319,16 +356,14 @@ function extractGeminiInvokeResult(data: Record<string, unknown>): InvokeResult 
     if (part.thought === true && partSig) {
       pendingThoughtSignature = partSig;
     }
-    if (part.functionCall && typeof part.functionCall === "object") {
-      const fc = part.functionCall as Record<string, unknown>;
-      const name = typeof fc.name === "string" ? fc.name : "tool";
-      const args = fc.args && typeof fc.args === "object" ? fc.args as Record<string, unknown> : {};
+    const fc = readFunctionCall(part);
+    if (fc) {
       const sig = partSig ?? pendingThoughtSignature;
       pendingThoughtSignature = undefined;
       tool_calls.push({
-        id: typeof fc.id === "string" ? fc.id : `call_${tool_calls.length + 1}`,
-        name,
-        arguments: args,
+        id: fc.id ?? `call_${tool_calls.length + 1}`,
+        name: fc.name,
+        arguments: fc.args,
         ...(sig ? { provider_meta: { gemini_thought_signature: sig } } : {}),
       });
     }
@@ -349,34 +384,8 @@ async function* geminiNativeStreamInvoke(
   tools: OpenAITool[],
   signal?: AbortSignal,
 ): AsyncIterable<ProviderStreamEvent> {
-  const { systemInstruction, contents } = invokeMessagesToGemini(messages);
-  const body: Record<string, unknown> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(toGeminiTools(tools, params) ? { tools: toGeminiTools(tools, params) } : {}),
-    ...(toGenerationConfig(params) ? { generationConfig: toGenerationConfig(params) } : {}),
-  };
-  const p = params as Record<string, unknown>;
-  if (p.gemini_tool_config && typeof p.gemini_tool_config === "object") body.toolConfig = p.gemini_tool_config;
-  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
-
-  const apiKey = geminiApiKey(params);
-  const res = await fetch(
-    `${nativeBaseUrl(params)}/models/${encodeURIComponent(model_id)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: nativeFetchSignal(signal),
-    },
-  );
-  if (!res.ok || !res.body) {
-    const msg = await res.text().catch(() => res.statusText);
-    if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
-      throw new ProviderAuthError("gemini", `Gemini streamGenerateContent auth error: ${res.status} ${msg}`, res.status);
-    }
-    throw new Error(`Gemini streamGenerateContent error: ${res.status} ${msg}`);
-  }
+  const body = geminiRequestBody(invokeMessagesToGemini(messages), params, tools);
+  const res = await geminiNativeRequest(model_id, "streamGenerateContent", "streamGenerateContent", body, params, signal);
 
   let functionCallIndex = 0;
   // Gemini attaches `thoughtSignature` to the thinking-summary part, and
@@ -388,18 +397,8 @@ async function* geminiNativeStreamInvoke(
   // usageMetadata in each SSE chunk is a running total, not a delta —
   // capture only the last value and emit it once after the stream ends.
   let lastUsageMetadata: Record<string, number> | null = null;
-  for await (const line of readSSELines(res.body)) {
-    if (!line || line === "[DONE]") continue;
-    let data: Record<string, unknown>;
-    try {
-      data = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
-    const first = candidates[0] ?? {};
-    const content = (first.content as Record<string, unknown> | undefined) ?? {};
-    const parts = (content.parts as Array<Record<string, unknown>> | undefined) ?? [];
+  for await (const data of readGeminiSSE(res.body!)) {
+    const { first, parts } = candidateParts(data);
     const um = data.usageMetadata as Record<string, number> | undefined;
     if (um) lastUsageMetadata = um;
     for (const part of parts) {
@@ -413,12 +412,9 @@ async function* geminiNativeStreamInvoke(
           yield { type: "text", delta: part.text };
         }
       }
-      if (part.functionCall && typeof part.functionCall === "object") {
-        const fc = part.functionCall as Record<string, unknown>;
-        const name = typeof fc.name === "string" ? fc.name : "tool";
-        const args = fc.args && typeof fc.args === "object" ? fc.args as Record<string, unknown> : {};
+      const fc = readFunctionCall(part);
+      if (fc) {
         const index = functionCallIndex++;
-        const id = typeof fc.id === "string" ? fc.id : `gemini_fc_${index}`;
         const sig = partSig ?? pendingThoughtSignature;
         // Consumed the signature; a subsequent functionCall in the same
         // stream needs its own preceding thought part to supply a new one.
@@ -426,9 +422,9 @@ async function* geminiNativeStreamInvoke(
         yield {
           type: "tool_call_chunk",
           index,
-          id,
-          name,
-          args_delta: JSON.stringify(args),
+          id: fc.id ?? `gemini_fc_${index}`,
+          name: fc.name,
+          args_delta: JSON.stringify(fc.args),
           ...(sig ? { provider_meta: { gemini_thought_signature: sig } } : {}),
         };
       }
@@ -458,18 +454,9 @@ async function geminiNativeInvoke(
   tools: OpenAITool[],
   signal?: AbortSignal,
 ): Promise<InvokeResult> {
-  const { systemInstruction, contents } = invokeMessagesToGemini(messages);
-  const body: Record<string, unknown> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(toGeminiTools(tools, params) ? { tools: toGeminiTools(tools, params) } : {}),
-    ...(toGenerationConfig(params) ? { generationConfig: toGenerationConfig(params) } : {}),
-  };
-  const p = params as Record<string, unknown>;
-  if (p.gemini_tool_config && typeof p.gemini_tool_config === "object") body.toolConfig = p.gemini_tool_config;
-  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
-  const data = await geminiNativeGenerate(model_id, body, params, signal);
-  return extractGeminiInvokeResult(data);
+  const body = geminiRequestBody(invokeMessagesToGemini(messages), params, tools);
+  const res = await geminiNativeRequest(model_id, "generateContent", "generateContent", body, params, signal);
+  return extractGeminiInvokeResult(await res.json() as Record<string, unknown>);
 }
 
 async function geminiNativeChat(
@@ -478,48 +465,12 @@ async function geminiNativeChat(
   params: ProviderParams,
   signal?: AbortSignal,
 ): Promise<ProviderStreamResult> {
-  const { systemInstruction, contents } = providerMessagesToGemini(messages);
-  const body: Record<string, unknown> = {
-    contents,
-    ...(systemInstruction ? { systemInstruction } : {}),
-    ...(toGenerationConfig(params) ? { generationConfig: toGenerationConfig(params) } : {}),
-  };
-  const p = params as Record<string, unknown>;
-  if (Array.isArray(p.gemini_safety_settings)) body.safetySettings = p.gemini_safety_settings;
-
-  const apiKey = geminiApiKey(params);
-  const res = await fetch(
-    `${nativeBaseUrl(params)}/models/${encodeURIComponent(model_id)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: nativeFetchSignal(signal),
-    },
-  );
-  if (!res.ok || !res.body) {
-    const msg = await res.text().catch(() => res.statusText);
-    if (isAuthHttpStatus(res.status) || /API_KEY_INVALID/i.test(msg)) {
-      throw new ProviderAuthError("gemini", `Gemini chat stream auth error: ${res.status} ${msg}`, res.status);
-    }
-    throw new Error(`Gemini chat stream error: ${res.status} ${msg}`);
-  }
-
+  const body = geminiRequestBody(providerMessagesToGemini(messages), params);
+  const res = await geminiNativeRequest(model_id, "streamGenerateContent", "chat stream", body, params, signal);
   return {
     stream: (async function* () {
-      for await (const line of readSSELines(res.body!)) {
-        if (!line || line === "[DONE]") continue;
-        let data: Record<string, unknown>;
-        try {
-          data = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        const candidates = (data.candidates as Array<Record<string, unknown>> | undefined) ?? [];
-        const first = candidates[0] ?? {};
-        const content = (first.content as Record<string, unknown> | undefined) ?? {};
-        const parts = (content.parts as Array<Record<string, unknown>> | undefined) ?? [];
-        for (const part of parts) {
+      for await (const data of readGeminiSSE(res.body!)) {
+        for (const part of candidateParts(data).parts) {
           if (typeof part.text === "string" && part.text && part.thought !== true) {
             yield part.text;
           }
@@ -550,14 +501,9 @@ async function geminiEmbed(model_id: string, inputs: string[], params: ProviderP
     })),
   };
 
-  const res = await fetch(
+  const res = await postGemini(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:batchEmbedContents?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: nativeFetchSignal(),
-    },
+    body,
   );
   if (!res.ok) {
     const msg = await res.text().catch(() => res.statusText);
@@ -575,6 +521,21 @@ async function geminiEmbed(model_id: string, inputs: string[], params: ProviderP
   return vectors;
 }
 
+function compat<K extends "invoke" | "streamInvoke">(method: K): NonNullable<ModelProvider[K]> {
+  const fn = geminiCompat[method];
+  if (!fn) throw new Error(`Gemini compat provider has no ${method}() implementation`);
+  return fn as NonNullable<ModelProvider[K]>;
+}
+
+function beforeCompatFallback(method: string, err: unknown): void {
+  // Auth failures use the SAME api_key on both endpoints — falling
+  // back to compat will fail the same way and mask the real cause
+  // (ADR-0068). Re-throw so the runtime can surface a targeted
+  // "credential invalid" banner deep-linking to /settings/credentials.
+  if (err instanceof ProviderAuthError) throw err;
+  console.warn(`[gemini] native ${method} failed, falling back to OpenAI-compat:`, err);
+}
+
 export const geminiProvider: ModelProvider = {
   ...geminiCompat,
   async chat(model_id, messages, params, signal): Promise<ProviderStreamResult> {
@@ -582,44 +543,29 @@ export const geminiProvider: ModelProvider = {
     try {
       return await geminiNativeChat(model_id, messages, params, signal);
     } catch (err) {
-      // Auth failures use the SAME api_key on both endpoints — falling
-      // back to compat will fail the same way and mask the real cause
-      // (ADR-0068). Re-throw so the runtime can surface a targeted
-      // "credential invalid" banner deep-linking to /settings/credentials.
-      if (err instanceof ProviderAuthError) throw err;
-      console.warn("[gemini] native chat failed, falling back to OpenAI-compat:", err);
+      beforeCompatFallback("chat", err);
       return geminiCompat.chat(model_id, messages, params, signal);
     }
   },
 
   async invoke(model_id, messages, params, tools, signal): Promise<InvokeResult> {
-    if (isCompatMode(params)) {
-      if (!geminiCompat.invoke) throw new Error("Gemini compat provider has no invoke() implementation");
-      return geminiCompat.invoke(model_id, messages, params, tools, signal);
-    }
+    if (isCompatMode(params)) return compat("invoke")(model_id, messages, params, tools, signal);
     try {
       return await geminiNativeInvoke(model_id, messages, params, tools, signal);
     } catch (err) {
-      if (err instanceof ProviderAuthError) throw err;
-      console.warn("[gemini] native invoke failed, falling back to OpenAI-compat:", err);
-      if (!geminiCompat.invoke) throw new Error("Gemini compat provider has no invoke() implementation");
-      return geminiCompat.invoke(model_id, messages, params, tools, signal);
+      beforeCompatFallback("invoke", err);
+      return compat("invoke")(model_id, messages, params, tools, signal);
     }
   },
 
   streamInvoke(model_id, messages, params, tools, signal): AsyncIterable<ProviderStreamEvent> {
-    if (isCompatMode(params)) {
-      if (!geminiCompat.streamInvoke) throw new Error("Gemini compat provider has no streamInvoke() implementation");
-      return geminiCompat.streamInvoke(model_id, messages, params, tools, signal);
-    }
+    if (isCompatMode(params)) return compat("streamInvoke")(model_id, messages, params, tools, signal);
     return (async function* (): AsyncIterable<ProviderStreamEvent> {
       try {
         yield* geminiNativeStreamInvoke(model_id, messages, params, tools, signal);
       } catch (err) {
-        if (err instanceof ProviderAuthError) throw err;
-        console.warn("[gemini] native streamInvoke failed, falling back to OpenAI-compat:", err);
-        if (!geminiCompat.streamInvoke) throw new Error("Gemini compat provider has no streamInvoke() implementation");
-        yield* geminiCompat.streamInvoke(model_id, messages, params, tools, signal);
+        beforeCompatFallback("streamInvoke", err);
+        yield* compat("streamInvoke")(model_id, messages, params, tools, signal);
       }
     })();
   },
