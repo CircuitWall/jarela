@@ -396,7 +396,7 @@ Unreleased runtime-operation consolidation also shares:
   [error utilities](../lib/utils/error.ts); other error owners retain ordinary
   message-only formatting.
 
-Unreleased codebase reduction ([ADR-0144](adr/0144-codebase-reduction-shared-helpers.md))
+Unreleased codebase reduction ([ADR-0145](adr/0145-codebase-reduction-shared-helpers.md))
 gives each module its own shared helpers instead of a new cross-module layer.
 The containers, processes, persistence schemas and external dependencies in
 the diagrams above are unchanged:
@@ -1039,4 +1039,4 @@ state. See [ADR-0106](adr/0106-on-demand-release-documentation.md).
 
 See [`docs/adr/`](./adr/). Significant choices on persistence, agent runtime, and provider strategy will be recorded as ADRs.
 The per-module shared-helper structure and the comment policy are recorded in
-[ADR-0144](./adr/0144-codebase-reduction-shared-helpers.md).
+[ADR-0145](./adr/0145-codebase-reduction-shared-helpers.md).

@@ -208,7 +208,7 @@ Common mappings:
   [StepParts.tsx](./setup/wizard/StepParts.tsx), task-card parts in
   [card-parts.tsx](./scheduled-tasks/card-parts.tsx), env setting rows in
   [EnvSettingRow.tsx](./env/EnvSettingRow.tsx), and skill-runner fields in
-  [runner-shared.ts](./skills/runner-shared.ts) (ADR-0144).
+  [runner-shared.ts](./skills/runner-shared.ts) (ADR-0145).
 - **Oversized components** — chat transcripts
   ([MessageList.tsx](./chat/MessageList.tsx),
   [MessageBubble.tsx](./chat/MessageBubble.tsx),
