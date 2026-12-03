@@ -201,15 +201,7 @@ export async function maybeAutoFileToolTelemetryIssue(
     if (recentlyFiledSignature(issue.fingerprint, nowDate)) {
       return { skipped: true, reason: "already_filed", issue };
     }
-    const github = await createToolTelemetryGitHubIssue({
-      title: issue.title,
-      body: issue.body,
-      labels: ["bug", "telemetry", "tools"],
-    });
-    if (github.ok) {
-      recordFiledSignature(issue.fingerprint, nowDate);
-      recordSeen(AUTO_FINGERPRINT_SCOPE, AUTO_FINGERPRINT_KEY, issue.fingerprint);
-    }
+    const github = await fileAutoIssue(issue, ["bug", "telemetry", "tools"], nowDate);
     return { skipped: !github.ok, reason: github.ok ? undefined : "github_create_failed", issue, github };
   }
 
@@ -232,17 +224,22 @@ export async function maybeAutoFileToolTelemetryIssue(
     return { skipped: true, reason: "already_filed", issue, metric };
   }
 
-  const github = await createToolTelemetryGitHubIssue({
-    title: issue.title,
-    body: issue.body,
-    labels: ["bug", "telemetry"],
-  });
+  const github = await fileAutoIssue(issue, ["bug", "telemetry"], nowDate);
+  if (github.ok) recordSeen(AUTO_THRESHOLD_SCOPE, metric.metric, String(metric.bucket));
+  return { skipped: !github.ok, reason: github.ok ? undefined : "github_create_failed", issue, github, metric };
+}
+
+async function fileAutoIssue(
+  issue: ReturnType<typeof buildToolTelemetryComplaintIssue>,
+  labels: string[],
+  nowDate: Date,
+) {
+  const github = await createToolTelemetryGitHubIssue({ title: issue.title, body: issue.body, labels });
   if (github.ok) {
     recordFiledSignature(issue.fingerprint, nowDate);
     recordSeen(AUTO_FINGERPRINT_SCOPE, AUTO_FINGERPRINT_KEY, issue.fingerprint);
-    recordSeen(AUTO_THRESHOLD_SCOPE, metric.metric, String(metric.bucket));
   }
-  return { skipped: !github.ok, reason: github.ok ? undefined : "github_create_failed", issue, github, metric };
+  return github;
 }
 
 function findEscalationPattern(
@@ -311,9 +308,7 @@ function normalizeNames(names: readonly string[]): string[] {
 }
 
 function compareTelemetryRows(a: TelemetryToolRow, b: TelemetryToolRow): number {
-  const severity = telemetrySeverity(b) - telemetrySeverity(a);
-  if (severity !== 0) return severity;
-  return a.name.localeCompare(b.name);
+  return telemetrySeverity(b) - telemetrySeverity(a) || a.name.localeCompare(b.name);
 }
 
 function failureCount(row: TelemetryToolRow): number {
@@ -327,7 +322,7 @@ function totalFailurePatternCount(samples: readonly ToolFailureSampleRow[]): num
 function telemetrySeverity(row: TelemetryToolRow): number {
   const calls = Math.max(1, row.stats.call_count);
   const errorRate = row.stats.error_count / calls;
-  return (errorRate * 100) + ((1 - row.stats.success_rate) * 40) + ((1 - row.stats.score) * 25) + row.failures.reduce((sum, f) => sum + f.count, 0);
+  return (errorRate * 100) + ((1 - row.stats.success_rate) * 40) + ((1 - row.stats.score) * 25) + failureCount(row);
 }
 
 function defaultIssueTitle(rows: readonly TelemetryToolRow[]): string {
@@ -362,21 +357,25 @@ function renderIssueBody(
   }
 
   for (const row of rows) {
-    lines.push(`### ${row.name}`);
-    lines.push("");
-    lines.push(`- calls: ${row.stats.call_count}`);
-    lines.push(`- success rate: ${formatPercent(row.stats.success_rate)}`);
-    lines.push(`- usefulness rate: ${formatPercent(row.stats.usefulness_rate)}`);
-    lines.push(`- score: ${formatPercent(row.stats.score)}`);
-    lines.push(`- errors: ${row.stats.error_count}`);
-    lines.push(`- recorded failure-pattern count: ${failureCount(row)}`);
-    lines.push(`- last called: ${row.stats.last_called_at ?? "never"}`);
+    lines.push(
+      `### ${row.name}`,
+      "",
+      `- calls: ${row.stats.call_count}`,
+      `- success rate: ${formatPercent(row.stats.success_rate)}`,
+      `- usefulness rate: ${formatPercent(row.stats.usefulness_rate)}`,
+      `- score: ${formatPercent(row.stats.score)}`,
+      `- errors: ${row.stats.error_count}`,
+      `- recorded failure-pattern count: ${failureCount(row)}`,
+      `- last called: ${row.stats.last_called_at ?? "never"}`,
+    );
     if (row.failures.length > 0) {
       lines.push("", "Failure scenarios:");
       for (const failure of row.failures.slice(0, 5)) {
-        lines.push(`- ${failure.failure_class} / ${failure.normalized_reason} (${failure.count}x, last ${failure.last_seen_at})`);
-        lines.push(`  - sample error: ${failure.sample_error}`);
-        lines.push(`  - argument shape: ${failure.sample_arg_shape}`);
+        lines.push(
+          `- ${failure.failure_class} / ${failure.normalized_reason} (${failure.count}x, last ${failure.last_seen_at})`,
+          `  - sample error: ${failure.sample_error}`,
+          `  - argument shape: ${failure.sample_arg_shape}`,
+        );
       }
     }
     lines.push("");
@@ -411,11 +410,7 @@ function fingerprintIssue(title: string, rows: readonly TelemetryToolRow[]): str
     ].join("\n"))
     .sort()
     .join("\n\n");
-  return createHash("sha256")
-    .update(title)
-    .update("\0")
-    .update(signature)
-    .digest("hex");
+  return createHash("sha256").update(title).update("\0").update(signature).digest("hex");
 }
 
 async function githubTokenConfigured(): Promise<boolean> {

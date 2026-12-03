@@ -1,24 +1,10 @@
 /**
- * Generic loader for LangChain tool packages.
- *
- * Use this to register any package that ships a bundle of
- * `StructuredToolInterface` instances grouped by capability. It handles
- * three responsibilities the in-tree adapters used to repeat by hand:
- *
- *   1. Capability registration — calls `registerTools(category, capability,
- *      bucket)` for each non-empty `tools.read | write | execute` bucket.
- *   2. Optional credential bridge — for packages that expose a
- *      `setAuthResolver()` hook (the Circuit Wall convention), the loader
- *      builds an env-first / DB-fallback resolver that reads from Jarela's
- *      encrypted integrations store and hands it to the package.
- *   3. A `resolveAuth` callback the caller can re-export as the
- *      `_resolveXxxAuth` probe used by the integrations test endpoint.
- *
- * Vanilla LangChain tool packages (no `setAuthResolver` hook) simply omit
- * the `auth` field — the loader becomes a thin facade over
- * `registerTools`. This is the building block for the hot-load path:
- * any spec object (whether hand-written here or produced by an external
- * loader) is wired into the registry the same way.
+ * Generic loader for LangChain tool packages: registers each non-empty
+ * `tools.read | write | execute` bucket, optionally wires a `setAuthResolver()`
+ * credential bridge (env first, then Jarela's encrypted integrations store),
+ * and returns a `resolveAuth` probe for the integrations test endpoint.
+ * Packages without a `setAuthResolver` hook omit `auth`; the loader is then
+ * a thin facade over `registerTools`, shared by the hot-load path.
  */
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { getIntegrationRaw } from "@/lib/stores/integrations";
@@ -119,14 +105,10 @@ export function registerLangChainPackage<TAuth>(
   const registered: string[] = [];
   const packageIntegrationId = spec.integrationId ?? spec.auth?.integrationId;
   const dependencies = spec.dependencies;
-  if (spec.tools.read && spec.tools.read.length > 0) {
-    for (const t of registerTools(spec.category, "read", spec.tools.read, packageIntegrationId, dependencies)) registered.push(t.name);
-  }
-  if (spec.tools.write && spec.tools.write.length > 0) {
-    for (const t of registerTools(spec.category, "write", spec.tools.write, packageIntegrationId, dependencies)) registered.push(t.name);
-  }
-  if (spec.tools.execute && spec.tools.execute.length > 0) {
-    for (const t of registerTools(spec.category, "execute", spec.tools.execute, packageIntegrationId, dependencies)) registered.push(t.name);
+  for (const capability of ["read", "write", "execute"] as const) {
+    const bucket = spec.tools[capability];
+    if (!bucket || bucket.length === 0) continue;
+    for (const t of registerTools(spec.category, capability, bucket, packageIntegrationId, dependencies)) registered.push(t.name);
   }
 
   const unregister = (): void => {

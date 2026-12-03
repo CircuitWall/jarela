@@ -4,21 +4,7 @@
  * directly on top of the shared graphFetch + paging helpers from
  * lib/integrations/microsoft-oauth.ts.
  *
- * Three tools:
- *   - ms_graph_get          — escape hatch for arbitrary GET against
- *                             graph.microsoft.com/v1.0/<path>. The agent
- *                             can reach endpoints we haven't wrapped
- *                             (drive, teams, sites, insights, …) without
- *                             us writing a dedicated wrapper.
- *   - ms_search             — POST /search/query, Microsoft's
- *                             cross-workload search (mail, events,
- *                             driveItems, listItems, people, …). One
- *                             tool replaces N per-entity search tools.
- *   - ms_people_resolve     — GET /me/people?$search="…", a fuzzy
- *                             "who is X" lookup that returns slimmed
- *                             {name,email,jobTitle,relevanceScore} rows.
- *
- * All three reuse the same OAuth refresh, token cache, 401-retry, 429/503
+ * All three tools (ms_graph_get, ms_search, ms_people_resolve) reuse the same OAuth refresh, token cache, 401-retry, 429/503
  * backoff, and scope-aware 403 messages built into graphFetch.
  */
 import { tool } from "@langchain/core/tools";
@@ -29,7 +15,6 @@ import {
   graphFetch,
   graphPaged,
   resolveMicrosoftAuth,
-  type MicrosoftAuth,
 } from "@/lib/integrations/microsoft-oauth";
 
 // 60KB cap on response payloads. Mirrors the convention used in
@@ -37,17 +22,12 @@ import {
 const MAX_RESPONSE_BYTES = 60_000;
 const SAFE_SEARCH_QUERY = /^[^"'{}\r\n]{1,300}$/;
 
-function resolveAuth(): MicrosoftAuth | { error: string } {
-  return resolveMicrosoftAuth();
-}
-
 function asJson(value: unknown): string {
   const text = JSON.stringify(value);
   return truncateBytes(text, MAX_RESPONSE_BYTES).text;
 }
 
-// ── ms_graph_get ───────────────────────────────────────────────────────────
-// Generic read-only escape hatch. The agent supplies the relative path
+// ms_graph_get: generic read-only escape hatch. The agent supplies the relative path
 // (`/me/drive/recent`, `/me/insights/used`, etc.) and an optional query
 // dict. We refuse absolute hosts, refuse anything but GET (mutations have
 // to go through the typed wrappers), and bound the page count.
@@ -60,7 +40,7 @@ const msGraphGetTool = tool(
       paginate?: boolean;
       max_pages?: number;
     };
-    const auth = resolveAuth();
+    const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     const cleaned = path.startsWith("/") ? path : `/${path}`;
@@ -104,8 +84,7 @@ const msGraphGetTool = tool(
   },
 );
 
-// ── ms_search ──────────────────────────────────────────────────────────────
-// Microsoft Search API: POST /search/query with one or more entityTypes.
+// ms_search: Microsoft Search API: POST /search/query with one or more entityTypes.
 // Default to the four most useful for productivity workflows. The agent
 // can override the list (e.g. ["chatMessage"] for Teams). We slim the
 // hits down to {kind,id,title,summary,url,lastModified}.
@@ -157,7 +136,7 @@ const msSearchTool = tool(
       entity_types?: string[];
       size?: number;
     };
-    const auth = resolveAuth();
+    const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     const entityTypes =
@@ -166,16 +145,7 @@ const msSearchTool = tool(
         : ["message", "event", "driveItem", "listItem"];
     const top = Math.min(Math.max(size ?? 10, 1), 25);
 
-    const body = {
-      requests: [
-        {
-          entityTypes,
-          query: { queryString: query },
-          from: 0,
-          size: top,
-        },
-      ],
-    };
+    const body = { requests: [{ entityTypes, query: { queryString: query }, from: 0, size: top }] };
 
     const result = (await graphFetch(auth, "/search/query", {
       method: "POST",
@@ -188,16 +158,13 @@ const msSearchTool = tool(
       });
     }
 
-    const containers = result.value ?? [];
     const out: Array<Record<string, unknown>> = [];
-    for (const c of containers) {
+    for (const c of result.value ?? []) {
       for (const hc of c.hitsContainers ?? []) {
         for (const hit of hc.hits ?? []) {
           // Microsoft returns the entity type per container, not per hit,
           // but the @odata.type of resource is the canonical signal.
-          const odata = (hit.resource as { "@odata.type"?: string } | undefined)?.[
-            "@odata.type"
-          ];
+          const odata = (hit.resource as { "@odata.type"?: string } | undefined)?.["@odata.type"];
           const kind = odata?.split(".").pop() ?? entityTypes[0];
           out.push(slimSearchHit(kind, hit));
         }
@@ -217,15 +184,7 @@ const msSearchTool = tool(
     schema: z.object({
       query: z.string().min(1).max(300).regex(SAFE_SEARCH_QUERY, "Use a simple Microsoft Search query without quotes, braces, or newlines").describe("Free-text search query. Keep it simple; quotes/braces/newlines are rejected to avoid malformed KQL."),
       entity_types: z
-        .array(
-          z.enum([
-            "message",
-            "event",
-            "driveItem",
-            "listItem",
-            "site",
-          ]),
-        )
+        .array(z.enum(["message", "event", "driveItem", "listItem", "site"]))
         .optional()
         .describe("Which workloads to search. Supported: message,event,driveItem,listItem,site. File and SharePoint results need their corresponding delegated scopes."),
       size: z.number().int().min(1).max(25).optional().describe("Max hits to return (default 10)"),
@@ -233,8 +192,7 @@ const msSearchTool = tool(
   },
 );
 
-// ── ms_people_resolve ──────────────────────────────────────────────────────
-// /me/people is Microsoft's ranked frequent-contacts list. $search does a
+// ms_people_resolve: /me/people is Microsoft's ranked frequent-contacts list. $search does a
 // fuzzy match across display name, email, and (where indexed) job title.
 // Useful for "who is Sarah from finance" before composing an email or
 // inviting an attendee.
@@ -272,14 +230,11 @@ function slimPerson(p: GraphPerson): Record<string, unknown> {
 const msPeopleResolveTool = tool(
   async (args) => {
     const { search, top } = args as { search: string; top?: number };
-    const auth = resolveAuth();
+    const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
 
     const limit = Math.min(Math.max(top ?? 5, 1), 25);
-    const qs = new URLSearchParams({
-      $search: `"${search}"`,
-      $top: String(limit),
-    }).toString();
+    const qs = new URLSearchParams({ $search: `"${search}"`, $top: String(limit) }).toString();
 
     const result = (await graphFetch(auth, `/me/people?${qs}`)) as {
       value?: GraphPerson[];

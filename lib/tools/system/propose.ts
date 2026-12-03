@@ -1,18 +1,11 @@
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import type { RunnableConfig } from "@langchain/core/runnables";
 import { registerLangChainPackage } from "../packages/langchain-package";
+import { agentIdFromConfig } from "../support/agent-context";
 import { createPendingAction, getPendingAction } from "@/lib/stores/pending-actions";
-import { getThread } from "@/lib/stores/threads";
 import { publish as publishNotification } from "@/lib/notifications/bus";
 import { artifactProposalKinds, isArtifactProposalKind, prepareArtifactProposal, validateArtifactProposal } from "@/lib/agents/artifact-proposals";
 import { choiceProposalSchema } from "@/lib/proposals/choice";
-
-function agentIdFromConfig(config?: RunnableConfig): string | null {
-  const threadId = config?.configurable?.thread_id as string | undefined;
-  if (!threadId) return null;
-  return getThread(threadId)?.agent_id ?? null;
-}
 
 function validateProposalPayload(kind: string, payload: Record<string, unknown>): string | null {
   if (kind === "ask_choice") {

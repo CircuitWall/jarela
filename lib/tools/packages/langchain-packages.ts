@@ -1,27 +1,16 @@
 /**
  * Hot-load vanilla LangChain tool packages from disk.
  *
- * Operator workflow (this PR's walking skeleton):
+ * Operator workflow:
  *
  *   1. Create `$JARELA_PACKAGES_DIR` (default `~/.jarela/packages/`) with
- *      its own `package.json` and run `npm install <some-langchain-pkg>`
- *      inside it. Jarela does NOT shell out to npm.
+ *      its own `package.json` and install LangChain packages into it.
  *   2. Drop a manifest file in `$JARELA_PACKAGES_DIR/manifests/*.json`
  *      describing which package + named export to load, what category and
  *      capability to file it under, and any constructor args.
- *   3. Either restart the server, or hit `POST /api/v1/packages/reload`
- *      to re-scan without restart. `GET /api/v1/packages` returns the
- *      loader's current state for introspection.
+ *   3. Restart the server, or `POST /api/v1/packages/reload` to re-scan.
  *
- * What this loader does NOT do (deliberate, deferred to follow-up PRs):
- *
- *   - npm install / version management
- *   - UI form to edit manifests
- *   - Integrations-panel credential storage for packages whose
- *     constructors need API keys (env vars only for now — operators set
- *     `TAVILY_API_KEY` etc. in the process environment)
- *   - Sandbox / capability isolation (packages run with full Node trust,
- *     same as `$JARELA_TOOLS_DIR` extensions today)
+ * Packages run with full Node trust, same as `$JARELA_TOOLS_DIR` extensions.
  *
  * Manifest shape (zod-validated):
  *
@@ -161,12 +150,7 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
     return result;
   }
 
-  // Resolve modules from inside the operator's packages dir so its
-  // node_modules wins over Jarela's. Same trick as lib/tools/runtime/external.ts.
-  const { createRequire } = (
-    process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
-  ).getBuiltinModule("node:module");
-  const req = createRequire(join(packagesDir, "_anchor"));
+  const req = operatorRequire(packagesDir);
 
   dedupeSharedDeps(req);
 
@@ -189,7 +173,7 @@ async function doLoad(): Promise<LangChainPackageLoadResult> {
       continue;
     }
 
-    const loaded = await loadOneManifest(req, manifestPath, entry);
+    const loaded = await loadOneManifest(req, manifestPath);
     if ("skip" in loaded) {
       result.skipped.push({ manifest: entry, reason: loaded.skip });
       continue;
@@ -211,11 +195,7 @@ type ManifestOutcome =
   | { skip: string }
   | { handle: RegisteredPackage<unknown>; toolNames: string[] };
 
-async function loadOneManifest(
-  req: NodeJS.Require,
-  manifestPath: string,
-  entry: string,
-): Promise<ManifestOutcome> {
+async function loadOneManifest(req: NodeJS.Require, manifestPath: string): Promise<ManifestOutcome> {
   let raw: string;
   try {
     raw = readFileSync(manifestPath, "utf8");
@@ -300,19 +280,19 @@ async function loadOneManifest(
     return { error: `export "${exportName}" did not produce a StructuredTool (missing name/description/schema/invoke)` };
   }
 
-  const bucket: Record<"read" | "write" | "execute", StructuredToolInterface[]> = {
-    read: [],
-    write: [],
-    execute: [],
-  };
-  // Manifest may pin the capability; otherwise auto-derive from the
-  // tool's verb so operators don't have to classify every entry.
-  const capability = manifest.capability ?? categorizeByVerb(instance.name);
-  bucket[capability].push(instance);
+  return registerManifestTools(manifest, [instance]);
+}
 
-  let handle: RegisteredPackage<unknown>;
+// Manifest may pin the capability; otherwise auto-derive it from each
+// tool's verb so operators don't have to classify every entry.
+function registerManifestTools(
+  manifest: LangChainPackageManifest,
+  instances: StructuredToolInterface[],
+): ManifestOutcome {
+  const bucket: Record<"read" | "write" | "execute", StructuredToolInterface[]> = { read: [], write: [], execute: [] };
+  for (const instance of instances) bucket[manifest.capability ?? categorizeByVerb(instance.name)].push(instance);
   try {
-    handle = registerLangChainPackage({
+    const handle = registerLangChainPackage({
       category: manifest.category,
       dependencies: manifestDependencies(manifest),
       tools: {
@@ -321,27 +301,18 @@ async function loadOneManifest(
         execute: bucket.execute.length ? bucket.execute : undefined,
       },
     });
+    return { handle, toolNames: instances.map((instance) => instance.name) };
   } catch (err) {
     return { error: `registration failed: ${errorMessage(err)}` };
   }
-
-  void entry;
-  return { handle, toolNames: [instance.name] };
 }
 
 function loadWildcardManifest(
   manifest: LangChainPackageManifest,
   mod: Record<string, unknown>,
 ): ManifestOutcome {
-  const bucket: Record<"read" | "write" | "execute", StructuredToolInterface[]> = {
-    read: [],
-    write: [],
-    execute: [],
-  };
-  const seen = new Set<string>();
-  const toolNames: string[] = [];
-
-  for (const [exportName, value] of Object.entries(mod)) {
+  const instances = new Map<string, StructuredToolInterface>();
+  for (const value of Object.values(mod)) {
     if (typeof value !== "function") continue;
     let instance: unknown;
     // Try with args first (covers tools that need configuration), then
@@ -355,40 +326,29 @@ function loadWildcardManifest(
         continue;
       }
     }
-    if (!isStructuredTool(instance)) continue;
-    if (seen.has(instance.name)) continue;
-    seen.add(instance.name);
-    const capability = manifest.capability ?? categorizeByVerb(instance.name);
-    bucket[capability].push(instance);
-    toolNames.push(instance.name);
-    void exportName;
+    if (isStructuredTool(instance) && !instances.has(instance.name)) instances.set(instance.name, instance);
   }
 
-  if (toolNames.length === 0) {
+  if (instances.size === 0) {
     return {
       error: `wildcard import: no exports in "${manifest.package}" produced a StructuredTool`,
     };
   }
-
-  let handle: RegisteredPackage<unknown>;
-  try {
-    handle = registerLangChainPackage({
-      category: manifest.category,
-      dependencies: manifestDependencies(manifest),
-      tools: {
-        read: bucket.read.length ? bucket.read : undefined,
-        write: bucket.write.length ? bucket.write : undefined,
-        execute: bucket.execute.length ? bucket.execute : undefined,
-      },
-    });
-  } catch (err) {
-    return { error: `registration failed: ${errorMessage(err)}` };
-  }
-
-  return { handle, toolNames };
+  return registerManifestTools(manifest, [...instances.values()]);
 }
 
-function isStructuredTool(v: unknown): v is StructuredToolInterface {
+/**
+ * A `require` anchored inside the operator's packages dir so its
+ * node_modules wins over Jarela's. Same trick as lib/tools/runtime/external.ts.
+ */
+export function operatorRequire(packagesDir: string): NodeJS.Require {
+  const { createRequire } = (
+    process as unknown as { getBuiltinModule: (id: string) => typeof import("node:module") }
+  ).getBuiltinModule("node:module");
+  return createRequire(join(packagesDir, "_anchor"));
+}
+
+export function isStructuredTool(v: unknown): v is StructuredToolInterface {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;
   return (
@@ -412,7 +372,7 @@ function isStructuredTool(v: unknown): v is StructuredToolInterface {
  * handles ESM modules too, so this single code path covers both .cjs
  * and "type": "module" packages.
  */
-function loadResolvedModule(req: NodeJS.Require, resolved: string): Record<string, unknown> {
+export function loadResolvedModule(req: NodeJS.Require, resolved: string): Record<string, unknown> {
   const loaded = req(resolved) as Record<string, unknown> | { default?: Record<string, unknown> };
   // ESM modules required from CJS expose their named exports on the
   // returned namespace object directly, but some bundles only set
@@ -471,28 +431,18 @@ function dedupeSharedDeps(operatorReq: NodeJS.Require): void {
     for (const subpath of Object.keys(exportsField)) {
       if (subpath === "./package.json") continue;
       const modId = subpath === "." ? pkg : `${pkg}/${subpath.slice(2)}`;
-      let operatorPath: string;
-      let jarelaPath: string;
       try {
-        operatorPath = operatorReq.resolve(modId);
-      } catch {
-        continue;
-      }
-      try {
-        jarelaPath = require.resolve(modId);
-      } catch {
-        continue;
-      }
-      if (operatorPath === jarelaPath) continue;
-      // Eagerly evaluate Jarela's copy so its module record sits in
-      // require.cache, then alias the operator-resolved path to it.
-      try {
+        const operatorPath = operatorReq.resolve(modId);
+        const jarelaPath = require.resolve(modId);
+        if (operatorPath === jarelaPath) continue;
+        // Eagerly evaluate Jarela's copy so its module record sits in
+        // require.cache, then alias the operator-resolved path to it.
         require(modId);
+        const jarelaModule = require.cache[jarelaPath];
+        if (jarelaModule) cache[operatorPath] = jarelaModule;
       } catch {
         continue;
       }
-      const jarelaModule = require.cache[jarelaPath];
-      if (jarelaModule) cache[operatorPath] = jarelaModule;
     }
   }
 }

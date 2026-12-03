@@ -26,6 +26,9 @@ import { writeBinaryFile, writeTextFile } from "@/lib/files";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { withStreamDefault } from "../support/tool-metadata";
 
+const Text2k = z.string().min(1).max(2000);
+const FillValue = z.string().max(50_000);
+
 const TimeoutMs = z
   .number()
   .int()
@@ -133,6 +136,10 @@ function withAskInstruction(error: string): Record<string, unknown> {
   };
 }
 
+function refuse(action: string, error: string): string {
+  return JSON.stringify({ action, ok: false, error });
+}
+
 function stringifyResult(action: string, result: BrowserResult): string {
   if (!result.ok) {
     return JSON.stringify({ action, ok: false, ...withAskInstruction(result.error) });
@@ -204,9 +211,6 @@ function maybeReduceExtractResult(result: BrowserResult, output: ExtractOutputMo
   });
 }
 
-// --------------------------------------------------------------------- //
-// Snapshot cache + locator resolution.                                  //
-// --------------------------------------------------------------------- //
 // The extension can return a fresh page snapshot piggybacked on a
 // click/fill/navigate result (`auto_snapshot: true`). We cache it
 // here so the next agent call can refer to elements by numeric
@@ -493,18 +497,10 @@ export function formatTree(tree: unknown, limit = 200): string | null {
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
-// --------------------------------------------------------------------- //
-// navigate                                                              //
-// --------------------------------------------------------------------- //
-
 export const browserNavigateTool = withStreamDefault(tool(
   async ({ url, to, wait_for_selector, timeout_ms }) => {
-    if (!url && !to) {
-      return JSON.stringify({ action: "browser_navigate", ok: false, error: "provide either `url` or `to` (back/forward/reload)." });
-    }
-    if (url && to) {
-      return JSON.stringify({ action: "browser_navigate", ok: false, error: "provide either `url` or `to`, not both." });
-    }
+    if (!url && !to) return refuse("browser_navigate", "provide either `url` or `to` (back/forward/reload).");
+    if (url && to) return refuse("browser_navigate", "provide either `url` or `to`, not both.");
     const result = await run(
       { type: "navigate", ...(url ? { url } : {}), ...(to ? { to } : {}), wait_for_selector, auto_snapshot: true },
       timeout_ms ?? DEFAULT_NAVIGATE_TIMEOUT_MS,
@@ -525,10 +521,7 @@ export const browserNavigateTool = withStreamDefault(tool(
         .enum(["back", "forward", "reload"])
         .optional()
         .describe("History move instead of a URL. Use `reload` after the page changed server-side."),
-      wait_for_selector: z
-        .string()
-        .min(1)
-        .max(2000)
+      wait_for_selector: Text2k
         .optional()
         .describe("CSS selector to wait for before returning. Useful when the target page is JS-rendered."),
       timeout_ms: TimeoutMs,
@@ -536,15 +529,8 @@ export const browserNavigateTool = withStreamDefault(tool(
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// click                                                                 //
-// --------------------------------------------------------------------- //
-
 const LocatorFields = {
-  selector: z
-    .string()
-    .min(1)
-    .max(2000)
+  selector: Text2k
     .optional()
     .describe("CSS selector. Use this only when you already hold an exact selector; prefer `ref`."),
   ref: z
@@ -570,13 +556,8 @@ const LocatorFields = {
 export const browserClickTool = withStreamDefault(tool(
   async ({ selector, ref, role, name, timeout_ms }) => {
     const loc = resolveLocator({ selector, ref, role, name });
-    if (!loc.ok) {
-      return JSON.stringify({ action: "browser_click", ok: false, error: loc.error });
-    }
-    const result = await run(
-      { type: "click", ...loc.locator, auto_snapshot: true },
-      timeout_ms,
-    );
+    if (!loc.ok) return refuse("browser_click", loc.error);
+    const result = await run({ type: "click", ...loc.locator, auto_snapshot: true }, timeout_ms);
     return formatActionResult("browser_click", result);
   },
   {
@@ -595,13 +576,8 @@ export const browserPressTool = withStreamDefault(tool(
     const loc = hasLocator
       ? resolveLocator({ selector, ref, role, name })
       : { ok: true as const, locator: {} };
-    if (!loc.ok) {
-      return JSON.stringify({ action: "browser_press", ok: false, error: loc.error });
-    }
-    const result = await run(
-      { type: "press", ...loc.locator, key, auto_snapshot: true },
-      timeout_ms,
-    );
+    if (!loc.ok) return refuse("browser_press", loc.error);
+    const result = await run({ type: "press", ...loc.locator, key, auto_snapshot: true }, timeout_ms);
     return formatActionResult("browser_press", result);
   },
   {
@@ -618,20 +594,11 @@ export const browserPressTool = withStreamDefault(tool(
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// fill                                                                  //
-// --------------------------------------------------------------------- //
-
 export const browserFillTool = withStreamDefault(tool(
   async ({ selector, ref, role, name, value, submit, timeout_ms }) => {
     const loc = resolveLocator({ selector, ref, role, name });
-    if (!loc.ok) {
-      return JSON.stringify({ action: "browser_fill", ok: false, error: loc.error });
-    }
-    const result = await run(
-      { type: "fill", ...loc.locator, value, submit, auto_snapshot: true },
-      timeout_ms,
-    );
+    if (!loc.ok) return refuse("browser_fill", loc.error);
+    const result = await run({ type: "fill", ...loc.locator, value, submit, auto_snapshot: true }, timeout_ms);
     return formatActionResult("browser_fill", result);
   },
   {
@@ -642,20 +609,16 @@ export const browserFillTool = withStreamDefault(tool(
       "When `submit` is true the enclosing form is submitted after typing. The response includes a fresh diff so you can chain the next action without a separate snapshot call.",
     schema: z.object({
       ...LocatorFields,
-      value: z.string().max(50_000).describe("Text to type into the field. Replaces the existing value."),
+      value: FillValue.describe("Text to type into the field. Replaces the existing value."),
       submit: z.boolean().optional().describe("Submit the enclosing form (or press Enter) after typing."),
       timeout_ms: TimeoutMs,
     }),
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// fill_many                                                             //
-// --------------------------------------------------------------------- //
-
 const LocatorField = z.object({
   ...LocatorFields,
-  value: z.string().max(50_000).describe("Text to type into the field. Replaces the existing value."),
+  value: FillValue.describe("Text to type into the field. Replaces the existing value."),
 });
 
 export const browserFillManyTool = withStreamDefault(tool(
@@ -663,13 +626,7 @@ export const browserFillManyTool = withStreamDefault(tool(
     const resolved = [];
     for (const [idx, field] of fields.entries()) {
       const loc = resolveLocator(field);
-      if (!loc.ok) {
-        return JSON.stringify({
-          action: "browser_fill_many",
-          ok: false,
-          error: `field ${idx}: ${loc.error}`,
-        });
-      }
+      if (!loc.ok) return refuse("browser_fill_many", `field ${idx}: ${loc.error}`);
       resolved.push({ ...loc.locator, value: field.value });
     }
     const result = await run(
@@ -687,15 +644,11 @@ export const browserFillManyTool = withStreamDefault(tool(
     schema: z.object({
       fields: z.array(LocatorField).min(1).max(25).describe("Fields to fill, in page order."),
       submit_ref: z.number().int().min(0).optional().describe("Ref of the submit control to click after filling."),
-      submit_selector: z.string().min(1).max(2000).optional().describe("CSS selector for the submit button to click after all fields are filled."),
+      submit_selector: Text2k.optional().describe("CSS selector for the submit button to click after all fields are filled."),
       timeout_ms: TimeoutMs,
     }),
   },
 ), true);
-
-// --------------------------------------------------------------------- //
-// scroll                                                                //
-// --------------------------------------------------------------------- //
 
 export const browserScrollTool = withStreamDefault(tool(
   async ({ selector, ref, role, name, to, timeout_ms }) => {
@@ -704,9 +657,7 @@ export const browserScrollTool = withStreamDefault(tool(
       return stringifyResult("browser_scroll", result);
     }
     const loc = resolveLocator({ selector, ref, role, name });
-    if (!loc.ok) {
-      return JSON.stringify({ action: "browser_scroll", ok: false, error: loc.error });
-    }
+    if (!loc.ok) return refuse("browser_scroll", loc.error);
     const result = await run({ type: "scroll", ...loc.locator, to }, timeout_ms);
     return stringifyResult("browser_scroll", result);
   },
@@ -721,10 +672,6 @@ export const browserScrollTool = withStreamDefault(tool(
     }),
   },
 ), true);
-
-// --------------------------------------------------------------------- //
-// wait                                                                  //
-// --------------------------------------------------------------------- //
 
 export const browserWaitTool = withStreamDefault(tool(
   async ({ for: waitFor, selector, text, url, quiet_ms, timeout_ms }) => {
@@ -741,23 +688,19 @@ export const browserWaitTool = withStreamDefault(tool(
       "Use this instead of re-snapshotting in a loop when an action starts a request or a render. `idle` is a DOM-quiet check, not a network-inspector claim.",
     schema: z.object({
       for: z.enum(["selector", "text", "url", "idle", "time"]).describe("Condition to wait for."),
-      selector: z.string().min(1).max(2000).optional().describe("Required when `for` is `selector`."),
-      text: z.string().min(1).max(2000).optional().describe("Required when `for` is `text`. Case-insensitive substring."),
-      url: z.string().min(1).max(2000).optional().describe("Required when `for` is `url`. Case-insensitive substring of location.href."),
+      selector: Text2k.optional().describe("Required when `for` is `selector`."),
+      text: Text2k.optional().describe("Required when `for` is `text`. Case-insensitive substring."),
+      url: Text2k.optional().describe("Required when `for` is `url`. Case-insensitive substring of location.href."),
       quiet_ms: z.number().int().positive().max(10_000).optional().describe("Quiet window for `for: idle`. Defaults to 500ms."),
       timeout_ms: TimeoutMs,
     }),
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// batch                                                                 //
-// --------------------------------------------------------------------- //
-
 const BatchExpectField = z.object({
-  selector: z.string().min(1).max(2000).optional(),
-  text: z.string().min(1).max(2000).optional(),
-  url: z.string().min(1).max(2000).optional(),
+  selector: Text2k.optional(),
+  text: Text2k.optional(),
+  url: Text2k.optional(),
   idle: z.boolean().optional(),
   timeout_ms: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
 });
@@ -767,13 +710,13 @@ const BatchStepField = z.object({
   ...LocatorFields,
   url: z.string().url().optional(),
   to: z.enum(["back", "forward", "reload", "top", "bottom", "into-view"]).optional(),
-  value: z.string().max(50_000).optional(),
+  value: FillValue.optional(),
   submit: z.boolean().optional(),
   fields: z.array(LocatorField).min(1).max(25).optional(),
-  submit_selector: z.string().min(1).max(2000).optional(),
+  submit_selector: Text2k.optional(),
   key: z.string().min(1).max(80).optional(),
   for: z.enum(["selector", "text", "url", "idle", "time"]).optional(),
-  text: z.string().min(1).max(2000).optional(),
+  text: Text2k.optional(),
   timeout_ms: z.number().int().positive().max(MAX_COMMAND_TIMEOUT_MS).optional(),
   expect: BatchExpectField.optional(),
 });
@@ -799,10 +742,6 @@ export const browserBatchTool = withStreamDefault(tool(
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// screenshot                                                            //
-// --------------------------------------------------------------------- //
-
 interface ScreenshotData {
   base64?: string;
   media_type?: string;
@@ -812,22 +751,14 @@ export const browserScreenshotTool = withStreamDefault(tool(
   async ({ selector, ref, format, full_page, timeout_ms }) => {
     const hasLocator = Boolean(selector) || typeof ref === "number";
     const loc = hasLocator ? resolveLocator({ selector, ref }) : { ok: true as const, locator: {} };
-    if (!loc.ok) {
-      return JSON.stringify({ action: "browser_screenshot", ok: false, error: loc.error });
-    }
+    if (!loc.ok) return refuse("browser_screenshot", loc.error);
     const result = await run(
       { type: "screenshot", ...loc.locator, format: format ?? "png", full_page },
       timeout_ms,
     );
     if (!result.ok) return stringifyResult("browser_screenshot", result);
     const sd = (result.data ?? {}) as ScreenshotData & { activated_for_capture?: boolean };
-    if (!sd.base64) {
-      return JSON.stringify({
-        action: "browser_screenshot",
-        ok: false,
-        error: "extension returned no image data",
-      });
-    }
+    if (!sd.base64) return refuse("browser_screenshot", "extension returned no image data");
     // Persist the PNG/JPEG to ~/.jarela/files so the chat UI can render
     // it inline via the markdown URL and the file outlives the SSE turn.
     // Same storage shape `generate_image` already uses.
@@ -866,10 +797,6 @@ export const browserScreenshotTool = withStreamDefault(tool(
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// extract                                                               //
-// --------------------------------------------------------------------- //
-
 export const browserExtractTool = withStreamDefault(tool(
   async ({ selector, format, max_chars, offset, output, timeout_ms }) => {
     const result = await run(
@@ -885,10 +812,7 @@ export const browserExtractTool = withStreamDefault(tool(
       "`format: text` strips markup (default), `html` returns innerHTML, `outerHTML` includes the element tag itself. " +
       "For large pages, read in chunks: if `truncated` is true, call again with `offset` set to `next_offset` until it returns null.",
     schema: z.object({
-      selector: z
-        .string()
-        .min(1)
-        .max(2000)
+      selector: Text2k
         .optional()
         .describe("CSS selector to scope the extraction to. Omit to extract the whole page body."),
       format: z.enum(["text", "html", "outerHTML"]).optional().describe("Output format. Defaults to `text`."),
@@ -914,10 +838,6 @@ export const browserExtractTool = withStreamDefault(tool(
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// snapshot                                                              //
-// --------------------------------------------------------------------- //
-
 export const browserSnapshotTool = withStreamDefault(tool(
   async ({ filter, depth, ref, max_items, include_inventory, include_hidden, force_refresh, max_age_ms, timeout_ms }) => {
     const effectiveFilter = filter ?? "interactive";
@@ -934,14 +854,7 @@ export const browserSnapshotTool = withStreamDefault(tool(
       if (cached) return cached;
     }
     const result = await run(
-      {
-        type: "snapshot",
-        max_items,
-        include_hidden,
-        filter: effectiveFilter,
-        depth,
-        ref,
-      },
+      { type: "snapshot", max_items, include_hidden, filter: effectiveFilter, depth, ref },
       timeout_ms,
     );
     if (!result.ok) return stringifyResult("browser_snapshot", result);
@@ -1028,16 +941,9 @@ export const browserSnapshotTool = withStreamDefault(tool(
   },
 ), true);
 
-// --------------------------------------------------------------------- //
-// tabs                                                                  //
-// --------------------------------------------------------------------- //
-
 export const browserTabsTool = withStreamDefault(tool(
   async ({ include_unusable, timeout_ms }) => {
-    const result = await run(
-      { type: "tabs", include_unusable: include_unusable ?? true },
-      timeout_ms,
-    );
+    const result = await run({ type: "tabs", include_unusable: include_unusable ?? true }, timeout_ms);
     if (!result.ok) return stringifyResult("browser_tabs", result);
     const data = (result.data ?? {}) as { tabs?: unknown; [k: string]: unknown };
     const tabs = Array.isArray(data.tabs) ? (data.tabs as Array<Record<string, unknown>>) : [];
@@ -1102,19 +1008,14 @@ export const browserActivateTabTool = withStreamDefault(tool(
     if (typeof resolved !== "number") {
       const inventory = lastTabInventory;
       if (!inventory || Date.now() - inventory.at > TAB_INVENTORY_TTL_MS) {
-        return JSON.stringify({
-          action: "browser_activate_tab",
-          ok: false,
-          error: "tab_ref needs a recent tab inventory — call browser_tabs first.",
-        });
+        return refuse("browser_activate_tab", "tab_ref needs a recent tab inventory — call browser_tabs first.");
       }
       const mapped = inventory.byRef.get(tab_ref as number);
       if (typeof mapped !== "number") {
-        return JSON.stringify({
-          action: "browser_activate_tab",
-          ok: false,
-          error: `tab_ref ${tab_ref} is not in the last tab inventory (${inventory.byRef.size} tabs). Re-run browser_tabs.`,
-        });
+        return refuse(
+          "browser_activate_tab",
+          `tab_ref ${tab_ref} is not in the last tab inventory (${inventory.byRef.size} tabs). Re-run browser_tabs.`,
+        );
       }
       resolved = mapped;
     }

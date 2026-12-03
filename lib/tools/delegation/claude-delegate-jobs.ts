@@ -145,32 +145,28 @@ export function setJobSession(jobId: string, sessionId: string): void {
 // cancelled job's underlying process can still emit a late close/error
 // event after cancelJob already flipped the status; without this guard
 // that late event would silently overwrite "cancelled" with "done"/"error".
-export function completeJob(jobId: string, result: unknown): void {
+function settleJob(jobId: string, outcome: { result: unknown } | { error: string }): void {
   const job = registry().get(jobId);
   if (!job || job.status !== "running") return;
   if (job.resultKey) {
-    completeAsyncCall(job.resultKey, JSON.stringify(result));
+    if ("error" in outcome) failAsyncCall(job.resultKey, outcome.error);
+    else completeAsyncCall(job.resultKey, JSON.stringify(outcome.result));
     requestSystemSignalDispatch();
   }
-  job.status = "done";
+  job.status = "error" in outcome ? "error" : "done";
   job.finishedAt = Date.now();
   job.updatedAt = job.finishedAt;
-  job.result = result;
+  if ("error" in outcome) job.error = outcome.error;
+  else job.result = outcome.result;
   job._child = null;
 }
 
+export function completeJob(jobId: string, result: unknown): void {
+  settleJob(jobId, { result });
+}
+
 export function failJob(jobId: string, errorMessage: string): void {
-  const job = registry().get(jobId);
-  if (!job || job.status !== "running") return;
-  if (job.resultKey) {
-    failAsyncCall(job.resultKey, errorMessage);
-    requestSystemSignalDispatch();
-  }
-  job.status = "error";
-  job.finishedAt = Date.now();
-  job.updatedAt = job.finishedAt;
-  job.error = errorMessage;
-  job._child = null;
+  settleJob(jobId, { error: errorMessage });
 }
 
 // Scoped by provider for the same reason as `getJob` — a mixed-up job_id
@@ -235,6 +231,92 @@ export function listJobs(opts: { threadId?: string; provider?: JobProvider } = {
     });
   }
   return visible.sort((left, right) => right.updatedAt - left.updatedAt);
+}
+
+type StatusToolConfig = { configurable?: { thread_id?: unknown } } | undefined;
+
+/**
+ * Shared lookup + cancel step of every `*_delegate_status` tool. Returns the
+ * cancel response for `action: "cancel"`, otherwise the job the caller may see.
+ */
+export function statusJobOrCancel(
+  jobId: string,
+  provider: JobProvider,
+  action: "poll" | "cancel" | undefined,
+  config: StatusToolConfig,
+): DelegateJob | string {
+  const threadId = config?.configurable?.thread_id;
+  const job = getJobForTool(jobId, provider, typeof threadId === "string" ? threadId : undefined);
+  if (!job) throw new Error(action === "cancel" ? `No running job with id ${jobId}` : `No job found with id ${jobId}`);
+  if (action !== "cancel") return job;
+  if (!cancelJob(jobId, provider)) throw new Error(`No running job with id ${jobId}`);
+  return JSON.stringify({ job_id: jobId, status: "cancelled" });
+}
+
+export const OWNED_STATUS_HINT =
+  "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success.";
+
+/** Bounded status of an agent-owned job: its output stays encrypted until settlement. */
+export function ownedJobStatus(jobId: string, job: DelegateJob): Record<string, unknown> {
+  return {
+    job_id: jobId,
+    status: job.status,
+    result_key: job.resultKey,
+    elapsed_ms: (job.finishedAt ?? Date.now()) - job.startedAt,
+    step_count: job.steps.length,
+    next_step_index: job.steps.length,
+    steps: [],
+    new_steps: [],
+    hint: OWNED_STATUS_HINT,
+  };
+}
+
+export interface ProviderJobStatus<P extends string> {
+  job_id: string;
+  status: JobStatus;
+  elapsed_ms: number;
+  steps: string[];
+  new_steps: string[];
+  next_step_index: number;
+  project_key: string;
+  session_id: string | null;
+  resumed: boolean;
+  launch: unknown;
+  transcript: {
+    provider: P;
+    parent_message: string;
+    steps: string[];
+    launch: unknown;
+  };
+  result?: unknown;
+  error?: string | null;
+}
+
+/** Legacy (unowned) job status shared by the codex and copilot status surfaces. */
+export function providerJobStatus<P extends string>(
+  jobId: string,
+  provider: JobProvider,
+  label: P,
+  lastStepIndex = 0,
+): ProviderJobStatus<P> | null {
+  const job = getJob(jobId, provider);
+  if (!job) return null;
+  const index = Math.max(0, Math.floor(lastStepIndex));
+  return {
+    job_id: jobId,
+    status: job.status,
+    elapsed_ms: (job.finishedAt ?? Date.now()) - job.startedAt,
+    steps: job.steps,
+    new_steps: job.steps.slice(index),
+    next_step_index: job.steps.length,
+    project_key: job.projectKey,
+    session_id: job.sessionId || null,
+    resumed: job.resumed,
+    launch: job.launch,
+    transcript: { provider: label, parent_message: job.parentMessage, steps: job.steps, launch: job.launch },
+    ...(job.status === "done" ? { result: job.result } : {}),
+    ...(job.status === "error" ? { error: job.error } : {}),
+  };
 }
 
 // Test-only: wipe the registry between test files/runs.

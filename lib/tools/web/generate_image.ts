@@ -59,12 +59,12 @@ async function readProviderJson<T extends { error?: { message?: string } }>(res:
   return json;
 }
 
-async function callGemini(model: string, prompt: string, apiKey: string): Promise<{ data: Buffer; mime: string }> {
-  const url = `${ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    contents: [{ role: "user", parts: [{ text: maskOutboundText(prompt) }] }],
-    generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-  };
+async function postProvider<T extends { error?: { message?: string } }>(
+  provider: string,
+  url: string,
+  body: unknown,
+  apiKey: string,
+): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -74,9 +74,18 @@ async function callGemini(model: string, prompt: string, apiKey: string): Promis
       signal: timeoutSignal(getConfig().imageTimeoutMs),
     });
   } catch (err) {
-    throw new Error(`Gemini request failed: ${describeError(err)}`);
+    throw new Error(`${provider} request failed: ${describeError(err)}`);
   }
-  const json = await readProviderJson<GeminiResponse>(res, "Gemini", apiKey);
+  return readProviderJson<T>(res, provider, apiKey);
+}
+
+async function callGemini(model: string, prompt: string, apiKey: string): Promise<{ data: Buffer; mime: string }> {
+  const url = `${ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const body = {
+    contents: [{ role: "user", parts: [{ text: maskOutboundText(prompt) }] }],
+    generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+  };
+  const json = await postProvider<GeminiResponse>("Gemini", url, body, apiKey);
   const parts = json.candidates?.[0]?.content?.parts ?? [];
   for (const p of parts) {
     const inline = p.inlineData ?? p.inline_data;
@@ -94,21 +103,9 @@ async function callImagen(model: string, prompt: string, apiKey: string, n: numb
     instances: [{ prompt: maskOutboundText(prompt) }],
     parameters: { sampleCount: Math.max(1, Math.min(4, n)), aspectRatio: aspect },
   };
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: timeoutSignal(getConfig().imageTimeoutMs),
-    });
-  } catch (err) {
-    throw new Error(`Imagen request failed: ${describeError(err)}`);
-  }
-  const json = await readProviderJson<ImagenResponse>(res, "Imagen", apiKey);
-  const preds = json.predictions ?? [];
+  const json = await postProvider<ImagenResponse>("Imagen", url, body, apiKey);
   const out: Array<{ data: Buffer; mime: string }> = [];
-  for (const p of preds) {
+  for (const p of json.predictions ?? []) {
     if (p.bytesBase64Encoded) {
       out.push({ data: Buffer.from(p.bytesBase64Encoded, "base64"), mime: p.mimeType ?? "image/png" });
     }
@@ -117,11 +114,10 @@ async function callImagen(model: string, prompt: string, apiKey: string, n: numb
   return out;
 }
 
+const EXT_BY_MIME = new Map([["image/jpeg", "jpg"], ["image/webp", "webp"], ["image/gif", "gif"]]);
+
 function extForMime(mime: string): string {
-  if (mime === "image/jpeg") return "jpg";
-  if (mime === "image/webp") return "webp";
-  if (mime === "image/gif") return "gif";
-  return "png";
+  return EXT_BY_MIME.get(mime) ?? "png";
 }
 
 export const generateImageTool = withStreamDefault(tool(
@@ -171,12 +167,7 @@ export const generateImageTool = withStreamDefault(tool(
         .describe(
           "Optional Google model id. Defaults to `gemini-2.5-flash-image`. Use an `imagen-*` model (e.g. `imagen-3.0-generate-002`) for higher-fidelity stills.",
         ),
-      count: z
-        .number()
-        .int()
-        .min(1)
-        .max(4)
-        .optional()
+      count: z.number().int().min(1).max(4).optional()
         .describe("Number of images to generate. Only honored by Imagen models; Gemini models always return 1."),
       aspect_ratio: z
         .enum(["1:1", "3:4", "4:3", "9:16", "16:9"])

@@ -62,27 +62,26 @@ function checkSendInput(
   const completeLines = lines.length - 1;
   let pending = "";
 
+  const denyFor = (text: string) => {
+    const command = normalizeShellInput(text).trim();
+    return command ? checkCommand(command, allowUnsafe, mode) : null;
+  };
+
   for (let i = 0; i < completeLines; i++) {
     pending += lines[i];
     if (continuesShellInput(pending)) {
       pending += "\n";
       continue;
     }
-    const command = normalizeShellInput(pending).trim();
-    if (command) {
-      const deny = checkCommand(command, allowUnsafe, mode);
-      if (deny) return { deny, pending: prior };
-    }
+    const deny = denyFor(pending);
+    if (deny) return { deny, pending: prior };
     pending = "";
   }
 
   if (!hasTrailingNewline) {
     pending += lines[lines.length - 1];
-    const command = normalizeShellInput(pending).trim();
-    if (command) {
-      const deny = checkCommand(command, allowUnsafe, mode);
-      if (deny) return { deny, pending: prior };
-    }
+    const deny = denyFor(pending);
+    if (deny) return { deny, pending: prior };
   }
 
   return { deny: null, pending };
@@ -91,6 +90,21 @@ function checkSendInput(
 function clip(text: string, max = getConfig().execMaxOutputBytes): { value: string; truncated: boolean } {
   if (text.length <= max) return { value: text, truncated: false };
   return { value: `${text.slice(0, max)}\n[output truncated]`, truncated: true };
+}
+
+function clippedOutput(result: { stdout: string; stderr: string; exitCode: number | null }) {
+  const stdout = clip(result.stdout);
+  const stderr = clip(result.stderr, 2_000);
+  return {
+    exit_code: result.exitCode,
+    stdout: stdout.value,
+    stderr: stderr.value,
+    truncated: stdout.truncated || stderr.truncated,
+  };
+}
+
+function sleep(ms: number | undefined): Promise<void> | void {
+  if (ms && ms > 0) return new Promise((r) => setTimeout(r, ms));
 }
 
 function implicitSessionId(config?: ToolConfig): string {
@@ -132,29 +146,18 @@ async function runOneShotTerminalCommand(
 
   try {
     const result = await session.exec(command, timeout);
-    const stdout = clip(result.stdout);
-    const stderr = clip(result.stderr, 2_000);
-
+    const output = clippedOutput(result);
     if (result.timedOut) {
       return JSON.stringify({
+        ...output,
         exit_code: 124,
-        stdout: stdout.value,
-        stderr: stderr.value,
-        truncated: stdout.truncated || stderr.truncated,
         cwd: result.cwd,
         timed_out: true,
         timeout_ms: timeout,
         error: `command timed out after ${Math.round(timeout / 1000)}s. Try a narrower scope or a larger timeout_ms.`,
       });
     }
-
-    return JSON.stringify({
-      exit_code: result.exitCode,
-      stdout: stdout.value,
-      stderr: stderr.value,
-      truncated: stdout.truncated || stderr.truncated,
-      cwd: result.cwd,
-    });
+    return JSON.stringify({ ...output, cwd: result.cwd });
   } finally {
     session.close();
   }
@@ -210,31 +213,18 @@ async function execInTerminalSession(
   } finally {
     session.setOutputListener(null);
   }
-  const stdout = clip(result.stdout);
-  const stderr = clip(result.stderr, 2_000);
-  const truncated = stdout.truncated || stderr.truncated;
-
+  const output = clippedOutput(result);
   if (result.timedOut) {
     return JSON.stringify({
+      ...output,
       exit_code: 124,
-      stdout: stdout.value,
-      stderr: stderr.value,
-      truncated,
       timed_out: true,
       session_id: sid,
       cwd: result.cwd,
       error: `command timed out after ${Math.round((timeout_ms ?? 60_000) / 1000)}s`,
     });
   }
-
-  return JSON.stringify({
-    exit_code: result.exitCode,
-    stdout: stdout.value,
-    stderr: stderr.value,
-    truncated,
-    session_id: sid,
-    cwd: result.cwd,
-  });
+  return JSON.stringify({ ...output, session_id: sid, cwd: result.cwd });
 }
 
 async function sendToTerminalSession(
@@ -257,9 +247,7 @@ async function sendToTerminalSession(
   if (checked.pending) pendingSendInput.set(sid, checked.pending);
   else pendingSendInput.delete(sid);
 
-  if (wait_ms && wait_ms > 0) {
-    await new Promise((r) => setTimeout(r, wait_ms));
-  }
+  await sleep(wait_ms);
 
   return JSON.stringify({ output: session.readBuffer() });
 }
@@ -272,9 +260,7 @@ async function readTerminalSession(
   const session = getSession(sid);
   if (!session) return JSON.stringify({ error: `No active session "${sid}"` });
 
-  if (wait_ms && wait_ms > 0) {
-    await new Promise((r) => setTimeout(r, wait_ms));
-  }
+  await sleep(wait_ms);
 
   return JSON.stringify({ output: session.readBuffer(clear ?? false), session_id: sid });
 }
@@ -331,8 +317,6 @@ export const terminalTool = withStreamDefault(tool(
   },
 ), true);
 
-// ── terminal_open ─────────────────────────────────────────────────────────────
-
 export const terminalOpenTool = tool(
   async ({ session_id, shell, cwd, env }, config?: ToolConfig) =>
     openTerminalSession({ session_id, shell, cwd, env: env as Record<string, string> | undefined }, config),
@@ -347,8 +331,6 @@ export const terminalOpenTool = tool(
     }),
   },
 );
-
-// ── terminal_exec ─────────────────────────────────────────────────────────────
 
 export const terminalExecTool = withStreamDefault(tool(
   async ({ session_id, command, timeout_ms, allow_unsafe }, config?: ToolConfig) =>
@@ -366,8 +348,6 @@ export const terminalExecTool = withStreamDefault(tool(
   },
 ), true);
 
-// ── terminal_send ─────────────────────────────────────────────────────────────
-
 export const terminalSendTool = tool(
   async ({ session_id, input, wait_ms, allow_unsafe }, config?: ToolConfig) =>
     sendToTerminalSession({ session_id, input, wait_ms, allow_unsafe }, config),
@@ -384,8 +364,6 @@ export const terminalSendTool = tool(
   },
 );
 
-// ── terminal_read ─────────────────────────────────────────────────────────────
-
 export const terminalReadTool = tool(
   async ({ session_id, clear, wait_ms }, config?: ToolConfig) =>
     readTerminalSession({ session_id, clear, wait_ms }, config),
@@ -400,8 +378,6 @@ export const terminalReadTool = tool(
   },
 );
 
-// ── terminal_close ────────────────────────────────────────────────────────────
-
 export const terminalCloseTool = tool(
   async ({ session_id }, config?: ToolConfig) => closeTerminalSession({ session_id }, config),
   {
@@ -412,8 +388,6 @@ export const terminalCloseTool = tool(
     }),
   },
 );
-
-// ── terminal_list ─────────────────────────────────────────────────────────────
 
 export const terminalListTool = tool(
   async () => JSON.stringify(listSessions()),

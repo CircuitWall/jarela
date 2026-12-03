@@ -26,9 +26,7 @@ import {
   graphFetch,
   resolveMicrosoftAuth,
 } from "@/lib/integrations/microsoft-oauth";
-import { eventWindowError } from "./event-window";
-
-// ── Graph type shapes (minimal subset) ──────────────────────────────────────
+import { defaultEventWindow, eventWindowError, slimmedOrError } from "./event-window";
 
 interface GraphCalendar {
   id?: string;
@@ -49,14 +47,10 @@ function isValidRfc3339DateTime(value: string): boolean {
   const match = RFC3339_DATETIME.exec(value);
   const fields = match?.groups;
   if (!fields) return false;
-  const year = Number(fields.year);
-  const month = Number(fields.month);
-  const day = Number(fields.day);
-  const hour = Number(fields.hour);
-  const minute = Number(fields.minute);
-  const second = Number(fields.second);
-  const offsetHour = Number(fields.offsetHour ?? 0);
-  const offsetMinute = Number(fields.offsetMinute ?? 0);
+  const [year, month, day, hour, minute, second, offsetHour, offsetMinute] = [
+    fields.year, fields.month, fields.day, fields.hour, fields.minute, fields.second,
+    fields.offsetHour ?? 0, fields.offsetMinute ?? 0,
+  ].map(Number);
   const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
@@ -155,7 +149,16 @@ function slimEvent(e: GraphEvent): Record<string, unknown> {
   };
 }
 
-// ── Tools ───────────────────────────────────────────────────────────────────
+// Force UTC in responses so the agent doesn't juggle Windows-TZ names.
+const UTC_PREFER = { Prefer: 'outlook.timezone="UTC"' };
+
+function eventPath(eventId: string): string {
+  return `/me/events/${encodeURIComponent(eventId)}`;
+}
+
+function requiredAttendees(addresses: string[]) {
+  return addresses.map((address) => ({ emailAddress: { address }, type: "required" as const }));
+}
 
 export const outlookCalendarListCalendarsTool = tool(
   async () => {
@@ -191,10 +194,7 @@ export const outlookCalendarListEventsTool = tool(
   async ({ calendar_id, time_min, time_max, max_results }) => {
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const now = new Date();
-    const inAWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    const startISO = time_min ?? now.toISOString();
-    const endISO = time_max ?? inAWeek.toISOString();
+    const window = defaultEventWindow(time_min, time_max);
     const top = Math.min(Math.max(max_results ?? 25, 1), 100);
     // /calendarView expands recurring series into individual instances —
     // the closest parallel to Google's singleEvents=true.
@@ -202,15 +202,15 @@ export const outlookCalendarListEventsTool = tool(
       ? `/me/calendars/${encodeURIComponent(calendar_id)}/calendarView`
       : "/me/calendarView";
     const params = new URLSearchParams({
-      startDateTime: startISO,
-      endDateTime: endISO,
+      startDateTime: window.start,
+      endDateTime: window.end,
       $top: String(top),
       $orderby: "start/dateTime",
     });
-    const data = await graphFetch(auth, `${base}?${params.toString()}`, {
-      // Force UTC in responses so the agent doesn't juggle Windows-TZ names.
-      headers: { Prefer: 'outlook.timezone="UTC"' },
-    }) as { value?: GraphEvent[]; error?: string };
+    const data = await graphFetch(auth, `${base}?${params.toString()}`, { headers: UTC_PREFER }) as {
+      value?: GraphEvent[];
+      error?: string;
+    };
     if ("error" in data && data.error) return JSON.stringify(data);
     return JSON.stringify({
       events: (data.value ?? []).map(slimEvent),
@@ -237,11 +237,8 @@ export const outlookCalendarGetEventTool = tool(
   async ({ event_id }) => {
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const e = await graphFetch(auth, `/me/events/${encodeURIComponent(event_id)}`, {
-      headers: { Prefer: 'outlook.timezone="UTC"' },
-    }) as GraphEvent & { error?: string };
-    if (e.error) return JSON.stringify({ error: e.error });
-    return JSON.stringify(slimEvent(e));
+    const e = await graphFetch(auth, eventPath(event_id), { headers: UTC_PREFER }) as GraphEvent & { error?: string };
+    return slimmedOrError(e, slimEvent);
   },
   {
     name: "outlook_calendar_get_event",
@@ -293,12 +290,7 @@ export const outlookCalendarCreateEventTool = tool(
     };
     if (description) body.body = { contentType: "text", content: description };
     if (location) body.location = { displayName: location };
-    if (attendees && attendees.length > 0) {
-      body.attendees = attendees.map((address) => ({
-        emailAddress: { address },
-        type: "required" as const,
-      }));
-    }
+    if (attendees && attendees.length > 0) body.attendees = requiredAttendees(attendees);
     if (add_teams_link) {
       body.isOnlineMeeting = true;
       body.onlineMeetingProvider = "teamsForBusiness";
@@ -310,10 +302,9 @@ export const outlookCalendarCreateEventTool = tool(
     const r = await graphFetch(auth, path, {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { Prefer: 'outlook.timezone="UTC"' },
+      headers: UTC_PREFER,
     }) as GraphEvent & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimEvent(r));
+    return slimmedOrError(r, slimEvent);
   },
   {
     name: "outlook_calendar_create_event",
@@ -366,27 +357,17 @@ export const outlookCalendarUpdateEventTool = tool(
       if ("error" in end) return JSON.stringify(end);
       patch.end = end;
     }
-    if (attendees !== undefined) {
-      patch.attendees = attendees.map((address) => ({
-        emailAddress: { address },
-        type: "required" as const,
-      }));
-    }
+    if (attendees !== undefined) patch.attendees = requiredAttendees(attendees);
     if (Object.keys(patch).length === 0) {
       return JSON.stringify({ error: "Provide at least one field to update" });
     }
 
-    const r = await graphFetch(
-      auth,
-      `/me/events/${encodeURIComponent(event_id)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-        headers: { Prefer: 'outlook.timezone="UTC"' },
-      },
-    ) as GraphEvent & { error?: string };
-    if (r.error) return JSON.stringify({ error: r.error });
-    return JSON.stringify(slimEvent(r));
+    const r = await graphFetch(auth, eventPath(event_id), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+      headers: UTC_PREFER,
+    }) as GraphEvent & { error?: string };
+    return slimmedOrError(r, slimEvent);
   },
   {
     name: "outlook_calendar_update_event",
@@ -412,11 +393,7 @@ export const outlookCalendarDeleteEventTool = tool(
   async ({ event_id }) => {
     const auth = resolveMicrosoftAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const r = await graphFetch(
-      auth,
-      `/me/events/${encodeURIComponent(event_id)}`,
-      { method: "DELETE" },
-    ) as { ok?: boolean; error?: string };
+    const r = await graphFetch(auth, eventPath(event_id), { method: "DELETE" }) as { ok?: boolean; error?: string };
     if (r.error) return JSON.stringify({ error: r.error });
     return JSON.stringify({ ok: true, id: event_id });
   },

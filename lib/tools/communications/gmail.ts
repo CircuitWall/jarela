@@ -44,8 +44,7 @@ export function _resolveGmailAuth(): GmailAuth | { error: string } {
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const gmailFetch = (auth: GmailAuth, path: string, init?: RequestInit) =>
   googleFetch(auth, "Gmail", GMAIL_BASE, path, init);
-const DRAFT_BODY_MAX_CHARS = 100_000;
-const SEND_BODY_MAX_CHARS = 100_000;
+const BODY_MAX_CHARS = 100_000;
 
 function gmailAuthError(error: string): string {
   return JSON.stringify({
@@ -62,8 +61,6 @@ function resolveGmailAuthForTool(): GmailAuth | { error: string } {
     return { error: errorMessage(err) };
   }
 }
-
-// ── Source links ────────────────────────────────────────────────────────────
 
 // Gmail's web URL scheme is undocumented. `#all/<threadId>` opens the
 // conversation from All Mail whatever its labels, and `/u/<email>/` selects
@@ -94,8 +91,6 @@ function gmailAccountEmail(auth: GmailAuth): Promise<string | null> {
   }
   return pending;
 }
-
-// ── Decoders / helpers ──────────────────────────────────────────────────────
 
 // Gmail uses base64url (no padding, +/ → -_). Node's Buffer handles it directly.
 function decodeBase64Url(s: string): string {
@@ -176,7 +171,44 @@ function encodeSubject(s: string): string {
   return `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`;
 }
 
-// ── Tools ───────────────────────────────────────────────────────────────────
+function messageId(headers: Header[] | undefined): string | null {
+  return header(headers, "Message-Id") ?? header(headers, "Message-ID");
+}
+
+interface ReplyThreading {
+  in_reply_to: string | null;
+  references: string | null;
+  threadId: string | null;
+}
+
+// Pull the parent so a reply threads properly: its Message-Id header feeds
+// In-Reply-To/References, and its threadId drives Gmail's server-side threading.
+async function replyThreading(auth: GmailAuth, parentId: string | undefined): Promise<ReplyThreading | { error: string }> {
+  if (!parentId) return { in_reply_to: null, references: null, threadId: null };
+  const parent = await gmailFetch(
+    auth,
+    `/messages/${encodeURIComponent(parentId)}?format=metadata&metadataHeaders=Message-Id&metadataHeaders=References`,
+  ) as { threadId?: string; payload?: { headers?: Header[] }; error?: string };
+  if (parent.error) return { error: `Failed to load parent for threading: ${parent.error}` };
+  const inReplyTo = messageId(parent.payload?.headers);
+  const prevRefs = header(parent.payload?.headers, "References");
+  return {
+    in_reply_to: inReplyTo,
+    references: prevRefs && inReplyTo ? `${prevRefs} ${inReplyTo}` : inReplyTo,
+    threadId: parent.threadId ?? null,
+  };
+}
+
+// Shared by gmail_create_draft and gmail_send_email.
+const composeFields = {
+  cc: z.array(z.string()).optional(),
+  bcc: z.array(z.string()).optional(),
+  subject: z.string(),
+  body: z.string().max(BODY_MAX_CHARS).describe("Email body (max 100,000 characters)"),
+  content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
+  in_reply_to_id: z.string().optional().describe("Gmail message id to reply to (for threading)"),
+};
+
 
 export const gmailSearchTool = tool(
   async ({ query, max_results }) => {
@@ -271,7 +303,7 @@ export const gmailGetMessageTool = tool(
       cc: header(m.payload?.headers, "Cc"),
       subject,
       date: header(m.payload?.headers, "Date"),
-      message_id: header(m.payload?.headers, "Message-Id") ?? header(m.payload?.headers, "Message-ID"),
+      message_id: messageId(m.payload?.headers),
       snippet: m.snippet ?? null,
       body: capped,
       truncated,
@@ -345,27 +377,9 @@ export const gmailCreateDraftTool = tool(
   async ({ to, cc, bcc, subject, body, content_type, in_reply_to_id }) => {
     const auth = resolveGmailAuthForTool();
     if ("error" in auth) return gmailAuthError(auth.error);
-
-    let in_reply_to: string | null = null;
-    let references: string | null = null;
-    let threadId: string | null = null;
-    if (in_reply_to_id) {
-      // Pull the parent so the draft threads properly. Need the parent's
-      // Message-Id header for In-Reply-To, and threadId for Gmail's
-      // server-side threading.
-      const parent = await gmailFetch(
-        auth,
-        `/messages/${encodeURIComponent(in_reply_to_id)}?format=metadata&metadataHeaders=Message-Id&metadataHeaders=References`,
-      ) as { threadId?: string; payload?: { headers?: Header[] }; error?: string };
-      if (parent.error) {
-        return JSON.stringify({ error: `Failed to load parent for threading: ${parent.error}` });
-      }
-      threadId = parent.threadId ?? null;
-      in_reply_to = header(parent.payload?.headers, "Message-Id") ?? header(parent.payload?.headers, "Message-ID");
-      const prevRefs = header(parent.payload?.headers, "References");
-      references = prevRefs && in_reply_to ? `${prevRefs} ${in_reply_to}` : in_reply_to;
-    }
-
+    const thread = await replyThreading(auth, in_reply_to_id);
+    if ("error" in thread) return JSON.stringify(thread);
+    const { in_reply_to, references, threadId } = thread;
     const raw = buildRawMessage({ to, cc, bcc, subject, body, content_type, in_reply_to, references });
     const data = await gmailFetch(auth, `/drafts`, {
       method: "POST",
@@ -391,12 +405,7 @@ export const gmailCreateDraftTool = tool(
       "threadId so the draft appears inside the right Gmail thread.",
     schema: z.object({
       to: z.array(z.string()).describe("Recipient email addresses"),
-      cc: z.array(z.string()).optional(),
-      bcc: z.array(z.string()).optional(),
-      subject: z.string(),
-      body: z.string().max(DRAFT_BODY_MAX_CHARS).describe("Email body (max 100,000 characters)"),
-      content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
-      in_reply_to_id: z.string().optional().describe("Gmail message id to reply to (for threading)"),
+      ...composeFields,
     }),
   },
 );
@@ -405,24 +414,9 @@ export const gmailSendEmailTool = tool(
   async ({ to, cc, bcc, subject, body, content_type, in_reply_to_id }) => {
     const auth = resolveGmailAuthForTool();
     if ("error" in auth) return gmailAuthError(auth.error);
-
-    let in_reply_to: string | null = null;
-    let references: string | null = null;
-    let threadId: string | null = null;
-    if (in_reply_to_id) {
-      const parent = await gmailFetch(
-        auth,
-        `/messages/${encodeURIComponent(in_reply_to_id)}?format=metadata&metadataHeaders=Message-Id&metadataHeaders=References`,
-      ) as { threadId?: string; payload?: { headers?: Header[] }; error?: string };
-      if (parent.error) {
-        return JSON.stringify({ error: `Failed to load parent for threading: ${parent.error}` });
-      }
-      threadId = parent.threadId ?? null;
-      in_reply_to = header(parent.payload?.headers, "Message-Id") ?? header(parent.payload?.headers, "Message-ID");
-      const prevRefs = header(parent.payload?.headers, "References");
-      references = prevRefs && in_reply_to ? `${prevRefs} ${in_reply_to}` : in_reply_to;
-    }
-
+    const thread = await replyThreading(auth, in_reply_to_id);
+    if ("error" in thread) return JSON.stringify(thread);
+    const { in_reply_to, references, threadId } = thread;
     const raw = buildRawMessage({ to, cc, bcc, subject, body, content_type, in_reply_to, references });
     const data = await gmailFetch(auth, `/messages/send`, {
       method: "POST",
@@ -439,12 +433,7 @@ export const gmailSendEmailTool = tool(
       "When replying, pass `in_reply_to_id` so Gmail threads the sent message correctly.",
     schema: z.object({
       to: z.array(z.string()).min(1).describe("Recipient email addresses"),
-      cc: z.array(z.string()).optional(),
-      bcc: z.array(z.string()).optional(),
-      subject: z.string(),
-      body: z.string().max(SEND_BODY_MAX_CHARS).describe("Email body (max 100,000 characters)"),
-      content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
-      in_reply_to_id: z.string().optional().describe("Gmail message id to reply to (for threading)"),
+      ...composeFields,
     }),
   },
 );

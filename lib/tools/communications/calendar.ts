@@ -4,23 +4,11 @@
  * account, one refresh token, one access-token cache; see
  * lib/integrations/gmail-oauth.ts).
  *
- * Scope-wise this surface is **events on existing calendars**:
- *   - list / get / create / update / delete events
- *   - list the user's calendars (read-only)
- * There is deliberately no calendar-list create/delete and no ACL
- * editing. To enable a wider surface, add the broader scope to
- * GMAIL_SCOPES and (force users to) reconnect.
- *
- * v1 design notes:
- *   - calendarId defaults to "primary" everywhere so the agent can
- *     create a quick event without first calling list_calendars.
- *   - All datetimes are RFC3339 strings (e.g. "2026-05-19T16:00:00-07:00").
- *     When the caller omits a timezone offset, Google falls back to the
- *     calendar's default TZ. The tools surface a `time_zone` field that
- *     forwards an IANA name in case the caller wants to be explicit.
- *   - `calendar_create_event` can provision a Google Meet link via the
- *     conferenceData createRequest dance — gated behind `add_meet_link`
- *     so unused calls don't trip Google's quota.
+ * Scope is deliberately **events on existing calendars** plus a read-only
+ * calendar list — no calendar create/delete and no ACL editing (that needs a
+ * broader GMAIL_SCOPES entry and a reconnect). calendarId defaults to
+ * "primary" so a quick event needs no list_calendars call; a Meet link is
+ * gated behind `add_meet_link` so unused calls don't trip Google's quota.
  */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
@@ -31,7 +19,7 @@ import {
   resolveGoogleAuth,
   type GoogleAuth,
 } from "@/lib/integrations/gmail-oauth";
-import { eventWindowError } from "./event-window";
+import { defaultEventWindow, eventWindowError, slimmedOrError } from "./event-window";
 
 const CALENDAR_BASE = "https://www.googleapis.com/calendar/v3";
 const calendarFetch = (auth: GoogleAuth, path: string, init?: RequestInit) =>
@@ -41,8 +29,6 @@ const RFC3339_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-
 const rfc3339DateTime = z
   .string()
   .regex(RFC3339_DATETIME, "Use a full RFC3339 datetime, e.g. 2026-05-19T16:00:00-07:00 or 2026-05-19T23:00:00Z");
-
-// ── Type shapes (minimal — only what we read back) ──────────────────────────
 
 interface CalendarListEntry {
   id?: string;
@@ -100,7 +86,14 @@ function slimEvent(e: CalendarEvent): Record<string, unknown> {
   };
 }
 
-// ── Tools ───────────────────────────────────────────────────────────────────
+function eventPath(calendarId: string | undefined, eventId?: string): string {
+  const base = `/calendars/${encodeURIComponent(calendarId ?? "primary")}/events`;
+  return eventId === undefined ? base : `${base}/${encodeURIComponent(eventId)}`;
+}
+
+function eventTime(iso: string, timeZone: string | undefined): EventDateTime {
+  return { dateTime: iso, ...(timeZone ? { timeZone } : {}) };
+}
 
 export const calendarListCalendarsTool = tool(
   async () => {
@@ -137,22 +130,19 @@ export const calendarListEventsTool = tool(
   async ({ calendar_id, time_min, time_max, query, max_results }) => {
     const auth = resolveGoogleAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const cal = encodeURIComponent(calendar_id ?? "primary");
     const params = new URLSearchParams({
       singleEvents: "true",
       orderBy: "startTime",
       maxResults: String(Math.min(Math.max(max_results ?? 25, 1), 100)),
     });
-    // Default window: now → +7 days. Keeps "what's on my schedule" cheap.
-    const now = new Date();
-    const inAWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    params.set("timeMin", time_min ?? now.toISOString());
-    params.set("timeMax", time_max ?? inAWeek.toISOString());
+    const window = defaultEventWindow(time_min, time_max);
+    params.set("timeMin", window.start);
+    params.set("timeMax", window.end);
     if (query) params.set("q", query);
-    const data = await calendarFetch(
-      auth,
-      `/calendars/${cal}/events?${params.toString()}`,
-    ) as { items?: CalendarEvent[]; error?: string };
+    const data = await calendarFetch(auth, `${eventPath(calendar_id)}?${params.toString()}`) as {
+      items?: CalendarEvent[];
+      error?: string;
+    };
     if ("error" in data && data.error) return JSON.stringify(data);
     return JSON.stringify({
       events: (data.items ?? []).map(slimEvent),
@@ -180,12 +170,8 @@ export const calendarGetEventTool = tool(
   async ({ calendar_id, event_id }) => {
     const auth = resolveGoogleAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const cal = encodeURIComponent(calendar_id ?? "primary");
-    const eid = encodeURIComponent(event_id);
-    const data = await calendarFetch(auth, `/calendars/${cal}/events/${eid}`) as
-      CalendarEvent & { error?: string };
-    if (data.error) return JSON.stringify({ error: data.error });
-    return JSON.stringify(slimEvent(data));
+    const data = await calendarFetch(auth, eventPath(calendar_id, event_id)) as CalendarEvent & { error?: string };
+    return slimmedOrError(data, slimEvent);
   },
   {
     name: "calendar_get_event",
@@ -206,7 +192,6 @@ export const calendarCreateEventTool = tool(
   }) => {
     const auth = resolveGoogleAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const cal = encodeURIComponent(calendar_id ?? "primary");
 
     // `subject` is accepted as an alias for `summary` so agents trained on
     // Outlook vocabulary don't fail the schema on first try.
@@ -230,8 +215,8 @@ export const calendarCreateEventTool = tool(
     }
     const body: EventBody = {
       summary: eventSummary,
-      start: { dateTime: start_iso, ...(time_zone ? { timeZone: time_zone } : {}) },
-      end: { dateTime: end_iso, ...(time_zone ? { timeZone: time_zone } : {}) },
+      start: eventTime(start_iso, time_zone),
+      end: eventTime(end_iso, time_zone),
     };
     if (description) body.description = description;
     if (location) body.location = location;
@@ -253,11 +238,10 @@ export const calendarCreateEventTool = tool(
     const params = add_meet_link ? "?conferenceDataVersion=1" : "";
     const data = await calendarFetch(
       auth,
-      `/calendars/${cal}/events${params}`,
+      `${eventPath(calendar_id)}${params}`,
       { method: "POST", body: JSON.stringify(body) },
     ) as CalendarEvent & { error?: string };
-    if (data.error) return JSON.stringify({ error: data.error });
-    return JSON.stringify(slimEvent(data));
+    return slimmedOrError(data, slimEvent);
   },
   {
     name: "calendar_create_event",
@@ -290,8 +274,6 @@ export const calendarUpdateEventTool = tool(
   }) => {
     const auth = resolveGoogleAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const cal = encodeURIComponent(calendar_id ?? "primary");
-    const eid = encodeURIComponent(event_id);
     const windowError = eventWindowError(start_iso, end_iso);
     if (windowError) return JSON.stringify({ error: windowError });
 
@@ -300,26 +282,19 @@ export const calendarUpdateEventTool = tool(
     if (eventSummary !== undefined) patch.summary = eventSummary;
     if (description !== undefined) patch.description = description;
     if (location !== undefined) patch.location = location;
-    if (start_iso !== undefined) {
-      patch.start = { dateTime: start_iso, ...(time_zone ? { timeZone: time_zone } : {}) };
-    }
-    if (end_iso !== undefined) {
-      patch.end = { dateTime: end_iso, ...(time_zone ? { timeZone: time_zone } : {}) };
-    }
-    if (attendees !== undefined) {
-      patch.attendees = attendees.map((email) => ({ email }));
-    }
+    if (start_iso !== undefined) patch.start = eventTime(start_iso, time_zone);
+    if (end_iso !== undefined) patch.end = eventTime(end_iso, time_zone);
+    if (attendees !== undefined) patch.attendees = attendees.map((email) => ({ email }));
     if (Object.keys(patch).length === 0) {
       return JSON.stringify({ error: "Provide at least one field to update" });
     }
 
     const data = await calendarFetch(
       auth,
-      `/calendars/${cal}/events/${eid}`,
+      eventPath(calendar_id, event_id),
       { method: "PATCH", body: JSON.stringify(patch) },
     ) as CalendarEvent & { error?: string };
-    if (data.error) return JSON.stringify({ error: data.error });
-    return JSON.stringify(slimEvent(data));
+    return slimmedOrError(data, slimEvent);
   },
   {
     name: "calendar_update_event",
@@ -347,13 +322,10 @@ export const calendarDeleteEventTool = tool(
   async ({ calendar_id, event_id }) => {
     const auth = resolveGoogleAuth();
     if ("error" in auth) return JSON.stringify({ error: auth.error });
-    const cal = encodeURIComponent(calendar_id ?? "primary");
-    const eid = encodeURIComponent(event_id);
-    const data = await calendarFetch(
-      auth,
-      `/calendars/${cal}/events/${eid}`,
-      { method: "DELETE" },
-    ) as { ok?: boolean; error?: string };
+    const data = await calendarFetch(auth, eventPath(calendar_id, event_id), { method: "DELETE" }) as {
+      ok?: boolean;
+      error?: string;
+    };
     if (data.error) return JSON.stringify({ error: data.error });
     return JSON.stringify({ ok: true, id: event_id });
   },

@@ -27,19 +27,10 @@ import {
 } from "./copilot-sdk-adapter";
 import * as jobs from "./claude-delegate-jobs";
 import { getCopilotDelegateJobStatus } from "./copilot-delegate-status";
+import { announceTask, clean, jobStepReporter, resolveDelegateWorkspace, timeoutFrom, workspaceKey } from "./delegate-support";
 
 const INTEGRATION_ID = "github-copilot-cli";
 const DEFAULT_TIMEOUT_SECONDS = 600;
-
-function clean(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed || undefined;
-}
-
-function timeoutFrom(value: string | undefined): number | undefined {
-  const parsed = Number(clean(value));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
 
 export function getCopilotConfig() {
   const saved = getIntegrationRaw(INTEGRATION_ID);
@@ -58,13 +49,7 @@ export function getCopilotConfig() {
   };
 }
 
-export function resolveCopilotWorkspace(requestedCwd: string | undefined, workspaceRoot: string | undefined): string | null {
-  return requestedCwd?.trim() || workspaceRoot?.trim() || null;
-}
-
-function projectKey(cwd: string, feature?: string): string {
-  return feature?.trim() ? `${cwd}::${feature.trim()}` : cwd;
-}
+export const resolveCopilotWorkspace = resolveDelegateWorkspace;
 
 interface RunSummary {
   result: string;
@@ -122,7 +107,7 @@ export const copilotDelegateTool = withStreamDefault(tool(
     const { cwd } = resolveSubprocessEnv({ cwd: requestedWorkspace, workspaceRoot });
     const resolvedModel = model ?? copilot.model;
     const taskName = clean(task_name);
-    const key = projectKey(cwd, feature);
+    const key = workspaceKey(cwd, feature);
     const priorSession = fresh ? null : getCopilotSession(key);
     const timeoutMs = (timeout_seconds ?? copilot.timeoutSeconds) * 1000;
     configureCopilotRuntime({ runtimePath: copilot.runtimePath, token: copilot.token, baseDirectory: copilot.baseDirectory });
@@ -179,15 +164,8 @@ export const copilotDelegateTool = withStreamDefault(tool(
     if (background && backgroundJobId && backgroundJob) {
       const jobId = backgroundJobId;
       backgroundJob._cancel = () => { void active?.abort(); };
-      if (taskName) {
-        const label = `▶ ${taskName}`;
-        jobs.appendStep(jobId, label);
-        reportToolProgress(config, "copilot_delegate", label);
-      }
-      void runTurn((step) => {
-        jobs.appendStep(jobId, step);
-        reportToolProgress(config, "copilot_delegate", step);
-      })
+      announceTask(config, "copilot_delegate", taskName, jobId);
+      void runTurn(jobStepReporter(config, "copilot_delegate", jobId))
         .then(async (summary) => {
           if (summary.sessionId) jobs.setJobSession(jobId, summary.sessionId);
           return { ...outputShape(summary, { task, taskName, cwd, model: resolvedModel, safetyMode, background: true }), changes: await gitDiffSummary(cwd) };
@@ -206,7 +184,7 @@ export const copilotDelegateTool = withStreamDefault(tool(
       });
     }
 
-    if (taskName) reportToolProgress(config, "copilot_delegate", `▶ ${taskName}`);
+    announceTask(config, "copilot_delegate", taskName);
     const summary = await runTurn((step) => reportToolProgress(config, "copilot_delegate", step));
     return JSON.stringify({
       ...outputShape(summary, { task, taskName, cwd, model: resolvedModel, safetyMode, background: false }),
@@ -232,22 +210,9 @@ export const copilotDelegateTool = withStreamDefault(tool(
 
 export const copilotDelegateStatusTool = tool(
   ({ job_id, last_step_index, action }: { job_id: string; last_step_index?: number; action?: "poll" | "cancel" }, config) => {
-    const threadId = config?.configurable?.thread_id;
-    const ownerThreadId = typeof threadId === "string" ? threadId : undefined;
-    const job = jobs.getJobForTool(job_id, "copilot", ownerThreadId);
-    if (!job) {
-      throw new Error(action === "cancel" ? `No running job with id ${job_id}` : `No job found with id ${job_id}`);
-    }
-    if (action === "cancel") {
-      if (!jobs.cancelJob(job_id, "copilot")) throw new Error(`No running job with id ${job_id}`);
-      return JSON.stringify({ job_id, status: "cancelled" });
-    }
-    if (job.resultKey) return JSON.stringify({
-      job_id, status: job.status, result_key: job.resultKey,
-      elapsed_ms: (job.finishedAt ?? Date.now()) - job.startedAt, step_count: job.steps.length,
-      next_step_index: job.steps.length, steps: [], new_steps: [],
-      hint: "Owned delegate output is encrypted. Retrieve terminal output with tool_result_get and result_key; status does not prove business-level success.",
-    });
+    const job = jobs.statusJobOrCancel(job_id, "copilot", action, config);
+    if (typeof job === "string") return job;
+    if (job.resultKey) return JSON.stringify(jobs.ownedJobStatus(job_id, job));
     const status = getCopilotDelegateJobStatus(job_id, last_step_index);
     if (!status) throw new Error(`No job found with id ${job_id}`);
     return JSON.stringify(status);

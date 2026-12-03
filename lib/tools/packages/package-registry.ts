@@ -1,13 +1,7 @@
 /**
- * Registry-side helpers for operator-initiated installs.
- *
- * Three problems this solves, all seen in the wild:
- *
- *   1. A typo (`@huggingface/transformer`) became a pending approval, and
- *      approving it returned npm's raw 404 as an HTTP 500.
- *   2. The user had no way to know the right name — even though Jarela now
- *      ships a catalogue that contains it.
- *   3. The dead pending record stayed in the queue.
+ * Registry-side helpers for operator-initiated installs: reject a typo'd
+ * package before it becomes a pending approval, classify npm failures, and
+ * suggest the catalogued name the user probably meant.
  *
  * `probePackageExists` is deliberately best-effort: an offline or restricted
  * network must not block installs, so anything other than a definitive 404 is

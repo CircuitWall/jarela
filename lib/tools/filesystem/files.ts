@@ -13,16 +13,12 @@ import {
   locateOldString,
   buildNotFoundDiagnostic,
   buildMultipleMatchesDiagnostic,
-  dominantEol,
-  conformEol,
+  applyEditAttempt,
 } from "./edit-match";
 
-// Dedicated file tools. Agents previously had to drive every edit through
-// `local_exec` / `terminal`, which works for "create a new file with this
-// content" (echo / Set-Content) but is hostile to in-place edits: quoting
-// rules differ per shell, multi-line strings break under cmd.exe, and a
-// read-modify-write cycle needs two shell calls plus careful diff-by-hand.
-// These tools give agents a first-class file write + targeted edit surface.
+// Dedicated file tools: shell-driven edits are hostile to in-place changes
+// (quoting differs per shell, multi-line strings break under cmd.exe), so
+// agents get a first-class read/write/targeted-edit surface.
 
 // JARELA_FILES_MAX_READ_BYTES / JARELA_FILES_MAX_WRITE_BYTES override these.
 // MAX_LIST_JSON_BYTES isn't user-tunable: the cap exists to keep file_list
@@ -31,20 +27,11 @@ function maxReadBytes(): number { return getConfig().filesMaxReadBytes; }
 function maxWriteBytes(): number { return getConfig().filesMaxWriteBytes; }
 const MAX_LIST_JSON_BYTES = 24_000;
 
-// Wall-clock deadline for a single fs.* call. Cloud-sync filesystem
-// providers (OneDrive, iCloud, Dropbox), network mounts, and aggressive
-// AV scanners can wedge fs.writeFile/readFile/mkdir indefinitely. Without
-// a deadline the agent loop just spins until the run-registry idle
-// watchdog (90s default) force-finishes the run with a generic "run
-// timed out" — the user never learns it was a stuck fs op. With this,
-// the deadline fires first and a structured error envelope tells the
-// agent (and the user) which path stalled.
-//
-// This is a hardcoded leak-prevention backstop. The agent-controlled
-// wall-clock budget on every tool call (see lib/tools/support/wallclock.ts) is
-// the primary deadline; this only fires when the wallclock is even
-// longer than the backstop (e.g. a 10-minute build that includes a
-// stuck file op).
+// Wall-clock backstop for a single fs.* call. Cloud-sync providers, network
+// mounts, and AV scanners can wedge fs calls indefinitely; this names the
+// stalled path instead of a generic run timeout. The agent-controlled budget
+// in lib/tools/support/wallclock.ts is the primary deadline — this only fires
+// when that budget is even longer.
 const FS_DEADLINE_BACKSTOP_MS = 360_000;
 export async function withFsDeadline<T>(
   label: string,
@@ -66,25 +53,41 @@ export async function withFsDeadline<T>(
   }
 }
 
+function failure(abs: string, err: unknown): string {
+  return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+}
+
+async function statOrNull(label: string, abs: string): Promise<import("node:fs").Stats | null> {
+  try {
+    return await withFsDeadline(label, abs, () => fs.stat(abs));
+  } catch {
+    return null;
+  }
+}
+
+function mkdirParent(label: string, abs: string): Promise<string | undefined> {
+  return withFsDeadline(label, path.dirname(abs), () => fs.mkdir(path.dirname(abs), { recursive: true }));
+}
+
+// If the destination is an existing directory, the source lands INSIDE it
+// preserving its basename — matches `mv src dir/` / `cp src dir/` semantics.
+async function resolveDestination(label: string, srcAbs: string, dstAbs: string) {
+  const dstStat = await statOrNull(label, dstAbs);
+  if (!dstStat?.isDirectory()) return { dstAbs, dstStat };
+  const inside = path.join(dstAbs, path.basename(srcAbs));
+  return { dstAbs: inside, dstStat: await statOrNull(label, inside) };
+}
+
 function clip(text: string, max: number): { value: string; truncated: boolean } {
   if (text.length <= max) return { value: text, truncated: false };
   return { value: text.slice(0, max), truncated: true };
 }
 
-// Resolve agent-supplied paths.
-//
-// - `~` and `~/foo` always resolve against $HOME.
-// - Absolute paths are honoured verbatim.
-// - Bare relative paths resolve against `workspaceRoot` if one is set
-//   (the agent called `workspace_init`), otherwise against $HOME.
-//
-// In production cwd is the Jarela install dir
-// (%LOCALAPPDATA%\Programs\Jarela) — if the agent writes "notes.txt"
-// expecting it to land somewhere visible, it lands buried in the install
-// tree and the user concludes the tool didn't run. Home is the natural
-// default for an "assistant on my computer"; the workspace root takes
-// priority once the agent has declared one.
-function resolvePath(p: string, workspaceRoot?: string): string {
+// Resolve agent-supplied paths: `~` and absolute paths as given; bare relative
+// paths against the workspace root when one is set, otherwise $HOME. Never
+// the process cwd — in production that is the install dir, where a relative
+// write would land buried and look like the tool didn't run.
+export function resolvePath(p: string, workspaceRoot?: string): string {
   if (!p.trim()) throw new Error("path is required");
   let s = p.trim();
   if (s === "~") return os.homedir();
@@ -121,17 +124,10 @@ export function pathResolverFor(config?: ToolConfig): {
   };
 }
 
-// Filesystem denylist for agent-driven file tools. The LLM has free
-// rein over the user's HOME by design — but a handful of subtrees hold
-// credentials whose disclosure or mutation is far more dangerous than
-// any chat use case justifies: SSH private keys, GPG secret rings,
-// cached cloud-provider tokens, the gh CLI auth blob, kubeconfig, the
-// docker daemon config. We also forbid writes to ~/.jarela so a
-// prompt-injected page can't rewrite the app's own SQLite state.
-//
-// Operators with an explicit need (e.g. asking the agent to fix an
-// authorized_keys file) can opt back in with
-// JARELA_ALLOW_SENSITIVE_FILES=1.
+// Filesystem denylist for agent-driven file tools. HOME is open by design,
+// but credential subtrees (SSH, GPG, cloud tokens, gh, kube, docker) are
+// refused, and writes to ~/.jarela are refused so a prompt-injected page
+// can't rewrite the app's own state. JARELA_ALLOW_SENSITIVE_FILES=1 opts back in.
 function isInside(abs: string, parent: string): boolean {
   // Walk up to the nearest existing ancestor before calling realpathSync so
   // that intermediate symlinks are followed even when the leaf doesn't exist
@@ -161,7 +157,7 @@ function isInside(abs: string, parent: string): boolean {
   return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
-function sensitiveBase(): string[] {
+export function sensitiveBase(): string[] {
   const home = os.homedir();
   return [
     path.join(home, ".ssh"),
@@ -182,11 +178,13 @@ function sensitiveFiles(): string[] {
   ];
 }
 
-function jarelaDataDir(): string {
+export function jarelaDataDir(): string {
   return process.env.JARELA_DB_DIR
     ? path.resolve(process.env.JARELA_DB_DIR)
     : path.join(os.homedir(), ".jarela");
 }
+
+const CREDENTIAL_BASENAMES = new Set(["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials"]);
 
 export function assertSafePath(abs: string, op: "read" | "write"): void {
   const mode = resolveSafetyMode();
@@ -212,15 +210,7 @@ export function assertSafePath(abs: string, op: "read" | "write"): void {
   }
   // Filename-based defense: catch private-key files anywhere on disk.
   const base = path.basename(abs).toLowerCase();
-  if (
-    base === "id_rsa" ||
-    base === "id_ed25519" ||
-    base === "id_ecdsa" ||
-    base === "id_dsa" ||
-    base.endsWith(".pem") ||
-    base.endsWith(".key") ||
-    base === "credentials"
-  ) {
+  if (CREDENTIAL_BASENAMES.has(base) || base.endsWith(".pem") || base.endsWith(".key")) {
     throw new Error(
       `refused: '${abs}' looks like a credential file. Set JARELA_ALLOW_SENSITIVE_FILES=1 to override.`,
     );
@@ -232,10 +222,11 @@ export function assertSafePath(abs: string, op: "read" | "write"): void {
   }
 }
 
-// --- read ---------------------------------------------------------------
+const FILE_PATH_DESCRIPTION =
+  "File path. Absolute (C:\\... or /...) or ~/foo recommended; bare relative paths resolve against the user's HOME directory.";
 
 const readSchema = z.object({
-  path: z.string().describe("File path. Absolute (C:\\... or /...) or ~/foo recommended; bare relative paths resolve against the user's HOME directory."),
+  path: z.string().describe(FILE_PATH_DESCRIPTION),
   start_line: z.number().int().min(1).optional().describe("1-based first line to include"),
   end_line: z.number().int().min(1).optional().describe("1-based last line to include (inclusive)"),
 });
@@ -310,7 +301,7 @@ export const fileReadTool = tool(
         outline_truncated: outline?.truncated ?? false,
       });
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
   },
   {
@@ -341,13 +332,11 @@ function fileReadMediaType(filePath: string): string {
   return byExtension[path.extname(filePath).toLowerCase()] ?? "text/plain";
 }
 
-// --- write --------------------------------------------------------------
-
 const CONTENT_REQUIRED_MESSAGE =
   "content is required — pass the full file body, not a patch or diff. For incremental changes use file_multi_edit.";
 
 const writeSchema = z.object({
-  path: z.string().describe("File path. Absolute (C:\\... or /...) or ~/foo recommended; bare relative paths resolve against the user's HOME directory."),
+  path: z.string().describe(FILE_PATH_DESCRIPTION),
   content: z
     .string({ error: CONTENT_REQUIRED_MESSAGE })
     .min(1, CONTENT_REQUIRED_MESSAGE)
@@ -369,9 +358,7 @@ export const fileWriteTool = tool(
         return JSON.stringify({ ok: false, path: abs, error: `content exceeds ${cap} bytes` });
       }
       assertSafePath(abs, "write");
-      if (create_dirs !== false) {
-        await withFsDeadline("file_write.mkdir", path.dirname(abs), () => fs.mkdir(path.dirname(abs), { recursive: true }));
-      }
+      if (create_dirs !== false) await mkdirParent("file_write.mkdir", abs);
       let existed = true;
       try {
         await withFsDeadline("file_write.access", abs, () => fs.access(abs));
@@ -386,7 +373,7 @@ export const fileWriteTool = tool(
         created: !existed,
       });
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
   },
   {
@@ -397,10 +384,8 @@ export const fileWriteTool = tool(
   },
 );
 
-// --- edit ---------------------------------------------------------------
-
 const editSchema = z.object({
-  path: z.string().describe("File path. Absolute (C:\\... or /...) or ~/foo recommended; bare relative paths resolve against the user's HOME directory."),
+  path: z.string().describe(FILE_PATH_DESCRIPTION),
   old_string: z
     .string()
     .min(1)
@@ -444,9 +429,7 @@ export const fileEditTool = tool(
         if (data.byteLength > cap) {
           return JSON.stringify({ ok: false, path: abs, error: `chunk exceeds ${cap} bytes` });
         }
-        if (shouldTruncate) {
-          await withFsDeadline("file_edit.mkdir", path.dirname(abs), () => fs.mkdir(path.dirname(abs), { recursive: true }));
-        }
+        if (shouldTruncate) await mkdirParent("file_edit.mkdir", abs);
         handle = await withFsDeadline("file_edit.open", abs, () => fs.open(abs, shouldTruncate ? "w" : "r+"));
         const result = await withFsDeadline("file_edit.chunk", abs, () => handle!.write(data, 0, data.byteLength, offset));
         return JSON.stringify({
@@ -479,15 +462,7 @@ export const fileEditTool = tool(
           diagnostic: buildMultipleMatchesDiagnostic(raw, attempt.ranges),
         });
       }
-      let replacement = replacementText;
-      if (attempt.crlfAdjusted) {
-        const eol = dominantEol(raw);
-        if (eol) replacement = conformEol(replacement, eol);
-      }
-      let next = raw;
-      for (const { start, end } of [...attempt.ranges].reverse()) {
-        next = next.slice(0, start) + replacement + next.slice(end);
-      }
+      const next = applyEditAttempt(raw, attempt, replacementText);
       await withFsDeadline("file_edit", abs, () => fs.writeFile(abs, next, "utf8"));
       return JSON.stringify({
         ok: true,
@@ -499,7 +474,7 @@ export const fileEditTool = tool(
         eol_normalized: attempt.crlfAdjusted,
       });
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     } finally {
       if (handle) {
         try { await withFsDeadline("file_edit.close", abs, () => handle!.close()); } catch { /* preserve the edit result */ }
@@ -513,8 +488,6 @@ export const fileEditTool = tool(
     schema: editSchema,
   },
 );
-
-// --- move / rename ------------------------------------------------------
 
 const moveSchema = z.object({
   source: z.string().describe("Existing file or directory path. Absolute or ~/foo; bare relative paths resolve against HOME."),
@@ -540,22 +513,9 @@ export const fileMoveTool = tool(
       assertSafePath(srcAbs, "write");
       assertSafePath(dstAbs, "write");
       const srcStat = await withFsDeadline("file_move.stat", srcAbs, () => fs.stat(srcAbs));
-      // If destination is an existing directory, move source INTO it
-      // preserving its basename — matches `mv src dir/` semantics.
-      let dstStat: import("node:fs").Stats | null = null;
-      try {
-        dstStat = await withFsDeadline("file_move.stat", dstAbs, () => fs.stat(dstAbs));
-      } catch {
-        // dst missing — fine
-      }
-      if (dstStat?.isDirectory()) {
-        dstAbs = path.join(dstAbs, path.basename(srcAbs));
-        try {
-          dstStat = await withFsDeadline("file_move.stat", dstAbs, () => fs.stat(dstAbs));
-        } catch {
-          dstStat = null;
-        }
-      }
+      const target = await resolveDestination("file_move.stat", srcAbs, dstAbs);
+      dstAbs = target.dstAbs;
+      const { dstStat } = target;
       if (dstStat) {
         if (dstStat.isDirectory()) {
           return JSON.stringify({
@@ -574,9 +534,7 @@ export const fileMoveTool = tool(
           });
         }
       }
-      if (create_dirs !== false) {
-        await withFsDeadline("file_move.mkdir", path.dirname(dstAbs), () => fs.mkdir(path.dirname(dstAbs), { recursive: true }));
-      }
+      if (create_dirs !== false) await mkdirParent("file_move.mkdir", dstAbs);
       await withFsDeadline("file_move", srcAbs, () => fs.rename(srcAbs, dstAbs));
       return JSON.stringify({
         ok: true,
@@ -607,8 +565,6 @@ export const fileMoveTool = tool(
     schema: moveSchema,
   },
 );
-
-// --- list ---------------------------------------------------------------
 
 // Directories that almost never contain anything the agent wants to
 // see in an exploration listing. Mirrors the file_grep / file_glob
@@ -750,7 +706,7 @@ export const fileListTool = tool(
       abs = pathResolverFor(config).resolve(dirPath);
       assertSafePath(abs, "read");
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
     const cap = max_entries ?? 200;
     const filter = pattern?.toLowerCase() ?? null;
@@ -760,7 +716,7 @@ export const fileListTool = tool(
       try {
         items = await withFsDeadline("file_list", abs, () => fs.readdir(abs, { withFileTypes: true }));
       } catch (err) {
-        return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+        return failure(abs, err);
       }
       items.sort((a, b) => a.name.localeCompare(b.name));
       const { entries, truncated } = await buildListEntries(abs, items, cap, include_hidden, filter, maxDepth);
@@ -771,7 +727,7 @@ export const fileListTool = tool(
         depth: maxDepth,
       });
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
   },
   {
@@ -781,8 +737,6 @@ export const fileListTool = tool(
     schema: listSchema,
   },
 );
-
-// --- mkdir --------------------------------------------------------------
 
 const mkdirSchema = z.object({
   path: z.string().describe("Directory path to create. Absolute or ~/foo; bare relative paths resolve against HOME."),
@@ -798,7 +752,7 @@ export const fileMkdirTool = tool(
       await withFsDeadline("file_mkdir", abs, () => fs.mkdir(abs, { recursive: recursive !== false }));
       return JSON.stringify({ ok: true, path: abs });
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
   },
   {
@@ -807,8 +761,6 @@ export const fileMkdirTool = tool(
     schema: mkdirSchema,
   },
 );
-
-// --- delete -------------------------------------------------------------
 
 const deleteSchema = z.object({
   path: z.string().describe("File or directory path to remove. Absolute or ~/foo; bare relative paths resolve against HOME."),
@@ -849,7 +801,7 @@ export const fileDeleteTool = tool(
       await withFsDeadline("file_delete", abs, () => fs.unlink(abs));
       return JSON.stringify({ ok: true, path: abs, kind: "file" });
     } catch (err) {
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
   },
   {
@@ -859,8 +811,6 @@ export const fileDeleteTool = tool(
     schema: deleteSchema,
   },
 );
-
-// --- copy ---------------------------------------------------------------
 
 const copySchema = z.object({
   source: z.string().describe("Existing file or directory path. Absolute or ~/foo; bare relative paths resolve against HOME."),
@@ -880,21 +830,9 @@ export const fileCopyTool = tool(
       assertSafePath(srcAbs, "read");
       assertSafePath(dstAbs, "write");
       const srcStat = await withFsDeadline("file_copy.stat", srcAbs, () => fs.stat(srcAbs));
-      let dstStat: import("node:fs").Stats | null = null;
-      try {
-        dstStat = await withFsDeadline("file_copy.stat", dstAbs, () => fs.stat(dstAbs));
-      } catch {
-        // missing
-      }
-      if (dstStat?.isDirectory()) {
-        dstAbs = path.join(dstAbs, path.basename(srcAbs));
-        try {
-          dstStat = await withFsDeadline("file_copy.stat", dstAbs, () => fs.stat(dstAbs));
-        } catch {
-          dstStat = null;
-        }
-      }
-      if (dstStat && !overwrite) {
+      const target = await resolveDestination("file_copy.stat", srcAbs, dstAbs);
+      dstAbs = target.dstAbs;
+      if (target.dstStat && !overwrite) {
         return JSON.stringify({
           ok: false,
           source: srcAbs,
@@ -902,7 +840,7 @@ export const fileCopyTool = tool(
           error: "destination exists. Pass overwrite=true to replace it.",
         });
       }
-      await withFsDeadline("file_copy.mkdir", path.dirname(dstAbs), () => fs.mkdir(path.dirname(dstAbs), { recursive: true }));
+      await mkdirParent("file_copy.mkdir", dstAbs);
       if (srcStat.isDirectory()) {
         if (recursive === false) {
           return JSON.stringify({
@@ -933,8 +871,6 @@ export const fileCopyTool = tool(
   },
 );
 
-// --- stat ---------------------------------------------------------------
-
 const statSchema = z.object({
   path: z.string().describe("File or directory path. Absolute or ~/foo; bare relative paths resolve against HOME."),
 });
@@ -961,7 +897,7 @@ export const fileStatTool = tool(
       if (e.code === "ENOENT") {
         return JSON.stringify({ ok: true, path: abs, exists: false });
       }
-      return JSON.stringify({ ok: false, path: abs, error: (err as Error).message });
+      return failure(abs, err);
     }
   },
   {

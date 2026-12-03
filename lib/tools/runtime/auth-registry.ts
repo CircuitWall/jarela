@@ -1,18 +1,10 @@
 /**
- * Package auth resolver registry.
- *
- * `registerLangChainPackage`'s `auth` block produces a `resolveAuth()`
- * function that walks env → DB → not-configured-error. Modules outside
- * the registering file (health probes, document-RAG indexers in
- * lib/documents/remote/*) used to import per-adapter
- * `_resolveAtlassianAuth` / `_resolveGithubAuth` re-exports to call it.
- *
- * That tight coupling is gone now: `setPackageAuthResolver(id, fn)` is
- * called once per package at registration time, and any cross-module
- * caller looks it up via `resolvePackageAuth<T>(id)`. The integration
- * id matches the key in `INTEGRATIONS` (lib/stores/integrations.ts) so
- * the same string drives the credentials panel, the DB row, and the
- * auth probe.
+ * Package auth resolver registry. `setPackageAuthResolver(id, fn)` is called
+ * once per package at registration time, and cross-module callers (health
+ * probes, document-RAG indexers) look it up via `resolvePackageAuth<T>(id)`
+ * instead of importing per-adapter resolvers. The id is the `INTEGRATIONS`
+ * key (lib/stores/integrations.ts), so one string drives the credentials
+ * panel, the DB row, and the auth probe.
  */
 
 /**

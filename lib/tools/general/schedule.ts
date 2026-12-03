@@ -1,7 +1,7 @@
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import type { RunnableConfig } from "@langchain/core/runnables";
 import { registerLangChainPackage } from "../packages/langchain-package";
+import { agentIdFromConfig } from "../support/agent-context";
 import {
   createScheduledTask,
   listScheduledTasks,
@@ -10,7 +10,6 @@ import {
   updateScheduledTask,
   computeNextRun,
 } from "@/lib/stores/scheduled-tasks";
-import { getThread } from "@/lib/stores/threads";
 import { listAgentConfigs } from "@/lib/stores/agent-configs";
 import { startScheduler } from "@/lib/scheduler";
 import { errorMessage } from "@/lib/utils/error";
@@ -19,11 +18,13 @@ function safeJson(s: string): unknown {
   try { return JSON.parse(s); } catch { return s; }
 }
 
-function agentIdFromConfig(config?: RunnableConfig): string | null {
-  const threadId = config?.configurable?.thread_id as string | undefined;
-  if (!threadId) return null;
-  const thread = getThread(threadId);
-  return thread?.agent_id ?? null;
+// A one-shot schedule more than a minute in the past is rejected.
+function isPast(schedule: string): boolean {
+  return computeNextRun("once", schedule).getTime() < Date.now() - 60_000;
+}
+
+function errorJson(err: unknown): string {
+  return JSON.stringify({ error: errorMessage(err) });
 }
 
 export const scheduleTaskTool = tool(
@@ -49,8 +50,8 @@ export const scheduleTaskTool = tool(
       const kind = cron ? "cron" : "once";
       const schedule = cron ?? when_iso!;
       // Validate by computing the first run.
-      const firstRun = computeNextRun(kind, schedule);
-      if (kind === "once" && firstRun.getTime() < Date.now() - 60_000) {
+      computeNextRun(kind, schedule);
+      if (kind === "once" && isPast(schedule)) {
         return JSON.stringify({ error: `when_iso "${schedule}" is in the past` });
       }
       const row = createScheduledTask({
@@ -77,7 +78,7 @@ export const scheduleTaskTool = tool(
         reaction_script: row.reaction_script,
       });
     } catch (err) {
-      return JSON.stringify({ error: errorMessage(err) });
+      return errorJson(err);
     }
   },
   {
@@ -181,7 +182,7 @@ export const updateScheduledTaskTool = tool(
     try {
       if (schedule !== undefined) {
         const existing = getScheduledTask(id);
-        if ((kind ?? existing?.kind) === "once" && computeNextRun("once", schedule).getTime() < Date.now() - 60_000) {
+        if ((kind ?? existing?.kind) === "once" && isPast(schedule)) {
           return JSON.stringify({ error: `schedule "${schedule}" is in the past` });
         }
       }
@@ -213,7 +214,7 @@ export const updateScheduledTaskTool = tool(
         reaction_script_args: row.reaction_script_args ? safeJson(row.reaction_script_args) : null,
       });
     } catch (err) {
-      return JSON.stringify({ error: errorMessage(err) });
+      return errorJson(err);
     }
   },
   {
@@ -246,8 +247,7 @@ export const scheduleWakeupTool = tool(
     const when = at_iso ?? new Date(Date.now() + Math.max(1_000, in_ms ?? 0)).toISOString();
     try {
       // Validate by computing the first run, same as schedule_task.
-      const firstRun = computeNextRun("once", when);
-      if (firstRun.getTime() < Date.now() - 60_000) {
+      if (isPast(when)) {
         return JSON.stringify({ error: `wakeup time "${when}" is in the past` });
       }
       const row = createScheduledTask({
@@ -268,7 +268,7 @@ export const scheduleWakeupTool = tool(
         cancel_with: `cancel_scheduled_task(id="${row.id}")`,
       });
     } catch (err) {
-      return JSON.stringify({ error: errorMessage(err) });
+      return errorJson(err);
     }
   },
   {
@@ -282,24 +282,12 @@ export const scheduleWakeupTool = tool(
       "build passed.\"). This is the relative-time form of schedule_task: it creates one visible, cancellable " +
       "scheduled task and needs a normal one-shot delay, not a cron expression. Alarms survive a restart.",
     schema: z.object({
-      in_ms: z
-        .number()
-        .int()
-        .min(1_000)
-        .max(30 * 24 * 60 * 60_000)
-        .optional()
+      in_ms: z.number().int().min(1_000).max(30 * 24 * 60 * 60_000).optional()
         .describe("Delay from now in milliseconds (minimum 1000)."),
-      at_iso: z
-        .string()
-        .optional()
-        .describe("Absolute ISO 8601 UTC time to fire instead of in_ms."),
-      message: z
-        .string()
-        .min(1)
+      at_iso: z.string().optional().describe("Absolute ISO 8601 UTC time to fire instead of in_ms."),
+      message: z.string().min(1)
         .describe("The prompt delivered when the alarm fires. Must stand alone; the new turn has no other context."),
-      silent: z
-        .boolean()
-        .optional()
+      silent: z.boolean().optional()
         .describe(
           "When true the completion notification is suppressed and you may answer NO_REPLY if nothing material " +
           "surfaced. Errors still notify. Default false.",
