@@ -1,20 +1,3 @@
-// Thin wrapper over the typed `credentials` table for integration
-// credentials. Each integration name maps to a credential of
-// `type='integration'`, `provider=<name>`. When the user has multiple
-// instances (e.g. two gmail credentials) the legacy single-instance
-// callers resolve to the FIRST one (sorted by id), matching the
-// "default = first suitable" rule from the credentials spec.
-//
-// Pre-migration history: integrations used to live under namespace
-// `integrations` in memory_store. The boot-time migration
-// `migrateIntegrationsToCredentials` (see lib/db/legacy-credentials-v3.ts) lifted
-// every legacy row into the credentials table. This module now writes
-// only through the credentials table and proactively deletes any
-// leftover legacy memory_store rows on save/delete to prevent drift.
-//
-// Secret fields are echoed back to clients as a fixed sentinel string so
-// nothing sensitive ends up in the UI / network logs / browser inspector.
-
 import type { IntegrationAuthMode } from "@/api/types";
 import { isAtlassianCloudId, invalidCloudIdMessage } from "@/lib/integrations/atlassian-cloud-id";
 import { deleteMemory } from "@/lib/stores/memory";
@@ -31,19 +14,10 @@ import { getIntegrationMeta, markFieldsAsUserTouched } from "@/lib/stores/integr
 import { clearCredentialHealth, getCredentialHealth } from "@/lib/stores/integration-health";
 import { getCurrentToolCredentialContext } from "@/lib/security/credential-context";
 
+// Secret fields are echoed to clients as this sentinel, never as plaintext.
 export const SECRET_MASK = "********";
 const LEGACY_NAMESPACE = "integrations";
 
-// Persona-filter category. Mirrors the category enum in
-// lib/integrations/manifest.ts so we can drive the Credentials panel
-// off the same vocabulary the agent uses when explaining setup.
-//   llm            - LLM provider keys (Google, OpenAI, …)
-//   mail           - inbox + draft tools (Gmail, Outlook)
-//   calendar       - calendar event tools
-//   issue-tracker  - Jira / Jira Align / etc.
-//   chat           - messaging bridges (future)
-//   infrastructure - GitHub / cloud / k8s / …
-//   other          - everything else
 export type IntegrationCategory =
   | "llm"
   | "mail"
@@ -111,10 +85,6 @@ export function isValidHttpCredentialProbe(value: unknown): value is HttpCredent
   return true;
 }
 
-// Atlassian's two ways to authenticate (ADR-0138, ADR-0139). `fields` on the
-// definition stays the flat superset; the selected mode decides what is
-// required. Kept out of the `as const` block so it keeps the mutable
-// IntegrationAuthMode shape shared with the API types.
 const ATLASSIAN_AUTH_MODES: IntegrationAuthMode[] = [
   {
     id: "api_key",
@@ -130,17 +100,18 @@ const ATLASSIAN_AUTH_MODES: IntegrationAuthMode[] = [
   },
 ];
 
-// Per-integration shape. Adding a new integration means:
-//   1. Add an entry here naming its fields and which are secrets.
-//   2. The Atlassian tool (or a future tool) reads via getIntegration().
+const apiKeyField = <P extends string>(placeholder: P) =>
+  ({ key: "api_key", label: "API key", placeholder, secret: true, required: true }) as const;
+
+const modelListProbe = <E extends string, P extends string = "data">(endpoint: string, env: E, path = "data" as P) =>
+  ({ endpoint, credentialField: "api_key", auth: { type: "bearer" }, env, responseDetails: { models: { path, count: true } } }) as const;
+
 export const INTEGRATIONS = {
   anthropic: {
     label: "Anthropic (Claude)",
     category: "llm" as IntegrationCategory,
     description: "Used by Claude-family chat models. Get a key at console.anthropic.com → API keys.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "sk-ant-…", secret: true, required: true },
-    ],
+    fields: [apiKeyField("sk-ant-…")],
     probe: {
       endpoint: "https://api.anthropic.com/v1/models",
       credentialField: "api_key",
@@ -185,8 +156,6 @@ export const INTEGRATIONS = {
       { key: "api_token", label: "API token", placeholder: "ATATT3xFfGF0…", secret: true, required: true },
       { key: "client_id", label: "OAuth client ID (optional)", placeholder: "Client ID of your Atlassian OAuth 2.0 (3LO) app", secret: false, required: false },
       { key: "client_secret", label: "OAuth client secret (optional)", placeholder: "Client secret of your Atlassian OAuth 2.0 (3LO) app", secret: true, required: false },
-      // Written by the OAuth callback; declared so saveIntegration() keeps it
-      // when the card re-saves (undeclared keys are dropped).
       { key: "refresh_token", label: "OAuth refresh token (optional)", placeholder: "Filled in when you connect with OAuth", secret: true, required: false },
     ],
     auth_modes: ATLASSIAN_AUTH_MODES,
@@ -209,9 +178,7 @@ export const INTEGRATIONS = {
     description:
       "Used by Gemini chat models and the generate_image tool (Imagen). Get a key at " +
       "aistudio.google.com → API keys.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "AIza…", secret: true, required: true },
-    ],
+    fields: [apiKeyField("AIza…")],
     probe: {
       endpoint: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
       credentialField: "api_key",
@@ -223,9 +190,7 @@ export const INTEGRATIONS = {
     label: "Firecrawl Search",
     category: "other" as IntegrationCategory,
     description: "Used by web_search through Firecrawl's v2 Search API. Create an API key at firecrawl.dev.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "fc-…", secret: true, required: true },
-    ],
+    fields: [apiKeyField("fc-…")],
     probe: {
       endpoint: "https://api.firecrawl.dev/v2/team/credit-usage",
       credentialField: "api_key",
@@ -246,16 +211,8 @@ export const INTEGRATIONS = {
     description:
       "Used by GPT-family chat and embedding models. Create a key at platform.openai.com → " +
       "API keys. Project-scoped keys (sk-proj-…) work the same as user keys.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "sk-… or sk-proj-…", secret: true, required: true },
-    ],
-    probe: {
-      endpoint: "https://api.openai.com/v1/models",
-      credentialField: "api_key",
-      auth: { type: "bearer" },
-      env: "OPENAI_API_KEY",
-      responseDetails: { models: { path: "data", count: true } },
-    },
+    fields: [apiKeyField("sk-… or sk-proj-…")],
+    probe: modelListProbe("https://api.openai.com/v1/models", "OPENAI_API_KEY"),
   },
   "openai-codex": {
     label: "OpenAI Codex (ChatGPT)",
@@ -292,16 +249,8 @@ export const INTEGRATIONS = {
     description:
       "Used by deepseek-flash and deepseek-v4-pro. Get a key at platform.deepseek.com → " +
       "API keys.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "sk-…", secret: true, required: true },
-    ],
-    probe: {
-      endpoint: "https://api.deepseek.com/v1/models",
-      credentialField: "api_key",
-      auth: { type: "bearer" },
-      env: "DEEPSEEK_API_KEY",
-      responseDetails: { models: { path: "data", count: true } },
-    },
+    fields: [apiKeyField("sk-…")],
+    probe: modelListProbe("https://api.deepseek.com/v1/models", "DEEPSEEK_API_KEY"),
   },
   "deepseek-web": {
     label: "DeepSeek Search & Fetch",
@@ -309,9 +258,7 @@ export const INTEGRATIONS = {
     description:
       "Opt-in backend for the web_search and web_fetch tools. Uses DeepSeek's separate Search and Fetch APIs; " +
       "configuring a DeepSeek chat-model key does not enable it. Get an API key at platform.deepseek.com → API keys.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "sk-…", secret: true, required: true },
-    ],
+    fields: [apiKeyField("sk-…")],
   },
   cohere: {
     label: "Cohere",
@@ -319,17 +266,8 @@ export const INTEGRATIONS = {
     description:
       "Used by Cohere command-family chat models and embed-v3 embeddings. Get a key at " +
       "dashboard.cohere.com → API keys.",
-    fields: [
-      { key: "api_key", label: "API key", placeholder: "co_…", secret: true, required: true },
-    ],
-    probe: {
-      endpoint: "https://api.cohere.com/v1/models",
-      credentialField: "api_key",
-      auth: { type: "bearer" },
-      env: "COHERE_API_KEY",
-      headers: { Accept: "application/json" },
-      responseDetails: { models: { path: "models", count: true } },
-    },
+    fields: [apiKeyField("co_…")],
+    probe: { ...modelListProbe("https://api.cohere.com/v1/models", "COHERE_API_KEY", "models"), headers: { Accept: "application/json" } },
   },
   "github-copilot": {
     label: "GitHub Copilot",
@@ -337,9 +275,7 @@ export const INTEGRATIONS = {
     description:
       "Routes chat-completion requests through your Copilot subscription. Use the device-flow " +
       "sign-in in the Models panel; legacy GitHub PAT authentication is no longer supported.",
-    fields: [
-      { key: "api_key", label: "Legacy GitHub PAT (unsupported)", placeholder: "Use Models panel sign-in", secret: true, required: false },
-    ],
+    fields: [{ key: "api_key", label: "Legacy GitHub PAT (unsupported)", placeholder: "Use Models panel sign-in", secret: true, required: false }],
   },
   gmail: {
     label: "Gmail + Calendar",
@@ -355,16 +291,15 @@ export const INTEGRATIONS = {
       { key: "client_secret", label: "OAuth client secret (advanced)", placeholder: "GOCSPX-\u2026", secret: true, required: false },
       { key: "refresh_token", label: "Refresh token", placeholder: "1//0\u2026", secret: true, required: false },
     ],
-  },  github: {
+  },
+  github: {
     label: "GitHub",
     category: "infrastructure" as IntegrationCategory,
     description:
       "Used by github_* tools (search/read/create/comment on issues + PRs, list PRs, get repo info). " +
       "Create a Personal Access Token at github.com/settings/tokens. Scopes: `repo` (private repos) or " +
       "`public_repo` (public only); add `read:org` if you target org repos.",
-    fields: [
-      { key: "token", label: "Personal Access Token", placeholder: "ghp_… or github_pat_…", secret: true, required: true },
-    ],
+    fields: [{ key: "token", label: "Personal Access Token", placeholder: "ghp_… or github_pat_…", secret: true, required: true }],
     probe: {
       endpoint: "https://api.github.com/user",
       credentialField: "token",
@@ -420,13 +355,6 @@ export function isKnownIntegration(name: string): name is IntegrationName {
   return Object.prototype.hasOwnProperty.call(INTEGRATIONS, name);
 }
 
-// ---------------------------------------------------------------------------
-// Dynamic integrations — external drop-in providers that declare credentials.
-// Populated by lib/providers/provider-integrations.ts on each request to the
-// integrations endpoint. Missing row = not registered yet (treated same as
-// "not configured" by the UI).
-// ---------------------------------------------------------------------------
-
 export interface DynamicIntegrationDef {
   label: string;
   category: IntegrationCategory;
@@ -449,16 +377,10 @@ export function getDynamicIntegration(name: string): DynamicIntegrationDef | und
   return DYNAMIC_INTEGRATIONS.get(name);
 }
 
-// True for both static INTEGRATIONS entries AND dynamically-registered
-// external provider integrations. Use instead of isKnownIntegration when
-// handling requests that may reference either kind.
 export function isAnyKnownIntegration(name: string): boolean {
   return isKnownIntegration(name) || DYNAMIC_INTEGRATIONS.has(name);
 }
 
-// Returns a snapshot of all dynamic integration entries as an array of
-// [name, def] pairs. Used by the integrations list route to include
-// drop-in provider definitions alongside static INTEGRATIONS entries.
 export function DYNAMIC_INTEGRATIONS_SNAPSHOT(): Array<[string, DynamicIntegrationDef]> {
   return [...DYNAMIC_INTEGRATIONS.entries()];
 }
@@ -477,39 +399,18 @@ function getAnyIntegrationDef(name: string): AnyIntegrationDef | undefined {
 export interface IntegrationStatus {
   name: string;
   configured: boolean;
-  /**
-   * Auth method stored on the default credential. Present only when a row
-   * exists with a value of "api_key" or "oauth" (ADR-0139).
-   */
   auth_method?: "api_key" | "oauth";
   values: Record<string, string>; // secrets masked
   updated_at: string | null;
-  /**
-   * Per-field provenance. `"rc"` = pulled from a shell rc / Windows
-   * registry env var by the env-syncer. `"user"` = the user typed it
-   * into the panel. Absent fields haven't been seen by either path.
-   * Drives the "from your shell" badge in the IntegrationsPanel.
-   */
   source?: Record<string, "rc" | "user">;
-  /** Last successful rc-sync write time, ISO. Null until the first sync. */
   rc_synced_at?: string | null;
-  /**
-   * Observed credential health. `configured` only says a credential row
-   * exists; this says whether the vendor has accepted it. Present only when
-   * the integration is configured.
-   */
   credential_status?: "verified" | "invalid" | "unverified";
-  /** ISO timestamp of the observation behind `credential_status`. */
   credential_checked_at?: string | null;
-  /** Sanitized vendor message, present only when `credential_status` is invalid. */
   credential_error?: string | null;
 }
 
 type StoredCredential = NonNullable<ReturnType<typeof getCredential>>;
 
-// Build the client-facing status for one integration. `cred` is the default
-// credential, or undefined when none exists. `auth_method` is included only
-// when a row exists and holds a value the status type allows.
 function buildStatus(name: string, cred: StoredCredential | null | undefined): IntegrationStatus {
   const meta = getIntegrationMeta(name);
   if (!cred) return { name, configured: false, values: {}, updated_at: null, source: meta.source, rc_synced_at: meta.rc_synced_at };
@@ -531,42 +432,23 @@ function buildStatus(name: string, cred: StoredCredential | null | undefined): I
 
 export function listIntegrations(): IntegrationStatus[] {
   const creds = listCredentials({ type: "integration" });
-  // Pick the first credential per provider (sorted by id ascending; the
-  // migrated `integration-<name>` always sorts before `integration-<name>-N`).
   const byProvider = new Map<string, StoredCredential>();
-  for (const c of creds) {
-    if (!c) continue;
-    if (!byProvider.has(c.provider)) byProvider.set(c.provider, c);
-  }
+  for (const c of creds) if (c && !byProvider.has(c.provider)) byProvider.set(c.provider, c);
   const allNames = [...Object.keys(INTEGRATIONS), ...DYNAMIC_INTEGRATIONS.keys()];
   return allNames.map((name) => buildStatus(name, byProvider.get(name)));
 }
 
 export function getIntegrationStatus(name: string): IntegrationStatus | null {
   if (!isAnyKnownIntegration(name)) return null;
-  return buildStatus(name, firstCredentialFor(name));
+  return buildStatus(name, getDefaultCredential("integration", name));
 }
 
-// Internal: server-side resolution that returns RAW secrets. Only callable
-// from server code (the integration tools).
-//
-// Resolution order:
-//   1. If an active tool-credential context is bound (i.e. the call is
-//      coming from inside a wrapped tool invocation) and the agent has
-//      pinned a specific credential id for THIS tool name, load that id.
-//      The id must match the integration's provider — otherwise we ignore
-//      the override to avoid silently grabbing the wrong account's secrets.
-//   2. Otherwise fall back to the integration's default credential
-//      (`is_default = 1`), matching legacy single-instance behaviour.
+// Server-only: returns RAW secrets. A pinned per-tool override must match the provider.
 export function getIntegrationRaw(name: string): Record<string, string> | null {
   const cred = resolveIntegrationCredential(name);
   return cred ? credentialStrings(cred) : null;
 }
 
-// Resolve a specific credential by id (any provider). Returns null when the
-// id is unknown or carries no params. Used by callers that already know
-// which named credential to bind — e.g. a document-RAG indexer that was
-// configured with `credential_id="integration-gmail-personal"`.
 export function getIntegrationRawById(credentialId: string): Record<string, string> | null {
   const cred = getCredential(credentialId);
   return cred ? credentialStrings(cred) : null;
@@ -575,26 +457,12 @@ export function getIntegrationRawById(credentialId: string): Record<string, stri
 function resolveIntegrationCredential(name: string) {
   if (!isAnyKnownIntegration(name)) return null;
   const ctx = getCurrentToolCredentialContext();
-  if (ctx) {
-    const overrideId = ctx.toolCredentials[ctx.toolName];
-    if (overrideId) {
-      const override = getCredential(overrideId);
-      if (override && override.type === "integration" && override.provider === name) {
-        return override;
-      }
-      // Mismatched override (wrong provider, deleted id, …) silently falls
-      // through to the default. The agent editor shouldn't allow saving
-      // these, but a stale row from before a credential was deleted is
-      // still possible.
-    }
-  }
+  const overrideId = ctx?.toolCredentials[ctx.toolName];
+  const override = overrideId ? getCredential(overrideId) : null;
+  if (override && override.type === "integration" && override.provider === name) return override;
   return getDefaultCredential("integration", name);
 }
 
-// Pick the auth mode for a definition that declares `auth_modes`. Order:
-// the caller's explicit choice (null when undeclared), the existing
-// default credential's auth_method when it is a declared mode, "oauth" when a
-// refresh token is saved or being saved, then the first declared mode.
 function resolveAuthMode(
   modes: readonly IntegrationAuthMode[],
   authMethod: string | undefined,
@@ -615,10 +483,6 @@ function resolveAuthMode(
 type FieldDef = DynamicIntegrationDef["fields"][number];
 type FieldMerge = { error: string } | { value?: string; touched?: boolean };
 
-// Merge one declared field. `required` is the effective requirement (the
-// selected mode's list for modal definitions, the field's own flag otherwise).
-// `outsideMode` fields are preserved when the card sends them blank, so
-// switching modes never clears the other mode's saved values.
 function mergeField(
   f: FieldDef,
   v: string | undefined,
@@ -628,10 +492,7 @@ function mergeField(
 ): FieldMerge {
   const kept = existing[f.key] ? { value: existing[f.key] } : null;
   if (v === undefined) return kept ?? (required ? { error: `missing required field "${f.key}"` } : {});
-  if (f.secret && v === SECRET_MASK) {
-    // UI returned masked sentinel — keep existing secret untouched.
-    return kept ?? (required ? { error: `missing required secret "${f.key}"` } : {});
-  }
+  if (f.secret && v === SECRET_MASK) return kept ?? (required ? { error: `missing required secret "${f.key}"` } : {});
   if (!v.trim()) {
     if (outsideMode && kept) return kept;
     return required ? { error: `"${f.key}" cannot be empty` } : {};
@@ -639,10 +500,6 @@ function mergeField(
   return { value: v, touched: existing[f.key] !== v };
 }
 
-// Per-integration format checks on incoming values, run before any write.
-// Blank/absent values and the masked sentinel are not checked here (blank is a
-// valid "not set"; required-ness is mergeField's job). Add one entry per
-// integration field that has a verifiable shape.
 const FIELD_FORMAT_CHECKS: Record<string, Record<string, (value: string) => string | null>> = {
   atlassian: {
     cloud_id: (v) => (isAtlassianCloudId(v) ? null : invalidCloudIdMessage(v)),
@@ -659,10 +516,6 @@ function fieldFormatError(name: string, incoming: Record<string, string>): strin
   return null;
 }
 
-// Save credentials. Any field whose value matches SECRET_MASK is preserved
-// from the existing record (so unchanged secret fields don't get blanked
-// when the UI sends back the masked form). `authMethod` only matters for
-// definitions that declare `auth_modes`; others ignore it.
 export function saveIntegration(
   name: string,
   incoming: Record<string, string>,
@@ -672,18 +525,13 @@ export function saveIntegration(
   const formatError = fieldFormatError(name, incoming);
   if (formatError) return { error: formatError };
   const def = getAnyIntegrationDef(name)!;
-  const existingCred = firstCredentialFor(name);
+  const existingCred = getDefaultCredential("integration", name);
   const existing = existingCred ? credentialStrings(existingCred) : {};
-  let mode: IntegrationAuthMode | undefined;
-  if (def.auth_modes?.length) {
-    const resolved = resolveAuthMode(def.auth_modes, authMethod, existingCred?.auth_method, existing, incoming);
-    if (!resolved) return { error: `unknown auth method "${authMethod}" for "${name}"` };
-    mode = resolved;
-  }
+  const mode = def.auth_modes?.length
+    ? resolveAuthMode(def.auth_modes, authMethod, existingCred?.auth_method, existing, incoming)
+    : undefined;
+  if (mode === null) return { error: `unknown auth method "${authMethod}" for "${name}"` };
   const merged: Record<string, string> = {};
-  // Track which fields the user actually changed (vs preserved via SECRET_MASK).
-  // Only changed fields flip source to "user" — if they re-saved without
-  // touching the secret, it stays whatever it was (rc or user).
   const touched: string[] = [];
   for (const f of def.fields) {
     const required = mode ? mode.required.includes(f.key) : f.required;
@@ -693,48 +541,28 @@ export function saveIntegration(
     if (r.value !== undefined) merged[f.key] = r.value;
     if (r.touched) touched.push(f.key);
   }
-  if (Object.keys(merged).length === 0) {
-    return { error: `add at least one field for "${def.label}" or clear the integration instead` };
-  }
+  if (Object.keys(merged).length === 0) return { error: `add at least one field for "${def.label}" or clear the integration instead` };
   const auth_method = mode ? mode.id : deriveAuthMethod(name, merged);
   if (existingCred) {
     updateCredential(existingCred.id, { auth_method, params: merged });
   } else {
     createCredential({ id: `integration-${name}`, type: "integration", provider: name, auth_method, params: merged });
   }
-  // Drop the legacy plaintext row if it's still lingering from before
-  // the credentials migration.
   deleteMemory(LEGACY_NAMESPACE, name);
   if (touched.length > 0) markFieldsAsUserTouched(name, touched);
-  // A saved credential is a new secret; the previous observation no longer
-  // describes it, so the next check starts from unverified.
   clearCredentialHealth(name);
   return getIntegrationStatus(name)!;
 }
 
 export function deleteIntegration(name: string): boolean {
   if (!isAnyKnownIntegration(name)) return false;
-  // Delete every credential for this provider (covers multi-instance
-  // future-state — the user clicking "Disconnect" on the integrations
-  // panel still expects all of them gone).
-  const creds = listCredentials({ type: "integration", provider: name });
   let removed = false;
-  for (const c of creds) {
+  for (const c of listCredentials({ type: "integration", provider: name })) {
     if (deleteCredential(c.id)) removed = true;
   }
-  // Sweep any legacy plaintext row too.
   if (deleteMemory(LEGACY_NAMESPACE, name)) removed = true;
-  // Nothing is left to verify; never surface a stale rejection.
   clearCredentialHealth(name);
   return removed;
-}
-
-function firstCredentialFor(name: string) {
-  // "First" historically meant lowest-id; today it means the row currently
-  // flagged as default for this provider. The two coincide for legacy
-  // single-instance installs because the migration promoted MIN(id) to
-  // default.
-  return getDefaultCredential("integration", name);
 }
 
 function deriveAuthMethod(name: string, params: Record<string, string>): "api_key" | "oauth" {
@@ -742,29 +570,19 @@ function deriveAuthMethod(name: string, params: Record<string, string>): "api_ke
   if (!def) return "api_key";
   const keys = new Set(def.fields.map((f) => f.key));
   if (!(keys.has("client_id") && keys.has("client_secret"))) return "api_key";
-  // Integrations that also take an API token (Atlassian) are OAuth only once
-  // a refresh token exists; an API-token-only save stays api_key.
   if (keys.has("api_token")) return params.refresh_token?.trim() ? "oauth" : "api_key";
   return "oauth";
 }
 
-// String-valued params of a stored credential (secrets included).
 function credentialStrings(cred: StoredCredential): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(getCredentialParams(cred))) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return out;
+  const entries = Object.entries(getCredentialParams(cred));
+  return Object.fromEntries(entries.filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
 function maskSecrets(name: string, values: Record<string, string>): Record<string, string> {
   const def = getAnyIntegrationDef(name);
   if (!def) return {};
   const out: Record<string, string> = {};
-  for (const f of def.fields) {
-    const v = values[f.key];
-    if (v === undefined) continue;
-    out[f.key] = f.secret ? SECRET_MASK : v;
-  }
+  for (const f of def.fields) if (values[f.key] !== undefined) out[f.key] = f.secret ? SECRET_MASK : values[f.key];
   return out;
 }

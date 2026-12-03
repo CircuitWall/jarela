@@ -1,6 +1,7 @@
 import { encrypt, decryptIfNeeded } from "@/lib/crypto/envelope";
 import { queryAll, queryOne, runSql } from "./sql";
 
+// env values are encrypted at rest (ADR-0005); decrypt on read.
 const now = () => new Date().toISOString();
 
 export type McpTransport = "stdio" | "http";
@@ -33,8 +34,6 @@ export interface McpServerInput {
   enabled?: boolean;
 }
 
-// `spec` may contain MCP env vars like GITHUB_TOKEN, GOOGLE_MAPS_API_KEY,
-// BRAVE_API_KEY etc. — encrypted at rest (ADR-0005). Decrypt on read.
 function decryptRow<T extends { spec: string }>(row: T): T {
   return { ...row, spec: decryptIfNeeded(row.spec) };
 }

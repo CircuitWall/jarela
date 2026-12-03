@@ -5,7 +5,6 @@ export interface WorkflowItem<Action extends string = string> {
   label: string;
   status: WorkflowItemStatus;
   validation_evidence?: string;
-  /** Times the step has entered `checking`; auto- and manual retries add one each. */
   attempts?: number;
   reason: string;
   affected_files: string[];
@@ -37,10 +36,7 @@ function shouldPreserveCompleted(current: WorkflowItemStatus, next: WorkflowItem
   return current === "done" && (next === "pending" || next === "checking");
 }
 
-export function startWorkflow<State extends WorkflowState, Phase extends string>(
-  state: State,
-  phase: Phase,
-): State {
+export function startWorkflow<State extends WorkflowState, Phase extends string>(state: State, phase: Phase): State {
   return { ...state, phase };
 }
 
@@ -74,9 +70,7 @@ export function completeWorkflow<State extends WorkflowState, Phase extends stri
   phase: Phase,
   validationEvidence: string,
 ): State {
-  if (!validationEvidence.trim()) {
-    throw new Error("Completing a workflow requires observed validation evidence");
-  }
+  if (!validationEvidence.trim()) throw new Error("Completing a workflow requires observed validation evidence");
   if (state.checklist.some((item) => item.status === "done" && !item.validation_evidence?.trim())) {
     throw new Error("A workflow cannot complete with items marked done without validation evidence");
   }
@@ -95,25 +89,15 @@ export function mergeWorkflowProgress<State extends WorkflowState>(
   state: State,
   update: WorkflowProgressUpdate,
 ): WorkflowProgressResult<State> {
-  let next: State = state;
+  const has = (key: keyof WorkflowProgressUpdate) => Object.prototype.hasOwnProperty.call(update, key);
+  let next: State = has("phase") ? { ...state, phase: update.phase ?? null } : state;
   let updatedItemId: string | null = null;
-
-  if (Object.prototype.hasOwnProperty.call(update, "phase")) {
-    next = { ...next, phase: update.phase ?? null };
-  }
   if (update.item_id || update.status) {
-    if (!update.item_id || !update.status) {
-      throw new Error("Workflow item progress requires both item_id and status");
-    }
+    if (!update.item_id || !update.status) throw new Error("Workflow item progress requires both item_id and status");
     next = updateWorkflowItem(next, update.item_id, update.status, update.validation_evidence);
     updatedItemId = update.item_id;
   }
-  if (Object.prototype.hasOwnProperty.call(update, "summary")) {
-    next = { ...next, summary: update.summary ?? "" };
-  }
-  if (Object.prototype.hasOwnProperty.call(update, "error")) {
-    next = { ...next, error: update.error ?? null };
-  }
-
+  if (has("summary")) next = { ...next, summary: update.summary ?? "" };
+  if (has("error")) next = { ...next, error: update.error ?? null };
   return { state: next, updated_item_id: updatedItemId };
 }

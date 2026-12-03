@@ -142,7 +142,6 @@ export function recordToolUsage(
     }
     pruneToolFailureSamples(stamp);
   });
-  // Installed builds only keep stdout/stderr, so failures must reach them.
   for (const s of failureSamples) {
     console.warn(`[tool-failure] ${s.name} (${s.reason}): ${String(s.sampleError ?? "").slice(0, 300)}`);
   }
@@ -173,8 +172,6 @@ export function listToolFailureSamples(toolName?: string): ToolFailureSampleRow[
     if (isUnknownToolError(row.sample_error, undefined)) {
       return { ...row, normalized_reason: "unknown_tool", failure_class: "caller_argument_error" };
     }
-    // Reclassify rows persisted before blocked-tool denials were recognized,
-    // so an upgrade stops escalating them instead of waiting out the sample TTL.
     if (row.failure_class === "suspected_product_gap" && isBlockedToolError(row.sample_error, undefined)) {
       return { ...row, normalized_reason: "blocked_tool", failure_class: "configuration_problem" };
     }
@@ -206,15 +203,8 @@ export function pruneToolFailureSamples(referenceIso = now()): number {
 
 export function defaultToolStats(): ToolUsefulnessStats {
   return {
-    call_count: 0,
-    success_count: 0,
-    error_count: 0,
-    used_count: 0,
-    success_rate: 1,
-    usefulness_rate: 1,
-    score: 1,
-    never_used: true,
-    last_called_at: null,
+    call_count: 0, success_count: 0, error_count: 0, used_count: 0,
+    success_rate: 1, usefulness_rate: 1, score: 1, never_used: true, last_called_at: null,
   };
 }
 
@@ -227,15 +217,8 @@ export function toStats(row: ToolStatsRow): ToolUsefulnessStats {
   const score = clamp01((successRate * 0.65) + (usefulnessRate * 0.35));
 
   return {
-    call_count: calls,
-    success_count: row.success_count,
-    error_count: row.error_count,
-    used_count: row.used_count,
-    success_rate: successRate,
-    usefulness_rate: usefulnessRate,
-    score,
-    never_used: false,
-    last_called_at: row.last_called_at,
+    call_count: calls, success_count: row.success_count, error_count: row.error_count, used_count: row.used_count,
+    success_rate: successRate, usefulness_rate: usefulnessRate, score, never_used: false, last_called_at: row.last_called_at,
   };
 }
 
@@ -251,14 +234,11 @@ export function summarizeToolUsage(
     const key = ev.id || `${ev.phase}:${ev.name}`;
     const existing = byId.get(key) ?? { name: ev.name, successful: false, used: false };
 
-    if (ev.phase === "call") {
-      existing.name = ev.name;
-    } else if (ev.phase === "result") {
-      const successful = !isErrorPayload(ev.payload);
-      existing.successful = successful;
-      existing.used = successful && payloadLooksUsed(ev.payload, assistantTerms);
+    if (ev.phase === "call") existing.name = ev.name;
+    else if (ev.phase === "result") {
+      existing.successful = !isErrorPayload(ev.payload);
+      existing.used = existing.successful && payloadLooksUsed(ev.payload, assistantTerms);
     }
-
     byId.set(key, existing);
   }
 
@@ -330,8 +310,7 @@ function extractPayloadTerms(payload: unknown): string[] {
   const raw = stringifyPayload(payload);
   if (!raw) return [];
   const unique = new Set<string>();
-  for (const token of raw.toLowerCase().split(/[^a-z0-9_./:-]+/)) {
-    if (token.length < 4) continue;
+  for (const token of tokenize(raw)) {
     if (/^\d+$/.test(token) && token.length < 6) continue;
     unique.add(token);
     if (unique.size >= 24) break;
@@ -348,13 +327,12 @@ function stringifyPayload(payload: unknown): string {
   }
 }
 
+function tokenize(text: string): string[] {
+  return text.toLowerCase().split(/[^a-z0-9_./:-]+/).filter((token) => token.length >= 4);
+}
+
 function normalizeText(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const token of text.toLowerCase().split(/[^a-z0-9_./:-]+/)) {
-    if (token.length < 4) continue;
-    out.add(token);
-  }
-  return out;
+  return new Set(tokenize(text));
 }
 
 function isErrorPayload(payload: unknown): boolean {
@@ -365,8 +343,7 @@ function isErrorPayload(payload: unknown): boolean {
   if (isCallerArgumentError("", payload)) return true;
   if ("error" in payload || "errors" in payload) return true;
   const status = "status" in payload ? (payload as { status?: unknown }).status : undefined;
-  if (typeof status === "string" && /error|failed/i.test(status)) return true;
-  return false;
+  return typeof status === "string" && /error|failed/i.test(status);
 }
 
 function sampleErrorText(payload: unknown): string {
@@ -395,19 +372,10 @@ function isCallerArgumentError(text: string, payload: unknown): boolean {
     || /^(?:Error:\s*)?Received tool input did not match expected schema\b/i.test(text.trim());
 }
 
-// A caller that names a tool that does not exist is a bad input, not a broken
-// tool. It is grouped with caller argument errors so a model guessing names
-// never escalates into a filed complaint.
 function isUnknownToolError(text: string, payload: unknown): boolean {
   return errorCodeOf(payload) === "unknown_tool" || /^(?:Error:\s*)?Unknown tool\b/i.test(text.trim());
 }
 
-// invoke_tool rejects targets blocked by agent permissions or integration
-// configuration with `tool_not_allowed` / `tool_unavailable` and a reason such
-// as `agent_not_allowed` or `integration_unconfigured`. Those are expected
-// denials the model is told to stop retrying, not tool defects; classifying
-// them as suspected product gaps refiled "Blocked tool escalation" issues
-// (#951-#966, #982-#1018) for the same configuration state.
 const BLOCKED_TOOL_CODES: ReadonlySet<string> = new Set(["tool_not_allowed", "tool_unavailable", "recursive_invoke_tool"]);
 
 const BLOCKED_TOOL_REASONS =
@@ -421,10 +389,6 @@ function isBlockedToolError(text: string, payload: unknown): boolean {
     || BLOCKED_TOOL_REASONS.test(lower);
 }
 
-// Only the message and the structured error code describe the failure. The
-// rest of a tool result envelope carries field names — invoke_tool returns
-// `permission: "enabled"` on every rejection, so classifying against the raw
-// payload marked every rejection a permission problem.
 function classificationPayload(payload: unknown): unknown {
   if (typeof payload === "string") return payload;
   const code = errorCodeOf(payload);
@@ -447,9 +411,6 @@ function normalizeFailureReason(text: string, payload: unknown): string {
   return "other";
 }
 
-// Undici reports unreachable hosts as bare "fetch failed", and Node socket
-// errors carry codes like ECONNRESET/ENOTFOUND. Both are retryable transport
-// noise, not product gaps.
 function isNetworkFailure(lower: string): boolean {
   return /fetch failed|econn(reset|refused|aborted)|enotfound|eai_again|etimedout|getaddrinfo|socket hang up|network|dns/.test(lower);
 }

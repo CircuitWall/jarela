@@ -1,22 +1,3 @@
-// Per-integration credential health: whether the saved credential is known
-// to work, known to be rejected, or simply has not been exercised yet.
-//
-// `configured` only means "a credential row exists". A token can be expired,
-// revoked, or malformed while still being present, so an agent that reads
-// `configured` plans around a capability that cannot work until it makes a
-// failing call. This store records the observed outcome:
-//
-//   verified    a tool call or health probe succeeded with the credential
-//   invalid     the vendor rejected it with an authentication error
-//   unverified  no evidence either way (the default; no record)
-//
-// Stored in the existing memory_store key-value namespace
-// `integration_health`, so there is no schema or data-directory change. The
-// record contains no secrets: the vendor message is scrubbed and truncated.
-// An in-memory cache keeps the per-tool-call read cheap; a success only
-// writes when it is clearing an invalid state, so healthy tools do not
-// generate database churn.
-
 import { deleteMemory, getMemory, putMemory } from "@/lib/stores/memory";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { parseJsonObjectColumn } from "./sql";
@@ -29,22 +10,13 @@ export type CredentialHealthSource = "tool" | "probe";
 
 export interface CredentialHealth {
   state: CredentialHealthState;
-  /** ISO timestamp of the observation behind this state. */
   checked_at: string | null;
   source: CredentialHealthSource | null;
-  /** HTTP status when the observation came from a vendor response. */
   status_code: number | null;
-  /** Sanitized, truncated vendor message; never contains the credential. */
   message: string | null;
 }
 
-const UNVERIFIED: CredentialHealth = {
-  state: "unverified",
-  checked_at: null,
-  source: null,
-  status_code: null,
-  message: null,
-};
+const UNVERIFIED: CredentialHealth = { state: "unverified", checked_at: null, source: null, status_code: null, message: null };
 
 const state = getOrCreateGlobal("__jarela_integration_health", () => ({
   cache: new Map<string, CredentialHealth>(),
@@ -61,16 +33,12 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 function sanitizeMessage(message: string): string | null {
   let scrubbed = message;
   for (const pattern of SECRET_PATTERNS) scrubbed = scrubbed.replace(pattern, "[redacted]");
-  const compact = scrubbed.replace(/\s+/g, " ").trim();
-  if (!compact) return null;
-  return compact.length > MAX_MESSAGE_CHARS ? compact.slice(0, MAX_MESSAGE_CHARS) : compact;
+  return scrubbed.replace(/\s+/g, " ").trim().slice(0, MAX_MESSAGE_CHARS) || null;
 }
 
 function parseHealth(raw: string | undefined): CredentialHealth | null {
   const parsed = parseJsonObjectColumn(raw) as Partial<CredentialHealth> | null;
-  if (!parsed || (parsed.state !== "verified" && parsed.state !== "invalid" && parsed.state !== "unverified")) {
-    return null;
-  }
+  if (!parsed || (parsed.state !== "verified" && parsed.state !== "invalid" && parsed.state !== "unverified")) return null;
   return {
     state: parsed.state,
     checked_at: typeof parsed.checked_at === "string" ? parsed.checked_at : null,
@@ -80,7 +48,6 @@ function parseHealth(raw: string | undefined): CredentialHealth | null {
   };
 }
 
-/** Current health for one integration. Unreadable or absent records are unverified. */
 export function getCredentialHealth(integrationId: string): CredentialHealth {
   const cached = state.cache.get(integrationId);
   if (cached) return { ...cached };
@@ -95,28 +62,12 @@ function save(integrationId: string, record: CredentialHealth): CredentialHealth
   return { ...record };
 }
 
-/**
- * Record that the credential worked. Only an invalid state is rewritten:
- * unverified stays unverified (a success does not prove the credential is
- * durable) and verified is already healthy, so tool traffic that succeeds
- * does not turn into a database write per call.
- */
-export function recordCredentialSuccess(
-  integrationId: string,
-  source: CredentialHealthSource,
-): CredentialHealth {
+export function recordCredentialSuccess(integrationId: string, source: CredentialHealthSource): CredentialHealth {
   const current = getCredentialHealth(integrationId);
   if (current.state !== "invalid") return current;
-  return save(integrationId, {
-    state: "verified",
-    checked_at: new Date().toISOString(),
-    source,
-    status_code: null,
-    message: null,
-  });
+  return save(integrationId, { state: "verified", checked_at: new Date().toISOString(), source, status_code: null, message: null });
 }
 
-/** Record that the vendor rejected the credential. */
 export function recordCredentialFailure(
   integrationId: string,
   observation: { source: CredentialHealthSource; statusCode?: number | null; message: string },
@@ -130,17 +81,11 @@ export function recordCredentialFailure(
   });
 }
 
-/**
- * Drop an observation because the credential itself changed: a re-saved
- * credential is a new secret, and a deleted one has nothing to verify. The
- * next tool call or probe starts the integration back at `unverified`.
- */
 export function clearCredentialHealth(integrationId: string): void {
   state.cache.delete(integrationId);
   deleteMemory(NAMESPACE, integrationId);
 }
 
-/** Test-only: drop the in-memory cache so the persisted record is re-read. */
 export function __resetCredentialHealthForTests(): void {
   state.cache.clear();
 }

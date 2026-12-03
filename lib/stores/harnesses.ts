@@ -30,21 +30,12 @@ function sanitizeSections(input: unknown): Harness["sections"] {
 function listCustomHarnesses(): Harness[] {
   const raw = readJsonSetting<unknown[]>(CUSTOMS_KEY);
   if (!Array.isArray(raw)) return [];
-  const out: Harness[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const obj = item as Partial<Harness>;
-    if (typeof obj.id !== "string" || !obj.id.startsWith(CUSTOM_HARNESS_ID_PREFIX)) continue;
-    if (typeof obj.name !== "string") continue;
-    out.push({
-      id: obj.id,
-      name: obj.name,
-      description: typeof obj.description === "string" ? obj.description : undefined,
-      builtin: false,
-      sections: sanitizeSections(obj.sections),
-    });
-  }
-  return out;
+  return raw.flatMap((item): Harness[] => {
+    const obj = (item && typeof item === "object" ? item : {}) as Partial<Harness>;
+    if (typeof obj.id !== "string" || !obj.id.startsWith(CUSTOM_HARNESS_ID_PREFIX) || typeof obj.name !== "string") return [];
+    const description = typeof obj.description === "string" ? obj.description : undefined;
+    return [{ id: obj.id, name: obj.name, description, builtin: false, sections: sanitizeSections(obj.sections) }];
+  });
 }
 
 const writeCustomHarnesses = (list: Harness[]) => writeJsonSetting(CUSTOMS_KEY, list);
@@ -60,14 +51,11 @@ export function getHarness(id: string): Harness | null {
 
 export function getDefaultHarnessId(): string {
   const raw = readJsonSetting<string>(DEFAULT_KEY);
-  if (typeof raw === "string" && raw.length > 0) return raw;
-  return DEFAULT_HARNESS_ID;
+  return typeof raw === "string" && raw.length > 0 ? raw : DEFAULT_HARNESS_ID;
 }
 
 export function setDefaultHarnessId(id: string): string {
-  if (!getHarness(id)) {
-    throw new Error(`unknown harness id: ${id}`);
-  }
+  if (!getHarness(id)) throw new Error(`unknown harness id: ${id}`);
   if (id === DEFAULT_HARNESS_ID) {
     deleteSetting(DEFAULT_KEY);
     return DEFAULT_HARNESS_ID;
@@ -91,9 +79,7 @@ export function createCustomHarness(input: CreateHarnessInput): Harness {
     builtin: false,
     sections: sanitizeSections(input.sections),
   };
-  const list = listCustomHarnesses();
-  list.push(harness);
-  writeCustomHarnesses(list);
+  writeCustomHarnesses([...listCustomHarnesses(), harness]);
   return harness;
 }
 
@@ -126,10 +112,7 @@ export function deleteCustomHarness(id: string): boolean {
   const next = list.filter((h) => h.id !== id);
   if (next.length === list.length) return false;
   writeCustomHarnesses(next);
-  // Null out any agent that referenced this harness so resolveHarness falls
-  // back to the global default rather than the deleted id.
   runSql("UPDATE agent_configs SET harness_id=NULL, updated_at=? WHERE harness_id=?", now(), id);
-  // If this harness was the global default, fall back to builtin:default.
   if (getDefaultHarnessId() === id) deleteSetting(DEFAULT_KEY);
   return true;
 }

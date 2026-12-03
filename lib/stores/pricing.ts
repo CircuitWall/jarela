@@ -1,13 +1,3 @@
-// Sync pricing lookups for both write-time cost snapshots (ADR-0041
-// `message_usage`) and read-time dashboard aggregation.
-//
-// The previous live in `lib/stores/dashboard-metrics.ts` was async because
-// the dashboard was the only consumer and it loaded the JSON via fs/promises.
-// The write path (persistAssistantMessage) needs sync access, so we read
-// the snapshot synchronously and cache it in process memory keyed by
-// mtime. Refreshing the pricing snapshot on disk invalidates the cache on
-// next read.
-
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { knownRateFor, knownRateModelIds } from "./known-rates";
@@ -78,14 +68,7 @@ export interface AggregatorModelPricingSignal extends AggregatorFeedHealth {
 export interface PricingTables {
   byProvider: Map<string, ProviderRates>;
   byProviderModel: Map<string, ProviderRates>;
-  // Aggregator-agnostic: lookup by model_id alone. Some providers proxy
-  // upstream models (github-copilot, openrouter-style aggregators) and
-  // don't expose per-model pricing themselves, so we also index every
-  // model_rate by its model id. First-write wins; subsequent same-id
-  // entries only overwrite when they improve confidence or fill a null.
   byModel: Map<string, ProviderRates>;
-  // Aggregator quotes are exposed as comparison signals only. They never
-  // enter byProvider/byProviderModel/byModel, which drive cost estimates.
   aggregatorSources: AggregatorPricingFeedStatus[];
   aggregatorModelRates: AggregatorModelPricingSignal[];
   generatedAt: string | null;
@@ -100,15 +83,12 @@ const EXPECTED_PROVIDERS = ["openai", "anthropic", "google", "deepseek", "cohere
 
 let cached: { path: string; mtimeMs: number; tables: PricingTables } | null = null;
 
-/** A rate with no numbers, carrying why the lookup missed. */
 function missingRates(source: string, error: string): ProviderRates {
   return { inputPer1M: null, outputPer1M: null, source, inferred: true, confidence: "low", ok: false, status: null, error };
 }
 
 function positiveAscending(values: Array<number | null | undefined>): number[] {
-  return values
-    .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
-    .sort((a, b) => a - b);
+  return values.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0).sort((a, b) => a - b);
 }
 
 function snapshotPath(): string {
@@ -122,8 +102,7 @@ function readSnapshotSync(): { path: string; snapshot: PricingSnapshot | null; m
     if (cached?.path === p && cached.mtimeMs === stat.mtimeMs) {
       return { path: p, snapshot: null, mtimeMs: stat.mtimeMs };
     }
-    const raw = readFileSync(p, "utf8");
-    return { path: p, snapshot: JSON.parse(raw) as PricingSnapshot, mtimeMs: stat.mtimeMs };
+    return { path: p, snapshot: JSON.parse(readFileSync(p, "utf8")) as PricingSnapshot, mtimeMs: stat.mtimeMs };
   } catch {
     return { path: snapshotPath(), snapshot: null, mtimeMs: 0 };
   }
@@ -179,13 +158,8 @@ export function getPricingTables(): PricingTables {
           ok: source.ok !== false,
         };
         byProviderModel.set(`${key}::${normalizedModel}`, entry);
-        // Aggregator-agnostic index. Prefer entries with actual numbers and
-        // higher confidence so that, e.g., anthropic's authoritative rate
-        // for `claude-opus-4-7` beats a copilot proxy guess for the same id.
         const existing = byModel.get(normalizedModel);
-        if (!existing || isBetterRate(entry, existing)) {
-          byModel.set(normalizedModel, entry);
-        }
+        if (!existing || isBetterRate(entry, existing)) byModel.set(normalizedModel, entry);
         for (const alias of comparisonModelAliases(key, normalizedModel)) {
           trackedModelIds.set(`${key}::${alias}`, normalizedModel);
         }
@@ -203,14 +177,8 @@ export function getPricingTables(): PricingTables {
   }
 
   for (const source of snapshot?.aggregators ?? []) {
-    const health: AggregatorFeedHealth = {
-      source_url: source.source_url,
-      fetched_at: source.fetched_at,
-      last_successful_at: source.last_successful_at,
-      ok: source.ok,
-      status: source.status,
-      error: source.error,
-    };
+    const { source_url, fetched_at, last_successful_at, ok, status, error } = source;
+    const health: AggregatorFeedHealth = { source_url, fetched_at, last_successful_at, ok, status, error };
     aggregatorSources.push({ id: source.id, name: source.name, ...health, model_rate_count: source.model_rates.length });
     for (const rate of source.model_rates) {
       const provider = normalizeProvider(rate.provider);
@@ -248,16 +216,11 @@ export function providerRatesFor(tables: PricingTables, provider: string | null)
   return tables.byProvider.get(provider.toLowerCase()) ?? missingRates("unknown", "provider missing in pricing snapshot");
 }
 
-export function modelRatesFor(
-  tables: PricingTables,
-  provider: string | null,
-  modelId: string | null,
-): ProviderRates {
+export function modelRatesFor(tables: PricingTables, provider: string | null, modelId: string | null): ProviderRates {
   if (!modelId) return providerRatesFor(tables, provider);
   const modelKey = modelId.trim().toLowerCase();
   if (!modelKey) return providerRatesFor(tables, provider);
 
-  // 1. Prefer (provider, model_id) when both are known — authoritative.
   if (provider) {
     const providerKey = normalizeProvider(provider);
     if (providerKey) {
@@ -266,9 +229,6 @@ export function modelRatesFor(
         if (exact) return exact;
       }
 
-      // github-copilot (and similar aggregators) re-expose upstream models
-      // without their own pricing entry. Resolve via the inferred upstream
-      // vendor before falling back to plain model lookup.
       if (providerKey === "github-copilot") {
         const upstream = inferProviderFromModelId(modelKey);
         if (upstream) {
@@ -276,8 +236,6 @@ export function modelRatesFor(
             const viaUpstreamModel = tables.byProviderModel.get(`${upstream}::${candidate}`);
             if (viaUpstreamModel) return viaUpstreamModel;
           }
-          // Upstream had no per-model rate either — try its provider-level
-          // rate before falling through to the model-only index.
           const upstreamProviderRate = tables.byProvider.get(upstream);
           if (upstreamProviderRate && upstreamProviderRate.ok) return upstreamProviderRate;
         }
@@ -285,9 +243,6 @@ export function modelRatesFor(
     }
   }
 
-  // 2. Aggregator fallback: lookup by model_id alone. Covers the case where
-  //    the user-configured provider doesn't publish per-model pricing but the
-  //    same id is rated by its upstream vendor in the snapshot.
   const fallbackCandidates = modelAliasCandidates(provider ? (normalizeProvider(provider) ?? "") : "", modelKey);
   for (const candidate of fallbackCandidates) {
     const viaModel = tables.byModel.get(candidate);
@@ -296,17 +251,11 @@ export function modelRatesFor(
   const directModel = tables.byModel.get(modelKey);
   if (directModel) return directModel;
 
-  // 3. Hardcoded known-rates fallback. The live snapshot extractor can
-  //    silently lose data (anthropic page redesign zeroed model_rates,
-  //    LLM-extract returning uniform garbage); this table guarantees a
-  //    sane non-null rate for canonical ids. Rates are stale by design,
-  //    so confidence="medium". Snapshot wins when present.
   for (const candidate of fallbackCandidates) {
     const known = knownRateFor(candidate);
     if (known) return known;
   }
 
-  // 4. Provider-level rate (or "no provider assigned" error).
   return providerRatesFor(tables, provider);
 }
 
@@ -328,13 +277,9 @@ export function dashboardModelRates(tables: PricingTables): ModelPricingRate[] {
     if (fallback) rates.set(key, { ...fallback, provider, model_id });
   }
 
-  return [...rates.values()].sort((a, b) => a.provider === b.provider
-    ? a.model_id.localeCompare(b.model_id)
-    : a.provider.localeCompare(b.provider));
+  return [...rates.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.model_id.localeCompare(b.model_id));
 }
 
-// Tie-breaker for the byModel index when multiple sources rate the same id.
-// Prefer entries that actually have numbers and the higher confidence band.
 function isBetterRate(next: ProviderRates, prev: ProviderRates): boolean {
   const nextHas = next.inputPer1M != null || next.outputPer1M != null;
   const prevHas = prev.inputPer1M != null || prev.outputPer1M != null;
@@ -373,9 +318,6 @@ function modelAliasCandidates(provider: string, modelId: string): string[] {
   const id = modelId.trim().toLowerCase();
   if (!id) return [];
   out.add(id);
-  // Aggregators (OpenRouter, LiteLLM, etc.) namespace upstream models as
-  // `vendor/model` or `aggregator/vendor/model`. The snapshot only stores
-  // the bare model id, so add the post-`/` suffix as a fallback candidate.
   const slash = id.lastIndexOf("/");
   if (slash >= 0 && slash < id.length - 1) out.add(id.slice(slash + 1));
   if (provider === "deepseek") {
@@ -430,9 +372,7 @@ function inferRatesFromSignals(signals: string[]): {
     const m = /\$\s*([0-9]+(?:\.[0-9]+)?)\s*\/?\s*(?:1M\s*tokens|M\s*Tok|MTok)/i.exec(s);
     return m ? Number(m[1]) : null;
   }));
-  if (tokenRates.length === 0) {
-    return { inputPer1M: null, outputPer1M: null, inferred: true, confidence: "low" };
-  }
+  if (tokenRates.length === 0) return { inputPer1M: null, outputPer1M: null, inferred: true, confidence: "low" };
   return {
     inputPer1M: tokenRates[0],
     outputPer1M: tokenRates[tokenRates.length - 1],
@@ -441,22 +381,12 @@ function inferRatesFromSignals(signals: string[]): {
   };
 }
 
-// Anthropic prompt-cache multipliers, applied against the standard input
-// rate. Cache writes are billed at 1.25× input ("cache create"); cache
-// reads are billed at 0.1× input ("cache hit"). Source:
-// https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching#pricing
-// We apply the same multipliers to other providers that publish a
-// cache-token breakdown — OpenAI's prompt caching, for example, also
-// quotes a 0.5× read multiplier, but its API surfaces only `cached_tokens`
-// (no separate write count) and a future PR can split that out. For now
-// any provider that emits both fields will be priced as above.
 export const CACHE_CREATION_INPUT_RATE_MULTIPLIER = 1.25;
 export const CACHE_READ_INPUT_RATE_MULTIPLIER = 0.1;  // Anthropic: 0.1x; OpenAI: 0.5x; Gemini: 0.25x
 
 export interface CacheTokenBreakdown {
   cache_creation_input_tokens?: number | null;
   cache_read_input_tokens?: number | null;
-  // Provider-specific read rate; defaults to CACHE_READ_INPUT_RATE_MULTIPLIER if omitted.
   cache_read_rate_multiplier?: number;
 }
 

@@ -26,17 +26,11 @@ function parseStringArray(raw: string): string[] {
 function normalizeRow(raw: RawTaskAssignmentRow): TaskAssignmentRow {
   const allow = parseStringArray(raw.allow_tools);
   const deny = parseStringArray(raw.deny_tools);
+  const tool_policy = { ...(allow.length ? { allow } : {}), ...(deny.length ? { deny } : {}) };
   return {
     agent_id: raw.agent_id,
     model_config_name: raw.model_config_name,
-    ...(allow.length || deny.length
-      ? {
-          tool_policy: {
-            ...(allow.length ? { allow } : {}),
-            ...(deny.length ? { deny } : {}),
-          },
-        }
-      : {}),
+    ...(allow.length || deny.length ? { tool_policy } : {}),
     created_at: raw.created_at,
     updated_at: raw.updated_at,
   };

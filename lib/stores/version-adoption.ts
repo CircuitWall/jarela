@@ -65,7 +65,6 @@ type StoredVersionAdoptionState = VersionAdoptionState & {
   last_adopted_version: string | null;
 };
 
-/** A client request that cannot be applied to the current adoption state. */
 export class VersionAdoptionRequestError extends Error {}
 
 const DEFAULT_CHECKLIST: VersionAdoptionChecklistItem[] = [
@@ -133,6 +132,9 @@ function isOneOf<T>(choices: readonly T[], value: unknown): value is T {
   return (choices as readonly unknown[]).includes(value);
 }
 
+const text = (value: unknown) => (typeof value === "string" ? value : null);
+const strings = (value: unknown) => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
+
 function parseStored(): StoredVersionAdoptionState | null {
   const row = getMemory(NAMESPACE, STATE_KEY);
   if (!row?.value) return null;
@@ -141,26 +143,24 @@ function parseStored(): StoredVersionAdoptionState | null {
     if (typeof parsed.current_version !== "string") return null;
     return {
       current_version: parsed.current_version,
-      previous_version: typeof parsed.previous_version === "string" ? parsed.previous_version : null,
+      previous_version: text(parsed.previous_version),
       is_first_adoption: parsed.is_first_adoption === true,
       status: isOneOf(STATUSES, parsed.status) ? parsed.status : "pending",
       phase: isOneOf(PHASES, parsed.phase) ? parsed.phase : null,
-      default_agent_id: typeof parsed.default_agent_id === "string" ? parsed.default_agent_id : null,
-      default_agent_name: typeof parsed.default_agent_name === "string" ? parsed.default_agent_name : null,
-      adoption_thread_id: typeof parsed.adoption_thread_id === "string" ? parsed.adoption_thread_id : null,
-      adoption_prompt: typeof parsed.adoption_prompt === "string" ? parsed.adoption_prompt : null,
-      started_at: typeof parsed.started_at === "string" ? parsed.started_at : null,
-      completed_at: typeof parsed.completed_at === "string" ? parsed.completed_at : null,
-      dismissed_at: typeof parsed.dismissed_at === "string" ? parsed.dismissed_at : null,
+      default_agent_id: text(parsed.default_agent_id),
+      default_agent_name: text(parsed.default_agent_name),
+      adoption_thread_id: text(parsed.adoption_thread_id),
+      adoption_prompt: text(parsed.adoption_prompt),
+      started_at: text(parsed.started_at),
+      completed_at: text(parsed.completed_at),
+      dismissed_at: text(parsed.dismissed_at),
       summary: typeof parsed.summary === "string" ? parsed.summary : "",
       checklist: Array.isArray(parsed.checklist)
         ? parsed.checklist.map(normalizeChecklistItem).filter((item): item is VersionAdoptionChecklistItem => item !== null)
         : [],
-      stale_prompt_risks: Array.isArray(parsed.stale_prompt_risks)
-        ? parsed.stale_prompt_risks.filter((item): item is string => typeof item === "string")
-        : [],
-      error: typeof parsed.error === "string" ? parsed.error : null,
-      last_adopted_version: typeof parsed.last_adopted_version === "string" ? parsed.last_adopted_version : null,
+      stale_prompt_risks: strings(parsed.stale_prompt_risks),
+      error: text(parsed.error),
+      last_adopted_version: text(parsed.last_adopted_version),
     };
   } catch {
     return null;
@@ -183,9 +183,7 @@ function normalizeChecklistItem(value: unknown): VersionAdoptionChecklistItem | 
     reason: legacyCompletionNeedsReview
       ? `${item.reason} Previously stored completion had no validation evidence; review this step again.`
       : item.reason,
-    affected_files: Array.isArray(item.affected_files)
-      ? item.affected_files.filter((file): file is string => typeof file === "string")
-      : [],
+    affected_files: strings(item.affected_files),
     input: typeof item.input === "string" ? item.input : "Previously stored workflow context and affected files.",
     output: typeof item.output === "string" ? item.output : "Review findings and any required adoption actions.",
     validation: typeof item.validation === "string"
@@ -229,27 +227,11 @@ function filesMatching(files: readonly string[], patterns: readonly RegExp[]): s
 }
 
 function item(
-  id: string,
-  label: string,
-  reason: string,
-  input: string,
-  output: string,
-  validation: string,
-  files: string[],
-  action: VersionAdoptionAction,
+  id: string, label: string, reason: string, input: string, output: string, validation: string,
+  files: string[], action: VersionAdoptionAction,
 ): VersionAdoptionChecklistItem | null {
   if (files.length === 0) return null;
-  return {
-    id,
-    label,
-    input,
-    output,
-    validation,
-    status: "pending",
-    reason,
-    affected_files: files.slice(0, 12),
-    action,
-  };
+  return { id, label, input, output, validation, status: "pending", reason, affected_files: files.slice(0, 12), action };
 }
 
 type ChangeSource = "changeset" | "git" | "none";
@@ -441,11 +423,6 @@ function gitChecklist(files: readonly string[]): VersionAdoptionChecklistItem[] 
   return dynamic;
 }
 
-// `fetch-changes` never needs an agent tool call: the changeset read or git
-// diff it reports on already ran synchronously in createState() (via
-// computeAdoptionPlan), so the item starts pre-completed with the
-// deterministic result baked into its reason. Only `build-todo-list` is left
-// for the agent to actually do.
 function resolvedPhase1Checklist(
   plan: AdoptionPlan,
   isFirst: boolean,
@@ -464,15 +441,7 @@ function resolvedPhase1Checklist(
     : plan.source === "changeset"
       ? `Read deterministically from the bundled release changesets (prompt and tool description/schema deltas): ${affectedCount} surface reference(s) across ${adoptionChecklist.length} area(s).`
       : `Computed deterministically via git diff against the previously adopted version: ${affectedCount} affected file(s) across ${adoptionChecklist.length} area(s).`;
-  return [
-    {
-      ...fetchChanges,
-      status: "done",
-      validation_evidence: evidence,
-      reason,
-    },
-    ...rest,
-  ];
+  return [{ ...fetchChanges, status: "done", validation_evidence: evidence, reason }, ...rest];
 }
 
 const STALE_PROMPT_RISK_IDS = new Set([
@@ -618,9 +587,7 @@ function createState(currentVersion: string, previousVersion: string | null): St
   const adoptionChecklist = plan.items;
   const versions = { current_version: currentVersion, previous_version: previousVersion, is_first_adoption: isFirst };
   return {
-    current_version: currentVersion,
-    previous_version: previousVersion,
-    is_first_adoption: isFirst,
+    ...versions,
     status: defaultAgent ? "pending" : "blocked_no_default_agent",
     phase: null,
     default_agent_id: defaultAgent?.id ?? null,
@@ -652,7 +619,6 @@ export function getVersionAdoptionState(currentVersion = getCurrentVersion()): V
   return persist(createState(currentVersion, previousVersion));
 }
 
-/** Stored state for this version, or a fresh one that diffs from the last adopted version. */
 function loadState(currentVersion: string): StoredVersionAdoptionState {
   const existing = parseStored();
   return existing && existing.current_version === currentVersion
@@ -676,9 +642,6 @@ export function updateVersionAdoptionState(
   if (action === "start" || action === "retry") {
     if (!state.default_agent_id) return persist(blockedNoDefaultAgent(state));
     const thread = getOrCreateAgentThread(state.default_agent_id);
-    // fetch-changes is pre-completed at createState() time; mark the next
-    // still-open item (normally build-todo-list) as checking instead of
-    // hardcoding index 0, which would otherwise clobber that done status.
     const firstOpen = nextChecklist.findIndex((entry) => entry.status !== "done" && entry.status !== "skipped");
     if (firstOpen !== -1) {
       const entry = nextChecklist[firstOpen];
@@ -743,10 +706,7 @@ export function recordVersionAdoptionWorkflowProgress(
   ) || (entry.status === "done" && !entry.validation_evidence))) {
     throw new Error("Version adoption cannot be completed until every checklist item is validated or skipped.");
   }
-  const completedPhase1Todo =
-    result.state.phase === "impact_radius" &&
-    update.item_id === "build-todo-list" &&
-    update.status === "done";
+  const completedPhase1Todo = result.state.phase === "impact_radius" && update.item_id === "build-todo-list" && update.status === "done";
   const progressed = completedPhase1Todo
     ? { ...result.state, phase: "adoption" as const, checklist: computeAdoptionPlan(state.previous_version, currentVersion).items }
     : result.state;

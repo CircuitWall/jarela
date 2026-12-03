@@ -14,13 +14,8 @@ const now = () => new Date().toISOString();
 
 export type CitationStrictness = "off" | "informational" | "standard" | "strict";
 
-/** Coerce arbitrary input (DB row TEXT, API body, undefined) to the enum.
- *  Returns `null` for null/undefined/unknown values so callers can default. */
 export function parseCitationStrictness(value: unknown): CitationStrictness | null {
-  if (value === "off" || value === "informational" || value === "standard" || value === "strict") {
-    return value;
-  }
-  return null;
+  return value === "off" || value === "informational" || value === "standard" || value === "strict" ? value : null;
 }
 
 export interface AgentConfigRow {
@@ -54,32 +49,11 @@ export interface AgentConfigRow {
   display_filters: string | null;    // JSON: Partial<DisplayFilters>; NULL = inherit defaults (ADR-0022)
   harness_id: string | null;         // ADR-0033: per-agent harness override; NULL = inherit global default
   delegate_targets: string | null;   // JSON string[] of agent ids this agent may delegate to; NULL/'[]' = none
-  // ADR-0043. JSON-encoded `{ hot, warm, facts }` — any positive numbers; the
-  // backend divides by sum so the UI can ship raw weights and never has to
-  // reconcile to 100. NULL = inherit the model config's value.
   context_tier_proportions: string | null;
-  // Per-agent override of the read/write action-claim check mode/model.
-  // NULL on either column = inherit the global JARELA_HALLUCINATION_DETECTOR_*
-  // env knob.
   anti_hallucination_mode: string | null;          // "off" | "regex" | "model"
   anti_hallucination_model_config: string | null;  // saved model config name
-  // Citation strictness: 'off' | 'informational' | 'standard' | 'strict'.
-  //   off           - no checker, no system-prompt directive
-  //   informational - checker runs and surfaces references; agent NOT nudged
-  //                   to cite
-  //   standard      - agent nudged to cite KEY (load-bearing) claims with [N]
-  //   strict        - agent must cite EVERY factual claim
-  // The citation audit shares the action check's model call and runs only
-  // when the resolved action-check mode is model.
   citation_strictness: string;
-  // Per-agent override of which credential each tool uses when more than one
-  // is configured for the tool's integration. JSON-encoded
-  // `{ [toolName]: credentialId }`. NULL/blank = no overrides (every tool
-  // resolves via the integration's default credential, preserving the
-  // legacy single-instance behaviour).
   tool_credentials: string | null;
-  // Legacy per-agent router fields retained for stored-config compatibility.
-  // usage_strategy is authoritative at runtime.
   router_policy: string | null;
   router_enabled: number | null;
   usage_strategy: string | null;
@@ -93,12 +67,6 @@ export interface AgentTierProportions {
   facts: number;
 }
 
-/**
- * Parse the JSON-encoded per-agent override of context tier proportions.
- * Returns `null` for NULL, blank, malformed JSON, or any payload that
- * doesn't have three finite non-negative numeric fields. Callers fall
- * back to the model config's value (or built-in defaults) on null.
- */
 export function getAgentTierProportions(row: AgentConfigRow): AgentTierProportions | null {
   const parsed = parseJsonObjectColumn(row.context_tier_proportions);
   if (!parsed) return null;
@@ -111,10 +79,6 @@ export function getAgentTierProportions(row: AgentConfigRow): AgentTierProportio
 }
 
 export function listAgentConfigs(): AgentConfigRow[] {
-  // Default agent always first; then by each agent's latest activity.
-  // `threads.updated_at` is bumped on every turn (touchThread), so aggregating
-  // message history here was a full scan of `messages` (1.9s measured) to
-  // derive a fact the threads table already stores.
   return queryAll<AgentConfigRow>(
     `SELECT a.*
      FROM agent_configs a
@@ -160,41 +124,21 @@ export interface UpsertAgentInput {
   voice_model?: string;
   voice_name?: string;
   voice_stt_model?: string;
-  /** ADR-0131 voice input engine; omit to keep the row's value. */
   voice_stt_engine?: SttEngine;
   voice_auto_speak?: boolean;
-  /** ADR-0132 device voice key; '' (or omit) = the device default. */
   voice_browser_voice?: string;
   harness_id?: string | null;
   delegate_targets?: string[];
-  // ADR-0043. Pass `null` to clear the override and inherit from the model.
-  // Pass `undefined` to keep whatever's already on the row (PATCH semantics).
   context_tier_proportions?: AgentTierProportions | null;
-  // Per-agent action-claim check override. `null` = clear the override
-  // (inherit env). `undefined` = keep existing.
   anti_hallucination_mode?: "off" | "regex" | "model" | null;
   anti_hallucination_model_config?: string | null;
-  // Citation strictness ('off' | 'informational' | 'standard' | 'strict').
-  // `undefined` = keep existing.
   citation_strictness?: CitationStrictness;
-  // Per-tool credential overrides (`{ toolName: credentialId }`). `undefined`
-  // = keep existing. An empty object clears every override; missing keys
-  // fall back to the integration's default credential at call time.
   tool_credentials?: Record<string, string>;
-  // Deprecated legacy router field; usage_strategy is authoritative at runtime.
   router_policy?: "cheap" | "fast" | "balanced" | "quality" | null;
-  // Deprecated legacy router field; usage_strategy is authoritative at runtime.
   router_enabled?: boolean | null;
   usage_strategy?: "cost_saving" | "fast" | "balanced" | "high_reasoning" | null;
 }
 
-/**
- * Parse the agent's tool allowlist (`tools` column, stored as a JSON string).
- * Returns an empty array on NULL/blank/malformed JSON — same defensive shape
- * as parseDelegateTargets. Callers that previously did `JSON.parse(cfg.tools)`
- * inline should switch to this getter so the serialization contract stays
- * owned by this store.
- */
 export function getAgentTools(cfg: Pick<AgentConfigRow, "tools"> | null | undefined): string[] {
   return parseJsonArrayColumn(cfg?.tools).filter(isNonEmptyString);
 }
@@ -206,20 +150,10 @@ export function compareAndSetAgentTools(id: string, expected: string, tools: str
   if (expected !== JSON.stringify([...new Set(tools)])) notifyAdvertisementSourceChanged(id);
 }
 
-/**
- * Parse the JSON-encoded delegate whitelist into a deduped string[]. Returns
- * an empty array for NULL, blank, or malformed JSON (delegation is opt-in).
- */
 export function parseDelegateTargets(raw: string | null | undefined): string[] {
   return Array.from(new Set(parseJsonArrayColumn(raw).filter(isNonEmptyString)));
 }
 
-/**
- * Parse the per-agent `{ toolName: credentialId }` override map stored in
- * the `tool_credentials` column. Returns an empty record on NULL / blank /
- * malformed JSON / non-string entries so downstream code can treat the
- * result as a plain lookup without further validation.
- */
 export function getAgentToolCredentials(
   cfg: Pick<AgentConfigRow, "tool_credentials"> | null | undefined,
 ): Record<string, string> {
@@ -240,7 +174,6 @@ function resolveEnumOverride(
   return incoming !== null && choices.includes(incoming) ? incoming : null;
 }
 
-/** Boolean column: `undefined` keeps the stored value (PATCH semantics). */
 function resolveFlag(incoming: boolean | undefined, existing: number | undefined, fallback: number): number {
   if (incoming === undefined) return existing ?? fallback;
   return incoming ? 1 : 0;
@@ -253,20 +186,13 @@ function resolveAgentConfigValues(input: UpsertAgentInput, existing: AgentConfig
   const empathy = input.adaptive_empathy ?? existing?.adaptive_empathy ?? DEFAULT_PERSONA_STYLE.empathy;
   const expressiveness = input.adaptive_expressiveness ?? existing?.adaptive_expressiveness ?? DEFAULT_PERSONA_STYLE.expressiveness;
   const verbosity = input.adaptive_verbosity ?? existing?.adaptive_verbosity ?? DEFAULT_PERSONA_STYLE.verbosity;
-  // harness_id: explicit `undefined` means "keep existing"; explicit `null`
-  // means "use the global default". Empty string is normalised to null too,
-  // matching how the AgentEditor sends "" for the inherit option.
   const harnessId =
     input.harness_id === undefined
       ? (existing?.harness_id ?? null)
       : (input.harness_id && input.harness_id.length > 0 ? input.harness_id : null);
-  // delegate_targets: undefined = keep existing; explicit empty array clears.
   const delegateTargets = input.delegate_targets === undefined
     ? (existing?.delegate_targets ?? null)
     : JSON.stringify(Array.from(new Set(input.delegate_targets.filter((id) => id && id !== input.id))));
-  // context_tier_proportions: undefined = keep existing; null = clear and
-  // inherit from the model; object = serialise as JSON. Negative values are
-  // clamped to 0 so the upsert can't poison the column with bad data.
   const tierProportions =
     input.context_tier_proportions === undefined
       ? (existing?.context_tier_proportions ?? null)
@@ -277,9 +203,6 @@ function resolveAgentConfigValues(input: UpsertAgentInput, existing: AgentConfig
             warm: Math.max(0, Number(input.context_tier_proportions.warm) || 0),
             facts: Math.max(0, Number(input.context_tier_proportions.facts) || 0),
           });
-  // Anti-hallucination override: `undefined` keeps existing; `null` clears
-  // the override (inherits env). Empty-string model is normalised to null
-  // so the editor can ship "" for the inherit option.
   const antiHallucMode = resolveEnumOverride(
     input.anti_hallucination_mode, existing?.anti_hallucination_mode, ["off", "regex", "model"],
   );
@@ -308,8 +231,6 @@ function resolveAgentConfigValues(input: UpsertAgentInput, existing: AgentConfig
   const warmSummaryLimit = Number.isFinite(requestedWarmSummaryLimit)
     ? Math.max(0, Math.floor(requestedWarmSummaryLimit))
     : existing?.warm_summary_limit ?? 50;
-  // ADR-0131: unknown values fall back to the pre-existing Gemini path rather
-  // than failing the whole upsert.
   const sttEngine = normalizeSttEngine(input.voice_stt_engine ?? existing?.voice_stt_engine);
   return {
     created_at, mbti, strength, empathy, expressiveness, verbosity,
@@ -391,32 +312,16 @@ function serialiseToolCredentials(
   existing: string | null,
 ): string | null {
   if (input === undefined) return existing;
-  const cleaned: Record<string, string> = {};
-  for (const [k, v] of Object.entries(input)) {
-    if (typeof k === "string" && k.length > 0 && typeof v === "string" && v.length > 0) {
-      cleaned[k] = v;
-    }
-  }
-  if (Object.keys(cleaned).length === 0) return null;
-  return JSON.stringify(cleaned);
+  const cleaned = Object.entries(input).filter(([k, v]) => isNonEmptyString(k) && isNonEmptyString(v));
+  return cleaned.length === 0 ? null : JSON.stringify(Object.fromEntries(cleaned));
 }
 
-
-/**
- * Remove deleted tool ids from every agent's allowlist and per-tool credential
- * overrides in one transaction. Blank ids and ids no agent references are
- * ignored; the return value counts agent rows whose stored config changed.
- * Empty (or blank-only) input is a no-op that does not touch the database.
- */
 export function removeToolsFromAgentConfigs(names: readonly string[]): number {
   const removed = new Set(names.filter((name) => typeof name === "string" && name.trim().length > 0));
   if (removed.size === 0) return 0;
   return withDbTransaction(() => {
-    const db = getDb();
-    const rows = db
-      .prepare("SELECT id, tools, tool_credentials FROM agent_configs")
-      .all() as Array<Pick<AgentConfigRow, "id" | "tools" | "tool_credentials">>;
-    const update = db.prepare("UPDATE agent_configs SET tools=?, tool_credentials=?, updated_at=? WHERE id=?");
+    const rows = queryAll<Pick<AgentConfigRow, "id" | "tools" | "tool_credentials">>("SELECT id, tools, tool_credentials FROM agent_configs");
+    const update = getDb().prepare("UPDATE agent_configs SET tools=?, tool_credentials=?, updated_at=? WHERE id=?");
     const t = now();
     let changed = 0;
     for (const row of rows) {
@@ -429,14 +334,8 @@ export function removeToolsFromAgentConfigs(names: readonly string[]): number {
       );
       const credentialsChanged = Object.keys(nextCredentials).length !== Object.keys(credentials).length;
       if (!toolsChanged && !credentialsChanged) continue;
-      update.run(
-        toolsChanged ? JSON.stringify(nextTools) : row.tools,
-        credentialsChanged
-          ? (Object.keys(nextCredentials).length === 0 ? null : JSON.stringify(nextCredentials))
-          : row.tool_credentials,
-        t,
-        row.id,
-      );
+      const nextCredentialsJson = Object.keys(nextCredentials).length === 0 ? null : JSON.stringify(nextCredentials);
+      update.run(toolsChanged ? JSON.stringify(nextTools) : row.tools, credentialsChanged ? nextCredentialsJson : row.tool_credentials, t, row.id);
       if (toolsChanged) notifyAdvertisementSourceChanged(row.id);
       changed += 1;
     }
@@ -444,20 +343,11 @@ export function removeToolsFromAgentConfigs(names: readonly string[]): number {
   });
 }
 
-/**
- * Drop `delegate_targets` entries that do not name an existing agent row.
- * Runs at launch so a deleted agent cannot linger in a surviving agent's
- * delegation allowlist. Idempotent: a second call finds nothing to repair.
- * Returns the number of agent rows changed and the number of ids removed.
- */
 export function repairDanglingDelegateTargets(): { agents: number; targets: number } {
   return withDbTransaction(() => {
-    const db = getDb();
-    const rows = db
-      .prepare("SELECT id, delegate_targets FROM agent_configs")
-      .all() as Array<Pick<AgentConfigRow, "id" | "delegate_targets">>;
+    const rows = queryAll<Pick<AgentConfigRow, "id" | "delegate_targets">>("SELECT id, delegate_targets FROM agent_configs");
     const existing = new Set(rows.map((row) => row.id));
-    const update = db.prepare("UPDATE agent_configs SET delegate_targets=?, updated_at=? WHERE id=?");
+    const update = getDb().prepare("UPDATE agent_configs SET delegate_targets=?, updated_at=? WHERE id=?");
     const t = now();
     let agents = 0;
     let targets = 0;
@@ -475,16 +365,12 @@ export function repairDanglingDelegateTargets(): { agents: number; targets: numb
 
 export function deleteAgentConfig(id: string): boolean {
   return withDbTransaction(() => {
-    const db = getDb();
     if (runSql("DELETE FROM agent_configs WHERE id=?", id) === 0) return false;
     deleteAdvertisement(id);
     notifyAdvertisementSourceChanged(id);
-    // Strip the deleted id from surviving agents' delegate allowlists so a
-    // stale target cannot be selected for delegation.
-    const rows = db
-      .prepare("SELECT id, delegate_targets FROM agent_configs WHERE delegate_targets IS NOT NULL")
-      .all() as Array<Pick<AgentConfigRow, "id" | "delegate_targets">>;
-    const update = db.prepare("UPDATE agent_configs SET delegate_targets=?, updated_at=? WHERE id=?");
+    const rows = queryAll<Pick<AgentConfigRow, "id" | "delegate_targets">>(
+      "SELECT id, delegate_targets FROM agent_configs WHERE delegate_targets IS NOT NULL");
+    const update = getDb().prepare("UPDATE agent_configs SET delegate_targets=?, updated_at=? WHERE id=?");
     const t = now();
     for (const row of rows) {
       const targets = parseDelegateTargets(row.delegate_targets);
@@ -496,23 +382,13 @@ export function deleteAgentConfig(id: string): boolean {
 }
 
 export function generateAgentId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   const suffix = Math.random().toString(36).slice(2, 6);
   return slug ? `${slug}-${suffix}` : `agent-${suffix}`;
 }
 
 const DUPLICATE_RESET_COLUMNS = new Set(["id", "name", "is_default", "created_at", "updated_at"]);
 
-/**
- * Copy an agent's full configuration into a new, non-default agent so the
- * user can reuse a tuned setup as a starting point. Columns are discovered
- * from the table so settings added later are copied too. Conversation state
- * (threads, messages) is never copied. Returns null if the source is missing.
- */
 export function duplicateAgentConfig(sourceId: string, name?: string): AgentConfigRow | null {
   return withDbTransaction(() => {
     const source = getAgentConfig(sourceId);
@@ -520,7 +396,6 @@ export function duplicateAgentConfig(sourceId: string, name?: string): AgentConf
     const db = getDb();
     const newName = name?.trim() || `${source.name} (copy)`;
     let id = generateAgentId(newName);
-    // INSERT would fail on a collision, but never silently replace (unlike upsert).
     while (getAgentConfig(id)) id = generateAgentId(newName);
     const columns = (db.prepare("PRAGMA table_info(agent_configs)").all() as Array<{ name: string }>)
       .map((c) => c.name)
@@ -537,49 +412,23 @@ export function duplicateAgentConfig(sourceId: string, name?: string): AgentConf
   });
 }
 
-// ── ADR-0022: per-agent message-channel display filters ─────────────────
-// Canonical channel keys mirrored in `hooks/useMessageFilters.ts`. Kept
-// in sync there by importing this constant — single source of truth.
 export const DISPLAY_FILTER_KEYS = [
-  "scheduled_task",
-  "watcher",
-  "bridge",
-  "extension",
-  "page_capture",
-  "synthetic",
-  "tool_use",
-  "thinking",
+  "scheduled_task", "watcher", "bridge", "extension", "page_capture", "synthetic", "tool_use", "thinking",
 ] as const;
 export type DisplayFilterKey = (typeof DISPLAY_FILTER_KEYS)[number];
 export type DisplayFilters = Record<DisplayFilterKey, boolean>;
 
-export const DISPLAY_FILTER_DEFAULTS: DisplayFilters = {
-  scheduled_task: true,
-  watcher: true,
-  bridge: true,
-  extension: true,
-  page_capture: true,
-  synthetic: true,
-  tool_use: true,
-  thinking: true,
-};
+export const DISPLAY_FILTER_DEFAULTS = Object.fromEntries(DISPLAY_FILTER_KEYS.map((key) => [key, true])) as DisplayFilters;
 
 function parseDisplayFilters(raw: string | null | undefined): DisplayFilters {
-  // Merge over defaults so newly-added channels stay visible on old rows.
   return { ...DISPLAY_FILTER_DEFAULTS, ...(raw ? parseJsonSafe<Partial<DisplayFilters>>(raw) : undefined) };
 }
 
 export function getAgentDisplayFilters(id: string): DisplayFilters | null {
   const row = getAgentConfig(id);
-  if (!row) return null;
-  return parseDisplayFilters(row.display_filters);
+  return row ? parseDisplayFilters(row.display_filters) : null;
 }
 
-/**
- * Merge a partial filter map into the agent's stored prefs. Pass `null` to
- * reset to defaults (clears the column). Safe against concurrent toggles
- * from multiple browser tabs because the merge happens server-side.
- */
 export function updateAgentDisplayFilters(
   id: string,
   patch: Partial<DisplayFilters> | null,
@@ -590,8 +439,7 @@ export function updateAgentDisplayFilters(
     runSql("UPDATE agent_configs SET display_filters=NULL, updated_at=? WHERE id=?", now(), id);
     return { ...DISPLAY_FILTER_DEFAULTS };
   }
-  const current = parseDisplayFilters(row.display_filters);
-  const next: DisplayFilters = { ...current };
+  const next = parseDisplayFilters(row.display_filters);
   for (const k of DISPLAY_FILTER_KEYS) {
     if (k in patch && typeof patch[k] === "boolean") next[k] = patch[k] as boolean;
   }

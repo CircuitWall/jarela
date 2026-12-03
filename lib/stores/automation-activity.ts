@@ -58,31 +58,15 @@ export function listRecentMaterialAutomationActivities(
   );
   const material = rows
     .map((row) => parseActivity(row.metadata))
-    .filter((activity): activity is AutomationActivityMetadata => (
-      activity?.state === "complete"
-      && (
-        activity.disposition === "action"
-        || activity.disposition === "needs_approval"
-        || activity.disposition === "failed"
-      )
-    ));
+    .filter((activity): activity is AutomationActivityMetadata => activity?.state === "complete"
+      && (activity.disposition === "action" || activity.disposition === "needs_approval" || activity.disposition === "failed"));
   return material.slice(0, limit);
 }
 
-const AUTOMATION_ACTIVITY_SOURCES: readonly AutomationActivitySource[] = [
-  "scheduled_task",
-  "watcher",
-  "bridge",
-];
+const AUTOMATION_ACTIVITY_SOURCES: readonly AutomationActivitySource[] = ["scheduled_task", "watcher", "bridge"];
 const DEFAULT_AUTOMATION_ACTIVITY_LIMIT = 20;
 const MAX_AUTOMATION_ACTIVITY_LIMIT = 100;
 
-/**
- * Read completed automation ledger rows newest first. This is the
- * cross-source, cross-thread reader behind `list_automation_activity`; the
- * per-thread `listRecentMaterialAutomationActivities` above stays scoped to
- * chat context. No schema or write path is involved.
- */
 export function listAutomationActivities(
   options: ListAutomationActivitiesOptions = {},
 ): AutomationActivityRecord[] {
@@ -96,17 +80,11 @@ export function listAutomationActivities(
     `CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.automation_activity.state') END = 'complete'`,
   ];
   const params: Array<string | number> = [...sourceKinds];
-  if (options.sourceId) {
-    conditions.push(
-      `CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.automation_activity.source_id') END = ?`,
-    );
-    params.push(options.sourceId);
-  }
-  if (options.disposition) {
-    conditions.push(
-      `CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.automation_activity.disposition') END = ?`,
-    );
-    params.push(options.disposition);
+  for (const field of ["source_id", "disposition"] as const) {
+    const value = field === "source_id" ? options.sourceId : options.disposition;
+    if (!value) continue;
+    conditions.push(`CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.automation_activity.${field}') END = ?`);
+    params.push(value);
   }
   params.push(limit);
 
@@ -119,13 +97,10 @@ export function listAutomationActivities(
     ...params,
   );
 
-  const records: AutomationActivityRecord[] = [];
-  for (const row of rows) {
+  return rows.flatMap((row) => {
     const activity = parseActivity(row.metadata);
-    if (!activity) continue;
-    records.push({ messageId: row.msg_id, threadId: row.thread_id, createdAt: row.created_at, activity });
-  }
-  return records;
+    return activity ? [{ messageId: row.msg_id, threadId: row.thread_id, createdAt: row.created_at, activity }] : [];
+  });
 }
 
 const now = () => new Date().toISOString();
@@ -148,10 +123,9 @@ function activityContent(activity: AutomationActivityMetadata): string {
 
 function parseActivity(raw: string | null | undefined): AutomationActivityMetadata | null {
   const activity = parseJsonObjectColumn(raw)?.automation_activity as AutomationActivityMetadata | undefined;
-  if (activity?.version !== 1 || typeof activity.source_id !== "string" || typeof activity.source_kind !== "string") {
-    return null;
-  }
-  return activity;
+  return activity?.version === 1 && typeof activity.source_id === "string" && typeof activity.source_kind === "string"
+    ? activity
+    : null;
 }
 
 function getActivityMessage(messageId: string): MessageRow | null {
@@ -159,9 +133,7 @@ function getActivityMessage(messageId: string): MessageRow | null {
 }
 
 function writeActivity(messageId: string, activity: AutomationActivityMetadata): void {
-  updateMessageContent(messageId, activityContent(activity), {
-    metadata: { automation_activity: activity },
-  });
+  updateMessageContent(messageId, activityContent(activity), { metadata: { automation_activity: activity } });
 }
 
 export function createAutomationActivity(input: CreateAutomationActivityInput): MessageRow {
@@ -177,14 +149,7 @@ export function createAutomationActivity(input: CreateAutomationActivityInput): 
     last_at: timestamp,
     ...(input.detail ? { detail: input.detail } : {}),
   };
-  const row = addMessage(
-    input.threadId,
-    "assistant",
-    activityContent(activity),
-    null,
-    input.sourceKind,
-    { automation_activity: activity },
-  );
+  const row = addMessage(input.threadId, "assistant", activityContent(activity), null, input.sourceKind, { automation_activity: activity });
   touchThread(input.threadId);
   return row;
 }
@@ -196,12 +161,7 @@ export function updateAutomationActivity(
   const row = getActivityMessage(messageId);
   const existing = parseActivity(row?.metadata);
   if (!row || !existing) return null;
-  const activity: AutomationActivityMetadata = {
-    ...existing,
-    ...patch,
-    last_at: now(),
-  };
-  writeActivity(messageId, activity);
+  writeActivity(messageId, { ...existing, ...patch, last_at: now() });
   touchThread(row.thread_id);
   return getActivityMessage(messageId);
 }
@@ -220,22 +180,10 @@ function collapseNoAction(messageId: string): MessageRow | null {
     currentRow.thread_id, currentRow.msg_id,
   );
 
-  let priorRow: MessageRow | null = null;
-  let prior: AutomationActivityMetadata | null = null;
-  for (const row of priorRows) {
-    const activity = parseActivity(row.metadata);
-    if (!activity) break;
-    if (
-      activity.source_kind === current.source_kind
-      && activity.source_id === current.source_id
-      && activity.disposition === "no_action"
-    ) {
-      priorRow = row;
-      prior = activity;
-    }
-    break;
-  }
-  if (!priorRow || !prior) return currentRow;
+  const priorRow = priorRows[0];
+  const prior = priorRow ? parseActivity(priorRow.metadata) : null;
+  if (!prior || prior.source_kind !== current.source_kind || prior.source_id !== current.source_id
+    || prior.disposition !== "no_action") return currentRow;
 
   const merged: AutomationActivityMetadata = {
     ...prior,
@@ -248,7 +196,7 @@ function collapseNoAction(messageId: string): MessageRow | null {
   };
 
   withDbTransaction(() => {
-    updateMessageContent(priorRow!.msg_id, activityContent(merged), {
+    updateMessageContent(priorRow.msg_id, activityContent(merged), {
       created_at: currentRow.created_at,
       metadata: { automation_activity: merged },
     });
@@ -260,14 +208,9 @@ function collapseNoAction(messageId: string): MessageRow | null {
 
 export function finalizeAutomationActivity(
   messageId: string,
-  input: Omit<UpdateAutomationActivityInput, "state"> & {
-    disposition: AutomationActivityDisposition;
-  },
+  input: Omit<UpdateAutomationActivityInput, "state"> & { disposition: AutomationActivityDisposition },
 ): MessageRow | null {
-  const row = updateAutomationActivity(messageId, {
-    ...input,
-    state: "complete",
-  });
+  const row = updateAutomationActivity(messageId, { ...input, state: "complete" });
   if (!row || input.disposition !== "no_action") return row;
   return collapseNoAction(messageId);
 }

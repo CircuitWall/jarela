@@ -24,14 +24,8 @@ function parsePayload(raw: string): WorkspaceTreeScan | null {
   }
 }
 
-export function getWorkspaceTreeScan(
-  cacheKey: string,
-  nowMs = Date.now(),
-  ttlMs = WORKSPACE_SCAN_CACHE_TTL_MS,
-): CachedWorkspaceTreeScan | null {
-  const row = queryOne<{ payload: string; scanned_at: string }>(
-    "SELECT payload, scanned_at FROM workspace_scan_cache WHERE cache_key=?", cacheKey,
-  );
+export function getWorkspaceTreeScan(cacheKey: string, nowMs = Date.now(), ttlMs = WORKSPACE_SCAN_CACHE_TTL_MS): CachedWorkspaceTreeScan | null {
+  const row = queryOne<{ payload: string; scanned_at: string }>("SELECT payload, scanned_at FROM workspace_scan_cache WHERE cache_key=?", cacheKey);
   if (!row) return null;
   const scannedAtMs = Date.parse(row.scanned_at);
   const fresh = Number.isFinite(scannedAtMs) && nowMs >= scannedAtMs && nowMs - scannedAtMs <= ttlMs;

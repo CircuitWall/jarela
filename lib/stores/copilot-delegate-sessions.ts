@@ -1,11 +1,3 @@
-// Per-project Copilot session id for `copilot_delegate` (ADR-0120).
-//
-// The Copilot SDK persists session state on disk; this store only remembers
-// which session belongs to a workspace/feature so follow-up calls resume the
-// same conversation instead of rebuilding context. Stored through the shared
-// memory store rather than a dedicated table: the value is a non-secret id and
-// no schema migration is worth a new table for it.
-
 import { parseJsonObjectColumn, queryOne, runSql } from "./sql";
 
 const NAMESPACE = "copilot-delegate-sessions";

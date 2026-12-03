@@ -38,10 +38,6 @@ export function canonicalMetadataProvider(provider: string): string {
   return canonical === "google-gemini" || canonical === "google" ? "gemini" : canonical;
 }
 
-/**
- * Remove persisted model-metadata observations. Used by tests and explicit
- * metadata resets; writes still go through `saveModelMetadata`.
- */
 export function clearModelMetadata(): void {
   runSql("DELETE FROM memory_store WHERE namespace=?", NAMESPACE);
 }
@@ -69,15 +65,6 @@ export function saveModelMetadata(observations: ModelMetadata[]): void {
   });
 }
 
-/**
- * Collect the capability facts persisted for a (provider, model_id) pair.
- *
- * Only keys in `CAPABILITY_KEYS` that the saved row actually observes become
- * facts; a missing observation is omitted rather than reported as `false`, so
- * the result can be passed straight to `resolveModelCapabilities` without
- * erasing the static heuristic. The matching metadata row is returned
- * alongside for provenance; both are empty/undefined when nothing matches.
- */
 export function observedCapabilityFacts(
   provider: string,
   modelId: string,
@@ -95,11 +82,6 @@ export function observedCapabilityFacts(
   return { facts, metadata };
 }
 
-/**
- * Resolve a saved (provider, model_id) pair through the single capability
- * resolver. Provider aliases are canonicalized at this boundary so persisted
- * metadata and the static heuristic see the same provider identity.
- */
 export function resolvedModelMetadata(provider: string, modelId: string, rows = listModelMetadata(provider)) {
   const observed = observedCapabilityFacts(provider, modelId, rows);
   return {

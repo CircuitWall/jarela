@@ -1,14 +1,7 @@
-// Non-secret configuration values for external tools.
-//
-// Unlike tool-secrets (ADR-0023), config values are NOT encrypted at rest —
-// they hold non-sensitive settings like base URLs, timeouts, or feature flags.
-// The actual value is returned directly (not masked) since it is not secret.
-//
-// Keys follow the same compound format as tool-secrets: `<toolName>:<slotKey>`.
-
 import { getMemory, putMemory, deleteMemory } from "@/lib/stores/memory";
 import { parseJsonSafe } from "@/lib/utils/json";
 
+// Plaintext by design: tool config is non-sensitive; secrets go to tool-secrets (ADR-0023).
 const NAMESPACE = "tool-config";
 const NAME_RE = /^[a-z0-9_-]+$/i;
 
@@ -48,12 +41,6 @@ export function deleteToolConfig(toolName: string, key: string): boolean {
   return deleteMemory(NAMESPACE, compoundKey(toolName, key));
 }
 
-// Returns each declared slot with its current persisted value (or null).
-// Unlike tool-secrets, the actual value is included — config is not secret.
-export function describeToolConfig(
-  toolName: string,
-  slots: ToolConfigSlot[],
-): Array<ToolConfigSlot & { value: string | null }> {
-  if (!validName(toolName)) return slots.map((s) => ({ ...s, value: null }));
+export function describeToolConfig(toolName: string, slots: ToolConfigSlot[]): Array<ToolConfigSlot & { value: string | null }> {
   return slots.map((s) => ({ ...s, value: getToolConfig(toolName, s.key) }));
 }

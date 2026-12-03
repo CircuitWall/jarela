@@ -3,10 +3,6 @@ import { withDbTransaction } from "@/lib/db/transaction";
 import type { DreamKind, DreamRunStatus } from "@/api/dreaming";
 import { queryAll, queryOne, runSql, parseJsonObjectColumn } from "./sql";
 
-// Per-agent dreaming state and the bounded dream journal (ADR-0135). State is
-// deliberately separate from agent_configs: it changes on background work and
-// must not invalidate agent-config caches or advertisement fingerprints.
-
 export interface AgentDreamStateRow {
   agent_id: string;
   enabled: number;
@@ -47,12 +43,6 @@ export function getAgentDreamState(agentId: string): AgentDreamStateRow | null {
   return queryOne<AgentDreamStateRow>(`SELECT ${STATE_COLUMNS} FROM agent_dream_state WHERE agent_id=?`, agentId);
 }
 
-/**
- * Create the default state row on first use. Callers validate that the agent
- * exists; the tables intentionally carry no foreign key to agent_configs
- * because that table is written with INSERT OR REPLACE, which would cascade a
- * delete on every agent edit. Orphaned rows are pruned by the dream sweep.
- */
 export function getOrCreateAgentDreamState(agentId: string): AgentDreamStateRow {
   const existing = getAgentDreamState(agentId);
   if (existing) return existing;
@@ -137,10 +127,7 @@ export interface FinishDreamRunInput {
 }
 
 export function finishDreamRun(id: string, input: FinishDreamRunInput): AgentDreamRunRow | null {
-  const serialized = input.stats === undefined || input.stats === null
-    ? null
-    : JSON.stringify(input.stats);
-  // Bound the column without producing a truncated, unparseable JSON string.
+  const serialized = input.stats === undefined || input.stats === null ? null : JSON.stringify(input.stats);
   const stats = serialized && serialized.length > 64 * 1024
     ? JSON.stringify({ truncated: true, bytes: serialized.length })
     : serialized;
@@ -149,14 +136,9 @@ export function finishDreamRun(id: string, input: FinishDreamRunInput): AgentDre
      SET status=?, finished_at=?, summary=?, stats=?, estimated_input_tokens=?,
          estimated_output_tokens=?, error=?
      WHERE id=?`,
-    input.status,
-    now(),
-    input.summary?.slice(0, 4_000) ?? null,
-    stats,
-    Math.max(0, Math.floor(input.estimated_input_tokens ?? 0)),
-    Math.max(0, Math.floor(input.estimated_output_tokens ?? 0)),
-    input.error?.slice(0, 2_000) ?? null,
-    id,
+    input.status, now(), input.summary?.slice(0, 4_000) ?? null, stats,
+    Math.max(0, Math.floor(input.estimated_input_tokens ?? 0)), Math.max(0, Math.floor(input.estimated_output_tokens ?? 0)),
+    input.error?.slice(0, 2_000) ?? null, id,
   );
   return getDreamRun(id);
 }
@@ -181,11 +163,6 @@ export function listRunningDreamRuns(): AgentDreamRunRow[] {
   return queryAll<AgentDreamRunRow>(`SELECT ${RUN_COLUMNS} FROM agent_dream_runs WHERE status='running' ORDER BY started_at ASC`);
 }
 
-/**
- * A process exit can leave a `running` row behind. Anything older than the
- * caller's deadline is dead: mark it failed so the journal and the scheduler
- * lock cannot disagree forever.
- */
 export function failInterruptedDreamRuns(olderThanISO: string): number {
   return runSql(
     `UPDATE agent_dream_runs
@@ -195,10 +172,6 @@ export function failInterruptedDreamRuns(olderThanISO: string): number {
   );
 }
 
-/**
- * All started attempts, including failures. The daily light budget must count
- * failed attempts too, otherwise a provider outage can retry all day.
- */
 export function countDreamRunsSince(agentId: string, kind: DreamKind, sinceISO: string): number {
   return queryOne<{ count: number }>(
     "SELECT COUNT(*) AS count FROM agent_dream_runs WHERE agent_id=? AND kind=? AND started_at >= ?",
@@ -206,7 +179,6 @@ export function countDreamRunsSince(agentId: string, kind: DreamKind, sinceISO: 
   )?.count ?? 0;
 }
 
-/** Failed attempts in the current idle window; used to stop retry storms. */
 export function countFailedDreamRunsSince(agentId: string, kind: DreamKind, sinceISO: string): number {
   return queryOne<{ count: number }>(
     "SELECT COUNT(*) AS count FROM agent_dream_runs WHERE agent_id=? AND kind=? AND started_at >= ? AND status='failed'",
@@ -228,7 +200,6 @@ export interface PruneDreamRunsOptions {
   now?: Date;
 }
 
-/** Bounded growth for the journal: age first, then a per-agent row cap. */
 export function pruneDreamRuns(options: PruneDreamRunsOptions = {}): number {
   const keepPerAgent = Math.max(10, Math.min(Math.floor(options.keepPerAgent ?? 200), 5_000));
   const retentionDays = Math.max(1, Math.min(Math.floor(options.retentionDays ?? 90), 3_650));
@@ -250,10 +221,6 @@ export function pruneDreamRuns(options: PruneDreamRunsOptions = {}): number {
   });
 }
 
-/**
- * Remove state and journal rows whose agent no longer exists. This is the
- * referential-integrity replacement for a cascading FK (see the store header).
- */
 export function pruneOrphanedDreamRows(): number {
   return withDbTransaction(() => {
     const runs = runSql("DELETE FROM agent_dream_runs WHERE agent_id NOT IN (SELECT id FROM agent_configs)");
@@ -266,14 +233,12 @@ export function parseDreamRunStats(row: Pick<AgentDreamRunRow, "stats">): Record
   return parseJsonObjectColumn(row.stats);
 }
 
-/** Local-day start, used for the per-agent light-dream run/token budgets. */
 export function startOfLocalDay(now: Date = new Date()): string {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   return start.toISOString();
 }
 
-/** Test seam. Never called from production code. */
 export function __resetAgentDreamsForTests(): void {
   runSql("DELETE FROM agent_dream_runs");
   runSql("DELETE FROM agent_dream_state");

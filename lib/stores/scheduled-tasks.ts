@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CronExpressionParser } from "cron-parser";
-import { patchScriptReaction, resolveReaction, type ReactionKind, type ResolvedReaction } from "./reaction-shared";
+import { patchReaction, resolveReaction, type ReactionKind } from "./reaction-shared";
 import { queryAll, queryOne, runSql } from "./sql";
 import { errorMessage } from "@/lib/utils/error";
 
@@ -17,15 +17,7 @@ export interface ScheduledTaskRow {
   last_run_at: string | null;
   last_error: string | null;
   enabled: number;         // 0 | 1
-  // When 1 the scheduler wraps the prompt with a "reply only if material"
-  // directive and a NO_REPLY sentinel; NO_REPLY/empty assistant turns are
-  // dropped. Visibility is handled at the UI layer via the chat-panel
-  // category-filter toolbar (firings are tagged `scheduled_task`).
   silent: number;          // 0 | 1
-  // ADR-0032 — discriminated reaction. 'agent_prompt' (default) runs the
-  // agent with `prompt`; 'script' runs a registered reaction.* script
-  // with no LLM round-trip. The other branch's columns are forced NULL
-  // by the store layer (see resolveReaction in reaction-shared.ts).
   reaction_kind: ReactionKind;
   reaction_script: string | null;
   reaction_script_args: string | null; // JSON-encoded record
@@ -39,7 +31,6 @@ const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{
 
 export function computeNextRun(kind: ScheduleKind, schedule: string, after: Date = new Date()): Date {
   if (kind === "once") {
-    // Date() also accepts loose strings such as cron expressions, so require ISO 8601 date + time.
     const ts = ISO_DATE_TIME.test(schedule.trim()) ? new Date(schedule) : new Date(Number.NaN);
     if (Number.isNaN(ts.getTime())) throw new Error(`Invalid ISO timestamp: ${schedule}`);
     return ts;
@@ -51,13 +42,11 @@ export function computeNextRun(kind: ScheduleKind, schedule: string, after: Date
 export interface CreateScheduledTaskInput {
   id?: string;
   agent_id: string;
-  // Required for kind='agent_prompt'; ignored (stored as "") for kind='script'.
   prompt?: string;
   description?: string;
   kind: ScheduleKind;
   schedule: string;
   silent?: boolean;
-  // ADR-0032 — discriminated reaction. Same shape as the watcher store.
   reaction_kind?: ReactionKind;
   reaction_script?: string | null;
   reaction_script_args?: Record<string, unknown> | null;
@@ -68,21 +57,11 @@ export function createScheduledTask(input: CreateScheduledTaskInput): ScheduledT
   const t = now();
   const next = computeNextRun(input.kind, input.schedule).toISOString();
   const silent = input.silent ? 1 : 0;
-  const reaction = resolveReaction({
-    reaction_kind: input.reaction_kind,
-    // Scheduled tasks don't carry a reaction_prompt override — the firing
-    // prompt is `input.prompt` itself when kind='agent_prompt'. Pass null
-    // so resolveReaction normalises it consistently.
-    reaction_prompt: null,
-    reaction_script: input.reaction_script,
-    reaction_script_args: input.reaction_script_args,
-  });
+  const { reaction_kind, reaction_script, reaction_script_args } = input;
+  const reaction = resolveReaction({ reaction_kind, reaction_prompt: null, reaction_script, reaction_script_args });
   if (reaction.kind === "agent_prompt" && !input.prompt?.trim()) {
     throw new Error("prompt is required when reaction_kind='agent_prompt'");
   }
-  // For kind='script' we still need a non-NULL value in the prompt column
-  // (NOT NULL constraint stays). Empty string is the agreed sentinel; the
-  // discriminator decides whether prompt is read.
   const prompt = reaction.kind === "script" ? (input.prompt ?? "") : input.prompt!;
   runSql(
     `INSERT INTO scheduled_tasks
@@ -123,51 +102,26 @@ export interface UpdateScheduledTaskInput {
   schedule?: string;
   enabled?: boolean;
   silent?: boolean;
-  // ADR-0032 — same discriminated-union semantics as updateWatcher:
-  // explicit reaction_kind does a full replace; absent kind allows
-  // kind-preserving patch of the matching branch's fields.
   reaction_kind?: ReactionKind;
   reaction_script?: string | null;
   reaction_script_args?: Record<string, unknown> | null;
 }
 
-// Patch an existing task. Only the supplied fields are touched; the rest
-// stay as-is. Changing `kind` or `schedule` recomputes `next_run_at`
-// against the new value so the scheduler picks the right next firing.
 export function updateScheduledTask(id: string, patch: UpdateScheduledTaskInput): ScheduledTaskRow | null {
   const existing = getScheduledTask(id);
   if (!existing) return null;
   const nextKind = patch.kind ?? existing.kind;
   const nextSchedule = patch.schedule ?? existing.schedule;
   const t = now();
-  // If the schedule (kind or expression) changed, validate + recompute. If
-  // it didn't change we keep the existing next_run_at so a simple prompt
-  // edit doesn't accidentally re-arm an already-overdue task.
-  let nextRunAt = existing.next_run_at;
-  if (patch.kind !== undefined || patch.schedule !== undefined) {
-    nextRunAt = computeNextRun(nextKind, nextSchedule, new Date(t)).toISOString();
-  }
+  const nextRunAt = patch.kind !== undefined || patch.schedule !== undefined
+    ? computeNextRun(nextKind, nextSchedule, new Date(t)).toISOString()
+    : existing.next_run_at;
+  const { reaction_kind, reaction_script, reaction_script_args } = patch;
+  const reaction = patchReaction(
+    { ...existing, reaction_prompt: null },
+    { reaction_kind, reaction_prompt: undefined, reaction_script, reaction_script_args },
+  );
 
-  // Compute the reaction columns. Two cases mirroring updateWatcher:
-  //  1. patch.reaction_kind is set → fully resolve as a new reaction.
-  //  2. patch.reaction_kind is absent → keep existing kind, allow the
-  //     matching branch's field to be patched.
-  let reaction: ResolvedReaction;
-  if (patch.reaction_kind !== undefined) {
-    reaction = resolveReaction({
-      reaction_kind: patch.reaction_kind,
-      reaction_prompt: null,
-      reaction_script: patch.reaction_script,
-      reaction_script_args: patch.reaction_script_args,
-    });
-  } else if (existing.reaction_kind === "script") {
-    reaction = patchScriptReaction(existing, patch);
-  } else {
-    reaction = { kind: "agent_prompt", prompt: null, script: null, scriptArgs: null };
-  }
-
-  // Prompt column constraint: must be non-NULL. For kind='script' we keep
-  // whatever was there (or "" if switching from script with empty existing).
   const nextPrompt = patch.prompt !== undefined
     ? patch.prompt
     : (reaction.kind === "agent_prompt" && existing.reaction_kind === "script"
@@ -182,36 +136,18 @@ export function updateScheduledTask(id: string, patch: UpdateScheduledTaskInput)
        agent_id=?, prompt=?, description=?, kind=?, schedule=?, next_run_at=?, enabled=?, silent=?, last_error=?,
        reaction_kind=?, reaction_script=?, reaction_script_args=?, updated_at=?
      WHERE id=?`,
-    patch.agent_id === undefined ? existing.agent_id : patch.agent_id,
-    nextPrompt,
-    patch.description === undefined ? existing.description : patch.description,
-    nextKind,
-    nextSchedule,
-    nextRunAt,
+    patch.agent_id === undefined ? existing.agent_id : patch.agent_id, nextPrompt,
+    patch.description === undefined ? existing.description : patch.description, nextKind, nextSchedule, nextRunAt,
     patch.enabled === undefined ? existing.enabled : (patch.enabled ? 1 : 0),
     patch.silent === undefined ? existing.silent : (patch.silent ? 1 : 0),
-    // Clear the last error whenever the user touches the task — they've
-    // presumably fixed whatever caused it.
-    null,
-    reaction.kind,
-    reaction.script,
-    reaction.scriptArgs,
-    t,
-    id,
+    null, reaction.kind, reaction.script, reaction.scriptArgs, t, id,
   );
   return getScheduledTask(id);
 }
 
-export function markTaskRan(
-  id: string,
-  kind: ScheduleKind,
-  schedule: string,
-  error?: string,
-  opts?: { success?: boolean },
-): void {
+export function markTaskRan(id: string, kind: ScheduleKind, schedule: string, error?: string, opts?: { success?: boolean }): void {
   const t = now();
   if (kind === "once") {
-    // One-shot tasks delete themselves after firing.
     deleteScheduledTask(id);
     return;
   }
@@ -219,25 +155,15 @@ export function markTaskRan(
   try {
     nextRun = computeNextRun(kind, schedule, new Date(t)).toISOString();
   } catch (e) {
-    // Invalid cron — disable the task to avoid a tight error loop.
     runSql("UPDATE scheduled_tasks SET enabled=0, last_run_at=?, last_error=?, updated_at=? WHERE id=?",
       t, `Cron parse failed: ${errorMessage(e)}`, t, id);
     return;
   }
-  // A cancelled/skipped/expired firing says nothing about health. Preserve the
-  // previous failure unless this run succeeded or recorded its own error.
-  const previousError = error === undefined && opts?.success !== true
-    ? (getScheduledTask(id)?.last_error ?? null)
-    : null;
+  const previousError = error === undefined && opts?.success !== true ? (getScheduledTask(id)?.last_error ?? null) : null;
   runSql("UPDATE scheduled_tasks SET last_run_at=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?",
     t, error ?? previousError, nextRun, t, id);
 }
 
-// Stamp `last_error` on due tasks the scheduler cannot run right now
-// (currently: at-rest key locked). Does NOT advance next_run_at, so the
-// rows stay due and fire as soon as the blocker clears. Only updates
-// rows whose last_error differs, so repeated locked ticks don't churn
-// updated_at or rewrite the row on every poll.
 export function markTasksDeferred(ids: string[], reason: string): number {
   if (ids.length === 0) return 0;
   const t = now();

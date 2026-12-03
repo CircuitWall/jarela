@@ -31,12 +31,7 @@ export function messageEmbeddingSourceHash(content: string): string {
   return createHash("sha256").update(extractEmbeddableText(content)).digest("hex");
 }
 
-export function enqueueMessageEmbeddingJob(
-  messageId: string,
-  content: string,
-  force = false,
-  attemptedSignature?: string | null,
-): string {
+export function enqueueMessageEmbeddingJob(messageId: string, content: string, force = false, attemptedSignature?: string | null): string {
   const sourceHash = messageEmbeddingSourceHash(content);
   const timestamp = now();
   const empty = extractEmbeddableText(content).trim().length === 0;
@@ -61,11 +56,7 @@ export function enqueueMessageEmbeddingJob(
   return sourceHash;
 }
 
-export function claimMessageEmbeddingJobs(
-  limit = 16,
-  leaseMs = 5 * 60_000,
-  nowMs = Date.now(),
-): ClaimedMessageEmbeddingJob[] {
+export function claimMessageEmbeddingJobs(limit = 16, leaseMs = 5 * 60_000, nowMs = Date.now()): ClaimedMessageEmbeddingJob[] {
   const db = getDb();
   return withDbTransaction(() => {
     const due = db.prepare(
@@ -85,7 +76,9 @@ export function claimMessageEmbeddingJobs(
        WHERE message_id=? AND source_hash=?
          AND ((state='pending' AND available_at_ms<=?) OR (state='processing' AND lease_until_ms<=?))`,
     );
-    return due.filter((job) => Number(claim.run(leaseUntil, now(), job.message_id, job.source_hash, nowMs, nowMs).changes) > 0).map((job) => ({ ...job, attempts: job.attempts + 1 }));
+    return due
+      .filter((job) => Number(claim.run(leaseUntil, now(), job.message_id, job.source_hash, nowMs, nowMs).changes) > 0)
+      .map((job) => ({ ...job, attempts: job.attempts + 1 }));
   });
 }
 

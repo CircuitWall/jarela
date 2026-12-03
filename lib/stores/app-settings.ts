@@ -56,7 +56,6 @@ export function setSkillExecutionPolicy(policy: SkillExecutionPolicy): SkillExec
     const recorded: SkillExecutionPolicy = {
       ...checked,
       trusted_revisions: checked.trusted_revisions.map((grant) => {
-        // Receipt identity and time belong to the server, never the submitted draft.
         const scope = SkillRevisionScopeSchema.strip().parse(grant);
         const existing = previous.trusted_revisions.find((prior) =>
           prior.revision === scope.revision && prior.agent_id === scope.agent_id && prior.workspace === scope.workspace
@@ -118,7 +117,6 @@ export function isLocalEmbeddingsEnabled(): boolean {
   return readJsonSetting<unknown>(DOCUMENT_LOCAL_EMBEDDINGS_KEY) === true;
 }
 
-/** Model signature that stored memory/message vectors were last aligned to. */
 export function getEmbeddingVectorsSignature(): string | null {
   const v = readJsonSetting<unknown>(EMBEDDING_VECTORS_SIGNATURE_KEY);
   return typeof v === "string" && v ? v : null;
@@ -142,10 +140,6 @@ export function setScreenLockIdleTimeoutMs(ms: number): void {
   writeJsonSetting(IDLE_TIMEOUT_KEY, ms);
 }
 
-// Outbound-redaction toggle (ADR-0064). Default ON: every read returns
-// true unless the user has explicitly persisted false. The setting is
-// global because the trust boundary it guards (what crosses to the LLM
-// provider) is uniform across agents.
 export function isRedactionEnabled(): boolean {
   return readJsonSetting<unknown>(REDACTION_ENABLED_KEY) !== false;
 }
@@ -154,9 +148,6 @@ export function setRedactionEnabled(enabled: boolean): void {
   writeJsonSetting(REDACTION_ENABLED_KEY, Boolean(enabled));
 }
 
-// Ambient surroundings toggle (ADR-0082). Default ON, same read shape as
-// redaction: only an explicit persisted `false` disables it. Guards whether
-// the server accepts foreground-tab pushes from the extension at all.
 export function isAmbientContextEnabled(): boolean {
   return readJsonSetting<unknown>(AMBIENT_CONTEXT_KEY) !== false;
 }
@@ -165,54 +156,49 @@ export function setAmbientContextEnabled(enabled: boolean): void {
   writeJsonSetting(AMBIENT_CONTEXT_KEY, Boolean(enabled));
 }
 
-// Document-index lifecycle (ADR-0133). Retention is opt-in: 0 keeps a
-// disabled source's chunks indefinitely, so re-enabling it stays instant.
 export const DEFAULT_DOCUMENT_INDEX_LIFECYCLE_SETTINGS: DocumentIndexLifecycleSettings = {
   purge_disabled_after_days: 0,
 };
 
+function readNormalized<T>(key: string, normalize: (input: Partial<T>) => T): T {
+  return normalize(readJsonSetting<Partial<T>>(key) ?? {});
+}
+
+function patchNormalized<T>(key: string, normalize: (input: Partial<T>) => T, input: Partial<T>): T {
+  const next = normalize({ ...readNormalized(key, normalize), ...input });
+  writeJsonSetting(key, next);
+  return next;
+}
+
 export function getDocumentIndexLifecycleSettings(): DocumentIndexLifecycleSettings {
-  const raw = readJsonSetting<Partial<DocumentIndexLifecycleSettings>>(DOCUMENT_INDEX_LIFECYCLE_KEY);
-  return normalizeDocumentIndexLifecycleSettings(raw ?? {});
+  return readNormalized(DOCUMENT_INDEX_LIFECYCLE_KEY, normalizeDocumentIndexLifecycleSettings);
 }
 
 export function setDocumentIndexLifecycleSettings(
   input: Partial<DocumentIndexLifecycleSettings>,
 ): DocumentIndexLifecycleSettings {
-  const next = normalizeDocumentIndexLifecycleSettings({ ...getDocumentIndexLifecycleSettings(), ...input });
-  writeJsonSetting(DOCUMENT_INDEX_LIFECYCLE_KEY, next);
-  return next;
+  return patchNormalized(DOCUMENT_INDEX_LIFECYCLE_KEY, normalizeDocumentIndexLifecycleSettings, input);
 }
 
-// Agent dreaming (ADR-0135). Defaults are intentionally generous: the weekly
-// deep budget is a ceiling for consolidation, not a spending target.
 export function getDreamingSettings(): DreamingSettings {
-  const raw = readJsonSetting<Partial<DreamingSettings>>(DREAMING_KEY);
-  return normalizeDreamingSettings(raw ?? {});
+  return readNormalized(DREAMING_KEY, normalizeDreamingSettings);
 }
 
 export function setDreamingSettings(input: DreamingSettingsPatch): DreamingSettings {
-  const next = normalizeDreamingSettings({ ...getDreamingSettings(), ...input });
-  writeJsonSetting(DREAMING_KEY, next);
-  return next;
+  return patchNormalized(DREAMING_KEY, normalizeDreamingSettings, input);
 }
 
 export function getArtifactLifecycleSettings(): ArtifactLifecycleSettings {
-  const raw = readJsonSetting<Partial<ArtifactLifecycleSettings>>(ARTIFACT_LIFECYCLE_KEY);
-  return normalizeArtifactLifecycleSettings(raw ?? {});
+  return readNormalized(ARTIFACT_LIFECYCLE_KEY, normalizeArtifactLifecycleSettings);
 }
 
 export function setArtifactLifecycleSettings(input: Partial<ArtifactLifecycleSettings>): ArtifactLifecycleSettings {
-  const next = normalizeArtifactLifecycleSettings({ ...getArtifactLifecycleSettings(), ...input });
-  writeJsonSetting(ARTIFACT_LIFECYCLE_KEY, next);
-  return next;
+  return patchNormalized(ARTIFACT_LIFECYCLE_KEY, normalizeArtifactLifecycleSettings, input);
 }
 
 export function getMemoryPolicy(): MemoryPolicy {
   const value = readJsonSetting<unknown>(MEMORY_POLICY_KEY);
-  return value === "important" || value === "detailed" || value === "balanced"
-    ? value
-    : DEFAULT_MEMORY_POLICY;
+  return value === "important" || value === "detailed" || value === "balanced" ? value : DEFAULT_MEMORY_POLICY;
 }
 
 export function setMemoryPolicy(value: MemoryPolicy): MemoryPolicy {
@@ -223,12 +209,8 @@ export function setMemoryPolicy(value: MemoryPolicy): MemoryPolicy {
 function normalizeDocumentIndexLifecycleSettings(
   input: Partial<DocumentIndexLifecycleSettings>,
 ): DocumentIndexLifecycleSettings {
-  const days = Number(input.purge_disabled_after_days);
-  return {
-    purge_disabled_after_days: Number.isFinite(days)
-      ? Math.max(0, Math.min(3650, Math.floor(days)))
-      : DEFAULT_DOCUMENT_INDEX_LIFECYCLE_SETTINGS.purge_disabled_after_days,
-  };
+  const fallback = DEFAULT_DOCUMENT_INDEX_LIFECYCLE_SETTINGS.purge_disabled_after_days;
+  return { purge_disabled_after_days: clampInt(input.purge_disabled_after_days, fallback, 0, 3650) };
 }
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -245,9 +227,7 @@ function normalizeDreamingSettings(input: Partial<DreamingSettings>): DreamingSe
     const value = input[key];
     return typeof value === "boolean" ? value : DREAMING_SETTINGS_DEFAULTS[key];
   };
-  const model = typeof input.deep_model_config_name === "string"
-    ? input.deep_model_config_name.trim().slice(0, 200)
-    : null;
+  const model = typeof input.deep_model_config_name === "string" ? input.deep_model_config_name.trim().slice(0, 200) : null;
   return {
     enabled: bool("enabled"),
     light_idle_minutes: int("light_idle_minutes", 15, 1440),
@@ -262,7 +242,7 @@ function normalizeDreamingSettings(input: Partial<DreamingSettings>): DreamingSe
     deep_document_budget_ms: int("deep_document_budget_ms", 10_000, 3_600_000),
     deep_reclaim_budget_ms: int("deep_reclaim_budget_ms", 10_000, 3_600_000),
     deep_weekly_token_budget: int("deep_weekly_token_budget", 0, 20_000_000),
-    deep_model_config_name: model && model.length > 0 ? model : null,
+    deep_model_config_name: model || null,
     deep_merge_enabled: bool("deep_merge_enabled"),
     deep_merge_max_groups: int("deep_merge_max_groups", 1, 20),
     deep_review_enabled: bool("deep_review_enabled"),
@@ -270,11 +250,10 @@ function normalizeDreamingSettings(input: Partial<DreamingSettings>): DreamingSe
 }
 
 function normalizeArtifactLifecycleSettings(input: Partial<ArtifactLifecycleSettings>): ArtifactLifecycleSettings {
-  const retention = Number(input.retention_days);
-  const maxMb = Number(input.max_total_mb);
+  const defaults = DEFAULT_ARTIFACT_LIFECYCLE_SETTINGS;
   return {
-    retention_days: Number.isFinite(retention) ? Math.max(1, Math.min(3650, Math.floor(retention))) : DEFAULT_ARTIFACT_LIFECYCLE_SETTINGS.retention_days,
-    max_total_mb: Number.isFinite(maxMb) ? Math.max(16, Math.min(102400, Math.floor(maxMb))) : DEFAULT_ARTIFACT_LIFECYCLE_SETTINGS.max_total_mb,
+    retention_days: clampInt(input.retention_days, defaults.retention_days, 1, 3650),
+    max_total_mb: clampInt(input.max_total_mb, defaults.max_total_mb, 16, 102400),
     include_browser_artifacts: input.include_browser_artifacts !== false,
     include_generated_media: input.include_generated_media !== false,
   };

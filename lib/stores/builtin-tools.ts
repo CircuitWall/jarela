@@ -1,14 +1,3 @@
-// Built-in tool category toggles.
-//
-// A category is "enabled" unless an explicit row in `builtin_tool_categories`
-// says otherwise. Default-enabled semantics mean upgrading installs keep
-// every category working with zero migration work.
-//
-// Disabled categories are filtered at three layers:
-//   - GET /api/v1/tools (so the agent editor never offers them as permissions)
-//   - getAllTools / getAllToolsAsync (so the agent runtime can't see them)
-//   - executeTool (defense in depth, blocks stale agent configs)
-
 import type { BuiltinCategory } from "@/lib/tools/runtime/registry";
 import { queryAll, queryOne, runSql } from "./sql";
 
@@ -20,9 +9,6 @@ interface Row {
 
 const now = () => new Date().toISOString();
 
-// Every agent can always list/read/write skills, regardless of its own tool
-// selection (lib/agents/run-thread.ts#SELF_CONFIG_TOOLS) — so unlike other
-// builtin categories, this one can never be disabled.
 const ALWAYS_ON: ReadonlySet<BuiltinCategory> = new Set(["Skills"]);
 
 export function isCategoryEnabled(category: BuiltinCategory): boolean {

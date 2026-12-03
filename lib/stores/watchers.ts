@@ -1,26 +1,15 @@
-// Watcher store (ADR-0027). Sibling to lib/stores/scheduled-tasks.ts;
-// shape mirrors it so the UI + trigger plumbing can treat them as
-// near-equivalents apart from the diff-aware fields.
 import { randomUUID } from "node:crypto";
 import {
   normaliseReactionPrompt,
   normaliseReactionScriptArgs,
-  patchScriptReaction,
+  patchReaction,
   resolveReaction,
   validateReactionScript,
   type ReactionKind,
-  type ResolvedReaction,
 } from "./reaction-shared";
 import { queryAll, queryOne, runSql } from "./sql";
 
-// Re-export so existing imports of these helpers from `@/lib/stores/watchers`
-// keep working (back-compat for tests + any historical call site).
-export {
-  normaliseReactionPrompt,
-  normaliseReactionScriptArgs,
-  validateReactionScript,
-  type ReactionKind,
-};
+export { normaliseReactionPrompt, normaliseReactionScriptArgs, validateReactionScript, type ReactionKind };
 
 export interface WatcherRow {
   id: string;
@@ -51,9 +40,7 @@ const now = () => new Date().toISOString();
 export function clampInterval(seconds: number): number {
   if (!Number.isFinite(seconds)) throw new Error("interval_seconds must be a finite number");
   const n = Math.floor(seconds);
-  if (n < MIN_INTERVAL_SECONDS) {
-    throw new Error(`interval_seconds must be >= ${MIN_INTERVAL_SECONDS}`);
-  }
+  if (n < MIN_INTERVAL_SECONDS) throw new Error(`interval_seconds must be >= ${MIN_INTERVAL_SECONDS}`);
   return n;
 }
 
@@ -64,9 +51,6 @@ export interface CreateWatcherInput {
   tool_args?: Record<string, unknown>;
   interval_seconds: number;
   silent?: boolean;
-  // ADR-0030 / ADR-0031: only one reaction is active per watcher.
-  // - kind 'agent_prompt' (default): reaction_prompt is the optional directive.
-  // - kind 'script':                   reaction_script + reaction_script_args drive a script firing.
   reaction_kind?: ReactionKind;
   reaction_prompt?: string | null;
   reaction_script?: string | null;
@@ -77,10 +61,6 @@ export function createWatcher(input: CreateWatcherInput): WatcherRow {
   const id = randomUUID();
   const t = now();
   const interval = clampInterval(input.interval_seconds);
-  // Schedule the very first poll for `interval` seconds from now. The
-  // agent-facing tool description tells the agent to call list_watchers
-  // or wait one cycle; we don't fire immediately to avoid stampedes
-  // when an agent registers a watcher.
   const next = new Date(Date.now() + interval * 1000).toISOString();
   const argsJson = JSON.stringify(input.tool_args ?? {});
   const silent = input.silent ? 1 : 0;
@@ -123,11 +103,6 @@ export interface UpdateWatcherInput {
   interval_seconds?: number;
   enabled?: boolean;
   silent?: boolean;
-  // ADR-0030 / ADR-0031: a PATCH may swap the reaction kind. The semantics
-  // mirror the create input — if reaction_kind is provided, the reaction is
-  // fully replaced (the other branch's fields are forced NULL). If
-  // reaction_kind is absent, only the matching field for the EXISTING kind
-  // can be updated. undefined leaves a field alone; null clears it.
   reaction_kind?: ReactionKind;
   reaction_prompt?: string | null;
   reaction_script?: string | null;
@@ -138,36 +113,10 @@ export function updateWatcher(id: string, patch: UpdateWatcherInput): WatcherRow
   const existing = getWatcher(id);
   if (!existing) return null;
   const t = now();
-  const interval = patch.interval_seconds !== undefined
-    ? clampInterval(patch.interval_seconds)
-    : existing.interval_seconds;
-  // Only recompute next_run_at when the interval changed; otherwise keep
-  // the existing schedule so a label edit doesn't reset the cycle.
-  const nextRunAt = patch.interval_seconds !== undefined
-    ? new Date(Date.now() + interval * 1000).toISOString()
-    : existing.next_run_at;
-
-  // Compute the reaction columns. Two cases:
-  //  1. patch.reaction_kind is set → fully resolve the patch as a new reaction.
-  //  2. patch.reaction_kind is absent → keep the existing kind, but allow the
-  //     matching branch's field to be patched (e.g. update reaction_prompt
-  //     while staying in 'agent_prompt' kind).
-  let reaction: ResolvedReaction;
-  if (patch.reaction_kind !== undefined) {
-    reaction = resolveReaction({
-      reaction_kind: patch.reaction_kind,
-      reaction_prompt: patch.reaction_prompt,
-      reaction_script: patch.reaction_script,
-      reaction_script_args: patch.reaction_script_args,
-    });
-  } else if (existing.reaction_kind === "script") {
-    reaction = patchScriptReaction(existing, patch);
-  } else {
-    const prompt = patch.reaction_prompt === undefined
-      ? existing.reaction_prompt
-      : normaliseReactionPrompt(patch.reaction_prompt);
-    reaction = { kind: "agent_prompt", prompt, script: null, scriptArgs: null };
-  }
+  const intervalChanged = patch.interval_seconds !== undefined;
+  const interval = intervalChanged ? clampInterval(patch.interval_seconds!) : existing.interval_seconds;
+  const nextRunAt = intervalChanged ? new Date(Date.now() + interval * 1000).toISOString() : existing.next_run_at;
+  const reaction = patchReaction(existing, patch);
 
   runSql(
     `UPDATE watchers
@@ -175,32 +124,15 @@ export function updateWatcher(id: string, patch: UpdateWatcherInput): WatcherRow
          reaction_prompt=?, reaction_kind=?, reaction_script=?, reaction_script_args=?,
          updated_at=?
      WHERE id=?`,
-    patch.agent_id ?? existing.agent_id,
-    patch.label ?? existing.label,
-    interval,
-    nextRunAt,
+    patch.agent_id ?? existing.agent_id, patch.label ?? existing.label, interval, nextRunAt,
     patch.enabled === undefined ? existing.enabled : (patch.enabled ? 1 : 0),
     patch.silent === undefined ? existing.silent : (patch.silent ? 1 : 0),
-    reaction.prompt,
-    reaction.kind,
-    reaction.script,
-    reaction.scriptArgs,
-    t,
-    id,
+    reaction.prompt, reaction.kind, reaction.script, reaction.scriptArgs, t, id,
   );
   return getWatcher(id);
 }
 
-// Bookkeeping after a poll. Always advances next_run_at. `fired`
-// indicates the fingerprint changed; when false we still update
-// last_run_at + last_fingerprint (first run, or unchanged).
-export function recordWatcherPoll(input: {
-  id: string;
-  fingerprint: string;
-  result: string;
-  fired: boolean;
-  error?: string;
-}): void {
+export function recordWatcherPoll(input: { id: string; fingerprint: string; result: string; fired: boolean; error?: string }): void {
   const existing = getWatcher(input.id);
   if (!existing) return;
   const t = now();
