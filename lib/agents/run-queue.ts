@@ -1,11 +1,5 @@
-// Per-thread priority queue for agent runs.
-//
-// A thread can have one active run. Waiting interactive runs are selected
-// before waiting background runs, while FIFO order is preserved within each
-// lane. Different threads drain independently.
-//
-// In-memory + single-process. Multi-instance deployment would need a shared
-// lock (Redis, Postgres advisory locks) — explicitly out of scope.
+// Per-thread run queue, in-memory and single-process: one active run per
+// thread, interactive before background, FIFO within a lane.
 
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 

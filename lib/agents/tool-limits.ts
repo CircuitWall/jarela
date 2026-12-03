@@ -10,12 +10,9 @@ export interface TurnToolLimits {
 }
 
 /**
- * Resolve the routed model's tool limits once per turn.
- *
- * The provider-side resolver is the single limit rule: the global config is the
- * upper bound and a model config may only narrow it through `params.max_tools`
- * and `params.tool_bind_budget`. Callers that already decrypted the model
- * params must pass them in so this does not decrypt them a second time.
+ * Resolve the routed model's tool limits once per turn. Global config is the
+ * upper bound; `params.max_tools` / `params.tool_bind_budget` may only narrow
+ * it. Pass already-decrypted params to avoid decrypting twice.
  */
 export function resolveTurnToolLimits(
   modelCfg: ModelConfigRow | null | undefined,

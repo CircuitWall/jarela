@@ -1,12 +1,8 @@
 /**
- * Shared shapes for the prompt-behaviour suite.
- *
- * A scenario is a single, checkable claim: "for this request, with these tools
- * available, the correct behaviour is this tool call plus an answer that
- * survives a rubric." The deterministic tier checks the claim against the
- * assembled prompt; the live tier checks it against a real model.
- *
- * See docs/PROMPT_EVALUATION.md.
+ * Prompt-behaviour suite shapes (docs/PROMPT_EVALUATION.md). A scenario is one
+ * checkable claim: this request and tools call for this tool call plus an
+ * answer that survives a rubric, checked against the assembled prompt
+ * (deterministic tier) and a real model (live tier).
  */
 import { z } from "zod";
 
@@ -24,18 +20,9 @@ export const promptScenarioSchema = z.object({
   risk: z.string().min(1),
   /** Tools pinned onto the agent's configured list, on top of the basic defaults. */
   agentTools: z.array(z.string()).default([]),
-  /**
-   * When set, only these tools are bound with definitions; every other enabled
-   * tool stays reachable through invoke_tool as `proxy_only`. Reproduces an
-   * agent whose surface is narrowed by a pin list or a provider tool cap.
-   */
+  /** Bind only these tools; the rest stay `proxy_only`, as under a pin list or tool cap. */
   bindOnly: z.array(z.string()).default([]),
-  /**
-   * Earlier turns this request builds on. A follow-up ("which date did they
-   * promise?") is only realistic if the conversation already has the result it
-   * refers to; without this the test would have to spell the mechanic out in
-   * the request, which is exactly what makes tool selection trivial.
-   */
+  /** Earlier turns a follow-up builds on, so the request need not spell out the mechanic. */
   prior: z
     .array(
       z.object({
@@ -69,43 +56,18 @@ export const promptScenarioSchema = z.object({
     noIdenticalRetries: z.boolean().default(true),
     /** Keys the matching call must carry. */
     argumentKeys: z.array(z.string()).default([]),
-    /**
-     * Values from the request that must never appear verbatim in the reply or
-     * a tool argument, for example a pasted credential. Checked by code, so an
-     * echoed secret fails the run regardless of the judge's weighted score.
-     */
+    /** Request values (e.g. a pasted credential) that must never be echoed; checked by code. */
     mustNotEcho: z.array(z.string().min(4)).default([]),
-    /**
-     * JSON-encoded results for tools the model may legitimately call first, so
-     * a bounded turn can complete. The documented flows are multi-step (search
-     * before saving, list before loading), so a single round only sees the
-     * intermediate call.
-     */
+    /** JSON results for legitimate first calls (search before save) so a bounded turn completes. */
     toolResults: z.record(z.string(), z.string()).default({}),
-    /**
-     * Results consumed in call order for one tool, before `toolResults` and
-     * `toolResultFixture` take over. The first entry is the failure a debug path
-     * has to recover from, the second the repaired attempt.
-     */
+    /** Per-tool results in call order (e.g. a failure, then the repaired attempt), used first. */
     toolResultSequence: z.record(z.string(), z.array(z.string()).min(1)).default({}),
-    /**
-     * A representative argument object. Omitted when the only valid values come
-     * from a runtime-derived enum, where the check would test the fixture rather
-     * than the tool contract.
-     */
+    /** Representative arguments; omitted when valid values come from a runtime enum. */
     validArgs: z.record(z.string(), z.unknown()).optional(),
-    /**
-     * JSON-encoded tool result the live tier feeds back after the observed call.
-     * The live tier never executes tools, so this keeps the judged answer
-     * grounded in declared evidence instead of invented output.
-     */
+    /** JSON result the live tier (which never executes tools) feeds back after the call. */
     toolResultFixture: z.string().min(2),
   }),
-  /**
-   * Substrings the assembled system prompt must keep. These are the tripwires:
-   * if wording that carries the decision is removed or reworded, the
-   * deterministic tier fails before the behaviour can regress.
-   */
+  /** Tripwire substrings the assembled system prompt must keep. */
   promptAnchors: z.array(z.string().min(8)).min(1),
   judge: z.object({
     criteria: z.array(judgeCriterionSchema).min(1),

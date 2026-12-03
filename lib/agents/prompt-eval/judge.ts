@@ -1,12 +1,7 @@
 /**
- * LLM-as-judge for the live prompt-evaluation tier.
- *
- * The judge scores answer quality against a per-scenario rubric. Tool selection
- * is never delegated to the judge — `scoreToolSelection` decides that by code,
- * because a judge can be talked into a verdict but a declared expectation cannot.
- *
- * The prompt is registered in `lib/agents/prompt-registry.ts` so it is rendered
- * and reviewed with every other prompt Jarela sends.
+ * LLM-as-judge for the live tier: scores answer quality against the rubric.
+ * Tool selection stays in code (`scoreToolSelection`). The prompt is
+ * registered in `prompt-registry.ts`.
  */
 import { z } from "zod";
 import type { InvokeMessage } from "@/lib/providers/types";
@@ -73,10 +68,8 @@ export function buildJudgeInput(
   calls: readonly ObservedToolCall[],
   answer: string,
   /**
-   * Results actually served to the model this turn, in call order. Omit only
-   * for a harness self-test: an empty array means the turn received no
-   * evidence, and handing the judge the expected fixture instead would let it
-   * credit a call the agent never made.
+   * Results served this turn, in call order. Omit only for a harness
+   * self-test; an empty array means the turn received no evidence.
    */
   toolResults?: readonly { name: string; content: string }[],
 ): JudgeInput {
@@ -105,12 +98,8 @@ export function buildJudgeMessages(input: JudgeInput): InvokeMessage[] {
 }
 
 /**
- * Parses a judge reply. A malformed reply is an evaluation failure, not a pass:
- * silently treating unparseable output as approval would hide judge-prompt
- * regressions behind green CI.
- *
- * The returned value has no `score`; the weighted score is computed by
- * `scoreJudgeVerdict` so there is one authoritative calculation.
+ * Parses a judge reply; a malformed reply is a failure, never a pass. The
+ * weighted score is left to `scoreJudgeVerdict`, the one calculation.
  */
 export function parseJudgeVerdict(text: string): Omit<JudgeVerdict, "score"> {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);

@@ -1,22 +1,8 @@
-// Action-claim check — compares read/write claims with current and recent
-// tool evidence before deciding whether a retry is warranted.
-//
-// Two detection methods, picked by mode (one or the other, never both):
-//   "off"   — no detection.
-//   "regex" — fast pattern match in lib/agents/run-thread.ts (fallback).
-//   "model" — LLM classifier via this module. Uses the workspace Default
-//             model when unnamed; falls back to "regex" if none is available.
-//
-// Per-agent (lib/stores/agent-configs.ts):
-//   anti_hallucination_mode + anti_hallucination_model_config
-//   NULL on either column → inherit the env defaults below.
-//
-// Global (lib/env/schema.ts):
-//   JARELA_HALLUCINATION_DETECTOR_MODE  = off | regex | model  (default: model)
-//   JARELA_HALLUCINATION_DETECTOR_MODEL = optional saved model config name
-//
-// Any invocation error / parse failure / abort returns null so the call
-// site can fall back; the classifier never blocks the turn.
+// Action-claim check: compares read/write claims with tool evidence before a
+// retry. Mode "off", "regex" (run-retry.ts pattern match), or "model" (this
+// LLM classifier, on the default model when unnamed). Per-agent
+// anti_hallucination_* columns override JARELA_HALLUCINATION_DETECTOR_MODE /
+// _MODEL. Any failure returns null so the caller falls back; it never blocks.
 
 import { getProvider } from "@/lib/providers";
 import { getDefaultModelConfig, getModelConfig, getModelParams } from "@/lib/stores/model-config";
@@ -35,14 +21,8 @@ export interface ResolvedDetector {
 }
 
 /**
- * Merge the per-agent override (`anti_hallucination_mode` + `_model_config`)
- * over the env default (JARELA_HALLUCINATION_DETECTOR_MODE +
- * JARELA_HALLUCINATION_DETECTOR_MODEL).
- *
- * If the resolved mode is "model" but no model config name is available,
- * silently downgrade to "regex" — this is the cheaper safe fallback. We
- * also downgrade when the named config doesn't exist (typo, deleted
- * config); the call site can log if it cares.
+ * Merge the per-agent override over the env default. "model" without an
+ * existing model config downgrades to the cheaper "regex" guard.
  */
 export function resolveDetector(agent: Pick<AgentConfigRow, "anti_hallucination_mode" | "anti_hallucination_model_config"> | null | undefined): ResolvedDetector {
   const env = getConfig();
@@ -53,8 +33,6 @@ export function resolveDetector(agent: Pick<AgentConfigRow, "anti_hallucination_
     modelName = getDefaultModelConfig()?.name ?? "";
   }
   if (rawMode === "model" && (!modelName || !getModelConfig(modelName))) {
-    // Asked for model classifier but it's not actually configured — fall
-    // back to regex so the agent still has SOME guard.
     return { mode: "regex", modelConfigName: "" };
   }
   if (rawMode === "off" || rawMode === "regex" || rawMode === "model") {
@@ -76,9 +54,7 @@ export interface ActionEvidence {
   recentRunEvidence?: string;
 }
 
-// Keep the prompt tight so a fast model returns in ~1s. We feed only
-// the trailing prose and bounded action evidence — longer payloads inflate
-// cost without reliably improving this narrow check.
+// Bounded inputs keep this narrow check at ~1s on a fast model.
 const PROMPT_TEXT_BUDGET = 6000;
 const ACTION_EVIDENCE_BUDGET = 1400;
 const RECENT_RUN_COUNT = 2;
@@ -275,11 +251,7 @@ export async function classifyStall(
     return action;
   }
   const sourcesByMarker = new Map(citationManifest.map((entry) => [entry.n, entry]));
-  // The drafting prompt's PRIMARY citation format is an inline Markdown
-  // link, not a `[n]` bracket marker, so a claim can be genuinely grounded
-  // without that literal bracket text ever appearing. Accept either: the
-  // bracket itself, or an inline link whose destination resolves to the
-  // reported source's URL.
+  // Grounded by the `[n]` marker or by an inline link to the source's URL.
   const inlineLinkHrefs = extractInlineLinkHrefs(assistantText);
   const claims = parsed.slice(0, 15).map((claim) => {
     const source = claim.marker !== null ? sourcesByMarker.get(claim.marker) : undefined;
@@ -294,9 +266,7 @@ export async function classifyStall(
   return { ...action, citations: { checker_model: cfgName, claims, unverified_links: [] } };
 }
 
-// Strict JSON parse — extract the first {...} that looks like a verdict
-// and validate fields. Returns null on any parse failure so the caller
-// can treat "no opinion" as "fall back to regex".
+// Strict verdict parse; null means "no opinion", so the caller uses regex.
 export function parseVerdict(text: string): StallVerdict | null {
   if (!text) return null;
   // Strip code fences a chatty model might wrap the JSON in.

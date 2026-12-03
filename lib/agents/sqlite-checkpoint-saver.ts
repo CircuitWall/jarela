@@ -24,8 +24,9 @@ const VALID_FILTER_KEYS: readonly string[] = ["source", "step", "parents"];
 
 type Row = Record<string, unknown>;
 
-function buildLatestSelect(includeCheckpointId: boolean): string {
-  return `
+// Checkpoint columns plus this checkpoint's pending writes and the parent's
+// pending sends, shared by the latest-row lookup and list().
+const CHECKPOINT_SELECT = `
   SELECT
     thread_id,
     checkpoint_ns,
@@ -65,7 +66,10 @@ function buildLatestSelect(includeCheckpointId: boolean): string {
       ORDER BY ps.idx
     ) as pending_sends
   FROM checkpoints
-  WHERE thread_id = ? AND checkpoint_ns = ? ${
+`;
+
+function buildLatestSelect(includeCheckpointId: boolean): string {
+  return `${CHECKPOINT_SELECT}  WHERE thread_id = ? AND checkpoint_ns = ? ${
     includeCheckpointId
       ? "AND checkpoint_id = ?"
       : "ORDER BY checkpoint_id DESC LIMIT 1"
@@ -236,46 +240,7 @@ CREATE TABLE IF NOT EXISTS writes (
     const thread_id = config.configurable?.thread_id;
     const checkpoint_ns = config.configurable?.checkpoint_ns;
 
-    let sql = `
-      SELECT
-        thread_id,
-        checkpoint_ns,
-        checkpoint_id,
-        parent_checkpoint_id,
-        type,
-        checkpoint,
-        metadata,
-        (
-          SELECT
-            json_group_array(
-              json_object(
-                'task_id', pw.task_id,
-                'channel', pw.channel,
-                'type', pw.type,
-                'value', CAST(pw.value AS TEXT)
-              )
-            )
-          FROM writes as pw
-          WHERE pw.thread_id = checkpoints.thread_id
-            AND pw.checkpoint_ns = checkpoints.checkpoint_ns
-            AND pw.checkpoint_id = checkpoints.checkpoint_id
-        ) as pending_writes,
-        (
-          SELECT
-            json_group_array(
-              json_object(
-                'type', ps.type,
-                'value', CAST(ps.value AS TEXT)
-              )
-            )
-          FROM writes as ps
-          WHERE ps.thread_id = checkpoints.thread_id
-            AND ps.checkpoint_ns = checkpoints.checkpoint_ns
-            AND ps.checkpoint_id = checkpoints.parent_checkpoint_id
-            AND ps.channel = '${TASKS}'
-          ORDER BY ps.idx
-        ) as pending_sends
-      FROM checkpoints\n`;
+    let sql = CHECKPOINT_SELECT;
 
     const whereClause: string[] = [];
     if (thread_id !== undefined && thread_id !== null) whereClause.push("thread_id = ?");

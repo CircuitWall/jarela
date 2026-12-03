@@ -13,14 +13,8 @@ import { getConfig } from "@/lib/env/config";
 import { resolveTurnProfile, type TurnContextProfile } from "@/lib/agents/turn-profile";
 import type { DeliveryChannel } from "@/lib/agents/prepare/request";
 
-// Silent-mode prompts (bridge observer, trigger, page-capture) all instruct
-// the model to answer with the literal token "NO_REPLY" (underscore, no
-// space), but also explicitly allow prose before it ("if nothing material,
-// reply with exactly the single token NO_REPLY"). Anchoring this to the
-// start of the string misses that — and it's the compliant path most
-// models actually take — so match the sentinel anywhere in the trimmed
-// content instead. Require the underscore (or no separator) rather than a
-// bare space so this can't fire on ordinary prose like "got no reply yet".
+// Silent-mode prompts allow prose before the NO_REPLY sentinel, so match it
+// anywhere. No bare space, so "got no reply yet" does not match.
 const NO_REPLY_RE = /\bNO_?REPLY\b/i;
 
 export type AgentTurnQueueSource =
@@ -56,43 +50,21 @@ export interface RunAgentTurnRequest {
   persist_assistant_message?: boolean;
   /** Lifecycle hook used to update an automation activity row. */
   on_queue_state?: (state: "queued" | "running") => void;
-  /**
-   * Provenance of the inbound message when delivered through a non-user
-   * channel (bridge, trigger, watcher). Forwarded into the system prompt
-   * so the agent sees "Delivery channel: WhatsApp ..." and answers in the
-   * right register instead of claiming the platform is unavailable.
-   */
+  /** Non-user delivery provenance; see ThreadRunRequest. */
   delivery_channel?: DeliveryChannel | null;
-  /**
-   * When true, `prepareThreadRun` will NOT add the message to the DB.
-   * Use this when the caller has already persisted the user message and
-   * only wants to run the agent against it (e.g. page-capture observer).
-   */
+  /** The caller already persisted the user message (e.g. page-capture observer). */
   skip_persist_user_message?: boolean;
 
   /**
-   * Extra user-role content appended to the in-memory history for this turn
-   * only, never persisted. Use it to frame a turn whose prompt is already in
-   * the transcript — e.g. the steering continuation, which needs to say "you
-   * finished before reading this" without writing another row.
+   * In-memory user content for this turn only, to frame a prompt already in
+   * the transcript (e.g. the steering continuation).
    */
   history_append_message?: string;
 
-  /**
-   * Per-call override of the context profile (see
-   * `@/lib/agents/turn-profile`). When omitted, the profile is resolved
-   * from `queue_source` via `TURN_PROFILES`. Provide partial overrides
-   * to flip an individual toggle for a specific call without changing
-   * the category default.
-   */
+  /** Partial override of the `queue_source` profile from `@/lib/agents/turn-profile`. */
   context_profile_override?: Partial<TurnContextProfile> | null;
 
-  /**
-   * Skip the stall-retry + strict-citation audit wrapper. One-shot
-   * callers (browser-extension fill / rewrite) want the raw assistant
-   * text without the `↻` separator or pre-retry stall prose that the
-   * wrapper would otherwise inject into the streamed content.
-   */
+  /** Skip the stall-retry and citation-audit wrapper for one-shot raw-text callers. */
   disable_quality_gates?: boolean;
 }
 
@@ -112,10 +84,8 @@ export class AgentTurnStreamError extends Error {
   readonly code?: string;
   readonly provider?: string;
   readonly credentialId?: string;
-  // False when the run failed before producing a single text, thinking, or
-  // tool chunk. A watchdog timeout with no output is safe to retry: nothing
-  // reached the user and no tool ran. A stall after output started is not —
-  // the retry would replay work the transcript already shows.
+  // False only when no text or tool output was produced, which makes a
+  // watchdog timeout safe to retry without replaying visible work.
   readonly producedOutput: boolean;
 
   constructor(details: {
@@ -139,12 +109,8 @@ export class AgentTurnStreamError extends Error {
 const IDLE_TIMEOUT_RETRY_DELAY_MS = 1_000;
 
 function idleTimeoutRetryBudget(req: RunAgentTurnRequest): number {
-  // Interactive turns belong to a person who is watching the failure and can
-  // decide; one-shot extension calls must stay single-shot; delegates are
-  // already retried by their parent's budget. Everything else (scheduler,
-  // watcher, trigger, bridge) runs unattended, so spend the documented
-  // `JARELA_MAX_STALL_RETRIES` budget on a retry instead of reporting a
-  // transient provider hang as a job failure.
+  // Users watch their own failures, extension calls stay single-shot, and
+  // delegates use the parent's budget; unattended runs get the stall budget.
   if (req.queue_source === "user" || req.queue_source === "extension" || req.queue_source === "delegate") {
     return 1;
   }
@@ -157,12 +123,7 @@ export function isRetryableIdleTimeout(err: unknown): boolean {
     && err.producedOutput === false;
 }
 
-/**
- * Canonical external-turn runner: queue -> prepare -> collect -> persist.
- *
- * Use this for non-UI callers (bridges, triggers, watchers, schedulers) so
- * they all share the same silent-mode and persistence rules.
- */
+// Silent-mode and persistence rules shared by every non-UI caller.
 function settleCollectedTurn(
   req: RunAgentTurnRequest,
   prepared: Awaited<ReturnType<typeof prepareThreadRun>>,
@@ -184,7 +145,7 @@ function settleCollectedTurn(
       code: collected.errorCode,
       provider: collected.errorProvider,
       credentialId: collected.errorCredentialId,
-      producedOutput: collected.assistantContent.trim().length > 0 || collected.toolEvents.length > 0,
+      producedOutput: trimmed.length > 0 || collected.toolEvents.length > 0,
     });
   }
   // Aborted silent turns still need an interruption record for the next turn.
@@ -243,24 +204,16 @@ interface TurnAttemptState {
   threadAgentId: string | null;
   pinnedModelConfigName: string | null;
   contextProfile: TurnContextProfile;
-  // Assistant draft row, carried so a retry keeps streaming into the same row
-  // instead of leaving an abandoned "failed" row behind for every attempt.
+  // Reused so a retry streams into the same row instead of abandoning one.
   assistantDraft: AssistantTranscriptDraft | null;
-  // Did any attempt already commit this turn's user row? A watchdog kill can
-  // land during prepare — before `persistTurnInput` writes it — so a retry
-  // must not assume the prompt is in the transcript. Bridge turns read their
-  // history back from the DB (`include_hot: true`), where a missing row means
-  // the model never sees the inbound message.
+  // A watchdog kill during prepare can precede the user-row write, and bridge
+  // turns read history back from the DB, so track it rather than assume it.
   userMessagePersisted: boolean;
 }
 
 /**
- * One attempt at a turn: registry slot, prepare, collect, settle.
- *
- * Registers in the run-registry like the HTTP route does so the idle and
- * wall-clock watchdogs bound this execution. Without that, a hung provider
- * stream (bad creds, dead upstream, runaway tool loop) from any non-HTTP entry
- * point would pin the per-thread queue head indefinitely.
+ * One attempt: registry slot, prepare, collect, settle. Registering lets the
+ * watchdogs bound it, so a hung stream cannot pin the thread queue forever.
  */
 async function runTurnAttempt(
   req: RunAgentTurnRequest,
@@ -269,8 +222,7 @@ async function runTurnAttempt(
   isRetry: boolean,
 ): Promise<Omit<RunAgentTurnResult, "preview">> {
   const active = startRun(req.thread_id, state.threadAgentId);
-  // The watchdog message names this phase, so "stuck building context" and
-  // "waiting on the provider" are distinguishable after the fact.
+  // Named in watchdog messages, to tell context building from provider waits.
   active.phase = "preparing";
   active.phase_label = "Preparing context…";
   let terminal: "done" | "error" = "error";
@@ -290,11 +242,9 @@ async function runTurnAttempt(
       disable_quality_gates: req.disable_quality_gates,
       signal: active.abort.signal,
       _pinned_model_config_name: state.pinnedModelConfigName,
-      _skip_persist_message: req.skip_persist_user_message
+      _skip_persist_message: req.skip_persist_user_message || req.persist_user_message === false
         ? true
-        : req.persist_user_message === false
-          ? true
-          : undefined,
+        : undefined,
       _user_message_persisted: isRetry && state.userMessagePersisted ? true : undefined,
       _history_append_message: req.history_append_message,
       _onTranscriptUserPersisted: () => {
@@ -310,8 +260,7 @@ async function runTurnAttempt(
     }
 
     const startedAt = Date.now();
-    // Context is built and the provider call is about to start: from here on,
-    // stream silence is the provider's, not ours.
+    // From here on, stream silence is the provider's.
     active.phase = "thinking";
     active.phase_label = "Waiting for the model…";
     const collected = await collectStream(prepared.stream, {
@@ -341,8 +290,7 @@ async function runTurnAttempt(
     };
   } catch (err) {
     terminal = "error";
-    // A retryable watchdog kill is not a terminal outcome: leave the draft row
-    // open so the retry can keep writing into it.
+    // Leave the draft open when a retry will keep writing into it.
     const willRetry = !isFinalAttempt && isRetryableIdleTimeout(err);
     if (!willRetry && !transcriptFinalized && (
       state.assistantDraft || (!req.silent && req.persist_assistant_message !== false)
@@ -399,8 +347,7 @@ export async function runAgentTurn(req: RunAgentTurnRequest): Promise<RunAgentTu
           continue;
         }
         if (attempt > 1 && isRetryableIdleTimeout(err)) {
-          // Say so in the persisted failure: one hang is a blip, a repeat on a
-          // fresh provider call means the request/model itself is the problem.
+          // A repeat hang means the request or model itself is the problem.
           const timeout = err as AgentTurnStreamError;
           throw new AgentTurnStreamError({
             message: `${timeout.message} Automatic retry (${attempt - 1} extra attempt(s)) did not help.`,

@@ -1,18 +1,9 @@
-// History-window assembly. Pulls the latest N messages within the agent's
-// time bound, computes the context budget, summarises overflow into a warm
-// recap, and pulls fact-memory hits relevant to the current turn.
+// History-window assembly (ADR-0039): the recent hot window, the context
+// budget, a best-effort warm recap (one optional LLM call), and facts hits.
 //
-// All work is synchronous SQLite + one optional LLM call (for the warm
-// summary). The LLM call is best-effort: if the provider errors, we return
-// an empty warm context rather than blocking the turn.
-//
-// getRecentMessagesWindowAsync exists (ADR-0118) but is deliberately not
-// wired in here yet: it raced the fire-and-forget hot-turn boundary
-// compaction in lib/agents/run-thread.ts and landed the wrong, unaligned
-// boundary (see run-thread.auto-boundary.test.ts's cooldown-reevaluation
-// case). Revisit once that interaction is understood.
-//
-// See ADR-0039 for the decomposition rationale.
+// getRecentMessagesWindowAsync (ADR-0118) is deliberately not used: it raced
+// the hot-turn boundary compaction in run-thread.ts and landed an unaligned
+// boundary (see run-thread.auto-boundary.test.ts's cooldown case).
 
 import { countMessagesBetweenSeq, getRecentMessagesWindow, getThread, getThreadChannelSummary } from "@/lib/stores/threads";
 import type { AgentConfigRow } from "@/lib/stores/agent-configs";
@@ -23,6 +14,7 @@ import { parseStoredMessageContent } from "@/api/message-content";
 import {
   applyTierSpill,
   computeContextBudget,
+  effectiveContextWindowTokens,
   estimateTokens,
   takeRecentMessagesWithinBudget,
   takeRecentTurnsWithinBudget,
@@ -48,11 +40,8 @@ export interface ResolvedHistoryWindow {
   warmSummaryCtx: string;
   factsCtx: string;
   backgroundActivityCtx: string;
-  // Per-tier *actual* input-token consumption derived from the assembled
-  // window. Lets the chat UI render a diagnostic context-usage bar that
-  // shows which tier is starving so the user can rebalance the agent's
-  // hot/warm/facts split. Overhead is the system-prompt-side allowance
-  // (caller may overwrite with a more precise measurement before persist).
+  // Actual per-tier token use, for the UI's context bar. The caller may
+  // replace the overhead allowance with a measured value.
   tierUsage: {
     hot_tokens: number;
     warm_tokens: number;
@@ -63,10 +52,8 @@ export interface ResolvedHistoryWindow {
 
 const WARM_SCOPE_RE = /^<!-- jarela:warm-scope=(foreground|bridge|all|none) -->\n/;
 
-// ADR-0044 — the automation channels with their own thread_channel_summaries
-// row, in the fixed order they're displayed/summarised. "chat" (category IS
-// NULL) is not listed here — it's always first and uses the pre-existing
-// threads.warm_summary* columns, never this table.
+// ADR-0044: automation channels with their own thread_channel_summaries row,
+// in display order. "chat" is always first and uses threads.warm_summary*.
 export const AUTOMATION_CHANNEL_ORDER = ["scheduled_task", "watcher", "bridge"] as const;
 
 function formatHHMM(iso: string): string {
@@ -89,16 +76,9 @@ export function unwrapWarmSummary(summary: string): {
   };
 }
 
-// How many messages are allowed to slip from hot into warm between the
-// cached warm summary and the current turn before the summary is treated
-// as too stale to reuse. hot_since can slide forward over time as the
-// server trims old context, so a tolerance of 0 (strict equality on an
-// ISO timestamp key) means the summary never caches on an active thread
-// and we pay the LLM summariser (bounded by `warmSummaryBudgetMs`) every
-// turn. A small positive tolerance lets the cache absorb that routine
-// slide while the background compactor refreshes it async; messages in
-// the tolerance gap sit at the hot/warm edge and were already visible in
-// the hot window the model saw a turn or two ago.
+// Messages that may slip from hot into warm before a cached summary is too
+// stale. Zero tolerance would re-summarise every turn on an active thread;
+// rows in the gap were in the hot window a turn or two ago.
 const WARM_CACHE_STALE_MESSAGE_TOLERANCE = 4;
 export const DEFAULT_WARM_SUMMARY_LIMIT = 50;
 
@@ -112,11 +92,7 @@ export function takeRecentWarmMessages<T>(messages: readonly T[], limit?: number
   return count === 0 ? [] : messages.slice(-count);
 }
 
-// Returns the cached warm summary content when it is safe to reuse this
-// turn, else null (summariser must rebuild). The hot path for threads
-// with no cached summary is a single property check — no scope/boundary
-// comparison at all — so the raceWithBudget wrapper on buildWarmSummary
-// still has effectively its full wall-clock budget to call the LLM.
+// The cached warm summary when safe to reuse this turn, else null.
 function resolveWarmCacheHit(
   thread_id: string,
   cachedWarm: { scope: "foreground" | "bridge" | "all" | "none" | null; content: string } | null,
@@ -157,17 +133,9 @@ function isWarmCacheStaleBySeq(
 }
 
 /**
- * Build the per-turn history window the LLM sees. Returns the in-prompt
- * message list (already JSON-content-parsed), the context budget, and
- * the warm-summary + facts context strings ready to slot into the system
- * prompt.
- *
- * `hotSince` (ADR-0042) is the user's explicit context boundary. When set,
- * it overrides the agent's `history_window_hours`-derived bound so the
- * boundary line in the chat is the source of truth for what enters hot.
- * When fresh, the cached `warm_summary` on the thread is reused; when the
- * boundary has moved since the last summary was computed (or no summary
- * exists), the warm tier re-summarises and the new text is persisted.
+ * Build the per-turn history window: parsed in-prompt messages, the context
+ * budget, and warm-summary + facts context. A context boundary (ADR-0042)
+ * overrides `history_window_hours`; a fresh cached warm summary is reused.
  */
 export async function buildHistoryWindow(
   thread_id: string,
@@ -183,13 +151,9 @@ export async function buildHistoryWindow(
     bridgeKey?: string;
     hotSinceSeq?: number | null;
     /**
-     * ADR-0044 — active channel set for this turn. "chat" plus zero or more
-     * of AUTOMATION_CHANNEL_ORDER. Omitted, or exactly ["chat"], is
-     * byte-identical to today's behaviour (uses `scope` above for the hot
-     * fetch, no channel labels). Any additional channel switches the hot
-     * fetch to scope="channels" and adds a "## Context — source: <ch>"
-     * header per active channel plus a "[<channel> @ hh:mm]" prefix on each
-     * hot message.
+     * ADR-0044 active channels: "chat" plus any of AUTOMATION_CHANNEL_ORDER.
+     * An automation channel switches the hot fetch to scope="channels" and
+     * adds per-channel headers and "[<channel> @ hh:mm]" message prefixes.
      */
     channels?: string[];
   } = {},
@@ -208,8 +172,7 @@ export async function buildHistoryWindow(
     ? new Date(Date.now() - windowHours * 3600_000).toISOString()
     : undefined;
   const scope = options.scope ?? "all";
-  // Deterministic display/summarisation order — fixed regardless of the
-  // order channels appear in options.channels.
+  // Fixed order, regardless of options.channels order.
   const orderedAutomationChannels = AUTOMATION_CHANNEL_ORDER.filter((c) => options.channels?.includes(c));
   const multiChannel = orderedAutomationChannels.length > 0;
   const storedWindowMessages = multiChannel
@@ -226,27 +189,14 @@ export async function buildHistoryWindow(
     }
   });
 
-  // Reuse the persisted warm summary when the boundary it covers still
-  // matches the boundary we'd compute for this turn. The cache is keyed on a
-  // boundary string that is either the explicit `hot_since` pin OR — when
-  // unpinned — the timestamp of the first hot message, which is the natural
-  // cutoff between warm and hot. Without this fallback every unpinned turn
-  // paid a full LLM round-trip to re-summarise an unchanged transcript and
-  // the result was never persisted, so the summariser tax was permanent.
-  // A non-positive configured window is meaningless and would floor the hot
-  // budget at zero — i.e. call the model with no transcript at all. Treat it
-  // as unset and fall back to the known window for the model.
-  const explicitContextWindow = typeof providerParams.context_window_tokens === "number"
-    && providerParams.context_window_tokens > 0
-    ? providerParams.context_window_tokens
-    : undefined;
-  const knownContextWindow = resolveFallbackContextWindow(modelInfo);
-  const effectiveContextWindow = explicitContextWindow && knownContextWindow
-    ? Math.min(explicitContextWindow, knownContextWindow)
-    : explicitContextWindow ?? knownContextWindow;
+  // A non-positive configured window would floor hot at zero; treat it as unset.
+  const effectiveContextWindow = effectiveContextWindowTokens(
+    providerParams.context_window_tokens,
+    resolveFallbackContextWindow(modelInfo),
+  );
 
   const budget = computeContextBudget({
-    context_window_tokens: effectiveContextWindow,
+    context_window_tokens: effectiveContextWindow ?? undefined,
     max_tokens: typeof providerParams.max_tokens === "number" ? providerParams.max_tokens : undefined,
     context_tier_proportions:
       typeof providerParams.context_tier_proportions === "object" && providerParams.context_tier_proportions
@@ -255,12 +205,8 @@ export async function buildHistoryWindow(
     context_tier_priority: providerParams.context_tier_priority,
   });
 
-  // Walk tiers in the configured priority order, threading the unused-token
-  // spill from each tier into the next so leftover headroom isn't wasted.
-  // Default priority [hot, warm, facts] makes this identical to the natural
-  // data-flow order; non-default priorities still respect the data-flow
-  // dependency (warm needs hot's slice) by falling back to hot's soft cap
-  // when warm is asked to evaluate before hot has run.
+  // Walk tiers in priority order, spilling unused tokens into the next. If
+  // warm runs before hot, it falls back to hot's soft cap for its slice.
   let spill = 0;
   let hotMessages: MessageRow[] | undefined;
   let hotCap = 0;
@@ -277,12 +223,7 @@ export async function buildHistoryWindow(
       ({ spill } = applyTierSpill(budget.tierBudgets.hot, spill, used));
     } else if (tier === "warm") {
       const warmCap = budget.tierBudgets.warm + spill;
-      if (options.includeWarm === false) {
-        warmSummaryCtx = "";
-        ({ spill } = applyTierSpill(budget.tierBudgets.warm, spill, 0));
-        continue;
-      }
-      if (warmMessageLimit === 0) {
+      if (options.includeWarm === false || warmMessageLimit === 0) {
         warmSummaryCtx = "";
         ({ spill } = applyTierSpill(budget.tierBudgets.warm, spill, 0));
         continue;
@@ -393,26 +334,19 @@ function finalizeHistoryWindow(input: {
 }): ResolvedHistoryWindow {
   const { thread_id, budget, hotMessages, hotCap, allWindowMessages,
     warmSummaryCtx, factsCtx, multiChannel, modelInfo, scope } = input;
-  // Hot is always evaluated above (priority always contains all three tiers),
-  // but TypeScript can't see that. Default to an empty list defensively.
+  // Hot always runs (priority holds every tier); TypeScript cannot see that.
   const hotMessagesResolved = hotMessages ?? [];
 
-  // Always enforce the final hot cap. takeRecentMessagesWithinBudget keeps at
-  // least the latest message even if that one message alone is larger than
-  // the budget; clip that pathological case before it reaches the provider.
+  // Enforce the final hot cap: the newest message is always kept, even when
+  // it alone exceeds the budget.
   const warmWasExpected = budget.tierBudgets.warm > 32 && (allWindowMessages.length - hotMessagesResolved.length) >= 2;
   const hotMessagesNeedTruncation = sumMessageTokens(hotMessagesResolved) > (hotCap || budget.tierBudgets.hot);
   const hotMessagesForPrompt = hotMessagesNeedTruncation || (!warmSummaryCtx && warmWasExpected)
     ? truncateLargestMessagesWithinBudget(hotMessagesResolved, hotCap || budget.tierBudgets.hot)
     : hotMessagesResolved;
 
-  // The trailing user row is the turn being answered right now. It carries no
-  // channel ambiguity — it *is* the active channel's request — and labelling it
-  // broke two things: `assemblePromptMessages` compares the last history
-  // message against the request text (ADR-0126), so a `[chat @ hh:mm]` tag made
-  // every turn look absent, injecting a duplicate user turn and a warning on
-  // each run; and the model copied the tag into its own prose ("[chat @ 10:55]
-  // …"). Older rows keep their attribution.
+  // Never label the trailing user row: `assemblePromptMessages` matches it
+  // against the request (ADR-0126), and the model copied the tag into prose.
   const lastIndex = hotMessagesForPrompt.length - 1;
   const history = hotMessagesForPrompt.map((m, index) => {
     const content = parseStoredMessageContent(m.content);
@@ -423,10 +357,7 @@ function finalizeHistoryWindow(input: {
     };
   });
 
-  // Should be unreachable: the budget floors at 1 token and
-  // takeRecentMessagesWithinBudget always keeps the newest row. If it ever
-  // fires, the model is about to answer with no transcript at all, so say so
-  // loudly rather than letting it look like the agent lost its memory.
+  // Should be unreachable; if it fires, the model answers with no transcript.
   if (allWindowMessages.length > 0 && history.length === 0) {
     console.warn(
       `[history-window] empty hot window thread=${thread_id} rows=${allWindowMessages.length}`
@@ -435,12 +366,8 @@ function finalizeHistoryWindow(input: {
     );
   }
 
-  // Re-measure hot AFTER any truncation so the recorded usage matches what
-  // actually went into the prompt. Warm/facts are already finalised above.
-  const hotTokensFinal = hotMessagesForPrompt.reduce(
-    (acc, m) => acc + estimateTokens(transcriptText(m.content)),
-    0,
-  );
+  // Re-measure hot after truncation so usage matches the prompt.
+  const hotTokensFinal = sumMessageTokens(hotMessagesForPrompt);
 
   return {
     history,
@@ -484,10 +411,7 @@ function sumMessageTokens(messages: readonly MessageRow[]): number {
   return messages.reduce((acc, m) => acc + estimateTokens(transcriptText(m.content)), 0);
 }
 
-// When the agent's model config doesn't pin `context_window_tokens`, fall
-// back to the web-sourced known-models table keyed by (provider, model_id).
-// Returns undefined when the model is unrecognised — the budget calculator
-// then uses its hard-coded 8k default.
+// Known-models fallback; undefined lets the budget use its 8k default.
 function resolveFallbackContextWindow(
   modelInfo: { providerName?: string; modelId?: string },
 ): number | undefined {
@@ -495,11 +419,8 @@ function resolveFallbackContextWindow(
   return getKnownContextLength(modelInfo.providerName, modelInfo.modelId) ?? undefined;
 }
 
-// ADR-0044 — label each hot message with its source channel once more than
-// one channel is active, so the model can tell an automation row from an
-// interactive one instead of blending them. Only prefixes plain-text
-// content; ContentPart[] (attachments) pass through unlabeled — automation
-// rows are system-generated text and don't carry attachments in practice.
+// ADR-0044: label hot rows by channel so automation and chat do not blend.
+// Attachment content passes through; automation rows are plain text.
 function prefixChannelLabel(content: string | ContentPart[], m: MessageRow): string | ContentPart[] {
   if (typeof content !== "string") return content;
   const channel = m.category ?? "chat";
@@ -541,8 +462,7 @@ async function buildWarmSummary(
       : { ...providerParams, max_tokens: 1024 };
     const raw = (await summarizeTranscript(provider, modelId, summaryParams, transcript)).trim();
     if (!raw) return "";
-    // The summarizer appends a machine-readable topics fence; the model only
-    // needs the readable recap. Nothing is memorised on this path, so facts are dropped.
+    // Keep only the readable recap; nothing is memorised here, so drop facts.
     const { body, topics } = extractTopicSegments(raw);
     const recapped = topics.filter((topic) => topic.recap);
     const summary = recapped.length > 0
@@ -559,29 +479,18 @@ async function buildWarmSummary(
   }
 }
 
-// Pull the most relevant facts for this turn. Uses semantic recall first
-// (cosine over embedded memory_store rows, with a keyword-overlap fallback
-// for rows still pending embedding), filtered to namespace=facts. Falls
-// back to the cheap substring LIKE on listMemory only when recall returns
-// nothing — that path covers the no-embeddings-configured case where the
-// stored facts also have no vector, so a verbatim-match query still surfaces
-// something useful. recall() may throw if the embedding provider is
-// misconfigured; we swallow the error and fall through.
+// Relevant facts for this turn: semantic recall first, then a substring
+// match for setups without embeddings or when recall fails or times out.
 async function buildFactsContext(query: string, factsBudgetTokens: number): Promise<string> {
   if (factsBudgetTokens <= 16) return "";
   if (!query.trim()) return "";
-  // Fast-path: if no durable facts exist, skip the embedding recall call.
-  // This avoids spending the recall budget on first-run setups where the
-  // facts namespace is empty.
+  // No facts at all: skip the embedding call.
   if (listMemory("facts", "", 1).length === 0) return "";
   const charBudget = factsBudgetTokens * 4;
 
   let hits: Array<{ key: string; value: string }> = [];
   try {
-    // Bound the embedding round-trip — a hung provider must not stall the
-    // turn. Timeout returns [] which falls through to the substring LIKE
-    // path below, same as a thrown error. Memory-only: this block only keeps
-    // `facts` hits, so there is no reason to load chat candidates.
+    // Bounded so a hung provider cannot stall the turn; memory-only search.
     const recalled = await raceWithBudget(
       searchMemory(query, { limit: 30, sources: "memory", namespace: "facts" }),
       getConfig().recallBudgetMs,

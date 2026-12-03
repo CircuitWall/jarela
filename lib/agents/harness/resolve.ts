@@ -6,18 +6,9 @@ import { DEFAULT_HARNESS_ID, HARNESS_SECTION_KEYS, type HarnessSectionKey } from
 export type ResolvedHarnessSections = Record<HarnessSectionKey, string>;
 
 /**
- * Resolve which harness applies to a given agent and return its section
- * bodies as a record. Disabled sections become empty strings (so the
- * caller's `.filter(Boolean)` in systemParts assembly drops them).
- *
- * Resolution order:
- *   1. agentCfg.harness_id (per-agent override)
- *   2. app-settings default_harness_id (global default)
- *   3. builtin:default
- *
- * Stale ids (custom harness deleted out from under an agent) fall back to
- * builtin:default rather than erroring — matches how missing model configs
- * behave in this codebase.
+ * The agent's harness section bodies (disabled sections are ""). Order:
+ * agentCfg.harness_id, the global default_harness_id, then builtin:default,
+ * which also replaces a stale id instead of erroring.
  */
 export function resolveHarness(
   agentCfg: Pick<AgentConfigRow, "harness_id">,

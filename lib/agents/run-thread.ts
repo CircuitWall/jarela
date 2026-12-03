@@ -32,7 +32,7 @@ import { getDefaultModelConfig, getModelConfig, getModelParams, isModelConfigEna
 import { assemblePromptMessages, buildHistoryWindow, buildSystemPrompt, buildSurroundingsContext, buildConversationGapContext, EmptyPromptError, promptTurnText, resolveExperienceMode, warmSummaryMessageLimit, type ThreadRunRequest } from "@/lib/agents/prepare";
 import { getLatestMessageUsageForThread, recordMessageUsage } from "@/lib/stores/message-usage";
 import { getPricingTables, modelRatesFor, estimateProviderCostUsd } from "@/lib/stores/pricing";
-import { computeContextBudget, DEFAULT_CONTEXT_WINDOW_TOKENS, estimateTokens } from "@/lib/agents/context-budget";
+import { computeContextBudget, DEFAULT_CONTEXT_WINDOW_TOKENS, effectiveContextWindowTokens, estimateTokens } from "@/lib/agents/context-budget";
 import {
   applyTokenBudgetRatio,
   getUsageStrategyProfile,
@@ -79,11 +79,8 @@ function withDefaultTools(tools: string[], defaults: readonly string[]): string[
 
 const SELF_CONFIG_TOOL_SET: ReadonlySet<string> = new Set(SELF_CONFIG_TOOLS);
 
-// The agent may execute every name in `permitted`, but only the tools it is
-// most likely to need are bound to the model: basic tools, self-config tools,
-// and whatever the operator pinned on the agent. The rest stay one
-// `invoke_tool` hop away, which keeps the bound set flat without making the
-// agent's own configured toolset pay a round-trip.
+// Bind only basic, self-config, and pinned tools; every other permitted tool
+// stays one `invoke_tool` hop away.
 function hotLoadToolNames(
   catalog: readonly ToolCatalogEntry[],
   permitted: readonly string[],
@@ -102,6 +99,12 @@ function isAutoBoundaryEligibleCategory(category: string | null | undefined): bo
   return category == null || category === "bridge";
 }
 
+/** Time-window lower bound, used only when no hot pin bounds the window. */
+function hotWindowSinceISO(windowHours: number | null | undefined, hasPin: boolean): string | undefined {
+  const hours = windowHours ?? 8;
+  return !hasPin && hours > 0 ? new Date(Date.now() - hours * 3600_000).toISOString() : undefined;
+}
+
 function estimateRequiredHotContextTokens(
   thread_id: string,
   agentCfg: { history_limit?: number | null; history_window_hours?: number | null },
@@ -110,10 +113,7 @@ function estimateRequiredHotContextTokens(
   bridgeKey: string | null | undefined,
 ): number | null {
   const limit = agentCfg.history_limit ?? 50;
-  const windowHours = agentCfg.history_window_hours ?? 8;
-  const sinceISO = hotSinceSeq === null && windowHours > 0
-    ? new Date(Date.now() - windowHours * 3600_000).toISOString()
-    : undefined;
+  const sinceISO = hotWindowSinceISO(agentCfg.history_window_hours, hotSinceSeq !== null);
   const messages = getRecentMessagesWindow(thread_id, limit, sinceISO, scope ?? "all", bridgeKey ?? undefined, undefined, hotSinceSeq ?? undefined);
   const hotTokens = messages.reduce((acc, m) => acc + estimateTokens(transcriptText(m.content)), 0);
   return hotTokens > 0 ? hotTokens : null;
@@ -128,25 +128,13 @@ function hotTurnBoundary(
   const turnLimit = agentCfg.hot_turn_limit ?? DEFAULT_HOT_TURN_LIMIT;
   if (scope === "bridge") return null;
 
-  const thread = getThread(threadId);
-  const windowHours = agentCfg.history_window_hours ?? 8;
-  const sinceSeq = thread?.hot_since_seq ?? undefined;
-  const sinceISO = sinceSeq === undefined && windowHours > 0
-    ? new Date(Date.now() - windowHours * 3600_000).toISOString()
-    : undefined;
+  const sinceSeq = getThread(threadId)?.hot_since_seq ?? undefined;
+  const sinceISO = hotWindowSinceISO(agentCfg.history_window_hours, sinceSeq !== undefined);
   const historyLimit = agentCfg.history_limit ?? 50;
   const fetchLimit = historyLimit > 0
     ? Math.max(historyLimit, turnLimit > 0 ? turnLimit * 2 : 0)
     : turnLimit > 0 ? 0 : HOT_CONTEXT_MESSAGE_LIMIT;
-  const messages = getRecentMessagesWindow(
-    threadId,
-    fetchLimit,
-    sinceISO,
-    scope,
-    bridgeKey,
-    undefined,
-    sinceSeq,
-  );
+  const messages = getRecentMessagesWindow(threadId, fetchLimit, sinceISO, scope, bridgeKey, undefined, sinceSeq);
   const userMessages = messages.filter((message) => message.role === "user");
   const turnBoundary = turnLimit > 0 && userMessages.length > turnLimit
     ? userMessages[userMessages.length - turnLimit]?.seq ?? null
@@ -159,10 +147,9 @@ function hotTurnBoundary(
   return Math.max(turnBoundary, messageBoundary);
 }
 
-// The topic-aware boundary keeps the whole active topic hot, so user turns
-// since the pin usually still exceed the limit right after a commit. Without a
-// cooldown every following turn re-runs the topic LLM pass only to land on the
-// same pin. Skip the next half-limit turns (2 rows per turn) before re-checking.
+// The active topic stays hot, so turns since the pin still exceed the limit
+// right after a commit. Skip half a limit of turns (2 rows each) before
+// re-running the topic pass, which would land on the same pin.
 export function hotTurnCooldownUntil(messageCount: number, hotTurnLimit: number | null | undefined): number {
   const turnLimit = hotTurnLimit ?? DEFAULT_HOT_TURN_LIMIT;
   const skipTurns = Math.max(1, Math.ceil(Math.max(1, turnLimit) / 2));
@@ -180,14 +167,12 @@ async function maybeAutoCompactOversizedThread(
   const retainedMessages = keepLast + preserveNewestMessages;
   const triggerAt = cap + (cap - keepLast);
   if (!Number.isFinite(cap) || cap <= 0) return;
-  // Only foreground rows are ever pruned; counting bridge/watcher/scheduled
-  // rows would re-trigger an LLM compaction on every turn of a busy bridge
-  // agent without ever bringing the count back under the cap.
+  // Only foreground rows are pruned, so counting other rows would re-trigger
+  // compaction every turn without ever getting back under the cap.
   const messageCount = countForegroundThreadMessages(threadId);
   if (messageCount < triggerAt) return;
   try {
-    // A pin that already keeps the hot tier within the retained range must not
-    // be pulled back to the cutoff, nor re-summarised by an LLM on every turn.
+    // A pin already inside the retained range is neither moved nor re-summarised.
     const pinSeq = getThread(threadId)?.hot_since_seq ?? null;
     if (pinSeq !== null && countForegroundThreadMessages(threadId, pinSeq) <= retainedMessages) {
       pruneThreadMessages(threadId, retainedMessages, pinSeq);
@@ -245,6 +230,49 @@ export interface PersistedThreadRunUserMessage {
   storedContent: string;
 }
 
+type UserMessageRequest = Pick<ThreadRunRequest,
+  "thread_id" | "attachments" | "user_category" | "message_metadata" | "history_bridge_key"
+  | "context_profile" | "_onTranscriptUserPersisted">;
+
+function autoBoundaryScopeFor(req: UserMessageRequest): "foreground" | "bridge" | "all" | "none" {
+  return req.context_profile?.history_scope ?? (req.user_category === "bridge" ? "bridge" : "foreground");
+}
+
+// Measured before the new user row lands, otherwise the gap is always ~0.
+function idleMsBeforeUserMessage(req: UserMessageRequest): number | null {
+  return isAutoBoundaryEligibleCategory(req.user_category)
+    ? conversationIdleMs(req.thread_id, autoBoundaryScopeFor(req), req.history_bridge_key ?? undefined)
+    : null;
+}
+
+// Spilling inline `image`/`file` parts first keeps only lightweight refs in
+// `messages.content` (ADR-0065, ADR-0090, lib/attachments/spill.ts).
+async function spillRequestAttachments(req: UserMessageRequest): Promise<ContentPart[] | undefined> {
+  return req.attachments?.length ? spillAttachments(req.attachments) : undefined;
+}
+
+function insertUserMessage(
+  req: UserMessageRequest,
+  stored: string,
+  trimmed: string,
+  transcriptStatus: MessageTranscriptStatus = "completed",
+) {
+  return withDbTransaction(() => {
+    const inserted = addMessage(
+      req.thread_id,
+      "user",
+      stored,
+      undefined,
+      req.user_category ?? null,
+      req.message_metadata ?? null,
+      transcriptStatus,
+    );
+    touchThread(req.thread_id, trimmed.slice(0, 80) || undefined);
+    req._onTranscriptUserPersisted?.();
+    return inserted;
+  });
+}
+
 export async function persistThreadRunUserMessage(
   req: Pick<ThreadRunRequest,
     "thread_id" | "message" | "attachments" | "user_category" | "message_metadata"
@@ -258,33 +286,13 @@ export async function persistThreadRunUserMessage(
     throw new RunThreadError(400, "message required", "message_required");
   }
 
-  const autoBoundaryScope = req.context_profile?.history_scope
-    ?? (req.user_category === "bridge" ? "bridge" : "foreground");
-  const idleMsBefore = isAutoBoundaryEligibleCategory(req.user_category)
-    ? conversationIdleMs(req.thread_id, autoBoundaryScope, req.history_bridge_key ?? undefined)
-    : null;
-  const spilledAttachments = req.attachments?.length
-    ? await spillAttachments(req.attachments)
-    : undefined;
+  const idleMsBefore = idleMsBeforeUserMessage(req);
+  const spilledAttachments = await spillRequestAttachments(req);
   const content: string | ContentPart[] = spilledAttachments?.length
     ? [{ type: "text", text: trimmed }, ...spilledAttachments]
     : trimmed;
   const stored = typeof content === "string" ? content : JSON.stringify(content);
-
-  const userMessage = withDbTransaction(() => {
-    const insertedUserMessage = addMessage(
-      req.thread_id,
-      "user",
-      stored,
-      undefined,
-      req.user_category ?? null,
-      req.message_metadata ?? null,
-      "in_progress",
-    );
-    touchThread(req.thread_id, trimmed.slice(0, 80) || undefined);
-    req._onTranscriptUserPersisted?.();
-    return insertedUserMessage;
-  });
+  const userMessage = insertUserMessage(req, stored, trimmed, "in_progress");
 
   return {
     attachments: spilledAttachments,
@@ -294,12 +302,8 @@ export async function persistThreadRunUserMessage(
   };
 }
 
-// Hard cap on how long we wait for the embedding-based recall pass before
-// starting the LLM stream without it. Recall is best-effort context — making
-// users wait on a cold OpenAI embeddings round-trip every turn is a worse UX
-// than occasionally missing a memory hit. 400ms was too tight: warm OpenAI
-// text-embedding-3-small calls land in 200–800ms, cold ones longer, so the
-// race silently lost on most turns and recall effectively never fired.
+// Cap on waiting for best-effort recall before streaming without it. Warm
+// embedding calls take 200–800ms, so a 400ms cap made recall never fire.
 function recallBudgetMs(): number {
   return getConfig().recallBudgetMs;
 }
@@ -308,23 +312,14 @@ export interface PreparedThreadRun {
   signal_delivery?: SystemSignalBatch;
   stream: AsyncIterable<StreamChunk>;
   thread_id: string;
-  // Snapshot of how the per-turn context window was allocated and consumed.
-  // Forwarded to `persistAssistantMessage` so message_usage carries the
-  // per-tier breakdown the chat UI uses for its diagnostic context bar.
+  // Per-tier context allocation, persisted to message_usage for the UI's context bar.
   context_snapshot?: ContextUsageSnapshot;
-  // Numbered source manifest shown to the agent for this turn (when
-  // `citation_strictness` is not `off`). Forwarded to `persistAssistantMessage`
-  // so the EXACT list the agent saw is persisted with the message — the
-  // chat UI uses it to resolve inline `[N]` markers to clickable links,
-  // and the citation checker uses it to score marker validity. Empty when
-  // the flag is off.
+  // The exact numbered source list the agent saw, used to resolve `[N]`
+  // markers and score citations. Empty when `citation_strictness` is `off`.
   source_manifest?: SourceManifestEntry[];
   // Per-turn model-selection decision captured before execution.
   route_decision?: RouteDecisionMetadata;
-  // Counts only (never content) from the automatic recall pass this turn.
-  // Forwarded to `persistAssistantMessage` for the chat UI's quiet
-  // "N memories used" indicator (no per-item dump — see run history for
-  // why that was tried and reverted as noise).
+  // Recall hit counts only (never content) for the "N memories used" indicator.
   memory_recall?: { memory_hits: number; message_hits: number };
 }
 
@@ -359,11 +354,8 @@ function getLatestRoutingObservation(threadId: string): RouteDecisionMetadata | 
   return null;
 }
 
-// Hard cap on how deep an A → B → C delegation chain can go via the
-// `delegate_to_agent` built-in tool. Public callers start at depth 0; the
-// delegate tool increments before recursively invoking prepareThreadRun. At
-// depth >= MAX_DELEGATION_DEPTH the tool refuses with `depth_exceeded` so a
-// mis-configured agent network can't runaway.
+// Maximum `delegate_to_agent` chain depth; at this depth the tool refuses
+// with `depth_exceeded` so a misconfigured agent network cannot run away.
 export const MAX_DELEGATION_DEPTH = 2;
 
 function contentHasImage(content: string | ContentPart[]): boolean {
@@ -394,13 +386,9 @@ export function snapshotThreadModelConfigName(thread_id: string): string | null 
 }
 
 /**
- * Per-turn entry point. Validates the request, persists the user message if
- * admission has not already done so, builds context, and starts the LLM stream
- * wraps the result in `stallRetryStream` so flagged turns can auto-retry.
- *
- * The 7-positional-arg version was refactored into the `ThreadRunRequest`
- * shape in ADR-0039. Internal control fields are `_`-prefixed; public
- * callers leave them undefined.
+ * Per-turn entry point: validates the request, persists the user message if
+ * admission has not, builds context, and starts the retry-wrapped LLM stream.
+ * Internal `_`-prefixed fields (ADR-0039) stay undefined for public callers.
  */
 export async function prepareThreadRun(req: ThreadRunRequest): Promise<PreparedThreadRun> {
   // The WeakMap-backed handle cannot be forged by request JSON. Recursive
@@ -481,17 +469,14 @@ interface TurnContext {
 }
 
 async function initializeTurn(req: ThreadRunRequest): Promise<TurnAdmission> {
-  // Lazy-start the scheduler when any agent activity occurs so previously
-  // saved scheduled tasks resume firing across server restarts.
+  // Lazy-start so saved scheduled tasks resume after a server restart.
   startScheduler();
 
   const thread = getThread(req.thread_id);
   if (!thread) throw new RunThreadError(404, "Thread not found", "thread_not_found");
 
   const trimmed = req.message.trim();
-  // A turn needs some request content. Internal retry/replay turns carry it
-  // outside `message` (the row is already persisted, or the nudge replaced the
-  // message), so they are allowed through here and the prompt assembler either
+  // Retry/replay turns carry content outside `message`; the prompt assembler
   // recovers the stored request or rejects the turn with `empty_turn`.
   const hasRequestContent = trimmed !== ""
     || (req.attachments?.length ?? 0) > 0
@@ -521,81 +506,33 @@ async function persistTurnInput(req: ThreadRunRequest, admission: TurnAdmission)
       agentCfg.id,
       req.thread_id,
       req._onCompacting,
-
       req._user_message_persisted ? 2 : 0,
     );
   }
 
-  // Persist the user turn (including any attachments) before the LLM stream
-  // so reload-mid-stream still shows the prompt. The stall-retry path sets
-  // `_skip_persist_message` to keep its synthetic `↻ Auto-retry: …` nudges
-  // out of the durable history — otherwise every nudge becomes a permanent
-  // user-role row that the LLM mistakes for real user input on every future
-  // turn.
-  //
-  // Spill inline `image`/`file` parts to disk before persist so
-  // `messages.content` stores only lightweight refs — see ADR-0065,
-  // ADR-0090, and lib/attachments/spill.ts. `toBaseMessages` reads a ref
-  // back only for the newest turn or an explicit `view_attachment` call;
-  // every older occurrence of the same ref collapses to a text placeholder.
-  const spilledAttachments = req.attachments?.length
-    ? await spillAttachments(req.attachments)
-    : undefined;
+  // Persist the user turn before streaming so a mid-stream reload still shows
+  // it. Stall retries set `_skip_persist_message` so their synthetic nudges
+  // never become durable user rows the model mistakes for real input.
+  const spilledAttachments = await spillRequestAttachments(req);
   const content: string | ContentPart[] = resolveCurrentTurnContent(req, trimmed, spilledAttachments);
   const stored = typeof content === "string" ? content : JSON.stringify(content);
 
-  const autoBoundaryScope = req.context_profile?.history_scope
-    ?? (req.user_category === "bridge" ? "bridge" : "foreground");
-  // Measured before the new user row lands, otherwise the gap is always ~0.
+  const autoBoundaryScope = autoBoundaryScopeFor(req);
   const idleMsBeforeTurn = req._skip_persist_message
     ? null
     : req._idle_ms_before_user !== undefined
       ? req._idle_ms_before_user
-      : isAutoBoundaryEligibleCategory(req.user_category)
-        ? conversationIdleMs(req.thread_id, autoBoundaryScope, req.history_bridge_key ?? undefined)
-        : null;
+      : idleMsBeforeUserMessage(req);
 
   if (!req._skip_persist_message) {
-    if (!req._user_message_persisted) {
-      withDbTransaction(() => {
-        addMessage(
-          req.thread_id,
-          "user",
-          stored,
-          undefined,
-          req.user_category ?? null,
-          req.message_metadata ?? null,
-        );
-        touchThread(req.thread_id, trimmed.slice(0, 80) || undefined);
-        req._onTranscriptUserPersisted?.();
-      });
-    }
-
-    // Once the configured hot-turn count is exceeded, prepare a topic-aware
-    // warm summary in the background. The boundary is committed only after
-    // the summary succeeds, so this turn still has its previous context.
+    if (!req._user_message_persisted) insertUserMessage(req, stored, trimmed);
     if (
       req.hot_since_seq === undefined
       && isAutoBoundaryEligibleCategory(req.user_category)
       && autoBoundaryScope === "foreground"
       && !hasPendingQueuedUserMessage(req.thread_id)
     ) {
-      const latestThread = getThread(req.thread_id);
-      const locked = !!latestThread
-        && latestThread.message_count < (latestThread.auto_boundary_locked_until_msg_count ?? 0);
-      if (!locked) {
-        const boundary = hotTurnBoundary(req.thread_id, agentCfg, autoBoundaryScope);
-        if (boundary !== null) {
-          const configuredTurnLimit = agentCfg.hot_turn_limit ?? DEFAULT_HOT_TURN_LIMIT;
-          const cooldownTurnLimit = Math.min(
-            configuredTurnLimit > 0 ? configuredTurnLimit : Math.ceil(HOT_CONTEXT_MESSAGE_LIMIT / 2),
-            Math.ceil(HOT_CONTEXT_MESSAGE_LIMIT / 2),
-          );
-          kickBoundaryCompaction(req.thread_id, boundary, {
-            autoBoundaryLockedUntilMessageCount: hotTurnCooldownUntil(latestThread?.message_count ?? 0, cooldownTurnLimit),
-          });
-        }
-      }
+      kickHotTurnBoundary(req.thread_id, agentCfg);
     }
   }
 
@@ -604,13 +541,30 @@ async function persistTurnInput(req: ThreadRunRequest, admission: TurnAdmission)
   return { content, idleMsBeforeTurn, autoBoundaryScope, hasImageContext };
 }
 
+// Once the hot-turn count is exceeded, prepare a topic-aware warm summary in
+// the background. The boundary commits only after the summary succeeds, so
+// this turn still has its previous context.
+function kickHotTurnBoundary(threadId: string, agentCfg: TurnAdmission["agentCfg"]): void {
+  const latestThread = getThread(threadId);
+  const locked = !!latestThread
+    && latestThread.message_count < (latestThread.auto_boundary_locked_until_msg_count ?? 0);
+  if (locked) return;
+  const boundary = hotTurnBoundary(threadId, agentCfg, "foreground");
+  if (boundary === null) return;
+  const configuredTurnLimit = agentCfg.hot_turn_limit ?? DEFAULT_HOT_TURN_LIMIT;
+  const cooldownTurnLimit = Math.min(
+    configuredTurnLimit > 0 ? configuredTurnLimit : Math.ceil(HOT_CONTEXT_MESSAGE_LIMIT / 2),
+    Math.ceil(HOT_CONTEXT_MESSAGE_LIMIT / 2),
+  );
+  kickBoundaryCompaction(threadId, boundary, {
+    autoBoundaryLockedUntilMessageCount: hotTurnCooldownUntil(latestThread?.message_count ?? 0, cooldownTurnLimit),
+  });
+}
+
 /**
- * The current turn's user content, from the one source that has it.
- *
- * Retries and replayed turns can arrive with an empty `message` (the row is
- * already persisted, so nothing re-sends the text). Rather than handing the
- * model an empty user turn, fall back to the thread's last stored user message.
- * A turn with no recoverable text is rejected by `assemblePromptMessages`.
+ * The current turn's user content. Retries and replays may carry an empty
+ * `message`, so fall back to the last stored user message; a turn with no
+ * recoverable text is rejected by `assemblePromptMessages`.
  */
 function resolveCurrentTurnContent(
   req: ThreadRunRequest,
@@ -661,8 +615,6 @@ function resolveTurnModel(
   const { agentCfg, trimmed, requestedAllowedTools: allowedTools } = admission;
   const { hasImageContext } = input;
   const { agentTierProportions, requiredHotContextTokens } = boundary;
-  // Resolve model config + provider params (for both the live stream and
-  // the warm-summary recursion inside buildHistoryWindow).
   const defaultModelConfig = getDefaultModelConfig();
   let modelConfigName = req._pinned_model_config_name
     ?? agentCfg.model_config_name
@@ -672,20 +624,21 @@ function resolveTurnModel(
   if (modelConfigName && !isModelConfigEnabled(getModelConfig(modelConfigName))) {
     modelConfigName = null;
   }
+  const retry_count = req._retry_count ?? 0;
   let routeDecision: RouteDecisionMetadata | null = null;
   if (req._pinned_model_config_name && modelConfigName === req._pinned_model_config_name) {
     routeDecision = {
       source: "pinned",
       model_config_name: req._pinned_model_config_name,
       reason: "queued run reused the model pinned at submission time",
-      retry_count: req._retry_count ?? 0,
+      retry_count,
     };
   } else if (agentCfg.model_config_name && modelConfigName === agentCfg.model_config_name) {
     routeDecision = {
       source: "agent_override",
       model_config_name: agentCfg.model_config_name,
       reason: "agent has an explicit model_config_name override",
-      retry_count: req._retry_count ?? 0,
+      retry_count,
     };
   }
   // The resolved strategy is the single source of truth for model routing and usage.
@@ -735,7 +688,7 @@ function resolveTurnModel(
         policy: routePolicy,
         reason: routed.reason,
         candidates: routed.candidates,
-        retry_count: req._retry_count ?? 0,
+        retry_count,
       };
       console.info(`[model_router] thread=${req.thread_id} class=${routed.routeClass} policy=${routePolicy} model=${routed.modelConfigName} reason=${routed.reason}`);
     }
@@ -748,7 +701,7 @@ function resolveTurnModel(
       reason: modelConfigName
         ? "used the workspace default model because no explicit or routed model was selected"
         : "no runnable model was available",
-      retry_count: req._retry_count ?? 0,
+      retry_count,
     };
   }
   const modelCfg = modelConfigName ? getModelConfig(modelConfigName) : null;
@@ -774,9 +727,7 @@ function configureTurnModel(
   const { baseToolPermissionMap, requestedAllowedTools, agentCfg, trimmed } = admission;
   const { agentTierProportions } = boundary;
   const { modelCfg, usageProfile } = model;
-  // Resolve the routed model's tool limits once per turn. Both the bind budget
-  // and the provider definition cap come from this single resolution; do not
-  // recompute either from global config elsewhere in the turn.
+  // The single per-turn source of the bind budget and provider tool cap.
   const modelParams = getModelParams(modelCfg);
   const toolLimits = resolveTurnToolLimits(modelCfg, modelParams);
   const limitedTools = applyProviderToolLimitToCatalog(
@@ -810,10 +761,8 @@ function configureTurnModel(
     const allowedReadTools = new Set(toolPermissionMap.filter((entry) => entry.permission === "enabled").map((entry) => entry.name));
     allowedTools = allowedTools.filter((name) => allowedReadTools.has(name));
   }
-  // ADR-0043 — per-agent override of context_tier_proportions. The agent's
-  // value, when set, replaces the model's default for THIS run only; the
-  // stream LLM call below still uses the unmodified params. Splitting them
-  // keeps the override scoped to the budget computation.
+  // ADR-0043: the agent's context_tier_proportions override applies to this
+  // run's budget only.
   const tierProviderParams = agentTierProportions
     ? { ...modelParams, context_tier_proportions: agentTierProportions }
     : modelParams;
@@ -825,21 +774,15 @@ function configureTurnModel(
     ? thinkingReductionParams(modelCfg.provider, modelCfg.model_id)
     : null;
   // Strategy percentages must use the model's real window, not the 8k fallback.
-  const explicitContextWindow = typeof tierProviderParams.context_window_tokens === "number"
-    && tierProviderParams.context_window_tokens > 0
-    ? tierProviderParams.context_window_tokens
-    : null;
   const knownContextWindow = modelCfg ? getKnownContextLength(modelCfg.provider, modelCfg.model_id) : null;
-  const configuredContextWindow = explicitContextWindow && knownContextWindow
-    ? Math.min(explicitContextWindow, knownContextWindow)
-    : explicitContextWindow ?? knownContextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const configuredContextWindow = effectiveContextWindowTokens(tierProviderParams.context_window_tokens, knownContextWindow)
+    ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   // Attachment turns can consume substantial context, so use the model's configured window.
   const runContextWindow = req.attachments?.length
     ? configuredContextWindow
     : applyTokenBudgetRatio(configuredContextWindow, usageProfile.contextWindowRatio);
-  // The latest user message and prompt overhead reduce the real context that
-  // remains available for generation. For models without known output metadata,
-  // retain the context planner's default 20% output reserve as a fallback.
+  // The user message and prompt overhead shrink the room left for output.
+  // Without known output metadata, fall back to the planner's 20% reserve.
   const inputTokenEstimate = estimateTokens(promptTurnText(input.content));
   const { overheadTokens: outputBudgetOverhead } = computeContextBudget({ context_window_tokens: configuredContextWindow, max_tokens: 256 });
   const contextOutputCeiling = Math.max(1, configuredContextWindow - inputTokenEstimate - outputBudgetOverhead);
@@ -852,12 +795,10 @@ function configureTurnModel(
   const knownModelOutputCeiling = modelCfg
     ? getKnownMaxOutputTokens(modelCfg.provider, modelCfg.model_id)
     : null;
-  // Usage strategies shape context size and response style. They must not
-  // silently impose a smaller generation cap than the model supports.
+  // Usage strategies must not silently impose a smaller cap than the model supports.
   const modelOutputCeiling = knownModelOutputCeiling
     ?? Math.min(contextOutputCeiling, fallbackOutputReserve);
-  // A configured max_tokens is the user's requested cap, still bounded by the
-  // provider's known maximum and the actual context remaining for this turn.
+  // A configured max_tokens is still bounded by the model maximum and remaining context.
   const outputTokenCap = Math.max(1, Math.floor(Math.min(
     contextOutputCeiling,
     modelOutputCeiling,
@@ -902,8 +843,7 @@ async function prepareTurnHistory(
   const { modelCfg, autoFactsEnabled } = model;
   const { providerParams } = configured;
   const { autoBoundaryScope } = input;
-  // New non-null pins are deferred until their warm summary is ready. A clear
-  // broadens context, so it can be committed immediately without a recap.
+  // New pins wait for their warm summary; a clear broadens context and commits now.
   if (requestedHotSinceDiffers) {
     if (req.hot_since_seq === null) moveThreadContextBoundary(req.thread_id, null);
     else if (typeof req.hot_since_seq === "number") kickBoundaryCompaction(req.thread_id, req.hot_since_seq);
@@ -927,9 +867,8 @@ async function prepareTurnHistory(
     undefined,
     {
       scope: req.context_profile?.history_scope,
-      // Warm-summary generation and refresh use separate provider calls,
-      // outside the delegated per-inference budget hook. Keep hot history,
-      // but never start unaccounted summarization work for a child run.
+      // Warm summaries bypass the delegated per-inference budget hook, so a
+      // child run never starts that unaccounted work.
       includeWarm: isDelegatedRun ? false : req.context_profile?.include_warm,
       includeFacts: autoFactsEnabled,
       bridgeKey: req.history_bridge_key ?? undefined,
@@ -967,29 +906,21 @@ async function prepareTurnContext(
   const { buildDelegateCatalog } = await import("@/lib/agents/delegate-catalog");
   const delegateRosterLines = await buildDelegateCatalog(agentCfg, toolPermissionMap, baseToolPermissionMap);
 
-  // Ambient surroundings (ADR-0082). Only foreground chat turns get it: a
-  // scheduled task or an extension fill firing while the user happens to be
-  // on some page must not have that page steer its answer.
+  // Ambient surroundings (ADR-0082) are for foreground chat turns only.
   const surroundingsPresence = isForegroundConversationTurn(req)
     ? getForegroundTabPresence()
     : null;
   const surroundingsCtx = buildSurroundingsContext(surroundingsPresence);
-  // Recall query for the surroundings: host + title only. The URL's path is
-  // noise (ids, tracking params) that drags the embedding off-topic.
+  // Host + title only: URL paths (ids, tracking params) drag the embedding off-topic.
   const surroundingsQuery = surroundingsPresence
     ? [surroundingsPresence.host, surroundingsPresence.title].filter(Boolean).join(" ").trim()
     : "";
 
-  // First-response turns (no prior assistant message in the window) should
-  // feel immediate; cap recall wait so we don't burn the full recall budget
-  // before the model even starts streaming.
+  // A first response should feel immediate, so it waits less for recall.
   const hasAssistantHistory = historyWindow.history.some((m) => m.role === "assistant");
   const recallWaitBudgetMs = hasAssistantHistory
     ? recallBudgetMs()
     : Math.min(recallBudgetMs(), 350);
-
-  // Recall is best-effort: cap on the recall budget so a cold embeddings
-  // round-trip doesn't block the LLM stream from starting.
   const oldestInWindow = historyWindow.history.length > 0
     ? promptTurnText(historyWindow.history[0].content)
     : null;
@@ -1001,45 +932,20 @@ async function prepareTurnContext(
       { text: "", memoryHits: 0, messageHits: 0 },
     );
 
-  // Apply the per-category context profile (see lib/agents/turn-profile.ts).
-  // The toggles fire AFTER buildHistoryWindow so the budget snapshot still
-  // shows what we *would have* spent on hot/warm — useful when debugging
-  // why an extension turn answered with the field's own context only.
+  // The per-category profile (turn-profile.ts) applies after
+  // buildHistoryWindow so the budget snapshot still shows the would-be spend.
+  // `assemblePromptMessages` owns the user turn; `includeHot` only gates
+  // whether history sources may enter it.
   const profile = req.context_profile;
-  // The prompt's user turn has exactly one owner: `assemblePromptMessages`,
-  // which injects the current request when the history sources are off or the
-  // window does not carry it, and rejects a turn with no user text. This flag
-  // only says whether the history sources may enter that assembly.
   const includeHot = profile?.include_hot !== false;
-  const effectiveWarmSummary = profile && profile.include_warm === false
-    ? ""
-    : historyWindow.warmSummaryCtx;
-  const effectiveFacts = profile && profile.include_facts === false
-    ? ""
-    : historyWindow.factsCtx;
+  const effectiveWarmSummary = profile?.include_warm === false ? "" : historyWindow.warmSummaryCtx;
+  const effectiveFacts = profile?.include_facts === false ? "" : historyWindow.factsCtx;
   const recallCtx = rawRecallCtx.text;
 
-  // Numbered source manifest, shown to the agent for `[N]` markers and
-  // persisted on the assistant row so the chat UI can resolve markers →
-  // clickable links/anchors. Built from every source the agent has touched
-  // in this thread (tool calls), plus the user's memory items, plus prior
-  // assistant turns — see ADR-0044. Empty (and the prompt block becomes a
-  // "no sources yet" note) when strictness is `off` or the thread is fresh.
-  // Pre-turn manifest: empty in practice. The agent hasn't called any
-  // tools yet on this turn, so there are no `[N]` numbers it could
-  // attach. Citations for THIS turn happen in two ways:
-  //   1. Mid-prose markdown links `[label](https://…)` for sources the
-  //      agent fetches while drafting (web_search/web_fetch/file_read
-  //      results it just got back).
-  //   2. Numeric `[N]` markers resolved AFTER the turn finishes — the
-  //      post-turn manifest refresh in `persistAssistantMessage` appends
-  //      this-turn tool + delegate sources and numbers them.
-  // Old design dragged in every source from every prior turn in the
-  // thread plus 10 memory items plus 10 dialog anchors — produced a
-  // 38-entry panel of mostly-irrelevant noise on every reply. Dropped.
-  const strictness = parseCitationStrictness(agentCfg.citation_strictness) ?? "off";
+  // The pre-turn manifest is empty (ADR-0044): this turn's sources arrive as
+  // inline markdown links, or as `[N]` markers numbered after the turn by
+  // `persistAssistantMessage`. Pulling in every prior source was noise.
   const sourceManifest: SourceManifestEntry[] = [];
-  void strictness; // strictness is read again at persist-time
   return {
     delegateRosterLines,
     surroundingsCtx,
@@ -1053,10 +959,8 @@ async function prepareTurnContext(
   };
 }
 
-// After a committed compaction (manual or a dream), the warm recap already
-// covers the earlier conversation. Re-asking whether to start fresh at the
-// next 3-hour gap defeats the point of dreaming, so suppress the hint while
-// the boundary and its coverage cursor agree and the recap is non-empty.
+// After a committed compaction the warm recap already covers the earlier
+// conversation, so suppress the gap hint while boundary and recap agree.
 function gapContextForTurn(threadId: string, idleMs: number | null): string {
   const thread = getThread(threadId);
   const alreadySummarized = thread?.hot_since_seq != null
@@ -1081,17 +985,7 @@ function createPreparedTurn(
   const { agentCfg, trimmed } = admission;
   const { routeDecision, usageProfile, autoRecallEnabled, autoFactsEnabled, routePolicy } = model;
   const { allowedTools, toolPermissionMap } = configured;
-  const {
-    delegateRosterLines,
-    surroundingsCtx,
-    rawRecallCtx,
-    profile,
-    includeHot,
-    effectiveWarmSummary,
-    effectiveFacts,
-    recallCtx,
-    sourceManifest,
-  } = context;
+  const { rawRecallCtx, profile, sourceManifest } = context;
   const { idleMsBeforeTurn } = input;
   const ownsSignalDelivery = !req._system_signal_batch;
   const canDeliverSignals = !req.history_bridge_key && !req.delivery_channel
@@ -1104,16 +998,16 @@ function createPreparedTurn(
     agentCfg,
     trimmedMessage: trimmed,
     budget: historyWindow.budget,
-    recallCtx,
-    warmSummaryCtx: effectiveWarmSummary,
-    factsCtx: effectiveFacts,
+    recallCtx: context.recallCtx,
+    warmSummaryCtx: context.effectiveWarmSummary,
+    factsCtx: context.effectiveFacts,
     backgroundActivityCtx: historyWindow.backgroundActivityCtx,
     systemSignals: signalDelivery.signals,
     runtimeInstanceId: runtimeInstanceId(),
-    surroundingsCtx,
+    surroundingsCtx: context.surroundingsCtx,
     conversationGapCtx: gapContextForTurn(req.thread_id, idleMsBeforeTurn),
     experienceMode: resolveExperienceMode(req.options),
-    delegateRosterLines,
+    delegateRosterLines: context.delegateRosterLines,
     sourceManifest,
     deliveryChannel: req.delivery_channel ?? null,
     voiceInput: req.message_metadata?.voice_input === true,
@@ -1126,15 +1020,13 @@ function createPreparedTurn(
 
   const streamOpts = buildTurnStreamOptions(req, agentCfg, model, configured, historyWindow, systemPrompt);
 
-  // Retry paths may need to append an explicit non-persisted message (for
-  // example a stall/transient nudge) to the in-memory history for THIS run
-  // only. The current turn is supplied separately so a retry that swapped
-  // `message` for its nudge cannot lose the user's request.
+  // Retry nudges are appended for this run only; the current turn is passed
+  // separately so a retry that swapped `message` cannot lose the request.
   const assembled = (() => {
     try {
       return assemblePromptMessages({
         hotHistory: historyWindow.history,
-        includeHot,
+        includeHot: context.includeHot,
         currentContent: input.content,
         extraUserContext: req._history_append_message,
       });
@@ -1156,23 +1048,16 @@ function createPreparedTurn(
   }
   const finalHistory = assembled.messages;
 
-  // A dedicated controller for THIS attempt, chained from the caller's own
-  // signal (Stop button / run abort still works normally) but independently
-  // abortable. stallRetryStream aborts it right before starting a stall/loop
-  // retry, so the abandoned attempt's still-in-flight provider call is
-  // actually cancelled instead of left running behind the new attempt
-  // (ADR-0089) — without this, breaking out of the consumer loop on a
-  // detected tool-loop does nothing to stop the underlying HTTP call.
+  // Per-attempt controller chained from the caller's signal. stallRetryStream
+  // aborts it before a retry so the abandoned provider call is actually
+  // cancelled (ADR-0089).
   const attemptAbort = new AbortController();
   if (req.signal) {
     if (req.signal.aborted) attemptAbort.abort(req.signal.reason);
     else req.signal.addEventListener("abort", () => attemptAbort.abort(req.signal!.reason), { once: true });
   }
   const rawStream = streamWithConfig(req.thread_id, finalHistory, streamOpts, attemptAbort.signal);
-  // Preserve the effective per-turn router policy as the retry seed. Without
-  // this, transient retries fall back to the global policy whenever the
-  // initial request didn't carry an explicit _router_policy_override, which
-  // makes per-agent router_policy appear to "revert" during retries.
+  // Seed retries with the effective router policy, or they revert to the global one.
   const retrySeedReq: ThreadRunRequest = req._router_policy_override === undefined
     ? { ...req, _router_policy_override: routePolicy }
     : req;
@@ -1185,14 +1070,10 @@ function createPreparedTurn(
     req._stall_retries_left ?? maxStallRetries(),
     usageProfile.stallRetries ?? Number.POSITIVE_INFINITY,
   );
-  // Overhead = the assembled system prompt + per-message scaffolding, which
-  // is more accurate than the budget's static overhead allowance.
+  // More accurate than the budget's static overhead allowance.
   const overheadTokens = estimateTokens(systemPrompt);
-  // One-shot callers (extension fill/rewrite) consume `assistantContent` as
-  // raw text. The stall-retry wrapper would otherwise leak the `↻` separator
-  // and the pre-retry stalled prose into the user's input field, and the
-  // strict-citation audit (which lives inside the same wrapper) would do
-  // the same with retry continuations. Bypass it entirely for those callers.
+  // One-shot callers consume raw text, so skip the stall/citation wrapper that
+  // would leak retry separators and stalled prose into their output.
   const stream = req.disable_quality_gates || isDelegatedRun
     ? transientWrapped
     : stallRetryStream(transientWrapped, req, allowedTools, retriesLeft, attemptAbort, prepareThreadRun);
@@ -1202,9 +1083,9 @@ function createPreparedTurn(
     thread_id: req.thread_id,
     context_snapshot: {
       context_window_tokens: historyWindow.budget.contextWindowTokens,
-      hot_tokens: profile && profile.include_hot === false ? 0 : historyWindow.tierUsage.hot_tokens,
-      warm_tokens: profile && profile.include_warm === false ? 0 : historyWindow.tierUsage.warm_tokens,
-      facts_tokens: profile && profile.include_facts === false ? 0 : historyWindow.tierUsage.facts_tokens,
+      hot_tokens: profile?.include_hot === false ? 0 : historyWindow.tierUsage.hot_tokens,
+      warm_tokens: profile?.include_warm === false ? 0 : historyWindow.tierUsage.warm_tokens,
+      facts_tokens: profile?.include_facts === false ? 0 : historyWindow.tierUsage.facts_tokens,
       overhead_tokens: overheadTokens,
       hot_budget_tokens: historyWindow.budget.tierBudgets.hot,
       warm_budget_tokens: historyWindow.budget.tierBudgets.warm,
@@ -1260,11 +1141,8 @@ function buildTurnStreamOptions(
 
 export const SIGNAL_LEASE_RENEW_MS = 10_000;
 
-// Renewal cannot ride on chunk flow. Long tool calls, approval waits and
-// provider stalls emit nothing for far longer than the 30-minute lease, and
-// once a lease expires it cannot be renewed — the turn then ends in
-// "persist failed: System signal delivery lease was lost before transcript
-// commit" after the user already waited through the work.
+// Renew on a timer, not on chunk flow: long tool calls and approval waits go
+// silent past the 30-minute lease, and an expired lease cannot be renewed.
 export async function* withSignalDeliveryLease(
   stream: AsyncIterable<StreamChunk>,
   signalDelivery: SystemSignalBatch,
@@ -1293,25 +1171,18 @@ export async function* withSignalDeliveryLease(
 export interface AssistantUsageSnapshot {
   input_tokens: number;
   output_tokens: number;
-  // Anthropic prompt-cache breakdown (PR #181). Disjoint from input_tokens:
-  // total billable input = input_tokens + cache_creation + cache_read,
-  // priced at 1×, 1.25×, and 0.1× the input rate respectively.
+  // Anthropic prompt cache, disjoint from input_tokens; priced at 1.25× and 0.1× input.
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
-  // Thinking/reasoning tokens: Gemini thoughtsTokenCount, OpenAI reasoning_tokens.
-  // Already included in output_tokens for billing; stored separately for display.
+  // Reasoning tokens, already billed within output_tokens; stored for display.
   thinking_tokens?: number;
   provider: string;
   model_id: string;
   model_config_name: string | null;
 }
 
-// Footer appended to an assistant message that was cut off. Both human
-// readers and the LLM see this on the next turn — the agent treats it as
-// "the previous reply was abandoned; the user's next message is the new
-// direction". The actor comes from the abort reason (see abort-reason.ts) so
-// an automatic stop (app restart, watchdog, soft reset) is not reported as
-// the user pressing Stop.
+// Footer on a cut-off reply, read by humans and by the model next turn. The
+// actor comes from the abort reason so automatic stops are not reported as Stop.
 export const INTERRUPT_MARKER = "*⏸ Interrupted by user.*";
 
 const SYSTEM_CANCEL_MARKER_PREFIX = "*⏸ Cancelled by the system";
@@ -1365,19 +1236,11 @@ export function persistAssistantMessage(
   const trimmed = content.trim();
   let final = trimmed;
   const toolList = usedTools ? Array.from(new Set(usedTools.filter(Boolean))) : [];
-  // Skip stall + fabrication footers when the run was cancelled — the
-  // message wasn't a model stall, it was a deliberate or automatic stop, and
-  // the cancel marker already explains the cut to both reader and the next
-  // agent turn.
+  // A cancelled run gets no stall/fabrication footer; the cancel marker explains it.
   const lastLine = trimmed.slice(trimmed.lastIndexOf("\n") + 1);
   const wasInterrupted = isCancelMarker(lastLine);
-  // Stall detector: model ended its turn with a promise-shaped tail but
-  // either invoked no tool, OR called only read-only tools while
-  // narrating a write. Both shapes look identical to the user — a chat
-  // bubble that ends mid-task — so the warning footer covers both.
-  // The retry budget (MAX_STALL_AUTO_RETRIES) is exhausted by the time
-  // we hit this code path, so the footer is the user's manual recovery
-  // affordance: "Reply continue".
+  // A promise-shaped tail with no tool, or only read tools while narrating a
+  // write. Retries are exhausted here, so the footer is the manual recovery.
   const isStallProse = !!trimmed && !wasInterrupted && looksLikeStall(trimmed);
   const noTool = toolList.length === 0;
   const noWriteTool = toolList.length > 0 && !toolList.some(isWriteLikeToolName);
@@ -1385,9 +1248,7 @@ export function persistAssistantMessage(
   if (detector.mode !== "off" && !finalization?.actionCheckAccepted && isStallProse && (noTool || noWriteTool)) {
     final = `${trimmed}\n\n*⚠️ Agent stalled — promised a next step but did not invoke a write tool. Reply "continue" to retry.*`;
   }
-  // Fabrication footer (ADR-0037): runs after the retry budget is exhausted
-  // and a flagged reply still made it through. Look up allowed tools from
-  // the agent config so callers don't have to thread it through.
+  // Fabrication footer (ADR-0037) for a flagged reply that outlived its retries.
   if (trimmed && !wasInterrupted && !final.includes("*⚠️ Agent stalled")) {
     const allowedTools = lookupAllowedToolsForThread(thread_id);
     const v = validateAssistantOutput(trimmed, toolList, allowedTools, toolList.filter(isWriteLikeToolName), !finalization?.actionCheckAccepted);
@@ -1395,23 +1256,14 @@ export function persistAssistantMessage(
       final = `${final}\n\n*⚠️ Output validator flagged: ${v.reason}*`;
     }
   }
-  // Cap individual tool payloads so a single 64KB file_read result doesn't
-  // make every reload of this thread re-download a giant blob. Keep the
-  // first ~8KB — enough to be useful, small enough to be cheap.
+  // Cap each tool payload so thread reloads stay cheap.
   const sanitizedEvents = toolEvents && toolEvents.length > 0
     ? toolEvents.map(capToolEventPayload)
     : null;
-  // Strip the `?autoplay=1` hint that generate_voice embeds in /api/v1/files
-  // URLs before persistence. Autoplay is a transient signal for the live
-  // streaming client only — reloading the thread, scrolling back, or opening
-  // the conversation from another browser must not replay TTS clips the user
-  // has already heard.
+  // Autoplay is for the live client only; a reload must not replay TTS clips.
   const withoutAutoplay = stripAutoplayHints(final);
-  // Split the optional trailing ```jarela-references` JSON block off the
-  // body before persistence. The block is a machine-readable list of
-  // {label, href} pairs the agent declared as its sources for this turn;
-  // we merge it into the manifest below. The body stored in
-  // messages.content is the clean prose without the fence.
+  // The trailing ```jarela-references` block is merged into the manifest and
+  // stripped from the stored prose.
   const { body: persisted, refs: declaredRefs } = extractDeclaredReferences(withoutAutoplay);
   const attachmentReferences = collectTurnFileReferences(thread_id, toolEvents);
   const hasSignalReceipt = !persisted && !sanitizedEvents?.length && !!signalDelivery?.signals.length && !wasInterrupted;
@@ -1480,10 +1332,7 @@ export function persistAssistantMessage(
         extractionValid: persisted.length > 0,
       });
     }
-    // Per ADR-0064 transparency requirement: surface what was held back
-    // from the LLM during this turn on the assistant message's metadata.
-    // The shield indicator in the chat UI reads this to render
-    // "Held back from LLM: 1 anthropic_api_key, 1 personnummer" tooltips.
+    // ADR-0064: record what redaction held back, for the UI's shield indicator.
     const redactionSummary = getMaskRunContext()?.totalSummary() ?? [];
     if (redactionSummary.length > 0) {
       mergeMessageMetadata(row.msg_id, { redaction_summary: redactionSummary });
@@ -1504,27 +1353,18 @@ function persistTurnCitations(
   audit?: { verdict: CitationVerdict; sources: SourceManifestEntry[] },
 ): void {
   // Sources are limited to this turn, never earlier replies or memory.
+  // Off-mode agents must not gain a References panel by emitting the fence.
   let manifest: SourceManifestEntry[] = [];
-  if (sanitizedEvents && sanitizedEvents.length > 0) {
-    const thread = getThread(thread_id);
-    const agent = thread?.agent_id ? getAgentConfig(thread.agent_id) : null;
-    const strictness = agent ? parseCitationStrictness(agent.citation_strictness) ?? "off" : "off";
-    if (strictness !== "off") {
+  const hasEvents = !!sanitizedEvents && sanitizedEvents.length > 0;
+  if ((hasEvents || declaredRefs.length > 0) && threadCitationStrictness(thread_id) !== "off") {
+    if (sanitizedEvents?.length) {
       manifest = buildCombinedManifest(sanitizedEvents, thread_id, {
         tools: getConfig().citationManifestMax,
         delegates: 10,
       });
     }
-  }
-  // Declared refs follow tool-derived entries, deduplicated and renumbered.
-  // Off-mode agents must not gain a References panel by emitting the fence.
-  if (declaredRefs.length > 0) {
-    const thread = getThread(thread_id);
-    const agent = thread?.agent_id ? getAgentConfig(thread.agent_id) : null;
-    const strictness = agent ? parseCitationStrictness(agent.citation_strictness) ?? "off" : "off";
-    if (strictness !== "off") {
-      manifest = mergeDeclaredReferences(manifest, declaredRefs);
-    }
+    // Declared refs follow tool-derived entries, deduplicated and renumbered.
+    if (declaredRefs.length > 0) manifest = mergeDeclaredReferences(manifest, declaredRefs);
   }
   if (audit) {
     mergeMessageMetadata(messageId, { citations: { ...audit.verdict, sources: audit.sources } });
@@ -1541,6 +1381,12 @@ function persistTurnCitations(
   }
 }
 
+function threadCitationStrictness(thread_id: string) {
+  const thread = getThread(thread_id);
+  const agent = thread?.agent_id ? getAgentConfig(thread.agent_id) : null;
+  return agent ? parseCitationStrictness(agent.citation_strictness) ?? "off" : "off";
+}
+
 function persistUsageSnapshot(
   thread_id: string,
   messageId: string,
@@ -1548,58 +1394,54 @@ function persistUsageSnapshot(
   contextSnapshot?: ContextUsageSnapshot | null,
 ): void {
   // Context allocation remains meaningful even without provider-reported usage.
-  const hasProviderUsage = !!(usage && (usage.input_tokens > 0 || usage.output_tokens > 0));
-  if (hasProviderUsage || contextSnapshot) {
-    try {
-      const thread = getThread(thread_id);
-      const agentId = thread?.agent_id ?? "";
-      const agent = agentId ? getAgentConfig(agentId) : null;
-      const agentName = agent?.name ?? agentId;
-      const tables = getPricingTables();
-      const rates = hasProviderUsage
-        ? modelRatesFor(tables, usage!.provider, usage!.model_id)
-        : { inputPer1M: null, outputPer1M: null };
-      const cacheCreation = hasProviderUsage ? (usage!.cache_creation_input_tokens ?? 0) : 0;
-      const cacheRead = hasProviderUsage ? (usage!.cache_read_input_tokens ?? 0) : 0;
-      const thinking = hasProviderUsage ? (usage!.thinking_tokens ?? 0) : 0;
-      const cost = hasProviderUsage
-        ? estimateProviderCostUsd(usage!.provider, usage!.input_tokens, usage!.output_tokens, rates, {
-            cache_creation_input_tokens: cacheCreation,
-            cache_read_input_tokens: cacheRead,
-          })
-        : 0;
-      recordMessageUsage({
-        message_id: messageId,
-        thread_id,
-        agent_id: agentId,
-        agent_name: agentName,
-        provider: hasProviderUsage ? usage!.provider : "",
-        model_id: hasProviderUsage ? usage!.model_id : "",
-        model_config_name: hasProviderUsage ? usage!.model_config_name : null,
-        input_tokens: hasProviderUsage ? usage!.input_tokens : 0,
-        output_tokens: hasProviderUsage ? usage!.output_tokens : 0,
-        input_rate_usd_per_mtok: rates.inputPer1M,
-        output_rate_usd_per_mtok: rates.outputPer1M,
-        cost_usd: cost,
-        cache_creation_input_tokens: cacheCreation > 0 ? cacheCreation : null,
-        cache_read_input_tokens: cacheRead > 0 ? cacheRead : null,
-        thinking_tokens: thinking > 0 ? thinking : null,
-        tier_usage: contextSnapshot
-          ? {
-              hot_tokens: contextSnapshot.hot_tokens,
-              warm_tokens: contextSnapshot.warm_tokens,
-              facts_tokens: contextSnapshot.facts_tokens,
-              overhead_tokens: contextSnapshot.overhead_tokens,
-              hot_budget_tokens: contextSnapshot.hot_budget_tokens,
-              warm_budget_tokens: contextSnapshot.warm_budget_tokens,
-              facts_budget_tokens: contextSnapshot.facts_budget_tokens,
-              context_window_tokens: contextSnapshot.context_window_tokens,
-            }
-          : null,
-      });
-    } catch (err) {
-      console.error("[message_usage] snapshot failed", err);
-    }
+  const provided = usage && (usage.input_tokens > 0 || usage.output_tokens > 0) ? usage : null;
+  if (!provided && !contextSnapshot) return;
+  try {
+    const agentId = getThread(thread_id)?.agent_id ?? "";
+    const agent = agentId ? getAgentConfig(agentId) : null;
+    const rates = provided
+      ? modelRatesFor(getPricingTables(), provided.provider, provided.model_id)
+      : { inputPer1M: null, outputPer1M: null };
+    const cacheCreation = provided?.cache_creation_input_tokens ?? 0;
+    const cacheRead = provided?.cache_read_input_tokens ?? 0;
+    const thinking = provided?.thinking_tokens ?? 0;
+    const cost = provided
+      ? estimateProviderCostUsd(provided.provider, provided.input_tokens, provided.output_tokens, rates, {
+          cache_creation_input_tokens: cacheCreation,
+          cache_read_input_tokens: cacheRead,
+        })
+      : 0;
+    recordMessageUsage({
+      message_id: messageId,
+      thread_id,
+      agent_id: agentId,
+      agent_name: agent?.name ?? agentId,
+      provider: provided?.provider ?? "",
+      model_id: provided?.model_id ?? "",
+      model_config_name: provided ? provided.model_config_name : null,
+      input_tokens: provided?.input_tokens ?? 0,
+      output_tokens: provided?.output_tokens ?? 0,
+      input_rate_usd_per_mtok: rates.inputPer1M,
+      output_rate_usd_per_mtok: rates.outputPer1M,
+      cost_usd: cost,
+      cache_creation_input_tokens: cacheCreation > 0 ? cacheCreation : null,
+      cache_read_input_tokens: cacheRead > 0 ? cacheRead : null,
+      thinking_tokens: thinking > 0 ? thinking : null,
+      tier_usage: contextSnapshot
+        ? {
+            hot_tokens: contextSnapshot.hot_tokens,
+            warm_tokens: contextSnapshot.warm_tokens,
+            facts_tokens: contextSnapshot.facts_tokens,
+            overhead_tokens: contextSnapshot.overhead_tokens,
+            hot_budget_tokens: contextSnapshot.hot_budget_tokens,
+            warm_budget_tokens: contextSnapshot.warm_budget_tokens,
+            facts_budget_tokens: contextSnapshot.facts_budget_tokens,
+            context_window_tokens: contextSnapshot.context_window_tokens,
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error("[message_usage] snapshot failed", err);
   }
 }
 
@@ -1654,9 +1496,7 @@ function parseToolEventPayload(value: unknown): unknown {
   try { return JSON.parse(value) as unknown; } catch { return value; }
 }
 
-// Removes `autoplay=1` from /api/v1/files/*.{wav,mp3,...} URLs that appear in
-// the assistant text. Handles it as the sole query param (`?autoplay=1`) or
-// combined with others (`?foo=bar&autoplay=1`, `?autoplay=1&foo=bar`).
+// Removes `autoplay=1` from /api/v1/files audio URLs, alone or among other params.
 function stripAutoplayHints(text: string): string {
   if (!text || !text.includes("autoplay=1")) return text;
   return text.replace(
@@ -1670,9 +1510,7 @@ function stripAutoplayHints(text: string): string {
   );
 }
 
-// Resolve the agent's allowed_tools list from a thread id. Best-effort: empty
-// list if the thread or agent config has gone away (the validator then
-// flags any `(via foo)` citation as unregistered, which is the safe default).
+// Empty when the thread is gone, so the validator flags `(via foo)` citations.
 function lookupAllowedToolsForThread(thread_id: string): string[] {
   const thread = getThread(thread_id);
   if (!thread) return [];
@@ -1771,12 +1609,7 @@ function mergeRecallHits(
   return [...byKey.values()].sort((a, b) => b.score - a.score).slice(0, 8);
 }
 
-/**
- * True for turns the user is actually present for. Automation runners
- * (scheduler, watcher, trigger, extension one-shots) are excluded from
- * ambient surroundings: they fire on their own schedule, and whatever page
- * the user happened to be on at that moment is not their subject.
- */
+/** Turns the user is present for; automation runners never get surroundings. */
 function isForegroundConversationTurn(req: ThreadRunRequest): boolean {
   if (req._skip_persist_message) return false;
   if (req.context_profile && req.context_profile.include_hot === false) return false;

@@ -1,11 +1,9 @@
 import { getConfig } from "@/lib/env/config";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
-// Every compaction is bound to its thread: one attempt per kind per thread,
-// held in process-global state so each route bundle sees the same attempts
-// (the compact route and the thread GET route must agree on "compacting"),
-// and bounded by a deadline so a stalled provider can't leave a thread
-// "compacting" until the next restart.
+// One compaction attempt per kind per thread, process-global so every route
+// bundle agrees on "compacting", and deadline-bounded so a stalled provider
+// cannot leave a thread compacting until restart.
 
 export type CompactionKind = "manual" | "auto" | "dream" | "refresh";
 
@@ -68,11 +66,9 @@ export function currentCompaction(threadId: string): CompactionAttempt | null {
 }
 
 /**
- * Register a compaction on the thread synchronously, run it, and release it
- * when it settles or its deadline passes. On timeout the attempt stops being
- * current — pass it to compactThreadWarmContext so a late result is dropped
- * instead of committed — and the promise rejects with CompactionTimeoutError.
- * A newer attempt of the same kind replaces (and invalidates) an older one.
+ * Register, run, and release a compaction at settle or deadline. A timed-out
+ * attempt stops being current (pass it on so a late result is dropped) and
+ * rejects with CompactionTimeoutError; a newer same-kind attempt replaces it.
  */
 export function runTrackedCompaction<T>(
   threadId: string,

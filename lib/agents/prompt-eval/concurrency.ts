@@ -1,11 +1,6 @@
 /**
- * Bounded concurrency for the live prompt-evaluation tier.
- *
- * The suite spends almost all its wall time waiting on provider round trips:
- * each scenario needs a multi-round turn plus judge samples, and a full run is
- * dozens of sequential calls. Running a few scenarios at a time keeps the
- * provider within ordinary rate limits while turning the run's wall time into
- * roughly one third of the sum.
+ * Bounded concurrency for the live tier: a few scenarios at a time stay within
+ * rate limits and cut wall time to about a third.
  */
 
 /** Default fan-out: enough to collapse the wait, low enough for provider rate limits. */
@@ -20,12 +15,8 @@ export function resolveConcurrency(raw: string | undefined, fallback = DEFAULT_C
 }
 
 /**
- * Runs `worker` over `items` with at most `limit` in flight.
- *
- * Results are delivered to the worker with their catalogue index, so callers
- * that need deterministic ordering can store by index instead of completion
- * order. A rejected worker rejects the whole pool, matching the previous
- * sequential behaviour where one failing scenario failed the test.
+ * Runs `worker` over `items` with at most `limit` in flight, passing each
+ * catalogue index for deterministic ordering. One rejection rejects the pool.
  */
 export async function mapPool<T>(
   items: readonly T[],

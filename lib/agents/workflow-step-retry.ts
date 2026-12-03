@@ -1,8 +1,6 @@
-// Workflow-step contract enforcement. Every workflow_progress step promises
-// an input, an output, and a validation check; a model can still end a turn
-// with a rejected update, a step left mid-flight, or a step whose validation
-// failed. This module detects those breaches from the turn's own tool results
-// (code, not model judgement) and builds the targeted auto-retry nudge.
+// Workflow-step contract enforcement: detects rejected updates, steps left
+// mid-flight, and failed validations from the turn's own tool results (code,
+// not model judgement) and builds the targeted auto-retry nudge.
 
 /** Total attempts per step: the original attempt plus two automatic retries. */
 export const WORKFLOW_STEP_MAX_ATTEMPTS = 3;
@@ -88,11 +86,7 @@ function rejectedItemId(args: JsonObject | null): string | null {
   return null;
 }
 
-/**
- * Returns the contract breaches still standing at the end of the turn, in
- * the order the workflows were last touched. A later accepted update for the
- * same workflow clears an earlier rejection.
- */
+/** Breaches still standing at turn end, by last touch; a later accepted update clears a rejection. */
 export function collectWorkflowContractFailures(observations: readonly WorkflowProgressObservation[]): WorkflowStepFailure[] {
   type Entry = {
     rejected: { itemId: string | null; label: string; error: string } | null;

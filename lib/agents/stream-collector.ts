@@ -1,13 +1,5 @@
-// Shared collector for agent stream consumers.
-//
-// Previously three near-identical drain loops lived in:
-//   - app/api/v1/threads/[thread_id]/run/route.ts  (HTTP run)
-//   - lib/scheduler/index.ts                       (cron tasks)
-//   - lib/bridges/dispatcher.ts                    (WhatsApp / bridges)
-//
-// They all read `prepared.stream`, accumulate `text_delta` into a single
-// assistant string, record `tool_call`/`tool_result` events, stop on
-// `done`/`error`, and surface the terminal state. This helper unifies that.
+// Shared drain loop for agent stream consumers: accumulates text, records tool
+// events, and surfaces the terminal state.
 
 import type { StreamChunk } from "@/lib/agents/base";
 import type { AbortActor } from "@/lib/agents/abort-reason";
@@ -24,25 +16,16 @@ export interface CollectedRun {
   toolEvents: PersistedToolEvent[];
   terminal: "done" | "error";
   errorMessage?: string;
-  // Structured fields from the terminal `error` chunk, mirrored so the
-  // route handler can persist a `run_error` marker row with the same
-  // shape the UI reads on reload. See ADR-0069.
+  // Terminal `error` fields for the `run_error` marker row (ADR-0069).
   errorCode?: string;
   errorCredentialId?: string;
   errorProvider?: string;
-  // True when the run ended because it was cancelled (user Stop, or an
-  // automatic stop such as a restart, soft reset, or watchdog). Distinct
-  // from a generic stream error so persistence can mark the partial turn
-  // with a cancel footer instead of an error one — the next agent turn
-  // reads the marker and knows the previous reply was cut, not stalled.
+  // Cancelled rather than failed, so persistence adds a cancel footer.
   aborted?: boolean;
-  // Who stopped an aborted run. Carried from the terminal error chunk's
-  // abort_actor/abort_reason fields so callers do not have to guess.
+  // From the terminal error chunk's abort_actor/abort_reason.
   abortActor?: AbortActor;
   abortReason?: string;
-  // ADR-0041: provider-reported token usage + model/provider snapshot from
-  // the terminal `done` chunk. Undefined when the stream errored out before
-  // a usage event arrived (or the provider didn't report one).
+  // ADR-0041 usage snapshot from `done`; undefined without a usage report.
   usage?: AssistantUsageSnapshot;
   routeDecision?: RouteDecisionMetadata | null;
   actionCheckAccepted?: boolean;
@@ -50,9 +33,7 @@ export interface CollectedRun {
 }
 
 export interface CollectStreamOptions {
-  // Called for every chunk before it is interpreted. Use for live broadcast
-  // (HTTP SSE, websocket, etc.). Throwing here aborts the run with terminal
-  // = "error".
+  // Called before each chunk is interpreted (live broadcast); throwing ends with "error".
   onChunk?: (chunk: StreamChunk) => void;
 }
 
@@ -83,33 +64,20 @@ export async function collectStream(
           break;
         }
         case "reset_text": {
-          // Output-validator retry (ADR-0037) discarding a flagged
-          // completed reply — see StreamChunk in base.ts. Only the retry's
-          // own text_delta chunks (which follow) should end up persisted.
+          // ADR-0037 replacement retry: only the retry's text is persisted.
           result.assistantContent = "";
           break;
         }
         case "tool_call": {
           const d = chunk.data as { id?: string; name?: string; arguments?: unknown };
-          const rawName = d.name ?? "";
           const id = d.id ?? `call-${result.toolEvents.length}`;
-          result.toolEvents.push({
-            id,
-            phase: "call",
-            name: rawName,
-            payload: d.arguments,
-          });
+          result.toolEvents.push({ id, phase: "call", name: d.name ?? "", payload: d.arguments });
           break;
         }
         case "tool_result": {
           const d = chunk.data as { id?: string; name?: string; result?: unknown };
           const id = d.id ?? `result-${result.toolEvents.length}`;
-          result.toolEvents.push({
-            id,
-            phase: "result",
-            name: d.name ?? "",
-            payload: d.result,
-          });
+          result.toolEvents.push({ id, phase: "result", name: d.name ?? "", payload: d.result });
           break;
         }
         case "error": {

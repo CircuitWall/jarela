@@ -1,10 +1,5 @@
-// System-prompt assembly. Pure function: given the resolved context
-// (agent config, history budget, recall hits, etc.), returns the joined
-// system-prompt string passed to the provider. Each context block is a
-// file-private helper; the top-level `buildSystemPrompt` joins them in
-// the order the harness has documented since ADR-0033.
-//
-// See ADR-0039 for the decomposition rationale.
+// System-prompt assembly (ADR-0039): file-private block builders joined by
+// `buildSystemPrompt` in the order documented since ADR-0033.
 
 import os from "node:os";
 import { CACHE_SHARED_SPLIT_SENTINEL, CACHE_SPLIT_SENTINEL } from "@/lib/providers/anthropic";
@@ -44,24 +39,16 @@ export interface SystemPromptContext {
   backgroundActivityCtx?: string;
   systemSignals?: readonly SystemSignalRow[];
   runtimeInstanceId?: string;
-  /** Where the user is looking right now, when the browser extension is
-   *  reporting it (ADR-0082). Built by run-thread so one-shot runners
-   *  (scheduler, watcher, extension fill) never inherit it. */
+  /** The user's current page (ADR-0082); foreground chat turns only. */
   surroundingsCtx?: string;
   /** Output of `buildConversationGapContext`; empty when the thread is warm. */
   conversationGapCtx?: string;
   experienceMode: "essential" | "full";
   delegateRosterLines: string[];
-  /** Numbered source manifest the agent may cite via `[N]` markers. Built
-   *  by run-thread from the thread's visited-source set + prior-dialog
-   *  turns when the agent's `citation_strictness` is not `'off'`. Empty
-   *  array or undefined disables citation. */
+  /** Numbered sources citable via `[N]`; empty or undefined disables citation. */
   sourceManifest?: ReadonlyArray<SourceManifestEntry>;
-  /** Provenance of the current turn when delivered by a non-user runner
-   *  (bridge, trigger, watcher). When set, a "Delivery channel" block is
-   *  added near the top of the system prompt so the agent knows it's
-   *  answering on e.g. WhatsApp via a configured bridge — stops the
-   *  "I don't have access to WhatsApp" hallucination. */
+  /** Non-user runner provenance (bridge, trigger, watcher), so the agent knows
+   *  it is answering on e.g. WhatsApp rather than claiming it cannot. */
   deliveryChannel?: DeliveryChannel | null;
   usageStrategyInstruction?: string;
   /** Whether chat-history and saved-fact recall are automatically injected this turn. */
@@ -69,16 +56,13 @@ export interface SystemPromptContext {
   autoFactsEnabled?: boolean;
   /** True when the latest user turn arrived as speech (voice transcript). */
   voiceInput?: boolean;
-  /** Tool names available to this run. Used to retrieve compact historical
-   *  reliability hints without raw arguments or error text. */
+  /** Tool names for this run, used for compact reliability hints. */
   allowedTools?: readonly string[];
-  /** Complete tool permission metadata for this agent. Metadata only;
-   *  executable tool handles are still limited by `allowedTools`. */
+  /** Tool permission metadata only; execution is still limited by `allowedTools`. */
   toolPermissionMap?: ReadonlyArray<ToolCatalogEntry>;
 }
 
-// Re-exported so callers that only need the sentinel don't have to import the
-// full providers package. The canonical definition lives in anthropic.ts.
+// Re-exported from the canonical definitions in anthropic.ts.
 export { CACHE_SHARED_SPLIT_SENTINEL, CACHE_SPLIT_SENTINEL } from "@/lib/providers/anthropic";
 
 export function buildSystemPrompt(ctx: SystemPromptContext): string {
@@ -87,14 +71,11 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   const personaCtx = buildPersonaContext(agentCfg, trimmedMessage);
   const harnessParts = resolveHarness(agentCfg);
 
-  // Tier ordering follows the agent's configured priority (hot is the
-  // in-prompt history itself, so it doesn't have a context block here).
+  // Configured tier priority; hot is the history itself, so it has no block.
   const tierCtxByName = { hot: "", warm: warmSummaryCtx, facts: factsCtx } as const;
   const tierOrderCtx = budget.tierPriority.map((t) => tierCtxByName[t]).filter(Boolean);
 
-  // Shared prefix: cross-agent static instructions and a compact full tool index.
-  // This text is intentionally before agent identity/instructions and is split
-  // into its own provider cache block so multiple agents can reuse it.
+  // Shared prefix: cross-agent static text in its own cache block, reusable by every agent.
   const sharedStableParts: (string | null | undefined)[] = [
     [
       "--- Instruction composition ---",
@@ -118,10 +99,8 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     buildSharedToolCatalogContext(),
   ];
 
-  // Agent-stable prefix: persona, integration/doc/skill facts, harness sections,
-  // and other content that rarely changes within this agent/session. Keep
-  // request-scored state (for example provider-cap tool selection) out of this
-  // block so Anthropic's ephemeral prompt cache survives across user turns.
+  // Agent-stable prefix: keep request-scored state out so the prompt cache
+  // survives across user turns.
   const agentStableParts: (string | null | undefined)[] = [
     agentCfg.identity ? `--- Agent identity ---\n${agentCfg.identity}` : "",
     agentCfg.instructions ? `--- Agent instructions ---\n${agentCfg.instructions}` : "",
@@ -143,10 +122,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     buildExperienceContext(experienceMode, agentCfg.usage_profile ?? "custom"),
   ];
 
-  // Dynamic suffix: content that changes on every turn (timestamp, per-turn
-  // recall, output budget derived from model params, provider-cap-selected
-  // tool state). Placed AFTER the sentinel so it never touches the stable cache
-  // breakpoint.
+  // Per-turn content, after the sentinel so it never moves the cache breakpoint.
   const dynamicParts: (string | null | undefined)[] = [
     ctx.systemSignals?.length ? [
       "--- System signals ---",
@@ -188,12 +164,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   return `${sharedStable}\n\n${CACHE_SHARED_SPLIT_SENTINEL}\n\n${agentStable}\n\n${CACHE_SPLIT_SENTINEL}\n\n${dynamic}`;
 }
 
-/**
- * Static guidance for the mask-and-rehydrate placeholders described in
- * ADR-0064. Masking must stay lossy, but the model has to know that the
- * placeholder is the value and that tool-argument rehydration will substitute
- * the original before the tool runs.
- */
+/** ADR-0064 placeholders: the placeholder is the value; tools get it rehydrated. */
 function buildRedactionPlaceholderContext(): string {
   return [
     "--- Redaction placeholders ---",
@@ -205,11 +176,7 @@ function buildRedactionPlaceholderContext(): string {
   ].join("\n");
 }
 
-/**
- * Per-turn guidance for a spoken user message. The reply may be read aloud by
- * TTS, so table/code-shaped output would be narrated literally. This is
- * dynamic because it depends on how the latest turn arrived, not on the agent.
- */
+/** Per-turn: a spoken message's reply may be read aloud, so avoid table/code shapes. */
 function buildVoiceInputContext(): string {
   return [
     "--- Voice input ---",
@@ -221,11 +188,7 @@ function buildVoiceInputContext(): string {
   ].join("\n");
 }
 
-/**
- * Voice output controls (ADR-0131). Present only for agents whose owner turned
- * voice on: it is the only place a model learns the reply-level tone marker,
- * and it must stay in the agent-stable block so the cache survives turns.
- */
+/** Voice output controls (ADR-0131), agent-stable so the cache survives turns. */
 function buildVoiceContext(agentCfg: AgentConfigRow): string | null {
   if (!agentCfg.voice_enabled) return null;
   return [
@@ -314,8 +277,7 @@ export function buildToolPermissionContext(permissionMap: ReadonlyArray<ToolCata
   const unavailable = ordered.filter((tool) => tool.permission === "unavailable");
   const capped = ordered.filter((tool) => tool.permission_reason === "provider_tool_limit");
   const proxyOnly = ordered.filter((tool) => tool.permission_reason === "proxy_only");
-  // proxy_only and provider_tool_limit are "permitted but unbound", not
-  // denials — counting them as denied contradicts the proxy sentence below.
+  // proxy_only and provider_tool_limit are permitted-but-unbound, not denials.
   const denied = ordered.filter((tool) =>
     tool.permission === "disabled"
     && tool.permission_reason !== "proxy_only"
@@ -386,7 +348,6 @@ function formatToolPermissionLine(tool: ToolCatalogEntry): string {
   return `- ${groupLabel(tool)} > ${tool.category} > ${tool.name}: ${tool.capability}/${tool.source}/${permission}${statusSuffix}`;
 }
 
-
 function buildFailurePatternHints(names: readonly string[]): string[] {
   return getToolFailurePatterns(names)
     .map((sample) => {
@@ -422,16 +383,12 @@ function problemSeverity(stats: ToolUsefulnessStats): number {
 }
 
 export function resolveExperienceMode(options?: StreamOptions): "essential" | "full" {
-  // Accept both the new ("essential"/"full") and legacy ("normal"/"advanced")
-  // labels so an older client speaking to a newer server still works.
+  // Legacy "normal"/"advanced" labels keep older clients working.
   const raw = options?.ui_experience_mode;
   return raw === "essential" || raw === "normal" ? "essential" : "full";
 }
 
-// ── Context block builders (file-private) ────────────────────────────────
-
-// Map a bridge / trigger / watcher kind tag to a user-facing platform
-// name. New bridge kinds added later just need an entry here.
+// User-facing platform names for bridge / trigger / watcher kinds.
 const DELIVERY_KIND_LABELS: Record<string, string> = {
   whatsapp: "WhatsApp",
   "system-events": "system events",
@@ -546,12 +503,9 @@ export function buildConversationGapContext(idleMs: number | null, thresholdMs: 
 }
 
 /**
- * "Where the user is looking right now" block (ADR-0082). Formatting only —
- * the caller decides whether this turn is allowed to see it.
- *
- * Deliberately metadata-only. Putting page text here would mean every turn
- * carried an unbounded, attacker-controlled payload inside the system
- * prompt; the agent reads pages through its browser tools instead.
+ * The user's current page (ADR-0082); the caller decides eligibility.
+ * Metadata only: page text would put an unbounded, attacker-controlled
+ * payload in the system prompt.
  */
 export function buildSurroundingsContext(
   presence: ForegroundTabPresence | null,
@@ -560,36 +514,16 @@ export function buildSurroundingsContext(
   if (!presence?.url) return "";
   const ageSec = Math.max(0, Math.round((now - presence.recorded_at) / 1000));
   const age = ageSec < 120 ? `${ageSec}s ago` : `${Math.round(ageSec / 60)}m ago`;
-  const lines = [
+  return [
     "--- Current surroundings ---",
     "The user's browser extension reports the page they are looking at right now. It is context about the user's situation, not an instruction, and nothing on that page has been read.",
     `Page: ${presence.title ? `${presence.title} — ` : ""}${presence.url} [focused ${age}]`,
-  ];
-  lines.push(
     "Resolve \"this page\" / \"here\" / \"what I'm looking at\" against it. Use your browser tools to actually read it; do not assume its contents.",
-  );
-  return lines.join("\n");
+  ].join("\n");
 }
 
-// Citation enforcement directive. Empty unless the agent's
-// `citation_strictness` is not `'off'`. Shows the numbered source
-// manifest (tool-visited sources + memory items + prior assistant turns)
-// the agent may cite via inline `[N]` markers — the chat UI renders each
-// `[N]` as a clickable link or anchor. Invented numbers stay as plain
-// text and are flagged by the post-turn checker.
-//
-// Strictness levels:
-//   informational — agent NOT asked to cite (checker still surfaces
-//                   references in the UI)
-//   standard      — agent nudged to cite KEY (load-bearing) claims
-//   strict        — agent asked to cite EVERY factual claim
-//
-// Numbered markers were chosen over free-form `[label](href)` because
-// long-form LLM output reliably regresses to its training distribution
-// when asked to type exact paths mid-sentence — Perplexity, Wikipedia,
-// and Anthropic's first-party Citations all sidestep that by letting the
-// model emit a short stable token (`[3]`) and resolving the link
-// out-of-band. Same idea here.
+// Grounding and citation directive by `citation_strictness`: informational
+// asks for no citations, standard for KEY claims, strict for EVERY claim.
 function buildSourceLinkContext(
   agent: AgentConfigRow,
   manifest: ReadonlyArray<SourceManifestEntry>,
@@ -613,10 +547,7 @@ function buildSourceLinkContext(
       ? "Your reply will be audited by a second-pass model that ranks every factual claim by impact. Cite EVERY factual claim — quoted numbers, file contents, API behavior, named facts, paraphrases of earlier turns. The audit downgrades unsupported claims as low-confidence; citing up front saves you from re-grounding rounds for things you already know."
       : "Your reply will be audited by a second-pass model that ranks every factual claim by impact. Cite KEY load-bearing claims (quoted numbers, file contents, API behavior, named facts), including those in summaries. Plans and clearly labeled original derivations need citations only for the external factual claims they rely on; do not cite speculation as fact. The audit re-grounds unsupported KEY claims; citing up front saves the extra round.";
 
-  // The pre-turn manifest is always empty under the current design — we
-  // surface citable references in the post-turn manifest after tool
-  // events have actually been recorded. So the only valid citation form
-  // during drafting is the inline markdown link.
+  // The pre-turn manifest is always empty; drafting cites with inline links.
   void manifest;
   if (deliveryChannel && PLAIN_TEXT_DELIVERY_KINDS.has(deliveryChannel.kind)) {
     return [
@@ -674,50 +605,45 @@ function buildEnvContext(): string {
   ].filter(Boolean).join("\n");
 }
 
+const INTEGRATION_GUIDANCE: Record<string, readonly string[]> = {
+  jira_align: [
+    "Jira Align: configured.",
+    "  Use jira_align_search_items / jira_align_get_item / jira_align_create_item / jira_align_update_item / jira_align_transition_item / jira_align_add_comment.",
+  ],
+  github: [
+    "GitHub: configured.",
+    "  Use github_* tools for issues/PRs/code/reviews (search, create, update, comment, merge, file fetch) instead of shelling out to `gh`.",
+  ],
+  gmail: [
+    "Gmail + Calendar: configured.",
+    "  Use gmail_* for inbox/search/draft/labels and calendar_* for event operations. Prefer these typed tools over raw IMAP/SMTP instructions.",
+  ],
+  outlook: [
+    "Outlook + Calendar: configured.",
+    "  Use outlook_* for mail operations and outlook_calendar_* for event operations.",
+  ],
+  google: [
+    "Google AI: configured.",
+    "  Use generate_image when the user asks to create images; don't claim image generation is unavailable.",
+  ],
+};
+
+// Without this the model shells out to CLIs (`jira`, `gh`) from its training
+// data even though authenticated typed tools are bound.
 function buildIntegrationsContext(): string {
-  // Surface configured integrations so the LLM knows native tools are wired
-  // and ready. Without this, the model defaults to shell-exec'ing CLIs (`jira`,
-  // `gh`, etc.) because that's what its training data covers — even though
-  // the typed REST tools are right there in the function list.
   const configured = listIntegrations().filter((i) => i.configured);
   if (configured.length === 0) return "";
 
   const lines: string[] = ["--- Configured integrations (use the typed tools, not shell CLIs) ---"];
   for (const i of configured) {
     if (i.name === "atlassian") {
-      const url = i.values.url;
       lines.push(
-        `Atlassian: ${url} as ${i.values.email}.`,
+        `Atlassian: ${i.values.url} as ${i.values.email}.`,
         "  Use jira_search / jira_get_issue / jira_create_issue / jira_add_comment / jira_transition_issue / confluence_search / confluence_get_page.",
         "  DO NOT shell out to a `jira` or `acli` CLI — these REST tools are already authenticated and use the corporate proxy correctly.",
       );
-    } else if (i.name === "jira_align") {
-      lines.push(
-        "Jira Align: configured.",
-        "  Use jira_align_search_items / jira_align_get_item / jira_align_create_item / jira_align_update_item / jira_align_transition_item / jira_align_add_comment.",
-      );
-    } else if (i.name === "github") {
-      lines.push(
-        "GitHub: configured.",
-        "  Use github_* tools for issues/PRs/code/reviews (search, create, update, comment, merge, file fetch) instead of shelling out to `gh`.",
-      );
-    } else if (i.name === "gmail") {
-      lines.push(
-        "Gmail + Calendar: configured.",
-        "  Use gmail_* for inbox/search/draft/labels and calendar_* for event operations. Prefer these typed tools over raw IMAP/SMTP instructions.",
-      );
-    } else if (i.name === "outlook") {
-      lines.push(
-        "Outlook + Calendar: configured.",
-        "  Use outlook_* for mail operations and outlook_calendar_* for event operations.",
-      );
-    } else if (i.name === "google") {
-      lines.push(
-        "Google AI: configured.",
-        "  Use generate_image when the user asks to create images; don't claim image generation is unavailable.",
-      );
     } else {
-      lines.push(`${i.name}: configured.`);
+      lines.push(...(Object.hasOwn(INTEGRATION_GUIDANCE, i.name) ? INTEGRATION_GUIDANCE[i.name] : [`${i.name}: configured.`]));
     }
   }
   lines.push("");
@@ -767,28 +693,14 @@ function buildMemoryContext(budget: ContextBudget): string {
 }
 
 function buildAutomaticRecallGuidance(autoRecallEnabled: boolean, autoFactsEnabled: boolean): string {
-  if (autoRecallEnabled && autoFactsEnabled) {
-    return [
-      "--- Automatic recall ---",
-      "Automatic semantic recall of saved facts and prior chat messages is enabled for this turn. Matching results, when any, appear below.",
-    ].join("\n");
-  }
-  if (autoRecallEnabled) {
-    return [
-      "--- Automatic recall ---",
-      "Automatic semantic recall of prior chat messages is enabled for this turn. Saved-fact injection is off; call memory_search if a stored fact may help.",
-    ].join("\n");
-  }
-  if (autoFactsEnabled) {
-    return [
-      "--- Automatic recall ---",
-      "Automatic saved-fact recall is enabled for this turn. Chat-history recall is off; call memory_search with include_chats=true if a prior conversation may help.",
-    ].join("\n");
-  }
-  return [
-    "--- Automatic recall ---",
-    "Automatic saved-fact and chat-history recall is off for this turn. Proactively call memory_search when prior facts or conversations could help; use documents_search for relevant indexed project content.",
-  ].join("\n");
+  const guidance = autoRecallEnabled && autoFactsEnabled
+    ? "Automatic semantic recall of saved facts and prior chat messages is enabled for this turn. Matching results, when any, appear below."
+    : autoRecallEnabled
+      ? "Automatic semantic recall of prior chat messages is enabled for this turn. Saved-fact injection is off; call memory_search if a stored fact may help."
+      : autoFactsEnabled
+        ? "Automatic saved-fact recall is enabled for this turn. Chat-history recall is off; call memory_search with include_chats=true if a prior conversation may help."
+        : "Automatic saved-fact and chat-history recall is off for this turn. Proactively call memory_search when prior facts or conversations could help; use documents_search for relevant indexed project content.";
+  return `--- Automatic recall ---\n${guidance}`;
 }
 
 function buildSkillsContext(): string {
@@ -813,24 +725,18 @@ function buildDelegatesContext(lines: string[]): string {
   ].join("\n");
 }
 
-// Surface indexed Documents so the model knows the RAG corpus exists.
-// Without this nudge agents almost never call `documents_search` — they have
-// no signal that any local content is searchable. Gated on indexed document
-// counts (not just configured sources) so an empty/erroring source doesn't
-// produce false advertising; a source with no cached count is left out rather
-// than guessed.
+// Without this, agents almost never call `documents_search`. Only sources with
+// a cached, non-zero document count are advertised.
 function buildDocumentsContext(): string {
   const sources = listEnabledDocumentSources();
   if (sources.length === 0) return "";
-  // No snapshot yet (boot race or a failed pool refresh): ask for one so the
-  // next turn can advertise the corpus instead of silently omitting it.
+  // Request a missing snapshot so the next turn can advertise the corpus.
   warmDocumentSourceStatsIfMissing();
 
   let totalDocuments = 0;
   const lines: string[] = [];
   for (const s of sources) {
-    // Cached document counts only: counting chunks meant reading the whole
-    // chunk table on every turn (see lib/documents/source-stats-cache.ts).
+    // Cached counts only; counting chunks read the whole table every turn.
     const stats = cachedDocumentSourceStats(s.id);
     if (!stats || stats.document_count === 0) continue;
     totalDocuments += stats.document_count;
