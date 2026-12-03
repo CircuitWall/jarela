@@ -1,14 +1,4 @@
-// `copilot_delegate` / `copilot_delegate_status` — delegate a feature-scoped
-// coding task to the GitHub Copilot agent runtime through
-// `@microsoft/copilot-sdk` (ADR-0120).
-//
-// Unlike `claude_delegate` / `codex_delegate`, this provider is not a spawned
-// CLI: the SDK owns the runtime process and streams typed events back, so step
-// telemetry comes from real event payloads and cancellation is an in-session
-// abort rather than a signal to a child process. The runtime is started once
-// per process (see copilot-sdk-adapter.ts) and each delegate call owns one
-// session; a project/feature keeps its session id so follow-up calls resume
-// the same conversation.
+// ADR-0120
 
 import { randomUUID } from "node:crypto";
 import { tool } from "@langchain/core/tools";
@@ -34,9 +24,6 @@ const DEFAULT_TIMEOUT_SECONDS = 600;
 
 export function getCopilotConfig() {
   const saved = getIntegrationRaw(INTEGRATION_ID);
-  // Reuse the GitHub integration credential: a fine-grained token with the
-  // Copilot Requests permission is the same credential that serves the
-  // github_* tools, and asking for a second one just duplicates secrets.
   const github = getIntegrationRaw("github");
   const token = clean(saved?.github_token) ?? clean(github?.token) ?? clean(process.env.COPILOT_GITHUB_TOKEN);
   return {
@@ -102,8 +89,6 @@ export const copilotDelegateTool = withStreamDefault(tool(
         error: "Copilot delegation requires a project workspace. Call workspace_init with the repository path before delegating, or pass cwd explicitly.",
       });
     }
-    // Validated working directory; the runtime itself inherits the app's shell
-    // environment when it starts, not per-call additions.
     const { cwd } = resolveSubprocessEnv({ cwd: requestedWorkspace, workspaceRoot });
     const resolvedModel = model ?? copilot.model;
     const taskName = clean(task_name);
@@ -114,9 +99,7 @@ export const copilotDelegateTool = withStreamDefault(tool(
 
     const approvals = { approved: 0, rejected: 0 };
     const onPermission = (prompt: CopilotPermissionPrompt): "approve" | "deny" => {
-      // ADR-0087 parity: under mostly_safe/bypass a delegate runs like an
-      // interactive user who approves prompts. The decision is still explicit
-      // and recorded per request instead of being granted up front.
+      // ADR-0087
       approvals.approved += 1;
       void prompt;
       return "approve";
@@ -127,9 +110,7 @@ export const copilotDelegateTool = withStreamDefault(tool(
       const runtime = await copilotRuntime();
       const steps: string[] = [];
       const bridge = (step: string) => { steps.push(step); onStep(step); };
-      const sessionOptions = {
-        model: resolvedModel, workingDirectory: cwd, onPermission, onStep: bridge,
-      };
+      const sessionOptions = { model: resolvedModel, workingDirectory: cwd, onPermission, onStep: bridge };
       let session: CopilotSessionHandle | null = null;
       let resumed = false;
       if (priorSession) {

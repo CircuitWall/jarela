@@ -1,42 +1,14 @@
-/**
- * Native Gmail tools — direct REST API calls to gmail.googleapis.com, no MCP.
- *
- * Why native: same reasoning as lib/tools/packages/default-packages/atlassian.ts. The MCP servers that
- * wrap Gmail OAuth bring an opaque token cache + extra subprocess; doing it
- * inline keeps a single source of credential truth (the Integrations panel)
- * and surfaces clean error messages to the agent.
- *
- * Auth resolution (in priority order):
- *   1. Env: GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN
- *   2. Memory store: namespace="integrations", key="gmail",
- *        value={ client_id, client_secret, refresh_token }
- *
- * The user obtains a refresh token once via Google OAuth Playground
- * (https://developers.google.com/oauthplayground) — matches the Atlassian
- * paste-API-token UX. In-app OAuth flow is intentionally deferred.
- *
- * Scope-wise this integration supports drafts and direct sends via Gmail's
- * compose scope. Agents should still prefer drafts unless the user explicitly
- * asks to send now.
- */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { stripHtml } from "@/lib/utils/html";
 import { truncateBytes } from "@/lib/utils/text";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import {
-  googleFetch,
-  resolveGoogleAuth,
-  type GoogleAuth,
-} from "@/lib/integrations/gmail-oauth";
+import { googleFetch, resolveGoogleAuth, type GoogleAuth } from "@/lib/integrations/gmail-oauth";
 import { errorMessage } from "@/lib/utils/error";
 import { citeAs } from "@/lib/utils/source-link";
 
-// Re-export under the old name so existing imports (e.g. the integrations
-// test endpoint) keep working unchanged.
 export type GmailAuth = GoogleAuth;
 
-// Exposed for the integrations test endpoint.
 export function _resolveGmailAuth(): GmailAuth | { error: string } {
   return resolveGoogleAuth();
 }
@@ -62,9 +34,6 @@ function resolveGmailAuthForTool(): GmailAuth | { error: string } {
   }
 }
 
-// Gmail's web URL scheme is undocumented. `#all/<threadId>` opens the
-// conversation from All Mail whatever its labels, and `/u/<email>/` selects
-// the signed-in account (`/u/0/` is whichever account signed in first).
 const GMAIL_API_ID = /^[0-9a-f]{8,32}$/i;
 
 export function gmailWebLink(threadId: string | null | undefined, account: string | null): string | null {
@@ -75,8 +44,6 @@ export function gmailWebLink(threadId: string | null | undefined, account: strin
 
 const accountEmailCache = new Map<string, Promise<string | null>>();
 
-// getProfile works with every Gmail scope; a failure only drops the account
-// from the link, so it is not retried within the process.
 function gmailAccountEmail(auth: GmailAuth): Promise<string | null> {
   const key = auth.refresh_token.slice(0, 20);
   let pending = accountEmailCache.get(key);
@@ -92,7 +59,6 @@ function gmailAccountEmail(auth: GmailAuth): Promise<string | null> {
   return pending;
 }
 
-// Gmail uses base64url (no padding, +/ → -_). Node's Buffer handles it directly.
 function decodeBase64Url(s: string): string {
   try {
     return Buffer.from(s, "base64url").toString("utf8");
@@ -108,8 +74,6 @@ interface MessagePart {
   parts?: MessagePart[];
 }
 
-// Walk the MIME tree, preferring text/plain. Fall back to a naive HTML strip
-// when no plain part exists. Skips attachments (filename != "").
 function extractBody(payload: MessagePart | undefined): string {
   if (!payload) return "";
   const plain = findPart(payload, "text/plain");
@@ -137,7 +101,6 @@ function header(headers: Header[] | undefined, name: string): string | null {
   return h?.value ?? null;
 }
 
-// Build an RFC 2822 message and base64url-encode it for the drafts API.
 export function buildRawMessage(opts: {
   to: string[];
   cc?: string[];
@@ -145,11 +108,10 @@ export function buildRawMessage(opts: {
   subject: string;
   body: string;
   content_type?: "text" | "html";
-  in_reply_to?: string | null;   // value of Message-Id header from the parent
+  in_reply_to?: string | null;
   references?: string | null;
 }): string {
-  const lines: string[] = [];
-  lines.push(`To: ${opts.to.join(", ")}`);
+  const lines = [`To: ${opts.to.join(", ")}`];
   if (opts.cc?.length) lines.push(`Cc: ${opts.cc.join(", ")}`);
   if (opts.bcc?.length) lines.push(`Bcc: ${opts.bcc.join(", ")}`);
   lines.push(`Subject: ${encodeSubject(opts.subject)}`);
@@ -158,14 +120,10 @@ export function buildRawMessage(opts: {
   lines.push(opts.content_type === "html"
     ? "Content-Type: text/html; charset=\"UTF-8\""
     : "Content-Type: text/plain; charset=\"UTF-8\"");
-  lines.push("MIME-Version: 1.0");
-  lines.push("");
-  lines.push(opts.body);
-  const raw = lines.join("\r\n");
-  return Buffer.from(raw, "utf8").toString("base64url");
+  lines.push("MIME-Version: 1.0", "", opts.body);
+  return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
 }
 
-// RFC 2047 encoded-word for non-ASCII subjects.
 function encodeSubject(s: string): string {
   if (/^[\x20-\x7E]*$/.test(s)) return s;
   return `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`;
@@ -181,8 +139,6 @@ interface ReplyThreading {
   threadId: string | null;
 }
 
-// Pull the parent so a reply threads properly: its Message-Id header feeds
-// In-Reply-To/References, and its threadId drives Gmail's server-side threading.
 async function replyThreading(auth: GmailAuth, parentId: string | undefined): Promise<ReplyThreading | { error: string }> {
   if (!parentId) return { in_reply_to: null, references: null, threadId: null };
   const parent = await gmailFetch(
@@ -199,7 +155,17 @@ async function replyThreading(auth: GmailAuth, parentId: string | undefined): Pr
   };
 }
 
-// Shared by gmail_create_draft and gmail_send_email.
+async function composeReply(
+  auth: GmailAuth,
+  message: Omit<Parameters<typeof buildRawMessage>[0], "in_reply_to" | "references">,
+  parentId: string | undefined,
+): Promise<{ raw: string; threadId: string | null } | { error: string }> {
+  const thread = await replyThreading(auth, parentId);
+  if ("error" in thread) return thread;
+  const raw = buildRawMessage({ ...message, in_reply_to: thread.in_reply_to, references: thread.references });
+  return { raw, threadId: thread.threadId };
+}
+
 const composeFields = {
   cc: z.array(z.string()).optional(),
   bcc: z.array(z.string()).optional(),
@@ -208,7 +174,6 @@ const composeFields = {
   content_type: z.enum(["text", "html"]).optional().describe("Body content type (default 'text')"),
   in_reply_to_id: z.string().optional().describe("Gmail message id to reply to (for threading)"),
 };
-
 
 export const gmailSearchTool = tool(
   async ({ query, max_results }) => {
@@ -230,8 +195,6 @@ export const gmailSearchTool = tool(
       });
     }
     const account = await gmailAccountEmail(auth);
-    // Parallel metadata fetch; the API recommends batching but for ≤100 ids
-    // parallel single calls are simpler and well within quota.
     const details = await Promise.all(ids.map(async (id) => {
       const m = await gmailFetch(
         auth,
@@ -280,16 +243,10 @@ export const gmailGetMessageTool = tool(
     const auth = resolveGmailAuthForTool();
     if ("error" in auth) return gmailAuthError(auth.error);
     const m = await gmailFetch(auth, `/messages/${encodeURIComponent(id)}?format=full`) as {
-      id?: string;
-      threadId?: string;
-      snippet?: string;
-      labelIds?: string[];
-      payload?: MessagePart & { headers?: Header[] };
-      error?: string;
+      id?: string; threadId?: string; snippet?: string; labelIds?: string[]; payload?: MessagePart & { headers?: Header[] }; error?: string;
     };
     if (m.error) return JSON.stringify(m);
-    const body = extractBody(m.payload);
-    const { text: capped, truncated } = truncateBytes(body, MAX_BODY_BYTES);
+    const { text: capped, truncated } = truncateBytes(extractBody(m.payload), MAX_BODY_BYTES);
     const subject = header(m.payload?.headers, "Subject");
     const webLink = gmailWebLink(m.threadId, await gmailAccountEmail(auth));
     return JSON.stringify({
@@ -315,9 +272,7 @@ export const gmailGetMessageTool = tool(
       "Fetch one Gmail message by id, including full headers and the decoded text body (text/plain " +
       "preferred, HTML stripped if only HTML is available). Body capped at 30KB with `truncated:true` " +
       "when cut off.",
-    schema: z.object({
-      id: z.string().describe("Gmail message id (from gmail_search results)"),
-    }),
+    schema: z.object({ id: z.string().describe("Gmail message id (from gmail_search results)") }),
   },
 );
 
@@ -327,9 +282,7 @@ export const gmailListLabelsTool = tool(
     if ("error" in auth) return gmailAuthError(auth.error);
     const data = await gmailFetch(auth, `/labels`) as { labels?: Array<{ id: string; name: string; type: string }>; error?: string };
     if (data.error) return JSON.stringify(data);
-    return JSON.stringify({
-      labels: (data.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type })),
-    });
+    return JSON.stringify({ labels: (data.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type })) });
   },
   {
     name: "gmail_list_labels",
@@ -350,10 +303,7 @@ export const gmailModifyMessageTool = tool(
     }
     const data = await gmailFetch(auth, `/messages/${encodeURIComponent(id)}/modify`, {
       method: "POST",
-      body: JSON.stringify({
-        addLabelIds: add_labels ?? [],
-        removeLabelIds: remove_labels ?? [],
-      }),
+      body: JSON.stringify({ addLabelIds: add_labels ?? [], removeLabelIds: remove_labels ?? [] }),
     }) as { id?: string; labelIds?: string[]; error?: string };
     if (data.error) return JSON.stringify(data);
     return JSON.stringify({ ok: true, id: data.id, labels: data.labelIds ?? [] });
@@ -377,15 +327,12 @@ export const gmailCreateDraftTool = tool(
   async ({ to, cc, bcc, subject, body, content_type, in_reply_to_id }) => {
     const auth = resolveGmailAuthForTool();
     if ("error" in auth) return gmailAuthError(auth.error);
-    const thread = await replyThreading(auth, in_reply_to_id);
-    if ("error" in thread) return JSON.stringify(thread);
-    const { in_reply_to, references, threadId } = thread;
-    const raw = buildRawMessage({ to, cc, bcc, subject, body, content_type, in_reply_to, references });
+    const composed = await composeReply(auth, { to, cc, bcc, subject, body, content_type }, in_reply_to_id);
+    if ("error" in composed) return JSON.stringify(composed);
+    const { raw, threadId } = composed;
     const data = await gmailFetch(auth, `/drafts`, {
       method: "POST",
-      body: JSON.stringify({
-        message: { raw, ...(threadId ? { threadId } : {}) },
-      }),
+      body: JSON.stringify({ message: { raw, ...(threadId ? { threadId } : {}) } }),
     }) as { id?: string; message?: { id?: string; threadId?: string }; error?: string };
     if (data.error) return JSON.stringify(data);
     return JSON.stringify({
@@ -403,10 +350,7 @@ export const gmailCreateDraftTool = tool(
       "When replying to an existing message, pass `in_reply_to_id` (the parent " +
       "message id from gmail_search/gmail_get_message) — the tool will set Message-Id/References/" +
       "threadId so the draft appears inside the right Gmail thread.",
-    schema: z.object({
-      to: z.array(z.string()).describe("Recipient email addresses"),
-      ...composeFields,
-    }),
+    schema: z.object({ to: z.array(z.string()).describe("Recipient email addresses"), ...composeFields }),
   },
 );
 
@@ -414,10 +358,9 @@ export const gmailSendEmailTool = tool(
   async ({ to, cc, bcc, subject, body, content_type, in_reply_to_id }) => {
     const auth = resolveGmailAuthForTool();
     if ("error" in auth) return gmailAuthError(auth.error);
-    const thread = await replyThreading(auth, in_reply_to_id);
-    if ("error" in thread) return JSON.stringify(thread);
-    const { in_reply_to, references, threadId } = thread;
-    const raw = buildRawMessage({ to, cc, bcc, subject, body, content_type, in_reply_to, references });
+    const composed = await composeReply(auth, { to, cc, bcc, subject, body, content_type }, in_reply_to_id);
+    if ("error" in composed) return JSON.stringify(composed);
+    const { raw, threadId } = composed;
     const data = await gmailFetch(auth, `/messages/send`, {
       method: "POST",
       body: JSON.stringify({ raw, ...(threadId ? { threadId } : {}) }),
@@ -431,10 +374,7 @@ export const gmailSendEmailTool = tool(
       "Send a Gmail email immediately. Only use when the user explicitly asks to send now; " +
       "otherwise create a draft with gmail_create_draft. Supports text or HTML bodies via `content_type`. " +
       "When replying, pass `in_reply_to_id` so Gmail threads the sent message correctly.",
-    schema: z.object({
-      to: z.array(z.string()).min(1).describe("Recipient email addresses"),
-      ...composeFields,
-    }),
+    schema: z.object({ to: z.array(z.string()).min(1).describe("Recipient email addresses"), ...composeFields }),
   },
 );
 
@@ -454,9 +394,7 @@ export const gmailTrashMessageTool = tool(
       "Move a Gmail message to Trash (reversible for 30 days, not permanent delete). Only call this " +
       "when the user has explicitly asked to trash/delete a message — never on your own initiative " +
       "as part of a triage flow. Prefer gmail_modify_message remove_labels=['INBOX'] to archive.",
-    schema: z.object({
-      id: z.string().describe("Gmail message id"),
-    }),
+    schema: z.object({ id: z.string().describe("Gmail message id") }),
   },
 );
 

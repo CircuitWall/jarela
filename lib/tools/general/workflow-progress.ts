@@ -2,10 +2,7 @@ import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { reportToolProgress, type ToolConfig } from "../filesystem/workspace-context";
-import {
-  getVersionAdoptionState,
-  recordVersionAdoptionWorkflowProgress,
-} from "@/lib/stores/version-adoption";
+import { getVersionAdoptionState, recordVersionAdoptionWorkflowProgress } from "@/lib/stores/version-adoption";
 import { errorMessage } from "@/lib/utils/error";
 import { truncateText } from "@/lib/utils/text";
 
@@ -157,7 +154,4 @@ export const workflowProgressTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Agent",
-  tools: { write: [workflowProgressTool] },
-});
+registerLangChainPackage({ category: "Agent", tools: { write: [workflowProgressTool] } });

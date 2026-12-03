@@ -1,21 +1,4 @@
-// view_attachment: on-demand re-read for an image/file attachment ref that
-// has aged out of the live context window.
-//
-// ADR-0090: `toBaseMessages` (lib/agents/llm.ts) only reads an `image_ref`/
-// `file_ref` back off disk for the newest turn — every earlier occurrence
-// collapses to a `[image attachment: ...]` / `[file attachment: ...]`
-// placeholder that still carries the ref's `name` and `media_type`. This
-// tool is how the model acts on "call view_attachment(...)" in that
-// placeholder.
-//
-// Files: returns the actual text content again (same decode path as the
-// newest-turn readout in llm.ts). Images: no provider adapter in this
-// codebase can carry a vision block in a tool result — every `tool`-role
-// message is coerced to a string before it reaches the provider (see
-// lib/providers/{anthropic,openai,gemini}.ts and lib/providers/langchain.ts)
-// — so this can only hand back the file's URL, not its pixels. The response
-// says so explicitly rather than letting the model assume it can "see" the
-// image again.
+// ADR-0090
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
@@ -35,9 +18,7 @@ function clip(text: string, max: number): { value: string; truncated: boolean } 
 
 export const viewAttachmentTool = tool(
   async ({ name, media_type }) => {
-    if (!isSafeFileName(name)) {
-      return JSON.stringify({ ok: false, error: `unsafe attachment name: ${name}` });
-    }
+    if (!isSafeFileName(name)) return JSON.stringify({ ok: false, error: `unsafe attachment name: ${name}` });
     if (media_type.startsWith("image/")) {
       return JSON.stringify({
         ok: true,

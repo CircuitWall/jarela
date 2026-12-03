@@ -1,19 +1,7 @@
-// Codex programmatic sessions through the official @openai/codex-sdk.
-//
-// The SDK wraps the local Codex CLI and exchanges JSONL events. Each Jarela
-// session owns one Codex thread and reuses it for follow-up turns. Codex's SDK
-// exposes sandbox/approval configuration rather than a live permission
-// callback, so the record reports the configured sandbox rather than inventing
-// per-request approvals.
-
 import { requireRuntimePackage } from "@/lib/dependencies/runtime-package";
 import { resolveSubprocessEnv } from "@/lib/tools/security/subprocess-env";
 import { getCodexConfig } from "./codex-delegate";
-import type {
-  AgentSessionAdapter,
-  AgentSessionCreateOptions,
-  AgentSessionTurnResult,
-} from "./agent-session-types";
+import type { AgentSessionAdapter, AgentSessionCreateOptions, AgentSessionTurnResult } from "./agent-session-types";
 
 const MAX_STEP_CHARS = 240;
 
@@ -54,13 +42,8 @@ function capped(value: unknown): string {
 }
 
 function codexEnv(cwd: string): Record<string, string> {
-  const env = resolveSubprocessEnv({ cwd });
-  const extra = getCodexConfig().env;
-  const merged: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value === "string") merged[key] = value;
-  }
-  return { ...merged, ...extra };
+  const env = Object.entries(resolveSubprocessEnv({ cwd })).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return { ...Object.fromEntries(env), ...getCodexConfig().env };
 }
 
 function itemStep(item: CodexItem): string | null {
@@ -94,7 +77,6 @@ class CodexAgentSession implements AgentSessionAdapter {
   private running = false;
   private stopping = false;
   private controller: AbortController | null = null;
-  /** Messages steered into the running turn; drained at the next turn boundary. */
   private steerQueue: string[] = [];
 
   constructor(
@@ -117,8 +99,6 @@ class CodexAgentSession implements AgentSessionAdapter {
   async steer(message: string): Promise<void> {
     if (!this.running) throw new Error("Codex session has no running turn");
     this.steerQueue.push(message);
-    // The Codex SDK has no in-flight input channel: redirect the current turn
-    // by aborting it, then continue the same thread with the steered message.
     this.controller?.abort();
   }
 
@@ -130,16 +110,11 @@ class CodexAgentSession implements AgentSessionAdapter {
 
   async close(): Promise<void> {
     this.closed = true;
-    this.stopping = true;
-    this.steerQueue = [];
-    this.controller?.abort();
+    await this.stop();
     this.thread = null;
   }
 
   private threadOptions(): Record<string, unknown> {
-    // The mapped SDK ThreadOptions names below (approvalPolicy,
-    // modelReasoningEffort, networkAccessEnabled, webSearchEnabled) are not
-    // verified against the uninstalled @openai/codex-sdk types.
     return {
       workingDirectory: this.options.cwd,
       ...(this.options.model ? { model: this.options.model } : {}),
@@ -164,7 +139,6 @@ class CodexAgentSession implements AgentSessionAdapter {
     };
     this.running = true;
     this.stopping = false;
-    // A steer queued after a stop's clear must not survive into this run.
     this.steerQueue = [];
     let nextPrompt: string | undefined = prompt;
     try {
@@ -176,8 +150,6 @@ class CodexAgentSession implements AgentSessionAdapter {
           stream = await thread.runStreamed(nextPrompt, { signal: controller.signal });
         } catch (error) {
           if (!controller.signal.aborted) throw error;
-          // A steer aborts the current provider turn; continue the same
-          // thread with the queued message instead of dropping it.
           if (this.stopping) { this.steerQueue = []; break; }
           nextPrompt = this.steerQueue.shift();
           continue;
@@ -185,7 +157,6 @@ class CodexAgentSession implements AgentSessionAdapter {
         try {
           for await (const event of stream) {
             if (event.type === "thread.started" && typeof event.thread_id === "string") {
-              // The SDK already knows the thread; keep the id for status consumers.
               step(`Codex thread ${event.thread_id.slice(0, 8)}`);
             } else if (event.type === "turn.started") {
               step("Codex turn started");
@@ -204,7 +175,6 @@ class CodexAgentSession implements AgentSessionAdapter {
             }
           }
         } catch (error) {
-          // A stop/steer abort ends this provider turn with its partial state.
           if (!controller.signal.aborted) throw error;
         } finally {
           if (this.controller === controller) this.controller = null;
@@ -226,13 +196,7 @@ class CodexAgentSession implements AgentSessionAdapter {
   }
 }
 
-export async function createCodexAgentSession(
-  options: AgentSessionCreateOptions,
-): Promise<AgentSessionAdapter> {
-  const sdk = requireRuntimePackage<CodexSdkModule>(
-    "@openai/codex-sdk",
-    "Codex agent sessions",
-  );
-  const client = new sdk.Codex({ env: codexEnv(options.cwd) });
-  return new CodexAgentSession(client, options);
+export async function createCodexAgentSession(options: AgentSessionCreateOptions): Promise<AgentSessionAdapter> {
+  const sdk = requireRuntimePackage<CodexSdkModule>("@openai/codex-sdk", "Codex agent sessions");
+  return new CodexAgentSession(new sdk.Codex({ env: codexEnv(options.cwd) }), options);
 }

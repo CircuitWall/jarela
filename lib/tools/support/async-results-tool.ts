@@ -1,8 +1,3 @@
-// Built-in tools that pair with wallclock result references.
-//
-// `async_run: true` on any tool returns immediately with a key; the
-// agent later calls these tools to retrieve the result.
-
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
@@ -47,11 +42,6 @@ function serialize(rec: AsyncResultRecord, includeResult: boolean, maxEncodedByt
   return out;
 }
 
-/**
- * Wait for a pending call to settle — or, when the caller is following from a
- * cursor, for any new output past it. `cursor: Infinity` means "settle only",
- * which is the original wait-for-completion behaviour.
- */
 async function waitForFinish(
   key: string,
   waitMs: number,
@@ -59,7 +49,6 @@ async function waitForFinish(
   cursor = Number.POSITIVE_INFINITY,
 ): Promise<AsyncResultRecord | null> {
   const deadline = Date.now() + Math.max(0, waitMs);
-  // 50ms poll — cheap on a Map.get, and bounded by waitMs.
   while (Date.now() < deadline) {
     const rec = getAsyncResult(key, threadId);
     if (!rec) return null;
@@ -77,14 +66,9 @@ export const toolResultGetTool = tool(
     const maxEncodedBytes = typeof configuredBudget === "number" && Number.isFinite(configuredBudget)
       ? Math.max(1, Math.min(getToolResultMaxBytes(), Math.floor(configuredBudget))) : getToolResultMaxBytes();
     const requestedRef = (result_ref?.name ?? name)?.trim() ?? "";
-    // Following from a cursor is an explicit "show me what changed" request;
-    // it is what makes wait_ms return on new output instead of only on
-    // completion.
     const following = typeof cursor === "number" && Number.isFinite(cursor) && cursor >= 0;
     const cursorFrom = following ? Math.max(0, Math.floor(cursor as number)) : 0;
     const progressBytes = Math.min(limit ?? 8 * 1024, 64 * 1024);
-    // A copied async key is the same result as the key argument; reading it as
-    // a file name would report a correct id as missing.
     const refIsKey = /^async_[0-9a-f]{16}$/.test(requestedRef);
     const refName = refIsKey ? "" : requestedRef;
     if (refName) {
@@ -117,14 +101,9 @@ export const toolResultGetTool = tool(
     if (rec.status === "pending" && typeof wait_ms === "number" && wait_ms > 0) {
       rec = (await waitForFinish(resolvedKey, wait_ms, threadId, following ? cursorFrom : Number.POSITIVE_INFINITY)) ?? rec;
     }
-    if (!rec) {
-      return JSON.stringify({ ok: false, status: "unknown", key: resolvedKey });
-    }
+    if (!rec) return JSON.stringify({ ok: false, status: "unknown", key: resolvedKey });
     const finished = rec.status !== "pending";
-    const response: Record<string, unknown> = { ok: true, ...serialize(rec, /* includeResult */ true, maxEncodedBytes) };
-    // Progress is the point of following a running call: return what changed
-    // since the caller's cursor while it is still pending, and let a finished
-    // call be paged the same way when a cursor was asked for.
+    const response: Record<string, unknown> = { ok: true, ...serialize(rec, true, maxEncodedBytes) };
     if (rec.progress_bytes > 0 && (following || !finished)) {
       const page = readAsyncProgress(resolvedKey, cursorFrom, progressBytes, threadId);
       if (page) {
@@ -164,12 +143,7 @@ export const toolResultGetTool = tool(
       "'error' (failed — `error` populated), 'unknown' (missing key/reference), or 'ambiguous' (a hash matches multiple files; pass the full reference name).",
     schema: z.object({
       key: z.string().optional().describe("The key returned by the original async tool call."),
-      wait_ms: z
-        .number()
-        .int()
-        .min(0)
-        .max(60_000)
-        .optional()
+      wait_ms: z.number().int().min(0).max(60_000).optional()
         .describe("Optional poll budget (0–60000 ms). Without `cursor` it waits for the call to finish; with `cursor` it also returns as soon as new output arrives."),
       cursor: z
         .number()
@@ -180,16 +154,12 @@ export const toolResultGetTool = tool(
           "Byte cursor for following a running call's output. Pass the previous response's progress.next_offset " +
           "to get only new output. Omit to read progress from the start (and wait only for completion).",
         ),
-      consume: z
-        .boolean()
-        .optional()
+      consume: z.boolean().optional()
         .describe("If true and the call has finished, delete the entry after returning it. Default false."),
       result_ref: z.object({
         name: z.string().describe("The full result_ref.name returned by a truncated tool result, including its file extension. Do not substitute sha256. The result_ref.uri and absolute path forms are accepted too."),
       }).optional().describe("Read a spilled tool result by reference instead of an async key."),
-      name: z
-        .string()
-        .optional()
+      name: z.string().optional()
         .describe("Deprecated: use result_ref.name instead. Flat shorthand for result_ref: { name }, accepted for now."),
       offset: z.number().int().min(0).optional().describe("Byte offset when reading a spilled result_ref."),
       limit: z.number().int().min(1).max(1024 * 1024).optional().describe("Maximum bytes to read from a spilled result_ref."),
@@ -202,12 +172,7 @@ export const toolResultListTool = tool(
     const owner = config?.configurable?.thread_id;
     let recs = listAsyncResults(typeof owner === "string" ? owner : undefined);
     if (status) recs = recs.filter((r) => r.status === status);
-    return JSON.stringify({
-      ok: true,
-      count: recs.length,
-      // Lightweight summary only — full result/error stays behind tool_result_get.
-      results: recs.map((r) => serialize(r, /* includeResult */ false)),
-    });
+    return JSON.stringify({ ok: true, count: recs.length, results: recs.map((r) => serialize(r, false)) });
   },
   {
     name: "tool_result_list",
@@ -218,13 +183,9 @@ export const toolResultListTool = tool(
       "have forgotten a key. Synchronous spilled results are read directly by result_ref.name and are not tracked " +
       "here. Optional `status` filter narrows to 'pending' / 'done' / 'error'.",
     schema: z.object({
-      status: z.enum(["pending", "done", "error"]).optional()
-        .describe("Optional status filter."),
+      status: z.enum(["pending", "done", "error"]).optional().describe("Optional status filter."),
     }),
   },
 );
 
-registerLangChainPackage({
-  category: "Agent",
-  tools: { read: [toolResultGetTool, toolResultListTool] },
-});
+registerLangChainPackage({ category: "Agent", tools: { read: [toolResultGetTool, toolResultListTool] } });

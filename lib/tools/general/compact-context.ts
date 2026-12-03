@@ -15,12 +15,10 @@ export const compactContextTool = tool(
       .filter((m) => m.role === "user")
       .at(-1);
     if (!lastUser) return JSON.stringify({ ok: false, error: "no user message to anchor the boundary" });
-    // Bridge conversations keep their own scoped history and are never compacted here.
     if (lastUser.category != null) {
       return JSON.stringify({ ok: false, error: "not available for this conversation type" });
     }
 
-    // The current user message stays hot; everything before it becomes the warm summary.
     moveThreadContextBoundary(threadId, lastUser.seq, { refreshWarmSummary: true });
     return JSON.stringify({
       ok: true,
@@ -38,7 +36,4 @@ export const compactContextTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Agent",
-  tools: { write: [compactContextTool] },
-});
+registerLangChainPackage({ category: "Agent", tools: { write: [compactContextTool] } });

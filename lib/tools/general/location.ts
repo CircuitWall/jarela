@@ -3,12 +3,6 @@ import { z } from "zod";
 import { getUserProfile } from "@/lib/stores/user-profile";
 import { registerLangChainPackage } from "../packages/langchain-package";
 
-// Returns the user's last reported browser geolocation, if they've opted in
-// from the UI. The agent should call this whenever a request is location-
-// dependent ("what's the weather", "find a coffee shop near me", "how long
-// to drive home"). It returns a structured JSON payload — never coordinates
-// inline in prose. If sharing is disabled the result explains how to enable
-// it, so the agent can relay that to the user.
 export const getUserLocationTool = tool(
   async () => {
     const profile = getUserProfile();
@@ -60,7 +54,4 @@ export const getUserLocationTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Web",
-  tools: { read: [getUserLocationTool] },
-});
+registerLangChainPackage({ category: "Web", tools: { read: [getUserLocationTool] } });

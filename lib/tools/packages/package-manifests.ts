@@ -1,23 +1,4 @@
-/**
- * CRUD over manifest files under `$JARELA_PACKAGES_DIR/manifests/`.
- *
- * The on-disk shape (one JSON file per tool) is the same one the loader
- * in `langchain-packages.ts` reads. This module owns name normalization,
- * uniqueness, and zod validation so the operator (or UI) doesn't have to
- * touch the manifest JSON by hand.
- *
- * Persistence model is deliberately filesystem-only (no SQLite table) so
- * the manifests dir remains the single source of truth and operators
- * can edit / git-track / copy manifests without going through Jarela.
- */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -30,30 +11,17 @@ import {
 } from "./langchain-packages";
 import { DependencySpecSchema } from "@/lib/dependencies/schema";
 import { removeToolsFromAgentConfigs } from "@/lib/stores/agent-configs";
-import {
-  isPackageDisabled,
-  setPackageDisabled,
-} from "@/lib/stores/disabled-packages";
+import { isPackageDisabled, setPackageDisabled } from "@/lib/stores/disabled-packages";
 import { registeredNames } from "@/lib/tools/runtime/registry";
 
-// Key under which a manifest's disabled state is recorded in the
-// shared `disabled_packages` table. The `npm:` prefix keeps this
-// namespace separate from default-package ids (`atlassian`, `github`,
-// `jira_align`) so the two surfaces can't collide.
 export function manifestDisableKey(name: string): string {
   return `npm:${name}`;
 }
 
-/** Is the given manifest currently disabled? */
 export function isManifestDisabled(name: string): boolean {
   return isPackageDisabled(manifestDisableKey(name));
 }
 
-/**
- * The on-wire shape for `POST /api/v1/packages/manifests`. Strict
- * superset of `MANIFEST_SCHEMA` plus a `name` field that becomes the
- * filename (without `.json`).
- */
 export const MANIFEST_INPUT_SCHEMA = z.object({
   name: z.string().min(1).max(64),
   package: z.string().min(1),
@@ -73,11 +41,6 @@ export interface ManifestRecord {
   enabled: boolean;
 }
 
-/**
- * Normalize a freeform name into a safe filename token:
- * lowercase, ASCII letters/digits/`-`/`_` only, no leading/trailing
- * separators. Throws if normalization leaves nothing.
- */
 export function normalizeManifestName(input: string): string {
   const slug = input
     .toLowerCase()
@@ -109,9 +72,7 @@ export function listManifests(): ManifestRecord[] {
     try {
       const raw = readFileSync(join(dir, entry), "utf8");
       const parsed = MANIFEST_SCHEMA.safeParse(JSON.parse(raw));
-      if (parsed.success) {
-        rows.push({ name, manifest: parsed.data, enabled: !isManifestDisabled(name) });
-      }
+      if (parsed.success) rows.push({ name, manifest: parsed.data, enabled: !isManifestDisabled(name) });
     } catch {
       // skip malformed file — the loader will surface it as an error
     }
@@ -138,11 +99,6 @@ export interface CreateManifestResult {
   load: LangChainPackageLoadResult;
 }
 
-/**
- * Write a manifest file and trigger a reload so the new tool becomes
- * live without a restart. Throws on duplicate name (use `replace` to
- * overwrite intentionally).
- */
 export async function createManifest(
   input: ManifestInput,
   opts: { replace?: boolean } = {},
@@ -152,9 +108,7 @@ export async function createManifest(
 
   ensureDir();
   const path = manifestPath(name);
-  if (existsSync(path) && !opts.replace) {
-    throw new Error(`manifest "${name}" already exists`);
-  }
+  if (existsSync(path) && !opts.replace) throw new Error(`manifest "${name}" already exists`);
 
   const onDisk: LangChainPackageManifest = MANIFEST_SCHEMA.parse({
     package: validated.package,
@@ -167,10 +121,7 @@ export async function createManifest(
   });
   writeFileSync(path, JSON.stringify(onDisk, null, 2));
   const load = await reloadLangChainPackages();
-  return {
-    record: { name, manifest: onDisk, enabled: !isManifestDisabled(name) },
-    load,
-  };
+  return { record: { name, manifest: onDisk, enabled: !isManifestDisabled(name) }, load };
 }
 
 export interface SetManifestEnabledResult {
@@ -178,50 +129,25 @@ export interface SetManifestEnabledResult {
   load: LangChainPackageLoadResult;
 }
 
-/**
- * Toggle whether a manifest is wired into the live registry. Persists
- * the flag in `disabled_packages` (namespaced via `manifestDisableKey`)
- * and reloads so the change takes effect without a restart.
- */
-export async function setManifestEnabled(
-  name: string,
-  enabled: boolean,
-): Promise<SetManifestEnabledResult> {
+export async function setManifestEnabled(name: string, enabled: boolean): Promise<SetManifestEnabledResult> {
   const normalized = normalizeManifestName(name);
   const path = manifestPath(normalized);
-  if (!existsSync(path)) {
-    throw new Error(`manifest "${normalized}" not found`);
-  }
+  if (!existsSync(path)) throw new Error(`manifest "${normalized}" not found`);
   setPackageDisabled(manifestDisableKey(normalized), !enabled);
   const load = await reloadLangChainPackages();
   const record = getManifest(normalized);
-  if (!record) {
-    throw new Error(`manifest "${normalized}" disappeared during reload`);
-  }
+  if (!record) throw new Error(`manifest "${normalized}" disappeared during reload`);
   return { record, load };
 }
 
-export async function deleteManifest(
-  name: string,
-): Promise<{ removed: boolean; load: LangChainPackageLoadResult }> {
+export async function deleteManifest(name: string): Promise<{ removed: boolean; load: LangChainPackageLoadResult }> {
   const normalized = normalizeManifestName(name);
   const path = manifestPath(normalized);
-  if (!existsSync(path)) {
-    return { removed: false, load: await reloadLangChainPackages() };
-  }
-  // Tool names come from the package instance, not the manifest filename,
-  // so snapshot the live registry around the reload to learn which ids
-  // this manifest was contributing. There is no persisted manifest-to-tool
-  // mapping by design (filesystem manifests stay the single source of truth).
+  if (!existsSync(path)) return { removed: false, load: await reloadLangChainPackages() };
   const before = registeredNames();
   rmSync(path, { force: true });
-  // Clean the disabled flag too so a future re-install with the same
-  // name starts enabled by default.
   setPackageDisabled(manifestDisableKey(normalized), false);
   const load = await reloadLangChainPackages();
-  // Prune only after a clean reload: an error elsewhere in the scan may be a
-  // transient load failure, and pruning an id whose tool comes back would
-  // silently revoke agent permissions.
   if (load.errors.length === 0) {
     const after = registeredNames();
     const vanished = [...before].filter((toolName) => !after.has(toolName));
@@ -230,7 +156,6 @@ export async function deleteManifest(
   return { removed: true, load };
 }
 
-/** @internal — test-only. */
 export function _wipeManifests(): void {
   const dir = getManifestsDir();
   if (!existsSync(dir)) return;

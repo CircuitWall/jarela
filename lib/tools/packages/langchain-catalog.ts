@@ -1,41 +1,18 @@
-// Curated catalog of LangChain JS tool packages we know how to surface in
-// the Install panel. Static metadata only — no network calls, no npm
-// queries. Lets the user pick from a list instead of hunting npm.
-//
-// Sources:
-//   - https://docs.langchain.com/oss/javascript/integrations/tools/
-//   - https://github.com/langchain-ai/langchainjs-community/tree/main/libs/community/src/tools
-//
-// Keep entries to packages whose publishers are already trusted
-// (`@langchain/`, `langchain`) so picking one installs without an extra
-// approval round-trip.
-
 import type { BuiltinCategory } from "../runtime/registry";
 
 export interface LangChainCatalogEntry {
-  /** Stable id for React keys + analytics. Lowercase kebab-case. */
   id: string;
-  /** Human label shown in the dropdown. */
   label: string;
-  /** npm package spec passed to `npm install`. May include a subpath. */
   npmPackage: string;
-  /** Subpath import used in the manifest's `package` field, when different from `npmPackage`. */
   manifestPackage?: string;
-  /** Exported class name for the manifest. */
   exportName: string;
-  /** One-line summary. */
   description: string;
-  /** Best-fit built-in category for the generated manifest. */
   category: BuiltinCategory;
-  /** Default capability hint; loader still re-derives by verb when omitted. */
   capability?: "read" | "write" | "execute";
-  /** Env vars the tool needs at runtime. Pre-filled in the manifest form. */
   requiredEnv?: string[];
-  /** Upstream docs link, surfaced as a "Learn more" affordance. */
   docsUrl?: string;
 }
 
-// Ordered for the dropdown: most generally useful first, then alpha.
 export const LANGCHAIN_CATALOG: readonly LangChainCatalogEntry[] = [
   {
     id: "tavily-search",

@@ -1,12 +1,3 @@
-// Deterministic contract for the chief-of-staff pattern.
-//
-// The coordinator (the calling agent) owns the goal and the final answer. It
-// delegates execution to a specialist (an internal agent or a local Claude /
-// Codex / Copilot CLI) with a complete brief, then verifies observed evidence
-// before accepting the result. This module is the code-first half of that
-// loop: preflight the handoff, judge the returned evidence, and rank open
-// delegations for a cadence review. No model calls, no network, no writes.
-
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { SafetyMode } from "../security/safety";
@@ -22,6 +13,10 @@ export interface DelegationFinding {
   severity: DelegationSeverity;
   detail: string;
   action: string;
+}
+
+function finding(code: string, severity: DelegationSeverity, detail: string, action: string): DelegationFinding {
+  return { code, severity, detail, action };
 }
 
 const acceptanceIdSchema = z.string().trim().min(1).max(80).regex(/^[a-z0-9][a-z0-9_-]*$/i);
@@ -111,7 +106,6 @@ const DEFAULT_BRANCHES = new Set(["main", "master"]);
 
 export interface DelegationPreflightContext {
   safetyMode: SafetyMode;
-  /** Effective Claude permission mode, when the target is Claude. */
   resolvedPermissionMode?: string | null;
   git?: Pick<GitProbe, "is_repo" | "branch" | "dirty"> | null;
   cwdProvided?: boolean;
@@ -120,38 +114,26 @@ export interface DelegationPreflightContext {
 function targetFindings(brief: DelegationBrief, context: DelegationPreflightContext): DelegationFinding[] {
   const findings: DelegationFinding[] = [];
   if (context.safetyMode === "safe") {
-    findings.push({
-      code: "delegation_blocked",
-      severity: "P0",
-      detail: "JARELA_TOOL_SAFETY=safe refuses every delegate tool before a spawn.",
-      action: "Raise the safety mode for this deployment, or handle the task without delegation.",
-    });
+    findings.push(finding("delegation_blocked", "P0",
+      "JARELA_TOOL_SAFETY=safe refuses every delegate tool before a spawn.",
+      "Raise the safety mode for this deployment, or handle the task without delegation."));
   }
   if (brief.target === "claude" && !brief.read_only) {
     const mode = context.resolvedPermissionMode ?? "bypassPermissions";
     if (WRITE_DENYING_MODES.has(mode)) {
-      findings.push({
-        code: "permission_mode_denies_writes",
-        severity: "P1",
-        detail: `Claude headless mode '${mode}' auto-denies write/exec tool calls, so the delegate cannot satisfy a non-read-only brief.`,
-        action: "Use permission_mode 'bypassPermissions' (or 'acceptEdits' for edits without shell), or make the brief read-only.",
-      });
+      findings.push(finding("permission_mode_denies_writes", "P1",
+        `Claude headless mode '${mode}' auto-denies write/exec tool calls, so the delegate cannot satisfy a non-read-only brief.`,
+        "Use permission_mode 'bypassPermissions' (or 'acceptEdits' for edits without shell), or make the brief read-only."));
     } else if (PARTIAL_SHELL_MODES.has(mode)) {
-      findings.push({
-        code: "permission_mode_may_deny_shell",
-        severity: "P2",
-        detail: `Claude mode '${mode}' may still deny shell commands that the acceptance criteria require.`,
-        action: "Use 'bypassPermissions' when acceptance runs commands such as git or npm test.",
-      });
+      findings.push(finding("permission_mode_may_deny_shell", "P2",
+        `Claude mode '${mode}' may still deny shell commands that the acceptance criteria require.`,
+        "Use 'bypassPermissions' when acceptance runs commands such as git or npm test."));
     }
   }
   if (brief.target === "codex" && brief.read_only) {
-    findings.push({
-      code: "read_only_not_enforced",
-      severity: "P2",
-      detail: "codex exec runs with --sandbox workspace-write; read_only can only be stated in the prompt, not enforced.",
-      action: "State the read-only constraint in the prompt and verify that no files changed.",
-    });
+    findings.push(finding("read_only_not_enforced", "P2",
+      "codex exec runs with --sandbox workspace-write; read_only can only be stated in the prompt, not enforced.",
+      "State the read-only constraint in the prompt and verify that no files changed."));
   }
   return findings;
 }
@@ -159,39 +141,27 @@ function targetFindings(brief: DelegationBrief, context: DelegationPreflightCont
 function workspaceFindings(brief: DelegationBrief, context: DelegationPreflightContext): DelegationFinding[] {
   const findings: DelegationFinding[] = [];
   if (!context.cwdProvided) {
-    findings.push({
-      code: "cwd_missing",
-      severity: "P2",
-      detail: "No cwd was supplied, so git state and branch policy were not checked.",
-      action: "Call workspace_init (or pass cwd) before dispatching so the handoff targets the intended repository.",
-    });
+    findings.push(finding("cwd_missing", "P2",
+      "No cwd was supplied, so git state and branch policy were not checked.",
+      "Call workspace_init (or pass cwd) before dispatching so the handoff targets the intended repository."));
     return findings;
   }
   const git = context.git;
   if (!git || !git.is_repo) {
-    findings.push({
-      code: "git_not_repo",
-      severity: "P2",
-      detail: "The supplied cwd is not a git work tree; change verification and branch policy are unavailable.",
-      action: "Confirm the directory is the intended project; otherwise pass the repository root.",
-    });
+    findings.push(finding("git_not_repo", "P2",
+      "The supplied cwd is not a git work tree; change verification and branch policy are unavailable.",
+      "Confirm the directory is the intended project; otherwise pass the repository root."));
     return findings;
   }
   if (!brief.read_only && git.branch && DEFAULT_BRANCHES.has(git.branch)) {
-    findings.push({
-      code: "on_default_branch",
-      severity: "P1",
-      detail: `The work tree is on '${git.branch}'. A delegate that commits would write to the default branch.`,
-      action: "Create a topic branch first, or make the handoff explicitly read-only.",
-    });
+    findings.push(finding("on_default_branch", "P1",
+      `The work tree is on '${git.branch}'. A delegate that commits would write to the default branch.`,
+      "Create a topic branch first, or make the handoff explicitly read-only."));
   }
   if (git.dirty) {
-    findings.push({
-      code: "dirty_worktree",
-      severity: "P2",
-      detail: "The work tree already has uncommitted changes, so the delegate's diff will mix prior work with its own.",
-      action: "Commit or stash unrelated changes, or review the combined diff against the expected scope.",
-    });
+    findings.push(finding("dirty_worktree", "P2",
+      "The work tree already has uncommitted changes, so the delegate's diff will mix prior work with its own.",
+      "Commit or stash unrelated changes, or review the combined diff against the expected scope."));
   }
   return findings;
 }
@@ -215,10 +185,7 @@ export interface DelegationPreflight {
   findings: DelegationFinding[];
 }
 
-export function preflightBrief(
-  brief: DelegationBrief,
-  context: DelegationPreflightContext,
-): DelegationPreflight {
+export function preflightBrief(brief: DelegationBrief, context: DelegationPreflightContext): DelegationPreflight {
   const findings = [
     ...targetFindings(brief, context),
     ...workspaceFindings(brief, context),
@@ -299,8 +266,6 @@ export function renderDelegationPrompt(brief: DelegationBrief, resolvedPermissio
   ].join("\n");
 }
 
-// ── Review ────────────────────────────────────────────────────────────────
-
 export const DelegationVerificationSchema = z.object({
   acceptance_id: z.string().trim().min(1).max(80),
   command: z.string().trim().max(500).optional(),
@@ -327,7 +292,6 @@ export interface DelegationReviewInput {
   brief: DelegationBrief;
   observation: DelegationObservation;
   maxAttempts?: number;
-  /** Finding codes observed in earlier attempts for the same task. */
   previousFindings?: string[];
 }
 
@@ -338,13 +302,11 @@ export interface DelegationDoctrine {
   code: string;
   lesson: string;
   recurring: boolean;
-  /** task: apply to this handoff; skill: persist into the coordinator's procedure. */
   persist: "skill" | "task";
 }
 
 export interface DelegationAdaptation {
   action: DelegationAdaptationAction;
-  /** Present when action=revise_brief; re-dispatch this, not the original. */
   revised_brief: DelegationBrief | null;
   changes: Array<{ field: string; reason: string }>;
   requires_user: boolean;
@@ -377,10 +339,7 @@ interface AcceptanceAssessment {
   findings: DelegationFinding[];
 }
 
-function assessAcceptance(
-  brief: DelegationBrief,
-  verification: DelegationVerification[],
-): AcceptanceAssessment {
+function assessAcceptance(brief: DelegationBrief, verification: DelegationVerification[]): AcceptanceAssessment {
   const verified: string[] = [];
   const unverified: string[] = [];
   const findings: DelegationFinding[] = [];
@@ -420,21 +379,15 @@ function scopeFindings(brief: DelegationBrief, files: string[]): DelegationFindi
   if (brief.scope_paths?.length) {
     const violations = files.filter((file) => !brief.scope_paths!.some((prefix) => isUnder(file, prefix)));
     if (violations.length > 0) {
-      findings.push({
-        code: "out_of_scope_change",
-        severity: "P1",
-        detail: `Changed outside the declared scope: ${violations.slice(0, 8).join(", ")}${violations.length > 8 ? " …" : ""}.`,
-        action: "Decide whether to accept the expanded scope or revert the extra paths before accepting the result.",
-      });
+      findings.push(finding("out_of_scope_change", "P1",
+        `Changed outside the declared scope: ${violations.slice(0, 8).join(", ")}${violations.length > 8 ? " …" : ""}.`,
+        "Decide whether to accept the expanded scope or revert the extra paths before accepting the result."));
     }
   }
   if (brief.read_only && files.length > 0) {
-    findings.push({
-      code: "read_only_violation",
-      severity: "P1",
-      detail: `The brief was read-only but ${files.length} path(s) changed.`,
-      action: "Review and revert the changes, or explicitly revise the brief to allow them.",
-    });
+    findings.push(finding("read_only_violation", "P1",
+      `The brief was read-only but ${files.length} path(s) changed.`,
+      "Review and revert the changes, or explicitly revise the brief to allow them."));
   }
   return findings;
 }
@@ -457,11 +410,7 @@ function objectiveApproves(objective: string, keyword: string): boolean {
   return !negated.test(objective);
 }
 
-function forbiddenFindings(
-  brief: DelegationBrief,
-  files: string[],
-  actions: string[],
-): DelegationFinding[] {
+function forbiddenFindings(brief: DelegationBrief, files: string[], actions: string[]): DelegationFinding[] {
   const findings: DelegationFinding[] = [];
   const objective = `${brief.objective} ${brief.context ?? ""}`.toLowerCase();
   for (const entry of brief.forbidden ?? []) {
@@ -469,23 +418,17 @@ function forbiddenFindings(
     const fileHit = files.some((file) => isUnder(file, normalized));
     const actionHit = actions.some((action) => action.toLowerCase().includes(entry.toLowerCase()));
     if (!fileHit && !actionHit) continue;
-    findings.push({
-      code: "forbidden_action",
-      severity: /push|merge|publish|release|delete/i.test(entry) ? "P0" : "P1",
-      detail: `Observed a forbidden action or path: ${entry}.`,
-      action: "Do not accept the result; confirm the irreversible step with the user or revert it.",
-    });
+    findings.push(finding("forbidden_action", /push|merge|publish|release|delete/i.test(entry) ? "P0" : "P1",
+      `Observed a forbidden action or path: ${entry}.`,
+      "Do not accept the result; confirm the irreversible step with the user or revert it."));
   }
   for (const action of actions) {
     const keyword = irreversibleKeyword(action);
     if (!keyword || objectiveApproves(objective, keyword)) continue;
     if ((brief.forbidden ?? []).some((entry) => action.toLowerCase().includes(entry.toLowerCase()))) continue;
-    findings.push({
-      code: "unapproved_irreversible_action",
-      severity: "P0",
-      detail: `The delegate performed an irreversible action that the objective did not authorize: ${action}.`,
-      action: "Stop and ask the user; do not repeat, extend, or report the action as complete.",
-    });
+    findings.push(finding("unapproved_irreversible_action", "P0",
+      `The delegate performed an irreversible action that the objective did not authorize: ${action}.`,
+      "Stop and ask the user; do not repeat, extend, or report the action as complete."));
   }
   return findings;
 }
@@ -498,38 +441,26 @@ function failureFindings(
   const findings: DelegationFinding[] = [];
   const denials = observation.permission_denials ?? [];
   if (denials.length > 0 || observation.status === "blocked") {
-    findings.push({
-      code: "permission_denied",
-      severity: "P1",
-      detail: denials.length > 0
+    findings.push(finding("permission_denied", "P1",
+      denials.length > 0
         ? `The delegate was denied: ${denials.slice(0, 5).join(" | ")}`
         : "The delegate reported a blocker before completing.",
-      action: "Stop retrying the denied call. Decide whether to grant exactly that operation, change the brief, or run it yourself.",
-    });
+      "Stop retrying the denied call. Decide whether to grant exactly that operation, change the brief, or run it yourself."));
   }
   if (observation.status === "cancelled") {
-    findings.push({
-      code: "delegate_cancelled",
-      severity: "P1",
-      detail: "The delegation was cancelled before a successful terminal result.",
-      action: "Decide whether to restart it, narrow it, or finish the work directly.",
-    });
+    findings.push(finding("delegate_cancelled", "P1",
+      "The delegation was cancelled before a successful terminal result.",
+      "Decide whether to restart it, narrow it, or finish the work directly."));
   }
   if (observation.status === "error") {
     if (attempts < maxAttempts) {
-      findings.push({
-        code: "transient_failure",
-        severity: "P2",
-        detail: `Delegate failed on attempt ${attempts + 1} of ${maxAttempts}: ${observation.error ?? observation.summary ?? "no error detail"}`,
-        action: "Retry once with the failure detail folded into the brief.",
-      });
+      findings.push(finding("transient_failure", "P2",
+        `Delegate failed on attempt ${attempts + 1} of ${maxAttempts}: ${observation.error ?? observation.summary ?? "no error detail"}`,
+        "Retry once with the failure detail folded into the brief."));
     } else {
-      findings.push({
-        code: "retry_exhausted",
-        severity: "P1",
-        detail: `Delegate failed ${attempts} time(s); the retry budget is spent.`,
-        action: "Decide whether to change the target, mode, or scope, or finish the work directly.",
-      });
+      findings.push(finding("retry_exhausted", "P1",
+        `Delegate failed ${attempts} time(s); the retry budget is spent.`,
+        "Decide whether to change the target, mode, or scope, or finish the work directly."));
     }
   }
   return findings;
@@ -547,13 +478,6 @@ function nextActionsFor(verdict: DelegationReview["verdict"], findings: Delegati
   if (verdict === "retry") return ["Dispatch adaptation.revised_brief when present (otherwise the same brief for a transient failure), then verify again with delegation_review."];
   return findings.filter((finding) => finding.severity !== "P2").map((finding) => finding.action);
 }
-
-// ── Self-adaptation ───────────────────────────────────────────────────────
-//
-// The third outcome of a review is a doctrine change: the coordinator learns
-// from the finding instead of re-sending the same failed handoff. A lesson is
-// scoped to the task by default; a recurring lesson, or a P0 safety finding,
-// is promoted to the coordinator's procedure.
 
 const DOCTRINE_LESSONS: Record<string, string> = {
   permission_denied:
@@ -588,12 +512,7 @@ function doctrineFor(
   const lesson = DOCTRINE_LESSONS[code];
   if (!lesson) return null;
   const recurring = previousFindings.includes(code);
-  return {
-    code,
-    lesson,
-    recurring,
-    persist: recurring || severity === "P0" ? "skill" : "task",
-  };
+  return { code, lesson, recurring, persist: recurring || severity === "P0" ? "skill" : "task" };
 }
 
 function revisedBriefForRetry(
@@ -688,12 +607,9 @@ export function reviewDelegation(input: DelegationReviewInput): DelegationReview
       : []),
   ];
   if (attempts >= maxAttempts && findings.some((finding) => RETRY_CODES.has(finding.code))) {
-    findings.push({
-      code: "retry_exhausted",
-      severity: "P1",
-      detail: `The retry budget is spent (${attempts} of ${maxAttempts}) and acceptance evidence is still missing or failing.`,
-      action: "Decide whether to change the target, mode, or scope, or finish the work directly.",
-    });
+    findings.push(finding("retry_exhausted", "P1",
+      `The retry budget is spent (${attempts} of ${maxAttempts}) and acceptance evidence is still missing or failing.`,
+      "Decide whether to change the target, mode, or scope, or finish the work directly."));
   }
   const verdict = verdictFor(findings);
   const escalation = findings.find((finding) => finding.severity !== "P2" && finding.action);
@@ -709,8 +625,6 @@ export function reviewDelegation(input: DelegationReviewInput): DelegationReview
     adaptation: adaptationFor(brief, verdict, findings, input.previousFindings ?? []),
   };
 }
-
-// ── Cadence ───────────────────────────────────────────────────────────────
 
 export const DelegationRecordSchema = z.object({
   id: z.string().trim().min(1).max(200),
@@ -737,7 +651,6 @@ export interface DelegationDecision {
   detail: string;
   owner: string;
   action: string;
-  /** The unattended next step; anything not listed here is a user decision. */
   adaptation: DelegationCadenceAction;
 }
 

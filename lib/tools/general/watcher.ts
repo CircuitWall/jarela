@@ -1,18 +1,10 @@
-// Watcher tools (ADR-0027). Agent-facing CRUD for event-driven tasks.
-// Mirrors lib/tools/general/schedule.ts in shape so agents have a familiar
-// surface area: schedule_task ↔ schedule_watcher, list_scheduled_tasks
-// ↔ list_watchers, cancel_scheduled_task ↔ cancel_watcher.
+// ADR-0027
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registeredCapability, registeredTools } from "../runtime/registry";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { agentIdFromConfig } from "../support/agent-context";
-import {
-  createWatcher,
-  listWatchers,
-  deleteWatcher,
-  updateWatcher,
-} from "@/lib/stores/watchers";
+import { createWatcher, listWatchers, deleteWatcher, updateWatcher } from "@/lib/stores/watchers";
 import { listAgentConfigs } from "@/lib/stores/agent-configs";
 import { startScheduler } from "@/lib/scheduler";
 import { listReactionScripts } from "@/lib/triggers/scripts";
@@ -20,24 +12,11 @@ import { errorMessage } from "@/lib/utils/error";
 
 export const scheduleWatcherTool = tool(
   async (
-    {
-      label,
-      tool: toolName,
-      args,
-      every_seconds,
-      silent,
-      reaction_kind,
-      reaction_prompt,
-      reaction_script,
-      reaction_script_args,
-    },
+    { label, tool: toolName, args, every_seconds, silent, reaction_kind, reaction_prompt, reaction_script, reaction_script_args },
     config,
   ) => {
     const agentId = agentIdFromConfig(config);
     if (!agentId) return JSON.stringify({ error: "No agent context (missing thread_id)" });
-    // Sanity-check that the tool exists locally. We can only register
-    // watchers over built-in tools — MCP / external tool surfaces aren't
-    // poll-safe in the scheduler (no per-request side context).
     const target = registeredTools().find((t) => t.name === toolName);
     if (!target) {
       return JSON.stringify({
@@ -53,16 +32,8 @@ export const scheduleWatcherTool = tool(
     }
     try {
       const row = createWatcher({
-        agent_id: agentId,
-        label,
-        tool_name: toolName,
-        tool_args: args ?? {},
-        interval_seconds: every_seconds,
-        silent,
-        reaction_kind,
-        reaction_prompt,
-        reaction_script,
-        reaction_script_args,
+        agent_id: agentId, label, tool_name: toolName, tool_args: args ?? {}, interval_seconds: every_seconds,
+        silent, reaction_kind, reaction_prompt, reaction_script, reaction_script_args,
       });
       startScheduler();
       return JSON.stringify({
@@ -123,9 +94,7 @@ export const scheduleWatcherTool = tool(
       args: z.record(z.string(), z.unknown()).optional().describe(
         "Arguments to pass to the tool on every poll, as a JSON object",
       ),
-      every_seconds: z.number().int().min(60).describe(
-        "Polling interval in seconds. Minimum 60.",
-      ),
+      every_seconds: z.number().int().min(60).describe("Polling interval in seconds. Minimum 60."),
       silent: z.boolean().optional().describe(
         "When true the watcher is muted: the task_completed notification is suppressed and the agent is " +
         "instructed to reply only when the change is material (NO_REPLY firings are dropped). Errors still notify. " +
@@ -178,9 +147,6 @@ export const listReactionScriptsTool = tool(
 export const listWatchersTool = tool(
   async (_args, config) => {
     const callerAgentId = agentIdFromConfig(config);
-    // Mirror list_scheduled_tasks — show every watcher across agents so
-    // the default agent can answer "what watchers exist?" even when the
-    // watchers were registered by a bridge listener or another agent.
     const agentsById = new Map(listAgentConfigs().map((a) => [a.id, a.name]));
     const watchers = listWatchers().map((w) => ({
       id: w.id,
@@ -224,9 +190,7 @@ export const cancelWatcherTool = tool(
   {
     name: "cancel_watcher",
     description: "Cancel a previously registered watcher by id.",
-    schema: z.object({
-      id: z.string().describe("Watcher id returned by schedule_watcher or list_watchers"),
-    }),
+    schema: z.object({ id: z.string().describe("Watcher id returned by schedule_watcher or list_watchers") }),
   },
 );
 
@@ -234,14 +198,7 @@ export const updateWatcherTool = tool(
   async ({ id, label, interval_seconds, enabled, silent, reaction_prompt, reaction_kind, reaction_script, reaction_script_args }) => {
     try {
       const row = updateWatcher(id, {
-        label,
-        interval_seconds,
-        enabled,
-        silent,
-        reaction_prompt,
-        reaction_kind,
-        reaction_script,
-        reaction_script_args,
+        label, interval_seconds, enabled, silent, reaction_prompt, reaction_kind, reaction_script, reaction_script_args,
       });
       if (!row) return JSON.stringify({ error: `Watcher ${id} not found` });
       startScheduler();

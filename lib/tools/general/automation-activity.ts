@@ -9,27 +9,13 @@ import { registerLangChainPackage } from "../packages/langchain-package";
 const MAX_LABEL_CHARS = 200;
 
 const schema = z.strictObject({
-  source_kind: z
-    .enum(["scheduled_task", "watcher", "bridge"])
-    .optional()
+  source_kind: z.enum(["scheduled_task", "watcher", "bridge"]).optional()
     .describe("Restrict to one automation source kind. Omit for all supported kinds."),
-  source_id: z
-    .string()
-    .min(1)
-    .max(200)
-    .optional()
+  source_id: z.string().min(1).max(200).optional()
     .describe("Task or watcher id, as returned by list_scheduled_tasks or list_watchers."),
-  disposition: z
-    .enum(["action", "no_action", "needs_approval", "failed", "cancelled", "expired"])
-    .optional()
+  disposition: z.enum(["action", "no_action", "needs_approval", "failed", "cancelled", "expired"]).optional()
     .describe("Restrict to one completed outcome. Use failed to list failures only."),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .optional()
-    .describe("Maximum rows to return, newest first. Default 20."),
+  limit: z.number().int().min(1).max(100).optional().describe("Maximum rows to return, newest first. Default 20."),
 });
 
 export const listAutomationActivityTool = tool(
@@ -64,11 +50,7 @@ export const listAutomationActivityTool = tool(
           thread_id: row.threadId,
         };
       });
-      return JSON.stringify({
-        activities,
-        count: activities.length,
-        limit: limit ?? 20,
-      });
+      return JSON.stringify({ activities, count: activities.length, limit: limit ?? 20 });
     } catch (err) {
       return JSON.stringify({ error: errorMessage(err) });
     }
@@ -85,7 +67,4 @@ export const listAutomationActivityTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Schedule",
-  tools: { read: [listAutomationActivityTool] },
-});
+registerLangChainPackage({ category: "Schedule", tools: { read: [listAutomationActivityTool] } });

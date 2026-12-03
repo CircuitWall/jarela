@@ -1,16 +1,3 @@
-// Search + bulk-edit tools for SWE agents.
-//
-// - `file_glob`  — find files by glob pattern under a root (workspace-aware).
-// - `file_grep`  — search file contents with a regex or literal, optionally
-//                  scoped to a glob. Replaces ad-hoc `rg`/`grep`/`Get-ChildItem`
-//                  calls through local_exec that break across shells.
-// - `file_multi_edit` — apply N anchored str_replace edits to one file in a
-//                  single transaction. All edits must apply cleanly or none do.
-//
-// All three honour the active workspace from workspace-context: bare
-// relative paths and glob roots resolve against the workspace root if
-// one is open. The credential-file denylist applies to every match.
-
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tool } from "@langchain/core/tools";
@@ -19,38 +6,24 @@ import { registerLangChainPackage } from "../packages/langchain-package";
 import type { ToolConfig } from "./workspace-context";
 import { pathResolverFor, assertSafePath, withFsDeadline } from "./files";
 import { buildOutline, shouldOutline } from "./file-outline";
-import {
-  locateOldString,
-  buildNotFoundDiagnostic,
-  buildMultipleMatchesDiagnostic,
-  applyEditAttempt,
-} from "./edit-match";
+import { locateOldString, buildNotFoundDiagnostic, buildMultipleMatchesDiagnostic, applyEditAttempt } from "./edit-match";
 import { errorMessage } from "@/lib/utils/error";
 
-// Limits keep one tool call inside an LLM context budget. A too-broad
-// pattern gets a `truncated: true` hint and an instruction to narrow.
-const MAX_FILES_SCANNED = 5_000;        // hard cap on files visited
-const MAX_MATCHES = 200;                 // hard cap on grep hits returned
-const MAX_LINE_BYTES = 2_000;            // truncate any matched line longer than this
-const MAX_GLOB_RESULTS = 1_000;          // hard cap on file_glob returns
-const MAX_MULTI_EDITS = 50;              // hard cap on edits per multi_edit call
-const MAX_GREP_FILE_BYTES = 1_000_000;   // skip files larger than ~1 MB (likely binary or vendored)
+const MAX_FILES_SCANNED = 5_000;
+const MAX_MATCHES = 200;
+const MAX_LINE_BYTES = 2_000;
+const MAX_GLOB_RESULTS = 1_000;
+const MAX_MULTI_EDITS = 50;
+const MAX_GREP_FILE_BYTES = 1_000_000;
 const MAX_SKIPPED_FILE_DETAILS = 100;
-const MAX_PATTERN_CHARS = 10_000;         // keep glob/regex compilation bounded
+const MAX_PATTERN_CHARS = 10_000;
 
-// Directories we never recurse into — same list as workspace_init's tree
-// walker. Keeps grep snappy on real projects.
 const DEFAULT_IGNORE = new Set([
   "node_modules", ".git", "dist", "build", ".next", "out",
   "coverage", "__pycache__", "target", "vendor", ".venv", "venv",
   ".turbo", ".cache", ".idea", ".vscode",
 ]);
 
-// Tiny glob compiler. Supports the subset the agent actually needs: `*` (any chars except /),
-// `**` (any chars including /), `?` (single non-/ char), and `{a,b,c}`
-// alternation. No bracket character classes — they're rarely useful at
-// this level and add escaping complexity. The pattern is matched against
-// the POSIX-style relative path (forward slashes) from the search root.
 function compileGlob(pattern: string): RegExp {
   // Tokenise so `{a,b}` doesn't get its commas/braces escaped.
   let i = 0;
@@ -59,7 +32,6 @@ function compileGlob(pattern: string): RegExp {
     const c = pattern[i];
     if (c === "*") {
       if (pattern[i + 1] === "*") {
-        // `**/` or `**` — match across directory separators.
         out += ".*";
         i += 2;
         if (pattern[i] === "/") i++;
@@ -94,7 +66,7 @@ function escapeRegExp(s: string): string {
 }
 
 interface WalkResult {
-  files: string[];        // POSIX-relative paths from root
+  files: string[];
   scanned: number;
   truncated: boolean;
 }
@@ -110,12 +82,8 @@ async function walk(
 
   async function visit(absDir: string, relDir: string): Promise<void> {
     if (truncated) return;
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await fs.readdir(absDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    const entries = await fs.readdir(absDir, { withFileTypes: true }).catch(() => null);
+    if (!entries) return;
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const e of entries) {
       if (truncated) return;
@@ -140,7 +108,6 @@ async function walk(
   return { files, scanned, truncated };
 }
 
-// Search root: an explicit root, else the active workspace, else $HOME.
 function resolveSearchRoot(rawRoot: string | undefined, config?: ToolConfig): string {
   const { resolve, workspace } = pathResolverFor(config);
   const rootAbs = rawRoot ? resolve(rawRoot) : (workspace?.root ?? resolve("."));
@@ -171,9 +138,7 @@ export const fileGlobTool = tool(
     } catch (err) {
       return JSON.stringify({ ok: false, root: rootAbs, error: (err as Error).message });
     }
-    if (!rootStat.isDirectory()) {
-      return JSON.stringify({ ok: false, root: rootAbs, error: "root is not a directory" });
-    }
+    if (!rootStat.isDirectory()) return JSON.stringify({ ok: false, root: rootAbs, error: "root is not a directory" });
 
     const re = compileGlob(pattern);
     const cap = max_results ?? 200;
@@ -182,13 +147,7 @@ export const fileGlobTool = tool(
       walk(rootAbs, { includeHidden: include_hidden, maxFiles: MAX_FILES_SCANNED }),
     );
 
-    const matches: string[] = [];
-    for (const rel of walked.files) {
-      if (re.test(rel)) {
-        matches.push(rel);
-        if (matches.length >= cap) break;
-      }
-    }
+    const matches = walked.files.filter((rel) => re.test(rel)).slice(0, cap);
 
     return JSON.stringify({
       ok: true,
@@ -224,14 +183,11 @@ const grepSchema = z.object({
 });
 
 interface GrepMatch {
-  path: string;       // POSIX-relative to root
-  line: number;       // 1-based
+  path: string;
+  line: number;
   text: string;
   before?: string[];
   after?: string[];
-  // The enclosing function / class / heading / section the match
-  // falls inside, computed from file-outline. Lets the agent skip a
-  // follow-up file_read when the match's surrounding name is enough.
   enclosing?: { kind: string; name: string; line: number };
 }
 
@@ -242,10 +198,6 @@ interface GrepSkippedFile {
   error?: string;
 }
 
-// Reads one candidate file and pushes any line matches into `matches`.
-// Returns whether the cap was hit (caller stops walking) and whether this
-// file contributed at least one match (for the files_with_matches count).
-// Skips binaries (NUL-byte heuristic), >1 MB files, and unreadable entries.
 async function scanFileForGrepMatches(
   abs: string,
   rel: string,
@@ -262,18 +214,13 @@ async function scanFileForGrepMatches(
   let raw: string;
   try { raw = await fs.readFile(abs, "utf8"); }
   catch (error) { return skip({ path: rel, reason: "unreadable", size: stat.size, error: errorMessage(error) }); }
-  // Quick binary heuristic — if a NUL byte is present, skip.
   if (raw.length > 0 && raw.indexOf("\u0000") !== -1) return skip({ path: rel, reason: "binary", size: stat.size });
 
   const lines = raw.split(/\r?\n/);
-  // Compute outline once per file we'll actually report matches in,
-  // not per match. The outline lets each match carry its enclosing
-  // function/heading so the agent often doesn't need a follow-up read.
   let outline: ReturnType<typeof buildOutline> | null = null;
   let outlineComputed = false;
   let fileHadMatch = false;
   for (let i = 0; i < lines.length; i++) {
-    // Use test, then reset lastIndex defensively in case the user passed /g.
     if (re.test(lines[i])) {
       re.lastIndex = 0;
       fileHadMatch = true;
@@ -287,20 +234,11 @@ async function scanFileForGrepMatches(
         outlineComputed = true;
         outline = shouldOutline(abs, raw) ? buildOutline(abs, raw) : null;
       }
-      if (outline && outline.length > 0) {
-        // Find the outline entry with the largest line number that is
-        // still <= the match line. Linear scan is fine: outlines cap
-        // at 200 entries and match counts are bounded by `cap`.
-        let best: ReturnType<typeof buildOutline>[number] | null = null;
-        for (const e of outline) {
-          if (e.line <= m.line && (!best || e.line > best.line)) best = e;
-        }
-        if (best) m.enclosing = { kind: best.kind, name: best.name, line: best.line };
-      }
+      const best = (outline ?? []).reduce<ReturnType<typeof buildOutline>[number] | null>(
+        (found, e) => (e.line <= m.line && (!found || e.line > found.line) ? e : found), null);
+      if (best) m.enclosing = { kind: best.kind, name: best.name, line: best.line };
       matches.push(m);
-      if (matches.length >= cap) {
-        return { skipped: null, fileHadMatch, capReached: true };
-      }
+      if (matches.length >= cap) return { skipped: null, fileHadMatch, capReached: true };
     }
   }
   return { skipped: null, fileHadMatch, capReached: false };
@@ -308,11 +246,7 @@ async function scanFileForGrepMatches(
 
 export const fileGrepTool = tool(
   async (input, config?: ToolConfig) => {
-    const {
-      pattern, literal, case_insensitive,
-      root: rawRoot, glob, include_hidden,
-      max_matches, context,
-    } = input;
+    const { pattern, literal, case_insensitive, root: rawRoot, glob, include_hidden, max_matches, context } = input;
     let rootAbs: string;
     try {
       rootAbs = resolveSearchRoot(rawRoot, config);
@@ -322,8 +256,7 @@ export const fileGrepTool = tool(
 
     let re: RegExp;
     try {
-      const src = literal ? escapeRegExp(pattern) : pattern;
-      re = new RegExp(src, case_insensitive ? "i" : "");
+      re = new RegExp(literal ? escapeRegExp(pattern) : pattern, case_insensitive ? "i" : "");
     } catch (err) {
       return JSON.stringify({ ok: false, error: `invalid pattern: ${(err as Error).message}` });
     }
@@ -345,8 +278,7 @@ export const fileGrepTool = tool(
 
     for (const rel of walked.files) {
       if (fileRe && !fileRe.test(rel)) continue;
-      const abs = path.join(rootAbs, rel);
-      const result = await scanFileForGrepMatches(abs, rel, re, cap, ctx, matches);
+      const result = await scanFileForGrepMatches(path.join(rootAbs, rel), rel, re, cap, ctx, matches);
       if (result.skipped) {
         filesSkipped++;
         if (skippedFiles.length < MAX_SKIPPED_FILE_DETAILS) skippedFiles.push(result.skipped);
@@ -394,12 +326,6 @@ function clipLine(s: string): string {
   return s.length > MAX_LINE_BYTES ? `${s.slice(0, MAX_LINE_BYTES)}…[truncated]` : s;
 }
 
-// file_multi_edit applies N anchored str_replace edits to one file atomically: we read
-// once, apply all edits in order to the in-memory buffer, and only write
-// if every edit found exactly one match. If any edit fails (no match or
-// multiple matches), the file is left untouched and we return per-edit
-// status so the agent knows which one to fix.
-
 const multiEditSchema = z.object({
   path: z.string().describe("File path. Absolute / ~/ / relative to workspace root."),
   edits: z
@@ -411,9 +337,7 @@ const multiEditSchema = z.object({
     .min(1)
     .max(MAX_MULTI_EDITS)
     .describe(`Up to ${MAX_MULTI_EDITS} edits, applied in order. All-or-nothing: if any edit fails to find exactly one match, the file is not modified.`),
-  strategy: z
-    .enum(["exact", "trim_trailing", "normalize_whitespace", "fuzzy"])
-    .optional()
+  strategy: z.enum(["exact", "trim_trailing", "normalize_whitespace", "fuzzy"]).optional()
     .describe(
       "Matching strategy for every edit's old_string, tried only after exact matching fails. 'exact' (default), 'trim_trailing', and 'normalize_whitespace' are conservative fallbacks. 'fuzzy' allows small textual drift only for a unique high-confidence line block; ambiguous matches are refused.",
     ),
@@ -463,15 +387,12 @@ export const fileMultiEditTool = tool(
       }
 
       if (failed) {
-        // Edits before the first failure applied cleanly against the buffer
-        // as submitted — the caller can resubmit just that leading slice.
-        const cleanPrefixCount = results.findIndex((r) => !r.ok);
         return JSON.stringify({
           ok: false,
           path: abs,
           error: "one or more edits failed; file was not modified",
           edits: results,
-          clean_prefix_count: cleanPrefixCount,
+          clean_prefix_count: results.findIndex((r) => !r.ok),
         });
       }
 
@@ -496,10 +417,4 @@ export const fileMultiEditTool = tool(
   },
 );
 
-registerLangChainPackage({
-  category: "Files",
-  tools: {
-    read: [fileGlobTool, fileGrepTool],
-    write: [fileMultiEditTool],
-  },
-});
+registerLangChainPackage({ category: "Files", tools: { read: [fileGlobTool, fileGrepTool], write: [fileMultiEditTool] } });

@@ -4,42 +4,19 @@ import { getToolResultMaxBytes } from "../support/result-refs";
 import type { RunnableConfig } from "@langchain/core/runnables";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import {
-  applyAgentPermissionsToCatalog,
-  executeTool,
-  getAllToolCatalogAsync,
-  type ToolCatalogEntry,
-} from "../index";
+import { applyAgentPermissionsToCatalog, executeTool, getAllToolCatalogAsync, type ToolCatalogEntry } from "../index";
 import { getAgentConfig, getAgentTools } from "@/lib/stores/agent-configs";
 import { getThread } from "@/lib/stores/threads";
+import { errorMessage } from "@/lib/utils/error";
+import { runPermissionOverlay, type RunPermission } from "../support/agent-context";
 
-type Permission = "enabled" | "disabled" | "unavailable";
-
-// Shared between the schema-level refine (fires at parse time, before the
-// tool function ever runs) and the runtime guard in resolveTargetPermission
-// (a defensive backstop for any caller that reaches executeTool without
-// going through this schema). Telemetry showed these two paths drifting
-// into different wording for the same rejection, which reads to the model
-// like two different problems and drives pointless retries.
 export const SELF_INVOKE_MESSAGE =
   "invoke_tool cannot target itself — call the tool directly, or check list_tools for the tool you meant to invoke";
 
-// Reasons that mean "permitted, just not bound to the model this turn".
-// Everything else — agent_not_allowed, category_disabled, dropin_tool_disabled
-// — is a real denial and still rejects.
-const PROXY_REACHABLE_REASONS: ReadonlySet<string> = new Set([
-  "provider_tool_limit",
-  "proxy_only",
-]);
+const PROXY_REACHABLE_REASONS: ReadonlySet<string> = new Set(["provider_tool_limit", "proxy_only"]);
 
 function isProxyReachable(reason: string | null | undefined): boolean {
   return typeof reason === "string" && PROXY_REACHABLE_REASONS.has(reason);
-}
-
-interface RunPermissionEntry {
-  name?: unknown;
-  permission?: unknown;
-  permission_reason?: unknown;
 }
 
 interface InvocationResult {
@@ -50,7 +27,7 @@ interface InvocationResult {
   error?: string;
   error_code?: string;
   suggestions?: string[];
-  permission?: Permission;
+  permission?: RunPermission;
   permission_reason?: string | null;
 }
 
@@ -76,32 +53,7 @@ function toolCredentialsFromConfig(config?: RunnableConfig): Readonly<Record<str
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-function runPermissionMapFromConfig(config?: RunnableConfig): Map<string, { permission: Permission; reason: string | null }> {
-  const runConfig = config?.configurable?.agent_run_config as { tool_permission_map?: unknown } | undefined;
-  const raw = config?.configurable?.tool_permission_map ?? runConfig?.tool_permission_map;
-  const out = new Map<string, { permission: Permission; reason: string | null }>();
-  if (!Array.isArray(raw)) return out;
-  for (const entry of raw as RunPermissionEntry[]) {
-    if (
-      typeof entry.name === "string"
-      && (entry.permission === "enabled" || entry.permission === "disabled" || entry.permission === "unavailable")
-    ) {
-      out.set(entry.name, {
-        permission: entry.permission,
-        reason: typeof entry.permission_reason === "string" ? entry.permission_reason : null,
-      });
-    }
-  }
-  return out;
-}
-
-function reject(
-  toolName: string,
-  error: string,
-  errorCode: string,
-  entry?: ToolCatalogEntry,
-  suggestions?: string[],
-): string {
+function reject(toolName: string, error: string, errorCode: string, entry?: ToolCatalogEntry, suggestions?: string[]): string {
   const body: InvocationResult = {
     ok: false,
     tool: toolName,
@@ -128,12 +80,6 @@ function commonPrefixLength(a: string, b: string): number {
   return index;
 }
 
-/**
- * Rank catalog names against a name the caller guessed. Telemetry showed the
- * model retrying 29 times on `M365OutlookOutlookSearchMessages` because the
- * rejection named no alternative; a closest-match list lets it self-correct
- * in one call.
- */
 function suggestToolNames(requested: string, available: readonly string[]): string[] {
   const target = normalizeToolName(requested);
   if (!target) return [];
@@ -145,15 +91,12 @@ function suggestToolNames(requested: string, available: readonly string[]): stri
     if (normalized === target) {
       score = 100;
     } else if (target.includes(normalized)) {
-      // Guessed name repeats the real one behind a server-name prefix.
       score = 60 + Math.round((normalized.length / target.length) * 20);
     } else if (normalized.includes(target)) {
       score = 50 + Math.round((target.length / normalized.length) * 20);
     } else {
       const prefix = commonPrefixLength(normalized, target);
-      if (prefix >= 6 && prefix / Math.max(normalized.length, target.length) >= 0.6) {
-        score = 40 + prefix;
-      }
+      if (prefix >= 6 && prefix / Math.max(normalized.length, target.length) >= 0.6) score = 40 + prefix;
     }
     if (score > 0) scored.push({ name, score });
   }
@@ -175,12 +118,8 @@ async function resolveTargetPermission(
   toolName: string,
   config?: RunnableConfig,
 ): Promise<{ ok: true; entry: ToolCatalogEntry } | { ok: false; response: string }> {
-  if (toolName === "invoke_tool") {
-    return {
-      ok: false,
-      response: reject(toolName, SELF_INVOKE_MESSAGE, "recursive_invoke_tool"),
-    };
-  }
+  const deny = (...args: Parameters<typeof reject>) => ({ ok: false as const, response: reject(...args) });
+  if (toolName === "invoke_tool") return deny(toolName, SELF_INVOKE_MESSAGE, "recursive_invoke_tool");
 
   const catalog = await getAllToolCatalogAsync();
   const agentCfg = agentFromConfig(config);
@@ -191,54 +130,36 @@ async function resolveTargetPermission(
       toolName,
       permissionMap.filter((toolEntry) => toolEntry.permission === "enabled").map((toolEntry) => toolEntry.name),
     );
-    return {
-      ok: false,
-      response: reject(toolName, unknownToolMessage(toolName, suggestions), "unknown_tool", undefined, suggestions),
-    };
+    return deny(toolName, unknownToolMessage(toolName, suggestions), "unknown_tool", undefined, suggestions);
   }
 
-  const runOverlay = runPermissionMapFromConfig(config).get(toolName);
-  if (runOverlay && runOverlay.permission !== "enabled" && !isProxyReachable(runOverlay.reason)) {
-    return {
-      ok: false,
-      response: reject(
-        toolName,
-        `Tool "${toolName}" is not executable in this run (${runOverlay.reason ?? runOverlay.permission})`,
-        runOverlay.permission === "unavailable" ? "tool_unavailable" : "tool_not_allowed",
-        { ...entry, permission: runOverlay.permission, permission_reason: runOverlay.reason },
-      ),
-    };
+  const runOverlay = runPermissionOverlay(config)?.get(toolName);
+  if (runOverlay && runOverlay.permission !== "enabled" && !isProxyReachable(runOverlay.permission_reason)) {
+    return deny(
+      toolName,
+      `Tool "${toolName}" is not executable in this run (${runOverlay.permission_reason ?? runOverlay.permission})`,
+      runOverlay.permission === "unavailable" ? "tool_unavailable" : "tool_not_allowed",
+      { ...entry, ...runOverlay },
+    );
   }
 
   if (entry.permission !== "enabled") {
-    return {
-      ok: false,
-      response: reject(
-        toolName,
-        `Tool "${toolName}" is not enabled for this agent (${entry.permission_reason ?? entry.permission})`,
-        entry.permission === "unavailable" ? "tool_unavailable" : "tool_not_allowed",
-        entry,
-      ),
-    };
+    return deny(
+      toolName,
+      `Tool "${toolName}" is not enabled for this agent (${entry.permission_reason ?? entry.permission})`,
+      entry.permission === "unavailable" ? "tool_unavailable" : "tool_not_allowed",
+      entry,
+    );
   }
 
   if (agentCfg && !getAgentTools(agentCfg).includes(toolName) && entry.permission_reason !== "basic_default") {
-    return {
-      ok: false,
-      response: reject(toolName, `Tool "${toolName}" is not enabled for this agent`, "tool_not_allowed", entry),
-    };
+    return deny(toolName, `Tool "${toolName}" is not enabled for this agent`, "tool_not_allowed", entry);
   }
 
   return { ok: true, entry };
 }
 
-// Models on schema-restricted providers can only fill `args_json`; models on
-// permissive ones may still send `args`. Accept either, preferring whichever
-// actually carries content.
-function resolveArgs(
-  args: Record<string, unknown> | undefined,
-  argsJson: string | undefined,
-): Record<string, unknown> {
+function resolveArgs(args: Record<string, unknown> | undefined, argsJson: string | undefined): Record<string, unknown> {
   if (args && Object.keys(args).length > 0) return args;
   const trimmed = argsJson?.trim();
   if (!trimmed) return args ?? {};
@@ -269,7 +190,7 @@ export const invokeToolTool = tool(
         ...resolveArgs(args, args_json),
       };
     } catch (err) {
-      return reject(toolName, err instanceof Error ? err.message : String(err), "bad_args_json");
+      return reject(toolName, errorMessage(err), "bad_args_json");
     }
 
     try {
@@ -286,18 +207,13 @@ export const invokeToolTool = tool(
         delegation_ancestors: Array.isArray(config?.configurable?.delegation_ancestors) ? config.configurable.delegation_ancestors : undefined,
         signal: config?.signal,
       }, config);
-      return JSON.stringify({
-        ok: true,
-        tool: toolName,
-        status: "done",
-        result,
-      } satisfies InvocationResult);
+      return JSON.stringify({ ok: true, tool: toolName, status: "done", result } satisfies InvocationResult);
     } catch (err) {
       return JSON.stringify({
         ok: false,
         tool: toolName,
         status: "error",
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
         error_code: err instanceof ToolInputParsingException ? "invalid_tool_arguments" : "target_tool_failed",
       } satisfies InvocationResult);
     }
@@ -313,28 +229,14 @@ export const invokeToolTool = tool(
       "This does not bypass permissions, disabled categories, unavailable MCP servers, disabled drop-in tools, or credential requirements. Call list_tools with include_schema=true when you need the target tool's argument schema.",
     schema: z.object({
       ...toolExecutionControls,
-      name: z
-        .string()
-        .min(1)
-        .refine((name) => name !== "invoke_tool", SELF_INVOKE_MESSAGE)
+      name: z.string().min(1).refine((name) => name !== "invoke_tool", SELF_INVOKE_MESSAGE)
         .describe("Exact target tool name from list_tools; never use invoke_tool itself."),
-      args: z
-        .record(z.string(), z.unknown())
-        .optional()
+      args: z.record(z.string(), z.unknown()).optional()
         .describe("Preferred. Target tool arguments as a structured JSON object, matching its list_tools include_schema=true schema."),
-      // A string carries arguments through every provider. Gemini strips
-      // `additionalProperties` from tool schemas, which turns a free-form
-      // object into one the model can only ever emit as `{}` — that's the
-      // one case `args` can't carry arguments and this fallback is needed.
-      args_json: z
-        .string()
-        .optional()
+      args_json: z.string().optional()
         .describe("Fallback for providers that cannot emit a structured args object (it will be empty '{}' in that case). Same arguments as a JSON object string."),
     }),
   },
 );
 
-registerLangChainPackage({
-  category: "Config",
-  tools: { execute: [invokeToolTool] },
-});
+registerLangChainPackage({ category: "Config", tools: { execute: [invokeToolTool] } });

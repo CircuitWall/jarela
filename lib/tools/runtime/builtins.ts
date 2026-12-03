@@ -1,11 +1,3 @@
-﻿// Barrel of built-in tool modules. Each side-effect import triggers the
-// module's `registerLangChainPackage(...)` call (see ../packages/langchain-package.ts).
-// Adding a new built-in tool: add the file under lib/tools/ and append a
-// line here.
-//
-// Order matters only for deterministic logging / UI ordering â€” registry
-// preserves insertion order.
-
 import "../general/memory";
 import "../general/documents";
 import "../general/exec";
@@ -36,15 +28,8 @@ import "../general/extension-lifecycle";
 import "../general/contribution-lifecycle";
 import "../general/authoring-operations";
 import "../general/compact-context";
-// Default LangChain packages (Atlassian, GitHub, Jira Align) ship with
-// Jarela but are runtime-toggleable: see ./default-packages.ts.
 import { registerDefaultPackages } from "../packages/default-packages";
-// Skip during `next build` page-data collection: parallel workers would
-// race on the SQLite migration lock when isPackageDisabled() opens the DB.
-// The real server boot path still imports this barrel and runs the call.
-if (process.env.NEXT_PHASE !== "phase-production-build") {
-  registerDefaultPackages();
-}
+if (process.env.NEXT_PHASE !== "phase-production-build") registerDefaultPackages();
 import "../communications/gmail";
 import "../communications/calendar";
 import "../communications/outlook";

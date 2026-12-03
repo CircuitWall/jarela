@@ -15,8 +15,7 @@ const fingerprint = z.string().regex(/^[a-f0-9]{32}$/)
   .describe("Fingerprint from memory_audit for the exact revision you reviewed.");
 
 const auditSchema = z.object({
-  now: z.string().datetime().optional()
-    .describe("Explicit UTC time for expiry comparisons. Defaults to the current time."),
+  now: z.string().datetime().optional().describe("Explicit UTC time for expiry comparisons. Defaults to the current time."),
   namespace: z.string().trim().min(1).max(120).optional()
     .describe("Restrict the audit to one maintainable namespace, typically 'facts'."),
   findings: z.array(z.enum(MEMORY_AUDIT_FINDINGS)).min(1).max(6).optional()
@@ -25,8 +24,7 @@ const auditSchema = z.object({
     .describe("Token-overlap threshold for near-duplicate candidates (default 0.8). Matching text never proves equivalence."),
   max_groups: z.number().int().min(1).max(100).optional()
     .describe("Groups returned on this page (default 20). Follow next_cursor for more."),
-  cursor: z.string().max(32).optional()
-    .describe("next_cursor from the previous page with the same parameters."),
+  cursor: z.string().max(32).optional().describe("next_cursor from the previous page with the same parameters."),
   batch_size: z.number().int().min(50).max(2000).optional()
     .describe("Rows read per keyset batch while scanning (default 500). Bounds one batch, not the store."),
 });
@@ -63,8 +61,7 @@ const operationSchema = z.discriminatedUnion("action", [
 ]);
 
 const applySchema = z.object({
-  now: z.string().datetime().optional()
-    .describe("Explicit UTC time for archive_expired. Defaults to the current time."),
+  now: z.string().datetime().optional().describe("Explicit UTC time for archive_expired. Defaults to the current time."),
   dry_run: z.boolean().default(true)
     .describe("Default true. Validates every operation and reports the plan without writing. Set false only after the user approves the exact plan."),
   allow_non_facts_namespaces: z.boolean().default(false)
@@ -129,8 +126,5 @@ export const memoryApplyMaintenanceTool = tool(
 
 registerLangChainPackage({
   category: "Memory",
-  tools: {
-    read: [memoryAuditTool],
-    write: [memoryApplyMaintenanceTool],
-  },
+  tools: { read: [memoryAuditTool], write: [memoryApplyMaintenanceTool] },
 });

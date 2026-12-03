@@ -27,11 +27,7 @@ interface PrisjaktProduct {
 }
 
 const COUNTRY_CONFIG = {
-  SE: {
-    displayName: "Sweden",
-    currency: "SEK" as const,
-    prisjaktHost: "www.prisjakt.nu",
-  },
+  SE: { displayName: "Sweden", currency: "SEK" as const, prisjaktHost: "www.prisjakt.nu" },
 } as const;
 
 function normalizeCountry(country: string): keyof typeof COUNTRY_CONFIG | null {
@@ -52,8 +48,7 @@ function buildPrisjaktQuery(
     const v = String(value).trim();
     if (v) parts.push(v);
   }
-  parts.push(`site:${cfg.prisjaktHost}`);
-  parts.push("produkt");
+  parts.push(`site:${cfg.prisjaktHost}`, "produkt");
   return parts.join(" ");
 }
 
@@ -71,11 +66,7 @@ function normalizeSpaces(input: string): string {
 }
 
 function parseSekPrice(input: string): number | null {
-  const cleaned = input
-    .replace(/\u00a0/g, " ")
-    .replace(/kr/gi, "")
-    .replace(/\s+/g, "")
-    .replace(/,/g, ".");
+  const cleaned = input.replace(/\u00a0/g, " ").replace(/kr/gi, "").replace(/\s+/g, "").replace(/,/g, ".");
   if (!cleaned) return null;
   const n = Number.parseFloat(cleaned);
   return Number.isFinite(n) ? n : null;
@@ -90,12 +81,10 @@ function parseMinPrice(text: string): number | null {
 }
 
 function parseMerchantCount(text: string): number | null {
-  const total = /totalt\s+(\d+)\s+butiker/i.exec(text);
-  if (total?.[1]) return Number.parseInt(total[1], 10);
-  const from = /fr[åa]n\s+(\d+)\s+butiker/i.exec(text);
-  if (from?.[1]) return Number.parseInt(from[1], 10);
-  const plus = /\+(\d+)\s+butiker/i.exec(text);
-  if (plus?.[1]) return Number.parseInt(plus[1], 10);
+  for (const re of [/totalt\s+(\d+)\s+butiker/i, /fr[åa]n\s+(\d+)\s+butiker/i, /\+(\d+)\s+butiker/i]) {
+    const m = re.exec(text);
+    if (m?.[1]) return Number.parseInt(m[1], 10);
+  }
   return null;
 }
 
@@ -108,9 +97,7 @@ function parseRating(text: string): number | null {
 
 function parseCategory(text: string): string | null {
   const m = /Kategori\s+([^\n\r]+?)\s+(?:Serie|Skärmstorlek|5G|Varumärke|Produktnamn)/i.exec(text);
-  if (!m?.[1]) return null;
-  const category = normalizeSpaces(m[1]);
-  return category || null;
+  return m?.[1] ? normalizeSpaces(m[1]) || null : null;
 }
 
 function scoreProduct(
@@ -126,9 +113,7 @@ function scoreProduct(
   const haystack = `${title} ${snippet}`.toLowerCase();
   if (wantedCategory?.trim()) {
     const wanted = wantedCategory.trim().toLowerCase();
-    if (haystack.includes(wanted) || category?.toLowerCase().includes(wanted)) {
-      score += 0.8;
-    }
+    if (haystack.includes(wanted) || category?.toLowerCase().includes(wanted)) score += 0.8;
   }
   if (totalSpecs > 0) score += (matchedSpecs.length / totalSpecs) * 1.2;
   return Number(score.toFixed(4));
@@ -142,19 +127,13 @@ async function fetchText(url: string): Promise<string> {
       "Accept-Language": "sv-SE,sv;q=0.9,en-US;q=0.8,en;q=0.7",
     },
   });
-  if (!res.ok) {
-    throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
-  }
-  const html = await res.text();
-  return stripHtml(html, { preserveParagraphs: true });
+  if (!res.ok) throw new Error(`Failed to fetch ${url}: HTTP ${res.status}`);
+  return stripHtml(await res.text(), { preserveParagraphs: true });
 }
 
 async function runWebSearch(query: string, maxResults: number): Promise<WebSearchResult[]> {
   const raw = await webSearchTool.invoke({ query, max_results: Math.min(Math.max(maxResults, 3), 10) });
-  const parsed = JSON.parse(raw) as {
-    error?: string;
-    results?: Array<{ title?: string; url?: string; snippet?: string }>;
-  };
+  const parsed = JSON.parse(raw) as { error?: string; results?: Array<{ title?: string; url?: string; snippet?: string }> };
   if (parsed.error) throw new Error(parsed.error);
   return (parsed.results ?? [])
     .filter((r): r is { title: string; url: string; snippet: string } => !!r.title && !!r.url)
@@ -164,13 +143,12 @@ async function runWebSearch(query: string, maxResults: number): Promise<WebSearc
 function matchedSpecs(text: string, specs?: Record<string, string>): string[] {
   if (!specs) return [];
   const hay = text.toLowerCase();
-  const matches: string[] = [];
-  for (const [key, value] of Object.entries(specs)) {
-    const wanted = String(value).trim().toLowerCase();
-    if (!wanted) continue;
-    if (hay.includes(wanted)) matches.push(key);
-  }
-  return matches;
+  return Object.entries(specs)
+    .filter(([, value]) => {
+      const wanted = String(value).trim().toLowerCase();
+      return wanted && hay.includes(wanted);
+    })
+    .map(([key]) => key);
 }
 
 async function searchPrisjakt(
@@ -199,16 +177,7 @@ async function searchPrisjakt(
       const compact = normalizeSpaces(text);
       const foundSpecs = matchedSpecs(compact, specs);
       const category = parseCategory(text);
-      const score = scoreProduct(
-        index,
-        fromSearch.title,
-        fromSearch.snippet,
-        category,
-        productCategory,
-        foundSpecs,
-        specCount,
-      );
-
+      const score = scoreProduct(index, fromSearch.title, fromSearch.snippet, category, productCategory, foundSpecs, specCount);
       const product: PrisjaktProduct = {
         source: "prisjakt",
         country,
@@ -240,14 +209,7 @@ async function searchPrisjakt(
 }
 
 export const shoppingSearchTool = tool(
-  async ({
-    provider,
-    country,
-    product_name,
-    product_category,
-    specs,
-    max_results,
-  }) => {
+  async ({ provider, country, product_name, product_category, specs, max_results }) => {
     try {
       const normalizedCountry = normalizeCountry(country);
       if (!normalizedCountry) {
@@ -258,19 +220,10 @@ export const shoppingSearchTool = tool(
         });
       }
       if (provider !== "prisjakt") {
-        return JSON.stringify({
-          ok: false,
-          error: `Unsupported provider '${provider}'. Supported providers: prisjakt.`,
-        });
+        return JSON.stringify({ ok: false, error: `Unsupported provider '${provider}'. Supported providers: prisjakt.` });
       }
 
-      const products = await searchPrisjakt(
-        normalizedCountry,
-        product_name,
-        product_category,
-        specs,
-        max_results,
-      );
+      const products = await searchPrisjakt(normalizedCountry, product_name, product_category, specs, max_results);
 
       return JSON.stringify({
         ok: true,
@@ -278,21 +231,12 @@ export const shoppingSearchTool = tool(
         country: normalizedCountry,
         country_name: COUNTRY_CONFIG[normalizedCountry].displayName,
         currency: COUNTRY_CONFIG[normalizedCountry].currency,
-        query: {
-          product_name,
-          product_category: product_category ?? null,
-          specs: specs ?? {},
-        },
+        query: { product_name, product_category: product_category ?? null, specs: specs ?? {} },
         total: products.length,
         results: products,
       });
     } catch (err) {
-      return JSON.stringify({
-        ok: false,
-        provider,
-        country,
-        error: errorMessage(err),
-      });
+      return JSON.stringify({ ok: false, provider, country, error: errorMessage(err) });
     }
   },
   {
@@ -305,27 +249,16 @@ export const shoppingSearchTool = tool(
       country: z.string().default("SE").describe("Country code (ISO-like). V1 supports SE."),
       product_name: z.string().describe("Primary product name, model, or keyword to search."),
       product_category: z.string().optional().describe("Optional category hint, e.g. 'mobiltelefoner' or 'hörlurar'."),
-      specs: z
-        .record(z.string(), z.string())
-        .optional()
+      specs: z.record(z.string(), z.string()).optional()
         .describe("Optional structured specs to match, e.g. { ram: '8GB', storage: '256GB', color: 'black' }."),
       max_results: z.number().int().min(1).max(10).default(5).describe("Maximum number of products to return (1-10)."),
     }),
   },
 );
 
-registerLangChainPackage({
-  category: "Web",
-  tools: { read: [shoppingSearchTool] },
-});
+registerLangChainPackage({ category: "Web", tools: { read: [shoppingSearchTool] } });
 
 export const _shoppingInternals = {
-  normalizeCountry,
-  buildPrisjaktQuery,
-  looksLikePrisjaktProductUrl,
-  parseSekPrice,
-  parseMinPrice,
-  parseMerchantCount,
-  parseRating,
-  parseCategory,
+  normalizeCountry, buildPrisjaktQuery, looksLikePrisjaktProductUrl, parseSekPrice, parseMinPrice, parseMerchantCount,
+  parseRating, parseCategory,
 };

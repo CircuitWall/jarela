@@ -1,8 +1,4 @@
-// Shared contract for programmatic agent sessions (ADR-0137).
-//
-// One adapter per provider owns its official SDK details. The manager owns
-// session identity, thread scoping, turn serialization and bounded history;
-// the tool is the model-facing surface.
+// ADR-0137
 
 export const AGENT_SESSION_PROVIDERS = ["claude", "codex", "copilot"] as const;
 export type AgentSessionProvider = (typeof AGENT_SESSION_PROVIDERS)[number];
@@ -12,7 +8,6 @@ export type AgentSessionState = "running" | "ready" | "closed" | "error";
 export interface AgentSessionApprovals {
   approved: number;
   denied: number;
-  /** How the provider represents permission decisions in this mode. */
   mode: "can-use-tool" | "sandbox" | "runtime";
 }
 
@@ -29,42 +24,26 @@ export interface AgentSessionCreateOptions {
   cwd: string;
   task: string;
   model?: string;
-  /** Optional provider turn ceiling, where the provider supports one. */
   maxTurns?: number;
-  /** Optional provider spend ceiling in USD, where the provider supports one. */
   maxBudgetUsd?: number;
   /** Codex sandbox level; defaults to "workspace-write" when absent. */
   sandboxMode?: "read-only" | "workspace-write" | "danger-full-access";
-  /** Codex approval policy for tool use. */
   approvalPolicy?: "never" | "on-request" | "on-failure" | "untrusted";
-  /** Codex reasoning effort (mapped to the SDK's modelReasoningEffort). */
   reasoningEffort?: "minimal" | "low" | "medium" | "high";
   /** Grant the Codex sandbox network access. */
   networkAccess?: boolean;
-  /** Enable Codex's web search tool. */
   webSearch?: boolean;
   /** Names of configured MCP servers to expose to the provider; absent means no injection. */
   mcpServers?: string[];
-  /** Called for each human-readable step as the provider works. */
   onStep: (step: string) => void;
 }
 
 export interface AgentSessionAdapter {
-  /** Provider-native session/thread id once known. */
   readonly sessionId: string | null;
-  /** Run the first turn supplied in the create options. */
   start(): Promise<AgentSessionTurnResult>;
-  /** Run a follow-up turn in the same provider session. */
   send(prompt: string): Promise<AgentSessionTurnResult>;
-  /**
-   * Deliver a message to the turn that is currently running. Providers with
-   * native in-flight input inject it directly; providers without one stop the
-   * in-flight provider turn and continue the same session with the message.
-   */
   steer(message: string): Promise<void>;
-  /** Stop the running turn. The provider session stays usable afterwards. */
   stop(): Promise<void>;
-  /** Release the provider session. Safe to call more than once. */
   close(): Promise<void>;
 }
 
@@ -78,7 +57,6 @@ export interface AgentSessionRecord {
   state: AgentSessionState;
   cwd: string;
   model?: string;
-  /** Optional short human-readable label for the delegated work. */
   taskName?: string;
   ownerThreadId?: string;
   providerSessionId: string | null;
@@ -92,3 +70,15 @@ export interface AgentSessionRecord {
 
 export const AGENT_SESSION_MAX_STEPS = 200;
 export const AGENT_SESSION_MAX_SESSIONS = 8;
+
+const MAX_STEP_CHARS = 240;
+
+export function compactStepValue(value: unknown): string {
+  if (typeof value === "string") return value.replace(/\s+/g, " ").trim();
+  if (value === null || value === undefined) return "";
+  try { return JSON.stringify(value).replace(/\s+/g, " "); } catch { return ""; }
+}
+
+export function capStep(text: string): string {
+  return text.length > MAX_STEP_CHARS ? `${text.slice(0, MAX_STEP_CHARS - 3)}...` : text;
+}

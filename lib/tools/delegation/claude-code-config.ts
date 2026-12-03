@@ -75,8 +75,6 @@ function first(rawValue: string | undefined, envValue: string | undefined): stri
 }
 
 export function getClaudeCodeConfig(): ClaudeCodeConfig {
-  // UI-managed integration config is authoritative. Env vars remain as a
-  // compatibility/runtime fallback for service installs.
   const raw = getIntegrationRaw(CLAUDE_CODE_INTEGRATION);
   const bin = first(raw?.cli_path, process.env.JARELA_CLAUDE_BIN) ?? "claude";
   const rawApiKey = clean(raw?.api_key) ?? "";
@@ -109,8 +107,6 @@ export function getClaudeCodeConfig(): ClaudeCodeConfig {
   const env: Record<string, string> = {};
   if (apiKey) env.ANTHROPIC_API_KEY = apiKey;
   if (authToken) env.ANTHROPIC_AUTH_TOKEN = authToken;
-  // Explicitly blank the opposite auth var when the UI selected one mode.
-  // This prevents inherited process env values from silently overriding intent.
   if (!rawApiKey && rawAuthToken) env.ANTHROPIC_API_KEY = "";
   if (rawApiKey && !rawAuthToken) env.ANTHROPIC_AUTH_TOKEN = "";
   if (baseUrl) env.ANTHROPIC_BASE_URL = baseUrl;

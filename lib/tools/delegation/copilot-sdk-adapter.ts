@@ -1,22 +1,12 @@
-// Thin, injectable seam over `@microsoft/copilot-sdk` (ADR-0120).
-//
-// The SDK carries a native runtime: in-process hosting loads it through a C
-// ABI (FFI) into this process, which gives up crash isolation and pulls a
-// platform binary into the Next server. We therefore use the spawned stdio
-// transport so the runtime lives in its own child process, and we resolve the
-// package at call time (ADR-0122) so it is an on-demand install and unit
-// tests never load it. Everything the delegate tool needs is expressed by the
-// interfaces below, and tests inject a fake runtime through
-// `_setCopilotRuntimeFactoryForTests`.
+// ADR-0120, ADR-0122
 
 import { requireRuntimePackage } from "@/lib/dependencies/runtime-package";
 import type { McpServerMap } from "./mcp-config";
+import { capStep as capped, compactStepValue as compact } from "./agent-session-types";
 
 export type CopilotPermissionVerdict = "approve" | "deny";
 export interface CopilotPermissionPrompt {
-  /** Runtime prompt kind: commands, write, read, mcp, url, memory, path, ... */
   kind: string;
-  /** Human-readable target: the command text, file path, URL or tool name. */
   detail: string;
 }
 
@@ -53,29 +43,13 @@ export interface CopilotRuntime {
 }
 
 export interface CopilotRuntimeConfig {
-  /** Runtime binary override; normally empty so the bundled runtime is used. */
   runtimePath?: string;
-  /** GitHub token; when absent the runtime uses the logged-in Copilot CLI user. */
   token?: string;
-  /** Copilot data directory (session state, config); sets COPILOT_HOME. */
   baseDirectory?: string;
 }
 
 export type CopilotRuntimeFactory = () => Promise<CopilotRuntime>;
 
-const MAX_STEP_CHARS = 240;
-
-function compact(value: unknown): string {
-  if (typeof value === "string") return value.replace(/\s+/g, " ").trim();
-  if (value === null || value === undefined) return "";
-  try { return JSON.stringify(value).replace(/\s+/g, " "); } catch { return ""; }
-}
-
-function capped(text: string): string {
-  return text.length > MAX_STEP_CHARS ? `${text.slice(0, MAX_STEP_CHARS - 3)}...` : text;
-}
-
-/** One line describing a tool invocation argument set, for the step feed. */
 export function summarizeToolArguments(_toolName: string, args: unknown): string {
   if (!args || typeof args !== "object") return "";
   const record = args as Record<string, unknown>;
@@ -112,7 +86,6 @@ export function describeToolComplete(data: ToolCompleteData, toolName: string | 
   return error ? `✗ ${name}: ${capped(error.replace(/\s+/g, " ").trim())}` : `✗ ${name}`;
 }
 
-/** Human-readable target for a permission prompt, from the runtime's union. */
 export function describePermissionPrompt(request: unknown): CopilotPermissionPrompt {
   const record = (request && typeof request === "object" ? request : {}) as Record<string, unknown>;
   const kind = typeof record.kind === "string" ? record.kind : "unknown";
@@ -147,11 +120,7 @@ interface MinimalClient {
   resumeSession(sessionId: string, options: Record<string, unknown>): Promise<MinimalSession>;
 }
 
-/**
- * The slice of `@microsoft/copilot-sdk` this adapter uses. Declared locally so
- * the package stays an on-demand runtime (ADR-0122) and typechecking does not
- * require it to be installed.
- */
+// ADR-0122
 interface CopilotSdkModule extends Record<string, unknown> {
   CopilotClient: new (options: Record<string, unknown>) => MinimalClient;
   RuntimeConnection: {
@@ -169,9 +138,6 @@ function sessionConfig(options: CopilotSessionOptions): Record<string, unknown> 
         ? { kind: "approve-once" }
         : { kind: "reject", feedback: "Rejected by the Jarela delegate permission policy." },
     },
-    // No `interaction.onUserInputRequest`: an automated run has nobody to
-    // answer a clarifying question, so the ask_user tool stays disabled
-    // instead of parking the turn until the timeout.
   };
 }
 
@@ -222,17 +188,13 @@ function wrapSession(session: MinimalSession, options: CopilotSessionOptions): C
 }
 
 async function createSdkRuntime(config: CopilotRuntimeConfig): Promise<CopilotRuntime> {
-  // On-demand runtime package (ADR-0122): resolved from the packages dir so a
-  // missing Copilot runtime disables the delegate instead of shipping ~200 MB
-  // to every install.
+  // ADR-0122
   const sdk = requireRuntimePackage<CopilotSdkModule>(
     "@microsoft/copilot-sdk",
     "The Copilot delegate",
   );
   const client = new sdk.CopilotClient({
     mode: "coding-agent",
-    // Spawned transport: the native runtime stays in its own process, so a
-    // runtime crash cannot take the Next server down with it.
     runtime: sdk.RuntimeConnection.forSpawnedStdio({
       ...(config.runtimePath ? { path: config.runtimePath } : {}),
       ...(config.baseDirectory ? { baseDirectory: config.baseDirectory } : {}),
@@ -260,7 +222,6 @@ export interface RuntimeOverrides { runtimePath?: string; token?: string; baseDi
 
 let overrides: RuntimeOverrides = {};
 
-/** Integration/env settings for the next runtime start (see getCopilotConfig). */
 export function configureCopilotRuntime(next: RuntimeOverrides): void {
   overrides = { ...next };
 }
@@ -269,13 +230,10 @@ export function currentRuntimeConfig(): CopilotRuntimeConfig {
   return { ...overrides };
 }
 
-/** Test seam: replace the SDK-backed runtime with a fake. */
 export function _setCopilotRuntimeFactoryForTests(factory: CopilotRuntimeFactory | null): void {
   runtimeFactory = factory ?? (() => createSdkRuntime(currentRuntimeConfig()));
 }
 
-// One runtime per (cli path, token, data dir): starting it spawns a process,
-// so delegate calls share it and only sessions are per call.
 interface RuntimeSlot { key: string; runtime: Promise<CopilotRuntime> }
 const RUNTIME_SYM: unique symbol = Symbol.for("@jarela/copilot-runtime");
 type GlobalWithRuntime = typeof globalThis & { [RUNTIME_SYM]?: RuntimeSlot };
@@ -296,7 +254,6 @@ export async function copilotRuntime(): Promise<CopilotRuntime> {
   }
 }
 
-/** Stop the shared runtime (lifecycle shutdown / tests). */
 export async function stopCopilotRuntime(): Promise<void> {
   const holder = globalThis as GlobalWithRuntime;
   const slot = holder[RUNTIME_SYM];

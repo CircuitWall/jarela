@@ -1,12 +1,3 @@
-/**
- * Registry-side helpers for operator-initiated installs: reject a typo'd
- * package before it becomes a pending approval, classify npm failures, and
- * suggest the catalogued name the user probably meant.
- *
- * `probePackageExists` is deliberately best-effort: an offline or restricted
- * network must not block installs, so anything other than a definitive 404 is
- * reported as `unknown` and the install proceeds.
- */
 import { OPTIONAL_PACKAGES } from "@/lib/dependencies/optional-catalog";
 import { LANGCHAIN_CATALOG } from "./langchain-catalog";
 import { packageRootOf } from "@/lib/dependencies/schema";
@@ -25,7 +16,6 @@ export function classifyInstallFailure(message: string): InstallFailureCode {
   return "unknown";
 }
 
-/** Candidate package names we can suggest from — no network, no npm. */
 export function knownPackageNames(): string[] {
   const names = new Set<string>();
   for (const entry of OPTIONAL_PACKAGES) names.add(entry.id);
@@ -33,7 +23,6 @@ export function knownPackageNames(): string[] {
   return [...names];
 }
 
-/** Levenshtein distance with an early exit once `max + 1` is exceeded. */
 function editDistance(a: string, b: string, max: number): number {
   if (a === b) return 0;
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -53,11 +42,6 @@ function editDistance(a: string, b: string, max: number): number {
   return previous[b.length]!;
 }
 
-/**
- * Closest known package name for an unknown spec, or null. Accepts one
- * insertion/deletion/substitution or a case difference, which covers the
- * typo class that actually reaches the registry.
- */
 export function suggestPackageName(spec: string, candidates: readonly string[] = knownPackageNames()): string | null {
   const requested = packageRootOf(spec).toLowerCase();
   if (requested === "") return null;
@@ -79,7 +63,6 @@ type RegistryProbe = (spec: string) => Promise<RegistryProbeResult>;
 
 async function probeViaRegistry(spec: string): Promise<RegistryProbeResult> {
   if (process.env.JARELA_DISABLE_REGISTRY_PROBE === "1") return "unknown";
-  // Unit tests must stay hermetic; they use `_setRegistryProbeForTests`.
   if (process.env.NODE_ENV === "test" && process.env.JARELA_ENABLE_REGISTRY_PROBE !== "1") return "unknown";
   const name = packageRootOf(spec);
   if (name === "") return "missing";
@@ -93,19 +76,16 @@ async function probeViaRegistry(spec: string): Promise<RegistryProbeResult> {
     if (res.ok) return "exists";
     return "unknown";
   } catch {
-    // Offline, proxy-less, or registry unreachable: never block an install.
     return "unknown";
   }
 }
 
 let probe: RegistryProbe = probeViaRegistry;
 
-/** Best-effort "does this package exist on the configured registry?". */
 export function probePackageExists(spec: string): Promise<RegistryProbeResult> {
   return probe(spec);
 }
 
-/** @internal — test seam. */
 export function _setRegistryProbeForTests(fn: RegistryProbe | null): void {
   probe = fn ?? probeViaRegistry;
 }

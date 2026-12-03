@@ -41,9 +41,6 @@ export function getCodexConfig() {
 }
 
 export function resolveCodexLaunch(bin: string, args: string[], appData = process.env.APPDATA): { command: string; args: string[] } {
-  // npm's Windows `codex` command is a .cmd wrapper, which Node cannot
-  // execute without a shell. Launch its JavaScript entrypoint via Node so
-  // model-provided task text stays isolated in an argument array.
   if (platform() === "win32") {
     const entrypoint = bin === "codex" && appData
       ? path.join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js")
@@ -56,18 +53,12 @@ export function resolveCodexLaunch(bin: string, args: string[], appData = proces
 }
 
 export function buildCodexArgs(task: string, model: string | undefined, profile: string | undefined, addDirs: string[] | undefined, sessionId?: string): string[] {
-  // codex 0.153.4's `codex exec resume` accepts only its own flag set: it
-  // rejects --sandbox, --profile and --add-dir with exit 2 ("unexpected
-  // argument"). A resumed thread continues from the recorded session, so
-  // only --model and --json (both supported) are forwarded on resume.
   const args = sessionId
     ? ["exec", "resume", sessionId, "--json"]
     : ["exec", "--json", "--sandbox", "workspace-write"];
   if (model) args.push("--model", model);
   if (!sessionId && profile) args.push("--profile", profile);
-  if (!sessionId) {
-    for (const directory of addDirs ?? []) args.push("--add-dir", directory);
-  }
+  if (!sessionId) for (const directory of addDirs ?? []) args.push("--add-dir", directory);
   args.push(task);
   return args;
 }

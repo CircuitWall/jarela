@@ -16,11 +16,7 @@ import { getAgentTools, type AgentConfigRow } from "@/lib/stores/agent-configs";
 import { isBasicToolCategory, normalizeToolCategory } from "./categories";
 import { getIntegrationReadiness } from "@/lib/health/probe-cache";
 import { getIntegrationDependencies } from "@/lib/dependencies/integration-declaration";
-import {
-  anyMissingDependencyInstallable,
-  getCachedDependencyStatus,
-  missingDependencies,
-} from "@/lib/dependencies/probe";
+import { anyMissingDependencyInstallable, getCachedDependencyStatus, missingDependencies } from "@/lib/dependencies/probe";
 import type { DependencyStatus } from "@/lib/dependencies/schema";
 import { getInjectedSubprocessEnv } from "@/lib/env/allowlist";
 import { getAllTools } from "./runtime";
@@ -71,12 +67,7 @@ export function loadExternal() {
 }
 
 const DEFAULT_EXCLUDED_BASIC_TOOLS = new Set([
-  "terminal_open",
-  "terminal_exec",
-  "terminal_send",
-  "terminal_read",
-  "terminal_close",
-  "terminal_list",
+  "terminal_open", "terminal_exec", "terminal_send", "terminal_read", "terminal_close", "terminal_list",
 ]);
 
 export function getBuiltinToolNames(): ReadonlySet<string> {
@@ -106,26 +97,14 @@ export function getToolCredentialsRequired(name: string): string[] {
   return getMcpToolMeta(name)?.credentials_required ?? [];
 }
 
-export function getToolIntegration(name: string): string | null {
-  return registeredIntegration(name)
-    ?? loadExternal().integrations.get(name)
-    ?? getMcpToolMeta(name)?.integration
-    ?? null;
-}
-
-/** Declaration-level dependencies for a tool (no probing). */
 export function getToolDependencySpecs(name: string) {
   const own = registeredDependencies(name);
   if (own.length > 0) return own;
-  // Fall back to the backing integration's manifest so a delegate tool is
-  // gated by the CLI/runtime its integration declares (ADR-0121). Without this,
-  // only the enable action would be checked, not actual execution.
+  // ADR-0121
   const integration = registeredIntegration(name);
-  if (!integration) return [];
-  return getIntegrationDependencies(integration);
+  return integration ? getIntegrationDependencies(integration) : [];
 }
 
-/** Cached, non-blocking dependency status for a tool. */
 export function getToolDependencies(name: string): DependencyStatus[] {
   return getToolDependencySpecs(name).map(getCachedDependencyStatus);
 }
@@ -135,15 +114,8 @@ function missingCredentialKeys(keys: readonly string[]): string[] {
   let injected: Record<string, string> = {};
   try {
     injected = getInjectedSubprocessEnv();
-  } catch {
-    // master key locked — fall back to process env only
-  }
-  return keys.filter((key) => {
-    const fromEnv = process.env[key];
-    if (fromEnv && fromEnv.trim() !== "") return false;
-    const fromStore = injected[key];
-    return !fromStore || fromStore.trim() === "";
-  });
+  } catch { /* master key locked — fall back to process env only */ }
+  return keys.filter((key) => !process.env[key]?.trim() && !injected[key]?.trim());
 }
 
 function unconfiguredReason(entry: ToolCatalogEntry): string | null {
@@ -191,20 +163,10 @@ export function applyAgentPermissionsToCatalog(
   const explicitlyAllowed = new Set(getAgentTools(cfg));
   return catalog.map((entry) => {
     if (entry.status !== "enabled") {
-      return {
-        ...entry,
-        permission: "unavailable" as const,
-        permission_reason: entry.status_reason ?? "tool_unavailable",
-      };
+      return { ...entry, permission: "unavailable" as const, permission_reason: entry.status_reason ?? "tool_unavailable" };
     }
     const unconfigured = unconfiguredReason(entry);
-    if (unconfigured) {
-      return {
-        ...entry,
-        permission: "unavailable" as const,
-        permission_reason: unconfigured,
-      };
-    }
+    if (unconfigured) return { ...entry, permission: "unavailable" as const, permission_reason: unconfigured };
     if (authorized.has(entry.name)) {
       return {
         ...entry,
@@ -215,18 +177,12 @@ export function applyAgentPermissionsToCatalog(
       };
     }
 
-    return {
-      ...entry,
-      permission: "disabled" as const,
-      permission_reason: "agent_not_allowed",
-    };
+    return { ...entry, permission: "disabled" as const, permission_reason: "agent_not_allowed" };
   });
 }
 
 export function allowedToolNamesFromPermissionMap(catalog: readonly ToolCatalogEntry[]): string[] {
-  return catalog
-    .filter((entry) => entry.permission === "enabled")
-    .map((entry) => entry.name);
+  return catalog.filter((entry) => entry.permission === "enabled").map((entry) => entry.name);
 }
 
 /** Authority before temporary credential/readiness checks and provider binding limits. */
@@ -239,21 +195,12 @@ export function authorizedAgentToolNames(
 }
 
 export interface ToolBindBudgetInput {
-  /** Max tools bound with full definitions; 0 or less disables the budget. */
   budget: number;
-  /** Always bound first, in order. */
   alwaysKeep: readonly string[];
-  /** Tools the agent called recently, most recent first. */
   recentlyUsed: readonly string[];
-  /** The agent's own configured tools, in configured order; kept ahead of the basic defaults. */
   pinned: readonly string[];
 }
 
-/**
- * Trim the tools bound with full definitions to a budget. Trimmed tools stay
- * permitted and fall back to list_tools + invoke_tool. Keeps the input order so
- * the tool list stays byte-stable between turns and the provider prompt cache holds.
- */
 export function applyToolBindBudget(names: readonly string[], input: ToolBindBudgetInput): string[] {
   if (input.budget <= 0 || names.length <= input.budget) return [...names];
   const candidates = new Set(names);
@@ -283,21 +230,13 @@ export function applyProviderToolLimitToCatalog(
   const catalogByName = new Map(catalog.map((entry) => [entry.name, entry]));
   const permissionMap = catalog.map((entry) => {
     if (entry.status === "enabled" && allowedSet.has(entry.name) && entry.permission !== "enabled") {
-      return {
-        ...entry,
-        permission: "enabled" as const,
-        permission_reason: "runtime_default",
-      };
+      return { ...entry, permission: "enabled" as const, permission_reason: "runtime_default" };
     }
     return entry;
   });
 
   if (allowedToolNames.length <= normalizedLimit) {
-    return {
-      toolPermissionMap: permissionMap,
-      allowedToolNames: [...allowedToolNames],
-      omittedToolNames: [],
-    };
+    return { toolPermissionMap: permissionMap, allowedToolNames: [...allowedToolNames], omittedToolNames: [] };
   }
 
   const selected: string[] = [];
@@ -320,34 +259,22 @@ export function applyProviderToolLimitToCatalog(
   return {
     allowedToolNames: selected,
     omittedToolNames,
-    toolPermissionMap: permissionMap.map((entry) => {
-      if (entry.permission === "enabled" && omittedSet.has(entry.name)) {
-        return {
-          ...entry,
-          permission: "disabled" as const,
-          permission_reason: "provider_tool_limit",
-        };
-      }
-      return entry;
-    }),
+    toolPermissionMap: permissionMap.map((entry) => entry.permission === "enabled" && omittedSet.has(entry.name)
+      ? { ...entry, permission: "disabled" as const, permission_reason: "provider_tool_limit" }
+      : entry),
   };
 }
-function scoreToolCandidate(
-  entry: ToolCatalogEntry | undefined,
-  options: ProviderToolLimitOptions,
-): number {
+
+function scoreToolCandidate(entry: ToolCatalogEntry | undefined, options: ProviderToolLimitOptions): number {
   if (!entry) return 0;
   const preferred = new Set(options.preferredToolNames ?? []);
   let score = preferred.has(entry.name) ? 25 : 0;
   const queryTokens = tokenizeForToolSelection(options.candidateQuery ?? "");
   if (queryTokens.length === 0) return score;
 
-  const nameTokens = tokenizeForToolSelection(entry.name);
-  const categoryTokens = tokenizeForToolSelection(`${entry.category} ${entry.group ?? ""} ${entry.source}`);
-  const descriptionTokens = tokenizeForToolSelection(entry.description);
-  const nameTokenSet = new Set(nameTokens);
-  const categoryTokenSet = new Set(categoryTokens);
-  const descriptionTokenSet = new Set(descriptionTokens);
+  const nameTokenSet = new Set(tokenizeForToolSelection(entry.name));
+  const categoryTokenSet = new Set(tokenizeForToolSelection(`${entry.category} ${entry.group ?? ""} ${entry.source}`));
+  const descriptionTokenSet = new Set(tokenizeForToolSelection(entry.description));
 
   for (const token of queryTokens) {
     if (entry.name.toLowerCase().includes(token)) score += 10;
@@ -367,30 +294,18 @@ const TOOL_SELECTION_STOP_WORDS = new Set([
 ]);
 
 function tokenizeForToolSelection(text: string): string[] {
-  const seen = new Set<string>();
   const tokens = text
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/g)
     .filter((token) => token.length >= 2 && !TOOL_SELECTION_STOP_WORDS.has(token));
-  for (const token of tokens) seen.add(token);
-  return [...seen];
+  return [...new Set(tokens)];
 }
 
 export function toCatalogEntry(
   tool: StructuredToolInterface,
-  meta: {
-    source: ToolSource;
-    category: ToolCategory;
-    capability: Capability;
-    group: ToolGroup | undefined;
-    mcp_server?: string | null;
-    integration?: string | null;
-    credentials_required?: string[];
-    dependencies?: DependencyStatus[];
-    status: ToolStatus;
-    status_reason: string | null;
-  },
+  meta: Pick<ToolCatalogEntry, "source" | "category" | "capability" | "mcp_server" | "integration" | "status" | "status_reason">
+    & Partial<Pick<ToolCatalogEntry, "credentials_required" | "dependencies">> & { group: ToolGroup | undefined },
 ): ToolCatalogEntry {
   return {
     name: tool.name,

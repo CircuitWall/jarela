@@ -1,7 +1,4 @@
-// documents_search — semantic recall over folders the user indexed under
-// Documents (ADR-0024). Cosine over embedded chunks; substring fallback
-// when no embedding provider is configured or chunks haven't been
-// embedded yet.
+// ADR-0024
 
 import { tool } from "@langchain/core/tools";
 import path from "node:path";
@@ -111,8 +108,7 @@ export const documentsSearch = tool(
       query: z.string().describe("Natural-language question or keywords to look up."),
       limit: z.number().int().min(1).max(25).optional()
         .describe("Max distinct files to return (default 5, capped at 10). Each file includes up to two short matching passages."),
-      source_id: z.string().optional()
-        .describe("Restrict the search to a single document_source id. Omit to search all."),
+      source_id: z.string().optional().describe("Restrict the search to a single document_source id. Omit to search all."),
       min_similarity: z.number().min(0).max(1).optional()
         .describe("Minimum cosine similarity for semantic hits (bundled local default 0.86; other providers 0.25). Lower toward 0 to widen results; substring fallback is unaffected."),
     }),
@@ -146,15 +142,11 @@ export const documentsAddLocalSource = tool(
     const abs = path.resolve(inputPath);
     try {
       const st = await fs.stat(abs);
-      if (!st.isDirectory()) {
-        return JSON.stringify({ error: "path is not a directory" });
-      }
+      if (!st.isDirectory()) return JSON.stringify({ error: "path is not a directory" });
     } catch {
       return JSON.stringify({ error: "path does not exist or is unreadable" });
     }
-    if (getDocumentSourceByPath(abs)) {
-      return JSON.stringify({ error: "source already exists for this path" });
-    }
+    if (getDocumentSourceByPath(abs)) return JSON.stringify({ error: "source already exists for this path" });
     try {
       const row = createDocumentSource({ path: abs, label: label ?? null, kind: "local_folder" });
       await notifyTriggerHandlers("source_changed");
@@ -182,9 +174,7 @@ export const documentsAddLocalSource = tool(
   },
 );
 
-// Remote document sources (ADR-0026): these tools let agents add Jira projects, JQL queries, Confluence spaces,
-// and CQL queries as document sources, so a single retrieval surface
-// (`documents_search`) covers both local files and Atlassian content.
+// ADR-0026
 
 const REMOTE_KINDS = ["confluence_space", "confluence_cql", "jira_project", "jira_jql", "github_pulls", "github_repo"] as const;
 

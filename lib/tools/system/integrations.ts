@@ -1,7 +1,4 @@
-// Read-only tools that expose integration manifests to the agent. See
-// ADR-0010 — these power the "user asks how to connect X → agent narrates
-// the steps and proposes actions" loop without giving the agent any new
-// privileges.
+// ADR-0010
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
@@ -24,9 +21,6 @@ function manifestStatus(id: string): ManifestStatus {
   return getCredentialHealth(id).state === "invalid" ? "invalid" : "configured";
 }
 
-// The observed state of the saved credential, for integrations that have one.
-// `unverified` is the default (no tool call or probe has exercised it yet);
-// `invalid` means the vendor rejected it and the user must re-authenticate.
 function credentialHealthFields(id: string): CredentialHealthFields | null {
   if (!isAnyKnownIntegration(id) || !getIntegrationStatus(id)?.configured) return null;
   const health = getCredentialHealth(id);

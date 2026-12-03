@@ -24,10 +24,7 @@ export async function postDeepSeekWebTool(
   try {
     const response = await fetch(`${DEEPSEEK_TOOLS_URL}/${endpoint}`, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal,
       redirect: "error",

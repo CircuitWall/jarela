@@ -1,24 +1,9 @@
-/**
- * Microsoft Graph "core" toolkit: tools that aren't tied to a single
- * resource (mail / calendar / todo each have their own file). These sit
- * directly on top of the shared graphFetch + paging helpers from
- * lib/integrations/microsoft-oauth.ts.
- *
- * All three tools (ms_graph_get, ms_search, ms_people_resolve) reuse the same OAuth refresh, token cache, 401-retry, 429/503
- * backoff, and scope-aware 403 messages built into graphFetch.
- */
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { truncateBytes } from "@/lib/utils/text";
 import { registerLangChainPackage } from "../packages/langchain-package";
-import {
-  graphFetch,
-  graphPaged,
-  resolveMicrosoftAuth,
-} from "@/lib/integrations/microsoft-oauth";
+import { graphFetch, graphPaged, resolveMicrosoftAuth } from "@/lib/integrations/microsoft-oauth";
 
-// 60KB cap on response payloads. Mirrors the convention used in
-// outlook.ts / outlook-calendar.ts so the agent's context stays bounded.
 const MAX_RESPONSE_BYTES = 60_000;
 const SAFE_SEARCH_QUERY = /^[^"'{}\r\n]{1,300}$/;
 
@@ -26,11 +11,6 @@ function asJson(value: unknown): string {
   const text = JSON.stringify(value);
   return truncateBytes(text, MAX_RESPONSE_BYTES).text;
 }
-
-// ms_graph_get: generic read-only escape hatch. The agent supplies the relative path
-// (`/me/drive/recent`, `/me/insights/used`, etc.) and an optional query
-// dict. We refuse absolute hosts, refuse anything but GET (mutations have
-// to go through the typed wrappers), and bound the page count.
 
 const msGraphGetTool = tool(
   async (args) => {
@@ -70,24 +50,14 @@ const msGraphGetTool = tool(
       "paginate=true to follow @odata.nextLink up to `max_pages` (default 5, " +
       "max 10) and return the merged `value[]` array.",
     schema: z.object({
-      path: z
-        .string()
-        .min(2)
-        .describe("Relative Graph path, e.g. '/me/drive/recent' or '/me/insights/shared'"),
-      query: z
-        .record(z.string(), z.string())
-        .optional()
+      path: z.string().min(2).describe("Relative Graph path, e.g. '/me/drive/recent' or '/me/insights/shared'"),
+      query: z.record(z.string(), z.string()).optional()
         .describe("Query-string parameters (e.g. { '$top': '10', '$select': 'id,name' })"),
       paginate: z.boolean().optional().describe("If true, follow @odata.nextLink"),
       max_pages: z.number().int().min(1).max(10).optional().describe("Cap pages when paginate=true"),
     }),
   },
 );
-
-// ms_search: Microsoft Search API: POST /search/query with one or more entityTypes.
-// Default to the four most useful for productivity workflows. The agent
-// can override the list (e.g. ["chatMessage"] for Teams). We slim the
-// hits down to {kind,id,title,summary,url,lastModified}.
 
 interface SearchHit {
   hitId?: string;
@@ -152,18 +122,13 @@ const msSearchTool = tool(
       body: JSON.stringify(body),
     })) as { value?: SearchContainer[]; error?: string };
     if (result && typeof result === "object" && "error" in result && result.error) {
-      return JSON.stringify({
-        error: result.error,
-        requested_entity_types: entityTypes,
-      });
+      return JSON.stringify({ error: result.error, requested_entity_types: entityTypes });
     }
 
     const out: Array<Record<string, unknown>> = [];
     for (const c of result.value ?? []) {
       for (const hc of c.hitsContainers ?? []) {
         for (const hit of hc.hits ?? []) {
-          // Microsoft returns the entity type per container, not per hit,
-          // but the @odata.type of resource is the canonical signal.
           const odata = (hit.resource as { "@odata.type"?: string } | undefined)?.["@odata.type"];
           const kind = odata?.split(".").pop() ?? entityTypes[0];
           out.push(slimSearchHit(kind, hit));
@@ -183,19 +148,12 @@ const msSearchTool = tool(
       "(e.g. ['site'] for SharePoint sites).",
     schema: z.object({
       query: z.string().min(1).max(300).regex(SAFE_SEARCH_QUERY, "Use a simple Microsoft Search query without quotes, braces, or newlines").describe("Free-text search query. Keep it simple; quotes/braces/newlines are rejected to avoid malformed KQL."),
-      entity_types: z
-        .array(z.enum(["message", "event", "driveItem", "listItem", "site"]))
-        .optional()
+      entity_types: z.array(z.enum(["message", "event", "driveItem", "listItem", "site"])).optional()
         .describe("Which workloads to search. Supported: message,event,driveItem,listItem,site. File and SharePoint results need their corresponding delegated scopes."),
       size: z.number().int().min(1).max(25).optional().describe("Max hits to return (default 10)"),
     }),
   },
 );
-
-// ms_people_resolve: /me/people is Microsoft's ranked frequent-contacts list. $search does a
-// fuzzy match across display name, email, and (where indexed) job title.
-// Useful for "who is Sarah from finance" before composing an email or
-// inviting an attendee.
 
 interface GraphPerson {
   id?: string;
@@ -264,7 +222,5 @@ const msPeopleResolveTool = tool(
 registerLangChainPackage({
   category: "Microsoft",
   integrationId: "outlook",
-  tools: {
-    read: [msGraphGetTool, msSearchTool, msPeopleResolveTool],
-  },
+  tools: { read: [msGraphGetTool, msSearchTool, msPeopleResolveTool] },
 });

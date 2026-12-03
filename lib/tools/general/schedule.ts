@@ -3,12 +3,7 @@ import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { agentIdFromConfig } from "../support/agent-context";
 import {
-  createScheduledTask,
-  listScheduledTasks,
-  deleteScheduledTask,
-  getScheduledTask,
-  updateScheduledTask,
-  computeNextRun,
+  createScheduledTask, listScheduledTasks, deleteScheduledTask, getScheduledTask, updateScheduledTask, computeNextRun,
 } from "@/lib/stores/scheduled-tasks";
 import { listAgentConfigs } from "@/lib/stores/agent-configs";
 import { startScheduler } from "@/lib/scheduler";
@@ -18,7 +13,6 @@ function safeJson(s: string): unknown {
   try { return JSON.parse(s); } catch { return s; }
 }
 
-// A one-shot schedule more than a minute in the past is rejected.
 function isPast(schedule: string): boolean {
   return computeNextRun("once", schedule).getTime() < Date.now() - 60_000;
 }
@@ -28,44 +22,29 @@ function errorJson(err: unknown): string {
 }
 
 export const scheduleTaskTool = tool(
-  async (
-    { prompt, when_iso, cron, description, silent, reaction_kind, reaction_script, reaction_script_args },
-    config,
-  ) => {
+  async ({ prompt, when_iso, cron, description, silent, reaction_kind, reaction_script, reaction_script_args }, config) => {
     const agentId = agentIdFromConfig(config);
     if (!agentId) return JSON.stringify({ error: "No agent context (missing thread_id)" });
     if (!when_iso && !cron) return JSON.stringify({ error: "Provide either when_iso (one-shot) or cron (recurring)" });
     if (when_iso && cron) return JSON.stringify({ error: "Provide only one of when_iso or cron, not both" });
-    // ADR-0032 — for kind='script' the agent must supply reaction_script.
-    // For kind='agent_prompt' (default) prompt is required.
-    if (reaction_kind === "script") {
-      if (!reaction_script) {
-        return JSON.stringify({ error: "reaction_kind='script' requires reaction_script" });
-      }
-    } else if (!prompt) {
+    // ADR-0032
+    if (reaction_kind === "script" && !reaction_script) {
+      return JSON.stringify({ error: "reaction_kind='script' requires reaction_script" });
+    }
+    if (reaction_kind !== "script" && !prompt) {
       return JSON.stringify({ error: "prompt is required when reaction_kind='agent_prompt'" });
     }
 
     try {
       const kind = cron ? "cron" : "once";
       const schedule = cron ?? when_iso!;
-      // Validate by computing the first run.
       computeNextRun(kind, schedule);
       if (kind === "once" && isPast(schedule)) {
         return JSON.stringify({ error: `when_iso "${schedule}" is in the past` });
       }
       const row = createScheduledTask({
-        agent_id: agentId,
-        prompt,
-        description,
-        kind,
-        schedule,
-        silent,
-        reaction_kind,
-        reaction_script,
-        reaction_script_args,
+        agent_id: agentId, prompt, description, kind, schedule, silent, reaction_kind, reaction_script, reaction_script_args,
       });
-      // Make sure the poller is awake so newly created tasks fire on time.
       startScheduler();
       return JSON.stringify({
         ok: true,
@@ -124,12 +103,6 @@ export const scheduleTaskTool = tool(
 export const listScheduledTasksTool = tool(
   async (_args, config) => {
     const callerAgentId = agentIdFromConfig(config);
-    // Show tasks across every agent, mirroring the Scheduled Tasks panel
-    // in the UI. Bridge listener agents (WhatsApp, etc.) create their own
-    // tasks under their own `agent_id`, and users expect the default agent
-    // to still be able to answer "what scheduled tasks do I have?" — so
-    // we surface all of them and tag each row with `agent_id` /
-    // `agent_name` for disambiguation.
     const agentsById = new Map(listAgentConfigs().map((a) => [a.id, a.name]));
     const tasks = listScheduledTasks().map((t) => ({
       id: t.id,
@@ -180,22 +153,11 @@ export const cancelScheduledTaskTool = tool(
 export const updateScheduledTaskTool = tool(
   async ({ id, prompt, description, kind, schedule, enabled, silent, reaction_kind, reaction_script, reaction_script_args }) => {
     try {
-      if (schedule !== undefined) {
-        const existing = getScheduledTask(id);
-        if ((kind ?? existing?.kind) === "once" && isPast(schedule)) {
-          return JSON.stringify({ error: `schedule "${schedule}" is in the past` });
-        }
+      if (schedule !== undefined && (kind ?? getScheduledTask(id)?.kind) === "once" && isPast(schedule)) {
+        return JSON.stringify({ error: `schedule "${schedule}" is in the past` });
       }
       const row = updateScheduledTask(id, {
-        prompt,
-        description,
-        kind,
-        schedule,
-        enabled,
-        silent,
-        reaction_kind,
-        reaction_script,
-        reaction_script_args,
+        prompt, description, kind, schedule, enabled, silent, reaction_kind, reaction_script, reaction_script_args,
       });
       if (!row) return JSON.stringify({ error: `Task ${id} not found` });
       startScheduler();
@@ -246,10 +208,7 @@ export const scheduleWakeupTool = tool(
 
     const when = at_iso ?? new Date(Date.now() + Math.max(1_000, in_ms ?? 0)).toISOString();
     try {
-      // Validate by computing the first run, same as schedule_task.
-      if (isPast(when)) {
-        return JSON.stringify({ error: `wakeup time "${when}" is in the past` });
-      }
+      if (isPast(when)) return JSON.stringify({ error: `wakeup time "${when}" is in the past` });
       const row = createScheduledTask({
         agent_id: agentId,
         prompt: message,

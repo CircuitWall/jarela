@@ -1,5 +1,3 @@
-// Small helpers shared by the codex/copilot/claude delegate tools.
-
 import { reportToolProgress, type ToolConfig } from "../filesystem/workspace-context";
 import * as jobs from "./claude-delegate-jobs";
 
@@ -21,7 +19,6 @@ export function workspaceKey(cwd: string, feature?: string): string {
   return feature?.trim() ? `${cwd}::${feature.trim()}` : cwd;
 }
 
-/** Show the task label first: as the job's first step (background) and in progress output. */
 export function announceTask(config: ToolConfig | undefined, toolName: string, taskName: string | undefined, jobId?: string): void {
   if (!taskName) return;
   const label = `▶ ${taskName}`;
@@ -29,7 +26,6 @@ export function announceTask(config: ToolConfig | undefined, toolName: string, t
   reportToolProgress(config, toolName, label);
 }
 
-/** Progress sink for a background job: record the step and stream it. */
 export function jobStepReporter(config: ToolConfig | undefined, toolName: string, jobId: string): (step: string) => void {
   return (step) => {
     jobs.appendStep(jobId, step);
