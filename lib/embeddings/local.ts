@@ -7,6 +7,11 @@ import { requireLocalModelRoot } from "./local-model";
 import { RuntimePackageUnavailableError, requireRuntimePackage } from "@/lib/dependencies/runtime-package";
 import { withBlockingWorkAsync } from "@/lib/diagnostics/event-loop";
 import { getPackagesDir } from "@/lib/tools/packages/packages-dir";
+import { errorMessage } from "@/lib/utils/error";
+import {
+  createFeatureExtractor, embedTextsInWorker, splitIntoTokenWindows as splitTokenWindows,
+} from "./local-inference-worker.mjs";
+
 const MAX_CONTENT_TOKENS = 500;
 const TOKEN_WINDOW_OVERLAP = 32;
 // Each in-process batch runs ONNX inference on the Node main thread, so the
@@ -40,35 +45,6 @@ const LOG_TAG = "[embeddings]";
 
 export type LocalEmbeddingTask = "query" | "passage";
 
-interface TensorLike {
-  tolist(): number[][];
-}
-
-interface TokenTensorLike {
-  tolist(): Array<Array<number | bigint>>;
-}
-
-interface Tokenizer {
-  (text: string, options: { add_special_tokens: false; truncation: false }): {
-    input_ids: TokenTensorLike;
-  };
-  decode(ids: number[], options: { skip_special_tokens: true }): string;
-}
-
-interface FeatureExtractor {
-  tokenizer: Tokenizer;
-  (texts: string[], options: {
-    pooling: "mean";
-    normalize: false;
-    truncation: false;
-  }): Promise<TensorLike>;
-}
-
-interface WindowRef {
-  textIndex: number;
-  tokenCount: number;
-}
-
 interface WorkerErrorPayload {
   name?: string;
   message?: string;
@@ -100,7 +76,7 @@ interface LocalInferenceWorkerState {
 }
 
 const localGlobals = globalThis as typeof globalThis & {
-  __jarelaLocalEmbeddingPipeline?: Promise<FeatureExtractor>;
+  __jarelaLocalEmbeddingPipeline?: Promise<unknown>;
   __jarelaLocalInferenceWorker?: LocalInferenceWorkerState;
 };
 
@@ -126,26 +102,18 @@ function workerState(): LocalInferenceWorkerState {
   return localGlobals.__jarelaLocalInferenceWorker;
 }
 
-async function getFeatureExtractor(): Promise<FeatureExtractor> {
+function getFeatureExtractor(): Promise<unknown> {
   if (localGlobals.__jarelaLocalEmbeddingPipeline) return localGlobals.__jarelaLocalEmbeddingPipeline;
   // Throws (and starts the download) until the model is installed; resolve
   // it before caching so a missing model is not memoised as a failure.
   const modelRoot = requireLocalModelRoot();
-  const loading = (async () => {
-    // Resolved from the packages dir at call time (ADR-0122): the inference
-    // runtime is an on-demand install, not a build-time dependency.
-    const transformers = requireRuntimePackage<{
-      env: { localModelPath: string; allowRemoteModels: boolean; allowLocalModels: boolean };
-      pipeline: (task: string, model: string, options: { dtype: string }) => Promise<unknown>;
-    }>("@huggingface/transformers", "Local embeddings");
-    const { env, pipeline } = transformers;
-    env.localModelPath = modelRoot;
-    env.allowRemoteModels = false;
-    env.allowLocalModels = true;
-    return await pipeline("feature-extraction", LOCAL_EMBEDDING_MODEL_ID, {
-      dtype: "q8",
-    }) as unknown as FeatureExtractor;
-  })();
+  // Resolved from the packages dir at call time (ADR-0122): the inference
+  // runtime is an on-demand install, not a build-time dependency.
+  const loading = (async () => createFeatureExtractor(
+    requireRuntimePackage(WORKER_PACKAGE_NAME, WORKER_CAPABILITY),
+    modelRoot,
+    LOCAL_EMBEDDING_MODEL_ID,
+  ))();
   localGlobals.__jarelaLocalEmbeddingPipeline = loading;
   loading.catch(() => {
     if (localGlobals.__jarelaLocalEmbeddingPipeline === loading) localGlobals.__jarelaLocalEmbeddingPipeline = undefined;
@@ -158,96 +126,38 @@ export function splitIntoTokenWindows(
   windowSize = MAX_CONTENT_TOKENS,
   overlap = TOKEN_WINDOW_OVERLAP,
 ): number[][] {
-  if (windowSize <= 0 || overlap < 0 || overlap >= windowSize) {
-    throw new RangeError("token window must be positive and overlap must be smaller than the window");
-  }
-  const windows: number[][] = [];
-  const stride = windowSize - overlap;
-  for (let start = 0; start < tokenIds.length; start += stride) {
-    const window = tokenIds.slice(start, start + windowSize);
-    windows.push(window);
-    if (start + windowSize >= tokenIds.length) break;
-  }
-  return windows;
+  return splitTokenWindows(tokenIds, windowSize, overlap);
 }
 
-function tokenIdsFor(text: string, tokenizer: Tokenizer): number[] {
-  const encoded = tokenizer(text, { add_special_tokens: false, truncation: false });
-  const rows = encoded.input_ids.tolist();
-  return (rows[0] ?? []).map((id) => Number(id));
-}
-
-function normalize(vector: number[]): number[] {
-  let normSquared = 0;
-  for (const value of vector) {
-    if (!Number.isFinite(value)) throw new Error("local embedding contains a non-finite value");
-    normSquared += value * value;
-  }
-  const norm = Math.sqrt(normSquared);
-  if (norm === 0) throw new Error("local embedding returned a zero vector");
-  return vector.map((value) => value / norm);
-}
+const WINDOW_OPTIONS = {
+  dimensions: LOCAL_EMBEDDING_DIMENSIONS,
+  maxContentTokens: MAX_CONTENT_TOKENS,
+  overlap: TOKEN_WINDOW_OVERLAP,
+  batchSize: INFERENCE_BATCH_SIZE,
+};
 
 /**
  * Main-thread inference. This is the fallback used when the inference worker
- * is disabled, missing, or fails to start; it keeps the original behavior,
- * including the measured batch size and the yields that bound each blocking
- * region. Tests set JARELA_LOCAL_EMBEDDING_WORKER=0 to exercise it directly.
+ * is disabled, missing, or fails to start. It shares the worker's windowing
+ * and averaging and adds the measured batch size and the yields that bound
+ * each blocking region. Tests set JARELA_LOCAL_EMBEDDING_WORKER=0 to exercise
+ * it directly.
  */
 export async function embedLocallyInProcess(texts: string[], task: LocalEmbeddingTask): Promise<number[][]> {
   if (texts.length === 0) return [];
   const extractor = await getFeatureExtractor();
-  const sums = texts.map(() => new Array<number>(LOCAL_EMBEDDING_DIMENSIONS).fill(0));
-  const weights = texts.map(() => 0);
-  const windows: string[] = [];
-  const windowRefs: WindowRef[] = [];
-
   let prepareYieldAt = Date.now();
-  for (let textIndex = 0; textIndex < texts.length; textIndex++) {
-    const tokenIds = tokenIdsFor(texts[textIndex], extractor.tokenizer);
-    const tokenWindows = splitIntoTokenWindows(tokenIds);
-    for (let windowIndex = 0; windowIndex < tokenWindows.length; windowIndex++) {
-      const tokenWindow = tokenWindows[windowIndex];
-      windows.push(`${task}: ${extractor.tokenizer.decode(tokenWindow, { skip_special_tokens: true })}`);
-      const tokenCount = tokenWindow.length - (windowIndex > 0 ? TOKEN_WINDOW_OVERLAP : 0);
-      windowRefs.push({ textIndex, tokenCount });
-    }
-    if ((textIndex + 1) % PREPARE_YIELD_TEXTS === 0 || Date.now() - prepareYieldAt >= PREPARE_YIELD_MS) {
+  return embedTextsInWorker(extractor, texts, task, WINDOW_OPTIONS, {
+    afterPrepare: (textIndex) => {
+      if ((textIndex + 1) % PREPARE_YIELD_TEXTS !== 0 && Date.now() - prepareYieldAt < PREPARE_YIELD_MS) return undefined;
       prepareYieldAt = Date.now();
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    }
-  }
-
-  for (let offset = 0; offset < windows.length; offset += INFERENCE_BATCH_SIZE) {
-    const batchWindows = windows.slice(offset, offset + INFERENCE_BATCH_SIZE);
-    const vectors = (await withBlockingWorkAsync("embeddings:local-inference", async () => extractor(batchWindows, {
-      pooling: "mean",
-      normalize: false,
-      truncation: false,
-    }))).tolist();
-    if (vectors.length !== batchWindows.length) {
-      throw new Error(`local embedding returned ${vectors.length}/${batchWindows.length} vectors`);
-    }
-    for (let batchIndex = 0; batchIndex < vectors.length; batchIndex++) {
-      const vector = vectors[batchIndex];
-      if (vector.length !== LOCAL_EMBEDDING_DIMENSIONS) {
-        throw new Error(`local embedding returned ${vector.length} dimensions; expected ${LOCAL_EMBEDDING_DIMENSIONS}`);
-      }
-      const ref = windowRefs[offset + batchIndex];
-      for (let dimension = 0; dimension < vector.length; dimension++) {
-        sums[ref.textIndex][dimension] += vector[dimension] * ref.tokenCount;
-      }
-      weights[ref.textIndex] += ref.tokenCount;
-    }
+      return new Promise<void>((resolve) => setTimeout(resolve, 0));
+    },
+    infer: (run) => withBlockingWorkAsync("embeddings:local-inference", run),
     // Let timers, HTTP handlers, and streams run between inference batches
     // instead of chaining every batch into one long blocking region. Harmless
     // after the final batch.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-
-  return sums.map((vector, index) => {
-    if (weights[index] === 0) throw new Error("cannot embed empty text with the local model");
-    return normalize(vector.map((value) => value / weights[index]));
+    afterBatch: () => new Promise<void>((resolve) => setImmediate(resolve)),
   });
 }
 
@@ -266,10 +176,6 @@ function resolveWorkerPath(): string | null {
     if (candidate && existsSync(candidate)) return candidate;
   }
   return null;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function spawnWorker(modelRoot: string): Worker {
@@ -291,17 +197,14 @@ function spawnWorker(modelRoot: string): Worker {
         modelId: LOCAL_EMBEDDING_MODEL_ID,
         packagesDir: getPackagesDir(),
         appRoot: process.cwd(),
-        dimensions: LOCAL_EMBEDDING_DIMENSIONS,
-        maxContentTokens: MAX_CONTENT_TOKENS,
-        overlap: TOKEN_WINDOW_OVERLAP,
-        batchSize: INFERENCE_BATCH_SIZE,
+        ...WINDOW_OPTIONS,
         packageName: WORKER_PACKAGE_NAME,
       },
     });
   } catch (error) {
     state.unavailableUntil = Date.now() + WORKER_FAILURE_COOLDOWN_MS;
-    console.warn(`${LOG_TAG} could not start the local inference worker; using in-process local embeddings (${errorText(error)})`);
-    throw new LocalInferenceWorkerUnavailableError(`local inference worker could not start: ${errorText(error)}`);
+    console.warn(`${LOG_TAG} could not start the local inference worker; using in-process local embeddings (${errorMessage(error)})`);
+    throw new LocalInferenceWorkerUnavailableError(`local inference worker could not start: ${errorMessage(error)}`);
   }
 
   state.worker = worker;
@@ -312,17 +215,21 @@ function spawnWorker(modelRoot: string): Worker {
   return worker;
 }
 
+function rejectPending(state: LocalInferenceWorkerState, makeError: () => Error): void {
+  const pending = [...state.pending.values()];
+  state.pending.clear();
+  for (const request of pending) {
+    clearTimeout(request.timeout);
+    request.reject(makeError());
+  }
+}
+
 function failWorker(worker: Worker, error: Error): void {
   const state = workerState();
   if (state.worker !== worker) return;
   state.worker = null;
   state.unavailableUntil = Date.now() + WORKER_FAILURE_COOLDOWN_MS;
-  const pending = [...state.pending.values()];
-  state.pending.clear();
-  for (const request of pending) {
-    clearTimeout(request.timeout);
-    request.reject(new LocalInferenceWorkerUnavailableError(`local inference worker failed: ${error.message}`));
-  }
+  rejectPending(state, () => new LocalInferenceWorkerUnavailableError(`local inference worker failed: ${error.message}`));
   worker.removeAllListeners("message");
   void worker.terminate().catch(() => undefined);
 }
@@ -345,14 +252,19 @@ function isNumericVectorPayload(value: unknown): value is ArrayLike<number> {
   return ArrayBuffer.isView(value) && typeof (value as { length?: unknown }).length === "number";
 }
 
+/** Drops a pending request; an idle worker stops holding the process open. */
+function releaseRequest(state: LocalInferenceWorkerState, worker: Worker, id: number, timeout: NodeJS.Timeout): void {
+  state.pending.delete(id);
+  clearTimeout(timeout);
+  if (state.pending.size === 0) worker.unref();
+}
+
 function handleWorkerMessage(worker: Worker, message: WorkerResponse): void {
   const state = workerState();
   if (state.worker !== worker || typeof message?.id !== "number") return;
   const pending = state.pending.get(message.id);
   if (!pending) return;
-  state.pending.delete(message.id);
-  clearTimeout(pending.timeout);
-  if (state.pending.size === 0) worker.unref();
+  releaseRequest(state, worker, message.id, pending.timeout);
   if (message.error) {
     pending.reject(workerErrorToError(message.error));
     return;
@@ -386,9 +298,7 @@ function requestWorkerVectors(
     } catch (error) {
       // The port can close between the spawn and the post (crash race); do
       // not leave a pending request or a ref'd worker behind.
-      state.pending.delete(id);
-      clearTimeout(timeout);
-      if (state.pending.size === 0) worker.unref();
+      releaseRequest(state, worker, id, timeout);
       reject(error instanceof Error ? error : new Error(String(error)));
     }
   });
@@ -401,15 +311,10 @@ function rowsFromWorkerPayload(vectors: ArrayLike<number>, textCount: number): n
       `local inference worker returned ${vectors.length} values; expected ${expected} (${textCount} × ${LOCAL_EMBEDDING_DIMENSIONS})`,
     );
   }
-  const rows = new Array<number[]>(textCount);
-  for (let index = 0; index < textCount; index++) {
-    const row = new Array<number>(LOCAL_EMBEDDING_DIMENSIONS);
-    for (let dimension = 0; dimension < LOCAL_EMBEDDING_DIMENSIONS; dimension++) {
-      row[dimension] = Number(vectors[index * LOCAL_EMBEDDING_DIMENSIONS + dimension]);
-    }
-    rows[index] = row;
-  }
-  return rows;
+  return Array.from({ length: textCount }, (_, index) => Array.from(
+    { length: LOCAL_EMBEDDING_DIMENSIONS },
+    (_, dimension) => Number(vectors[index * LOCAL_EMBEDDING_DIMENSIONS + dimension]),
+  ));
 }
 
 async function embedWithWorker(texts: string[], task: LocalEmbeddingTask): Promise<number[][]> {
@@ -455,11 +360,6 @@ export async function _stopLocalInferenceWorkerForTests(): Promise<void> {
   state.queue = Promise.resolve();
   state.unavailableUntil = 0;
   state.missingFileLogged = false;
-  const pending = [...state.pending.values()];
-  state.pending.clear();
-  for (const request of pending) {
-    clearTimeout(request.timeout);
-    request.reject(new Error("local inference worker stopped for tests"));
-  }
+  rejectPending(state, () => new Error("local inference worker stopped for tests"));
   if (worker) await worker.terminate().catch(() => undefined);
 }

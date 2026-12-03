@@ -60,8 +60,11 @@ the main thread in batches of four, with a timer-phase yield in the
 tokenize/window/decode preparation loop and a yield between inference batches.
 `embedLocally` uses it when `JARELA_LOCAL_EMBEDDING_WORKER=0`, when no worker
 file resolves, or when the worker fails to start or crashes. The worker-path
-override for tests and packaging is `JARELA_LOCAL_EMBEDDING_WORKER_PATH`. Keep
-both paths' windowing, averaging, and vector math identical; do not raise the
+override for tests and packaging is `JARELA_LOCAL_EMBEDDING_WORKER_PATH`. Both
+paths run the same `embedTextsInWorker` and `createFeatureExtractor` exported by
+the worker file; the fallback only adds hooks for its yields and the blocking-work
+label, and the worker starts its protocol only when spawned with `modelRoot` in
+`workerData`. Keep both paths' windowing, averaging, and vector math identical; do not raise the
 fallback batch size or remove its yields without event-loop evidence; the
 watchdog threshold is 1000ms.
 

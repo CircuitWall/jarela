@@ -11,6 +11,7 @@
  * than holding an HTTP request open.
  */
 import { ensureTarget, getEnsureOutcome, type EnsureOutcome } from "@/lib/dependencies/ensure";
+import { errorMessage } from "@/lib/utils/error";
 import {
   getLocalModelStatus,
   startLocalModelDownload,
@@ -34,10 +35,14 @@ function runtimeTarget() {
   return { kind: "runtime", id: LOCAL_EMBEDDINGS_RUNTIME } as const;
 }
 
+function isRuntimeInstalled(runtime: EnsureOutcome | null): boolean {
+  return runtime?.status === "ready" || runtime?.status === "installed";
+}
+
 export function getLocalEmbeddingsReadiness(): LocalEmbeddingsReadiness {
   const runtime = getEnsureOutcome(runtimeTarget());
   const model = getLocalModelStatus();
-  const runtimeInstalled = runtime?.status === "ready" || runtime?.status === "installed";
+  const runtimeInstalled = isRuntimeInstalled(runtime);
   const ready = runtimeInstalled && model.state === "ready";
 
   let message: string;
@@ -65,20 +70,13 @@ export async function ensureLocalEmbeddings(
   options: EnsureLocalEmbeddingsOptions = {},
 ): Promise<LocalEmbeddingsReadiness> {
   const runtime = await ensureTarget(runtimeTarget(), options);
-  if (runtime.status !== "ready" && runtime.status !== "installed") {
+  if (!isRuntimeInstalled(runtime) || getLocalModelStatus().state === "ready") {
     return getLocalEmbeddingsReadiness();
   }
-
-  const model = getLocalModelStatus();
-  if (model.state === "ready") return getLocalEmbeddingsReadiness();
-
   try {
     await startLocalModelDownload({ force: options.force });
   } catch (err) {
-    console.warn(
-      "[embeddings] model download after enable failed:",
-      err instanceof Error ? err.message : String(err),
-    );
+    console.warn("[embeddings] model download after enable failed:", errorMessage(err));
   }
   return getLocalEmbeddingsReadiness();
 }
