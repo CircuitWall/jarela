@@ -1,4 +1,4 @@
-# ADR-0144: Codebase reduction through per-module shared helpers
+# ADR-0145: Codebase reduction through per-module shared helpers
 
 Status: **Accepted**
 

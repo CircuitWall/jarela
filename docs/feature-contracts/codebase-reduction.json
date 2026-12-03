@@ -3,7 +3,7 @@
   "feature": "codebase-reduction",
   "title": "Reduce non-test source by 20% with no feature or test change",
   "adrRequired": true,
-  "adr": "docs/adr/0144-codebase-reduction-shared-helpers.md",
+  "adr": "docs/adr/0145-codebase-reduction-shared-helpers.md",
   "integration": [
     "npx tsc --noEmit -p tsconfig.json",
     "npm run lint",
