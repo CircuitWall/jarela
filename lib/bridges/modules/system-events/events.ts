@@ -1,34 +1,11 @@
 import type { AppEvent } from "@/lib/notifications/bus";
 
 /**
- * Event-type identifiers exposed as bridge `remote_jid`s.
- *
- * Each notification event is mapped to exactly one stable slug. A bridge
- * route for that slug is the subscription: if no route (and no `*`
- * catch-all) exists, the event is never forwarded to an agent.
- *
- * `task_completed` is split by terminal status, and `run_completed` /
- * `health_alert` similarly, so a route can subscribe to failures without
- * also receiving successful runs.
+ * Stable event-type slugs exposed as bridge `remote_jid`s; a route for a slug
+ * is the subscription. Terminal statuses get their own slug so a route can
+ * subscribe to failures alone.
  */
-export const SYSTEM_EVENT_TYPES = [
-  "task_completed",
-  "task_failed",
-  "task_skipped",
-  "task_cancelled",
-  "task_expired",
-  "run_completed",
-  "run_failed",
-  "health_alert",
-  "health_recovered",
-  "bridge_unrouted",
-  "bridge_status",
-  "bridge_message_received",
-] as const;
-
-export type SystemEventType = (typeof SYSTEM_EVENT_TYPES)[number];
-
-export const SYSTEM_EVENT_LABELS: Record<SystemEventType, string> = {
+export const SYSTEM_EVENT_LABELS = {
   task_completed: "Scheduled task completed",
   task_failed: "Scheduled task failed",
   task_skipped: "Scheduled task skipped",
@@ -41,7 +18,11 @@ export const SYSTEM_EVENT_LABELS: Record<SystemEventType, string> = {
   bridge_unrouted: "Unrouted bridge message",
   bridge_status: "Bridge status changed",
   bridge_message_received: "Bridge reply received",
-};
+} as const satisfies Record<string, string>;
+
+export type SystemEventType = keyof typeof SYSTEM_EVENT_LABELS;
+
+export const SYSTEM_EVENT_TYPES = Object.keys(SYSTEM_EVENT_LABELS) as SystemEventType[];
 
 export interface MappedSystemEvent {
   event_type: SystemEventType;
@@ -49,10 +30,9 @@ export interface MappedSystemEvent {
   text: string;
   message_id: string;
   ts: number;
-  /** Agent whose run produced this event; used to suppress run-completion self-loops. */
+  /** Sources used to suppress self-loops (see the adapter's `isSelfEvent`). */
   source_agent_id: string | null;
   source_thread_id: string | null;
-  /** Bridge whose activity produced this event; used to suppress bridge self-loops. */
   source_bridge_id: string | null;
 }
 
@@ -86,11 +66,7 @@ function detailLines(fields: Array<[string, string | null | undefined]>): string
 }
 
 function eventText(label: string, eventType: SystemEventType, detail: string): string {
-  return [
-    `System event: ${label} (${eventType}).`,
-    detail,
-    EVENT_INSTRUCTION,
-  ]
+  return [`System event: ${label} (${eventType}).`, detail, EVENT_INSTRUCTION]
     .filter(Boolean)
     .join("\n\n");
 }
@@ -99,159 +75,118 @@ function messageId(kind: string, value: string, ts: number): string {
   return `${kind}:${value}:${ts}`;
 }
 
-/**
- * Map a notification-bus event to an inbound bridge message. Returns null
- * for bus events that are intentionally not exposed as system events
- * (`automation_activity`, `thread_message_added`), which fire too often to
- * be useful as agent turns and can feed back into the bridge dispatcher.
- */
-export function mapSystemEvent(event: AppEvent): MappedSystemEvent | null {
+interface EventMapping {
+  event_type: SystemEventType;
+  details: Array<[string, string | null | undefined]>;
+  id: [kind: string, value: string];
+  agent?: string | null;
+  thread?: string | null;
+  bridge?: string | null;
+}
+
+function describeEvent(event: AppEvent): EventMapping | null {
   switch (event.type) {
-    case "task_completed": {
-      const eventType = TASK_STATUS_EVENT_TYPES[event.status];
-      const label = SYSTEM_EVENT_LABELS[eventType];
+    case "task_completed":
       return {
-        event_type: eventType,
-        label,
-        text: eventText(
-          label,
-          eventType,
-          detailLines([
-            ["Status", event.status],
-            ["Task", event.prompt],
-            ["Agent", event.agent_id],
-            ["Thread", event.thread_id],
-            ["Error", event.error],
-            ["Preview", event.preview],
-          ]),
-        ),
-        message_id: messageId("task", `${event.task_id}:${event.status}`, event.ts),
-        ts: event.ts,
-        source_agent_id: event.agent_id,
-        source_thread_id: event.thread_id,
-        source_bridge_id: null,
+        event_type: TASK_STATUS_EVENT_TYPES[event.status],
+        details: [
+          ["Status", event.status],
+          ["Task", event.prompt],
+          ["Agent", event.agent_id],
+          ["Thread", event.thread_id],
+          ["Error", event.error],
+          ["Preview", event.preview],
+        ],
+        id: ["task", `${event.task_id}:${event.status}`],
+        agent: event.agent_id,
+        thread: event.thread_id,
       };
-    }
-
-    case "run_completed": {
-      const eventType: SystemEventType = event.status === "error" ? "run_failed" : "run_completed";
-      const label = SYSTEM_EVENT_LABELS[eventType];
+    case "run_completed":
       return {
-        event_type: eventType,
-        label,
-        text: eventText(
-          label,
-          eventType,
-          detailLines([
-            ["Status", event.status],
-            ["Agent", event.agent_id],
-            ["Thread", event.thread_id],
-            ["Preview", event.preview],
-          ]),
-        ),
-        message_id: messageId("run", `${event.thread_id}:${event.status}`, event.ts),
-        ts: event.ts,
-        source_agent_id: event.agent_id,
-        source_thread_id: event.thread_id,
-        source_bridge_id: null,
+        event_type: event.status === "error" ? "run_failed" : "run_completed",
+        details: [
+          ["Status", event.status],
+          ["Agent", event.agent_id],
+          ["Thread", event.thread_id],
+          ["Preview", event.preview],
+        ],
+        id: ["run", `${event.thread_id}:${event.status}`],
+        agent: event.agent_id,
+        thread: event.thread_id,
       };
-    }
-
-    case "health_alert": {
-      const eventType: SystemEventType = event.status === "recovered" ? "health_recovered" : "health_alert";
-      const label = SYSTEM_EVENT_LABELS[eventType];
+    case "health_alert":
       return {
-        event_type: eventType,
-        label,
-        text: eventText(
-          label,
-          eventType,
-          detailLines([
-            ["Probe", event.label],
-            ["Category", event.category],
-            ["Status", event.status],
-            ["Error", event.error],
-          ]),
-        ),
-        message_id: messageId("health", `${event.probe}:${event.status}`, event.ts),
-        ts: event.ts,
-        source_agent_id: null,
-        source_thread_id: null,
-        source_bridge_id: null,
+        event_type: event.status === "recovered" ? "health_recovered" : "health_alert",
+        details: [
+          ["Probe", event.label],
+          ["Category", event.category],
+          ["Status", event.status],
+          ["Error", event.error],
+        ],
+        id: ["health", `${event.probe}:${event.status}`],
       };
-    }
-
-    case "bridge_unrouted": {
-      const label = SYSTEM_EVENT_LABELS.bridge_unrouted;
+    case "bridge_unrouted":
       return {
         event_type: "bridge_unrouted",
-        label,
-        text: eventText(
-          label,
-          "bridge_unrouted",
-          detailLines([
-            ["Bridge", event.bridge_id],
-            ["Chat", event.remote_jid],
-            ["Sender", event.push_name],
-            ["Preview", event.preview],
-          ]),
-        ),
-        message_id: messageId("bridge-unrouted", `${event.bridge_id}:${event.remote_jid}`, event.ts),
-        ts: event.ts,
-        source_agent_id: null,
-        source_thread_id: null,
-        source_bridge_id: event.bridge_id,
+        details: [
+          ["Bridge", event.bridge_id],
+          ["Chat", event.remote_jid],
+          ["Sender", event.push_name],
+          ["Preview", event.preview],
+        ],
+        id: ["bridge-unrouted", `${event.bridge_id}:${event.remote_jid}`],
+        bridge: event.bridge_id,
       };
-    }
-
-    case "bridge_status": {
-      const label = SYSTEM_EVENT_LABELS.bridge_status;
+    case "bridge_status":
       return {
         event_type: "bridge_status",
-        label,
-        text: eventText(
-          label,
-          "bridge_status",
-          detailLines([
-            ["Bridge", event.bridge_id],
-            ["Status", event.status],
-            ["Paired as", event.paired_id],
-            ["Error", event.error],
-          ]),
-        ),
-        message_id: messageId("bridge-status", event.bridge_id, event.ts),
-        ts: event.ts,
-        source_agent_id: null,
-        source_thread_id: null,
-        source_bridge_id: event.bridge_id,
+        details: [
+          ["Bridge", event.bridge_id],
+          ["Status", event.status],
+          ["Paired as", event.paired_id],
+          ["Error", event.error],
+        ],
+        id: ["bridge-status", event.bridge_id],
+        bridge: event.bridge_id,
       };
-    }
-
-    case "bridge_message_received": {
-      const label = SYSTEM_EVENT_LABELS.bridge_message_received;
+    case "bridge_message_received":
       return {
         event_type: "bridge_message_received",
-        label,
-        text: eventText(
-          label,
-          "bridge_message_received",
-          detailLines([
-            ["Bridge", event.bridge_id],
-            ["Chat", event.remote_jid],
-            ["From", event.push_name],
-            ["Thread", event.thread_id],
-            ["Preview", event.preview],
-          ]),
-        ),
-        message_id: messageId("bridge-message", `${event.bridge_id}:${event.remote_jid}`, event.ts),
-        ts: event.ts,
-        source_agent_id: event.agent_id,
-        source_thread_id: event.thread_id,
-        source_bridge_id: event.bridge_id,
+        details: [
+          ["Bridge", event.bridge_id],
+          ["Chat", event.remote_jid],
+          ["From", event.push_name],
+          ["Thread", event.thread_id],
+          ["Preview", event.preview],
+        ],
+        id: ["bridge-message", `${event.bridge_id}:${event.remote_jid}`],
+        agent: event.agent_id,
+        thread: event.thread_id,
+        bridge: event.bridge_id,
       };
-    }
-
     default:
       return null;
   }
+}
+
+/**
+ * Map a notification-bus event to an inbound bridge message. Returns null for
+ * bus events intentionally not exposed (`automation_activity`,
+ * `thread_message_added`): they fire too often and can feed back into the
+ * bridge dispatcher.
+ */
+export function mapSystemEvent(event: AppEvent): MappedSystemEvent | null {
+  const mapping = describeEvent(event);
+  if (!mapping || !("ts" in event)) return null;
+  const label = SYSTEM_EVENT_LABELS[mapping.event_type];
+  return {
+    event_type: mapping.event_type,
+    label,
+    text: eventText(label, mapping.event_type, detailLines(mapping.details)),
+    message_id: messageId(mapping.id[0], mapping.id[1], event.ts),
+    ts: event.ts,
+    source_agent_id: mapping.agent ?? null,
+    source_thread_id: mapping.thread ?? null,
+    source_bridge_id: mapping.bridge ?? null,
+  };
 }

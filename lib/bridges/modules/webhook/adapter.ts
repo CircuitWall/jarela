@@ -1,10 +1,10 @@
 import { resolveRoute } from "@/lib/bridges/router";
+import { createContentCache } from "@/lib/cache/keyed-cache";
 import { errorMessage } from "@/lib/utils/error";
+import { InProcessBridgeAdapter, setBounded } from "../../adapter-base";
 import type {
   ChatInfo,
-  InboundHandler,
   InboundWebhookAdapter,
-  StatusHandler,
   WebhookDeliveryResult,
   WebhookEvent,
   WebhookReplyTarget,
@@ -27,63 +27,27 @@ const SENDER_JID = "webhook";
 const SENDER_NAME = "Webhook";
 
 /**
- * Bidirectional adapter for external systems that push JSON events over HTTP.
- *
- * There is no persistent connection: inbound deliveries are deduped and
- * routed like every other bridge, and the route table is the subscription.
- * A routed delivery may carry a per-delivery reply target (`event.reply`,
- * read from the delivery headers by the HTTP receiver); the adapter holds
- * that target in memory keyed by remote id and `sendText` POSTs the agent's
- * reply back to it. A delivery without a target sends nothing back
- * (telemetry behavior), and targets are never persisted or prompted.
- *
- * Unrouted events are accepted (a route is configuration, not a payload
- * property) but never reach the dispatcher, so they cannot create threads
- * or agent runs.
+ * Bidirectional adapter for external systems that push JSON events over HTTP
+ * (ADR-0142). Deliveries are deduped and routed like every other bridge; a
+ * routed delivery may carry a reply target that is held in memory per remote
+ * id (never persisted or prompted) and receives the agent's reply. Unrouted
+ * events are accepted but never reach the dispatcher.
  */
-export class WebhookBridgeAdapter implements InboundWebhookAdapter {
-  readonly bridge_id: string;
-
-  private inboundHandler: InboundHandler | null = null;
-  private statusHandler: StatusHandler | null = null;
-  private running = false;
-  private readonly recentIds = new Set<string>();
+export class WebhookBridgeAdapter extends InProcessBridgeAdapter implements InboundWebhookAdapter {
+  private readonly recentIds = createContentCache<boolean>(RECENT_LIMIT);
   /** Event type → unix ms it was last observed (drives `listChats`). */
   private readonly observedTypes = new Map<string, number>();
   /** Event type (remote id) → in-memory reply target from the latest routed delivery. */
   private readonly replyTargets = new Map<string, WebhookReplyTarget>();
 
-  constructor(bridge_id: string) {
-    this.bridge_id = bridge_id;
-  }
-
-  onInboundMessage(handler: InboundHandler): void {
-    this.inboundHandler = handler;
-  }
-
-  onStatusChange(handler: StatusHandler): void {
-    this.statusHandler = handler;
-  }
-
-  async start(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    this.statusHandler?.({ status: "connected" });
-  }
-
-  async stop(): Promise<void> {
-    if (!this.running) return;
-    this.running = false;
-    // Targets are per-process transport state: forget them so a stale or
-    // restarted device cannot receive a reply after the bridge stops.
+  // Forget per-process transport state so a stale device cannot receive a reply after stop.
+  protected onStop(): void {
     this.replyTargets.clear();
-    this.statusHandler?.({ status: "disconnected" });
   }
 
   /**
-   * POST the agent's reply to the callback target stored for this remote id.
-   * Throws when the target is unreachable or answers non-2xx (including a
-   * redirect, which is never followed) so the dispatcher records the failure.
+   * POST the agent's reply to the stored callback target. Throws when it is
+   * unreachable or answers non-2xx (redirects are never followed).
    */
   async sendText(remote_jid: string, text: string): Promise<void> {
     const target = this.replyTargets.get(remote_jid);
@@ -92,19 +56,13 @@ export class WebhookBridgeAdapter implements InboundWebhookAdapter {
       return;
     }
 
-    let response: Response;
-    try {
-      response = await this.postToReplyTarget(
-        target,
-        { type: "reply", bridge_id: this.bridge_id, remote_jid, text },
-        REPLY_TIMEOUT_MS,
-      );
-    } catch (err) {
-      throw new Error(
-        `webhook reply failed for ${remote_jid}: ${errorMessage(err)}`,
-        { cause: err },
-      );
-    }
+    const response = await this.postToReplyTarget(
+      target,
+      { type: "reply", bridge_id: this.bridge_id, remote_jid, text },
+      REPLY_TIMEOUT_MS,
+    ).catch((err: unknown) => {
+      throw new Error(`webhook reply failed for ${remote_jid}: ${errorMessage(err)}`, { cause: err });
+    });
     await this.drain(response);
     if (!response.ok) {
       throw new Error(`webhook reply failed for ${remote_jid}: HTTP ${response.status}`);
@@ -127,11 +85,7 @@ export class WebhookBridgeAdapter implements InboundWebhookAdapter {
     }
   }
 
-  /**
-   * Accept one validated event from the HTTP receiver, dedupe it, resolve its
-   * route, and hand it to the dispatcher fire-and-forget. Never awaits the
-   * agent run — the HTTP caller returns as soon as the event is queued.
-   */
+  /** Dedupe, route, and hand one validated event to the dispatcher without awaiting the run. */
   async deliverWebhookEvent(event: WebhookEvent): Promise<WebhookDeliveryResult> {
     if (!this.running || !this.inboundHandler) {
       return { accepted: false, duplicate: false, routed: false };
@@ -141,28 +95,27 @@ export class WebhookBridgeAdapter implements InboundWebhookAdapter {
     if (deliveryId !== null && this.recentIds.has(deliveryId)) {
       return { accepted: true, duplicate: true, routed: false };
     }
-    if (deliveryId !== null) this.remember(deliveryId);
-    this.observe(event.type);
+    if (deliveryId !== null) this.recentIds.set(deliveryId, true);
+    setBounded(this.observedTypes, event.type, Date.now(), CHAT_LIMIT);
 
-    // The route is the subscription/filter. Unrouted event types are still
-    // accepted, but never reach the dispatcher.
     const route = resolveRoute(this.bridge_id, event.type);
     if (!route) {
       return { accepted: true, duplicate: false, routed: false };
     }
 
-    // Only a routed delivery touches transport state: remember the target it
-    // carried, or clear the chat's target so a stale one cannot receive a
-    // later reply (telemetry deliveries carry no reply target).
+    // A routed delivery without a target clears the stored one so a stale target cannot get a later reply.
     if (event.reply) {
-      this.rememberReplyTarget(event.type, event.reply);
+      setBounded(this.replyTargets, event.type, {
+        url: event.reply.url,
+        token: event.reply.token ?? null,
+        deviceName: event.reply.deviceName ?? null,
+      }, REPLY_TARGET_LIMIT);
     } else {
       this.replyTargets.delete(event.type);
     }
 
     const senderName = event.reply?.deviceName ?? SENDER_NAME;
-    const handler = this.inboundHandler;
-    void Promise.resolve(handler({
+    this.dispatchDetached(this.inboundHandler, {
       remote_jid: event.type,
       push_name: senderName,
       chat_name: event.type,
@@ -174,12 +127,7 @@ export class WebhookBridgeAdapter implements InboundWebhookAdapter {
       is_group: false,
       participant_jid: null,
       role: event.role ?? "system",
-    })).catch((err) => {
-      console.error(
-        `[bridge ${this.bridge_id}] webhook event dispatch failed:`,
-        errorMessage(err),
-      );
-    });
+    }, "webhook event dispatch failed");
 
     return { accepted: true, duplicate: false, routed: true };
   }
@@ -211,36 +159,7 @@ export class WebhookBridgeAdapter implements InboundWebhookAdapter {
     return `Webhook event "${type}":\n\n${body}`;
   }
 
-  private observe(type: string): void {
-    // Re-insert so Map iteration order tracks recency; evict the oldest.
-    this.observedTypes.delete(type);
-    this.observedTypes.set(type, Date.now());
-    if (this.observedTypes.size <= CHAT_LIMIT) return;
-    const oldest = this.observedTypes.keys().next().value;
-    if (oldest !== undefined) this.observedTypes.delete(oldest);
-  }
-
-  private remember(deliveryId: string): void {
-    this.recentIds.add(deliveryId);
-    if (this.recentIds.size <= RECENT_LIMIT) return;
-    const oldest = this.recentIds.values().next().value;
-    if (oldest !== undefined) this.recentIds.delete(oldest);
-  }
-
-  private rememberReplyTarget(remoteJid: string, target: WebhookReplyTarget): void {
-    // Re-insert so Map iteration order tracks recency; evict the oldest.
-    this.replyTargets.delete(remoteJid);
-    this.replyTargets.set(remoteJid, {
-      url: target.url,
-      token: target.token ?? null,
-      deviceName: target.deviceName ?? null,
-    });
-    if (this.replyTargets.size <= REPLY_TARGET_LIMIT) return;
-    const oldest = this.replyTargets.keys().next().value;
-    if (oldest !== undefined) this.replyTargets.delete(oldest);
-  }
-
-  private postToReplyTarget(
+  private async postToReplyTarget(
     target: WebhookReplyTarget,
     payload: Record<string, unknown>,
     timeoutMs: number,
