@@ -251,7 +251,9 @@ function todoTool<S extends z.ZodObject, N extends string>(
  * `fullError` is set (list endpoints), otherwise with just `{ error }`.
  */
 async function graph<T>(path: string, init?: RequestInit, fullError = false): Promise<T> {
-  const data = (await graphFetch(path, init)) as { error?: string };
+  const raw = await graphFetch(path, init);
+  if (typeof raw === "string") throw new TypeError(`Unexpected non-JSON response from Microsoft Graph: ${raw.slice(0, 200)}`);
+  const data = raw as { error?: string };
   if (data.error) throw new ToolExit(JSON.stringify(fullError ? data : { error: data.error }));
   return data as T;
 }
