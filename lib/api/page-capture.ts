@@ -18,18 +18,11 @@ import { spillImagePart } from "@/lib/attachments/spill";
 import { errorMessage } from "@/lib/utils/error";
 import { validateBody } from "./responses";
 
-// 100KB UTF-8 cap on captured text. The LLM context window is the real
-// constraint; this cap exists to keep a runaway "<body>" pick from
-// trashing the conversation. See ADR-0018.
+// ADR-0018
 export const MAX_TEXT_BYTES = 100_000;
 
-// Hard cap on the inline element screenshot (base64 chars). 4 MB of
-// base64 ≈ 3 MB decoded — generous for a single cropped element while
-// still bounding the SQLite row and the LLM vision payload.
 export const MAX_SCREENSHOT_B64 = 4_000_000;
 
-// Preamble for the silent observer run: the capture is already persisted,
-// so the agent observes without replying (bridge silent/observer semantics).
 const SILENT_CAPTURE_PREAMBLE =
   "[Silent page capture — observer mode] " +
   "A web page was just captured to your context by the user's browser extension. " +
@@ -43,31 +36,18 @@ const Body = z.object({
   tagName: z.string().max(64).optional(),
   text: z.string(),
   capturedAt: z.string().datetime(),
-  // Optional "send to" agent picked in the extension popup.
   agent_id: z.string().min(1).max(200).optional(),
-  // Optional base64 PNG of the picked element (no data: URL prefix), cropped
-  // by the content script; attached to the user message as an image part.
   screenshot: z.string().regex(/^[A-Za-z0-9+/=]+$/).max(MAX_SCREENSHOT_B64).optional(),
   screenshotMediaType: z.string().regex(/^image\/[a-z0-9.+-]+$/).max(64).optional(),
 });
 
 function truncateUtf8(s: string, maxBytes: number): { text: string; truncated: boolean; originalBytes: number } {
   const original = Buffer.byteLength(s, "utf8");
-  if (original <= maxBytes) {
-    return { text: s, truncated: false, originalBytes: original };
-  }
-  // Trim to byte boundary by encoding then slicing then decoding without
-  // splitting a multibyte sequence. Buffer.toString("utf8") replaces an
-  // incomplete trailing sequence with U+FFFD, which is acceptable here.
+  if (original <= maxBytes) return { text: s, truncated: false, originalBytes: original };
   const buf = Buffer.from(s, "utf8").subarray(0, maxBytes);
   return { text: buf.toString("utf8"), truncated: true, originalBytes: original };
 }
 
-// Routing: the capture lands in the most recent thread of the explicit or
-// *default* agent (else the first configured agent), opening a fresh thread
-// when it has none; zero agents → 503. Scoping to one agent rather than "most
-// recent thread of any agent" keeps a stray reply on agent B from silently
-// retargeting future captures.
 interface PickResult {
   thread_id: string;
   agent_id: string;
@@ -139,10 +119,7 @@ export async function handlePageCapture(req: Request): Promise<Response> {
     hasScreenshot: Boolean(input.screenshot),
   });
 
-  // With a screenshot, persist the turn as ContentPart[] (text + image_ref),
-  // the shape the chat UI and agent runner expect for images. The base64 is
-  // spilled to `<dataDir>/files/` and the row stores only the ref (ADR-0065).
-  // Without one, keep the legacy string body.
+  // ADR-0065
   const screenshotPart: ContentPart | null = input.screenshot
     ? await spillImagePart({
         type: "image",
@@ -156,8 +133,6 @@ export async function handlePageCapture(req: Request): Promise<Response> {
 
   const msg = addMessage(thread_id, "user", storedContent, undefined, "page_capture");
 
-  // Fire-and-forget silent observer run; skip_persist_user_message avoids
-  // duplicating the message persisted above.
   void runAgentTurn({
     thread_id,
     queue_source: "extension",
@@ -194,8 +169,6 @@ export async function handlePageCapture(req: Request): Promise<Response> {
       status: 200,
       headers: {
         "content-type": "application/json",
-        // Echo back so the extension's preflight succeeds. The actual
-        // origin gate for this route is the loopback Host check above.
         "access-control-allow-origin": req.headers.get("origin") ?? "*",
         "access-control-allow-credentials": "false",
         "vary": "origin",

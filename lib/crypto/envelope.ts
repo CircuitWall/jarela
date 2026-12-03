@@ -1,7 +1,5 @@
 // AES-256-GCM envelope for at-rest secret storage (ADR-0005).
-// Wire format: `enc:v1:<base64url(iv[12] ‖ ciphertext ‖ tag[16])>`, with a
-// random IV per value. Unprefixed legacy values pass through
-// `decryptIfNeeded`, so a partially-migrated DB keeps working.
+// Wire format: `enc:v1:<base64url(iv[12] ‖ ciphertext ‖ tag[16])>`, random IV per value.
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { getMasterKey } from "./master-key";
@@ -24,13 +22,9 @@ export function encrypt(plaintext: string): string {
 }
 
 export function decrypt(envelope: string): string {
-  if (!isEncrypted(envelope)) {
-    throw new Error("decrypt() called on non-encrypted value");
-  }
+  if (!isEncrypted(envelope)) throw new Error("decrypt() called on non-encrypted value");
   const buf = Buffer.from(envelope.slice(PREFIX.length), "base64url");
-  if (buf.length < IV_LEN + TAG_LEN) {
-    throw new Error(`encrypted payload too short: ${buf.length} bytes`);
-  }
+  if (buf.length < IV_LEN + TAG_LEN) throw new Error(`encrypted payload too short: ${buf.length} bytes`);
   const iv = buf.subarray(0, IV_LEN);
   const tag = buf.subarray(buf.length - TAG_LEN);
   const ct = buf.subarray(IV_LEN, buf.length - TAG_LEN);
@@ -41,7 +35,6 @@ export function decrypt(envelope: string): string {
   return pt.toString("utf8");
 }
 
-// Legacy plaintext passes through; an unparseable envelope throws.
 export function decryptIfNeeded(value: string): string {
   return isEncrypted(value) ? decrypt(value) : value;
 }

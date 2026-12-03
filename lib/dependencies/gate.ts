@@ -1,11 +1,4 @@
-/**
- * Enable gate — the one place that decides whether a feature may be turned on
- * (ADR-0121). Satisfied (or `unverified`) dependencies proceed; missing
- * installable ones report `install_required` or install when `installMissing`
- * is set; operator-owned ones report `manual`; a refused or failed install
- * reports the observed reason, never a silent flip. `unverified` allows the
- * enable on purpose: an undecided probe must not block an explicit request.
- */
+// ADR-0121
 import { installDependencies, type InstallOutcome, type InstallOutcomeStatus } from "./install";
 import { resolveDependencies, type DependencyResolution, type DependencyTarget } from "./plan";
 

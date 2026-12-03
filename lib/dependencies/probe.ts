@@ -1,13 +1,3 @@
-/**
- * Dependency probes — "is this capability's dependency installed?". Mirrors
- * `lib/health/probe-cache.ts`: a 60 s TTL invalidated after installs,
- * single-flight refreshes, and an `unverified` verdict (which never hides a
- * tool) when a probe cannot decide, so a transient error cannot make an
- * agent's toolset disappear. The sync accessor refreshes in the background.
- *
- * Probes never install, spawn a shell, or run a binary; the only process fact
- * they read is `process.version` for `node-runtime`.
- */
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -38,11 +28,8 @@ function backgroundRefreshEnabled(): boolean {
   return process.env.NODE_ENV !== "test" || process.env.JARELA_ENABLE_DEPENDENCY_PROBE === "1";
 }
 
-/** Candidate npm global `node_modules` roots, most specific first. */
 function globalNodeModuleRoots(env: NodeJS.ProcessEnv): string[] {
   const exeDir = dirname(process.execPath);
-  // Version-managed installs (nvm, volta, asdf, n) keep global modules next
-  // to the running node binary.
   const roots = [join(exeDir, "node_modules"), join(exeDir, "..", "lib", "node_modules")];
   if (process.platform === "win32") {
     if (env.APPDATA) roots.push(join(env.APPDATA, "npm", "node_modules"));
@@ -111,15 +98,10 @@ function probeNodeRuntime(spec: DependencySpec): DependencyStatus {
 export interface ProbeOptions {
   force?: boolean;
   env?: NodeJS.ProcessEnv;
-  /** Pin PATH rules to a platform (tests, and future cross-platform audits). */
   platform?: NodeJS.Platform;
 }
 
-/** Run one probe, bypassing the cache only when `force` is set. */
-export async function probeDependency(
-  spec: DependencySpec,
-  options: ProbeOptions = {},
-): Promise<DependencyStatus> {
+export async function probeDependency(spec: DependencySpec, options: ProbeOptions = {}): Promise<DependencyStatus> {
   const key = dependencyKey(spec);
   if (!options.force) {
     const hit = cache.get(key);
@@ -142,7 +124,6 @@ export async function probeDependency(
   return result;
 }
 
-/** Probe several dependencies, deduped by key, in parallel. */
 export async function probeDependencies(
   specs: readonly DependencySpec[],
   options: ProbeOptions = {},
@@ -170,10 +151,6 @@ function scheduleRefresh(spec: DependencySpec): void {
   })();
 }
 
-/**
- * Synchronous read used by the tool catalog. Never blocks: an unknown or
- * expired entry returns `unverified` and refreshes in the background.
- */
 export function getCachedDependencyStatus(spec: DependencySpec): DependencyStatus {
   const hit = cache.get(dependencyKey(spec));
   if (!hit) {
@@ -184,7 +161,6 @@ export function getCachedDependencyStatus(spec: DependencySpec): DependencyStatu
   return hit.status;
 }
 
-/** Collapse a set of statuses into one readiness verdict. */
 export function summarizeDependencies(statuses: readonly DependencyStatus[]): DependencyReadiness {
   let unverified = false;
   for (const s of statuses) {
@@ -195,10 +171,7 @@ export function summarizeDependencies(statuses: readonly DependencyStatus[]): De
   return unverified ? "unverified" : "ready";
 }
 
-/** First required dependency that is missing, for user-facing messages. */
-export function firstMissingDependency(
-  statuses: readonly DependencyStatus[],
-): DependencyStatus | null {
+export function firstMissingDependency(statuses: readonly DependencyStatus[]): DependencyStatus | null {
   return statuses.find((s) => s.required && s.state === "missing") ?? null;
 }
 
@@ -210,7 +183,6 @@ export function anyMissingDependencyInstallable(statuses: readonly DependencySta
   return missingDependencies(statuses).some((s) => s.installable);
 }
 
-/** One-line, user-facing explanation for a blocking dependency. */
 export function missingDependencyMessage(status: DependencyStatus): string {
   const label = status.scope === "global" ? `${status.id} (global CLI)` : status.id;
   if (status.hint) return `${label} is missing (${status.state}). ${status.hint}`;
@@ -220,20 +192,17 @@ export function missingDependencyMessage(status: DependencyStatus): string {
   return `${label} is missing (${status.state}) and must be installed outside Jarela.`;
 }
 
-/** Drop cached results after an install/uninstall so the next read re-probes. */
 export function invalidateDependencyStatuses(key?: string): void {
   if (key) cache.delete(key);
   else cache.clear();
   resetExecutableCache();
 }
 
-/** @internal — test-only: pin a state without touching the filesystem. */
 export function _setDependencyStatusForTests(spec: DependencySpec, state: DependencyState): void {
   const installable = spec.kind === "node-package";
   cache.set(dependencyKey(spec), { status: status(spec, state, "test", installable), checkedAt: Date.now() });
 }
 
-/** @internal — test-only. */
 export function _resetDependencyCache(): void {
   cache.clear();
   inFlight.clear();

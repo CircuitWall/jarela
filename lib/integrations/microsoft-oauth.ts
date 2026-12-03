@@ -1,17 +1,15 @@
-// Ephemeral state store + shared auth helpers for the in-app Microsoft OAuth
-// flow. Mirrors lib/integrations/gmail-oauth.ts but targets the Microsoft
-// identity platform (v2.0, common tenant by default) and Microsoft Graph.
-//
-// /oauth/start stashes the user's client_id + client_secret under a random
-// `state` and returns the authorize URL; /oauth/callback exchanges the code
-// for a refresh_token (granted via `offline_access`) and persists the
-// integration. Flows are pinned to globalThis so dev HMR doesn't lose them.
-
 import { getIntegrationRaw } from "@/lib/stores/integrations";
 import { createOAuthFlowStore, type OAuthFlow } from "@/lib/utils/oauth-flow-store";
 import { parseJsonSafe } from "@/lib/utils/json";
 import { errorMessage } from "@/lib/utils/error";
-import { sanitizeOAuthInput, secretFingerprint } from "@/lib/utils/oauth-input";
+import {
+  createAccessTokenCache,
+  oauthErrorText,
+  postForm,
+  refreshCachedAccessToken,
+  sanitizeOAuthInput,
+  secretFingerprint,
+} from "@/lib/utils/oauth-input";
 
 export type { OAuthFlow };
 
@@ -21,26 +19,9 @@ export const createFlow = flowStore.create;
 export const getFlow = flowStore.get;
 export const updateFlow = flowStore.update;
 
-// `common` accepts personal and work/school accounts; power users can set
-// `consumers` or `organizations` via env (not surfaced in the UI).
 const TENANT = process.env.OUTLOOK_TENANT?.trim() || "common";
 const TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
 
-// Delegated Graph scopes the agent needs. Keep narrow:
-//   - offline_access  → required for a refresh_token (MS counterpart of
-//                       Google's access_type=offline).
-//   - User.Read       → used by the test endpoint to call /me.
-//   - Mail.ReadWrite  → search/read mail, create drafts, mark read,
-//                       move to folders (incl. DeletedItems).
-//   - Mail.Send       → send mail when the user explicitly asks for it.
-//   - Files.Read.All  → Microsoft Search over OneDrive/SharePoint files.
-//   - Sites.Read.All  → Microsoft Search over SharePoint lists and sites.
-//   - Calendars.ReadWrite → list/get/create/update/delete events on the
-//                           user's existing calendars.
-//   - Tasks.ReadWrite → list/get/create/update/complete/delete Microsoft
-//                       To Do tasks and lists (ms_todo_* tools).
-//   - People.Read     → resolve "who is X" / frequent contacts via
-//                       /me/people (ms_people_resolve tool).
 export const MICROSOFT_SCOPES = [
   "offline_access",
   "User.Read",
@@ -64,18 +45,12 @@ export function buildAuthorizeUrl(opts: {
     response_type: "code",
     response_mode: "query",
     scope: MICROSOFT_SCOPES.join(" "),
-    // Force consent so a returning user actually re-grants any newly-added
-    // scope (otherwise MS silently reuses the prior grant minus the new bit).
     prompt: "consent",
     state: opts.state,
   });
   return `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/authorize?${p.toString()}`;
 }
 
-// NOTE: Unlike Google, MS v2 endpoint **requires** the `scope` parameter on
-// every grant_type call (both authorization_code and refresh_token). Leaving
-// it out yields `AADSTS900144: The request body must contain the following
-// parameter: 'scope'.`. We always pass the full scope set.
 export async function exchangeCode(opts: {
   code: string;
   clientId: string;
@@ -92,16 +67,11 @@ export async function exchangeCode(opts: {
     grant_type: "authorization_code",
     scope: MICROSOFT_SCOPES.join(" "),
   });
-  const res = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: body.toString(),
-    signal: AbortSignal.timeout(30_000),
-  });
+  const res = await postForm(TOKEN_URL, body);
   const text = await res.text();
   const parsed = parseJsonSafe<Record<string, unknown>>(text, {});
   if (!res.ok) {
-    const err = (parsed["error_description"] || parsed["error"] || text || `HTTP ${res.status}`) as string;
+    const err = oauthErrorText(parsed, text, res.status);
     console.error(
       `[microsoft-oauth] token exchange rejected (${res.status}): ${err} | client_id ${secretFingerprint(clientId)} | client_secret ${secretFingerprint(clientSecret)}`,
     );
@@ -109,10 +79,6 @@ export async function exchangeCode(opts: {
   }
   return parsed as { refresh_token?: string; access_token?: string; expires_in?: number; scope?: string };
 }
-
-// ---------------------------------------------------------------------------
-// Shared Microsoft Graph auth (Outlook Mail + Calendar + future Graph scopes)
-// ---------------------------------------------------------------------------
 
 export interface MicrosoftAuth {
   client_id: string;
@@ -142,58 +108,24 @@ export function resolveMicrosoftAuth(): MicrosoftAuth | { error: string } {
   };
 }
 
-interface CachedAccessToken { token: string; expires_at: number }
-const accessTokenCache = new Map<string, CachedAccessToken>();
+const accessTokenCache = createAccessTokenCache();
 
-function cacheKey(auth: MicrosoftAuth): string {
-  return auth.refresh_token.slice(0, 20);
-}
-
-// Force-evict a cached access token (e.g. after a 401). The next call to
-// getMicrosoftAccessToken will refresh against the v2 token endpoint.
-function bustAccessToken(auth: MicrosoftAuth): void {
-  accessTokenCache.delete(cacheKey(auth));
-}
-
-export async function getMicrosoftAccessToken(
-  auth: MicrosoftAuth,
-): Promise<string | { error: string }> {
-  const key = cacheKey(auth);
-  const cached = accessTokenCache.get(key);
-  if (cached && cached.expires_at > Date.now() + 60_000) return cached.token;
-
-  const body = new URLSearchParams({
-    client_id: auth.client_id,
-    client_secret: auth.client_secret,
-    refresh_token: auth.refresh_token,
-    grant_type: "refresh_token",
-    // Required on the v2 endpoint even for refresh_token grants.
-    scope: MICROSOFT_SCOPES.join(" "),
+export function getMicrosoftAccessToken(auth: MicrosoftAuth): Promise<string | { error: string }> {
+  return refreshCachedAccessToken({
+    cache: accessTokenCache,
+    refreshToken: auth.refresh_token,
+    url: TOKEN_URL,
+    body: new URLSearchParams({
+      client_id: auth.client_id,
+      client_secret: auth.client_secret,
+      refresh_token: auth.refresh_token,
+      grant_type: "refresh_token",
+      scope: MICROSOFT_SCOPES.join(" "),
+    }),
+    label: "Microsoft OAuth refresh",
   });
-  try {
-    const res = await fetch(TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-      signal: AbortSignal.timeout(30_000),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      accessTokenCache.delete(key);
-      return { error: `Microsoft OAuth refresh failed (${res.status}): ${text.slice(0, 300)}` };
-    }
-    const parsed = JSON.parse(text) as { access_token?: string; expires_in?: number };
-    if (!parsed.access_token) return { error: "OAuth response missing access_token" };
-    const expires_at = Date.now() + (parsed.expires_in ?? 3000) * 1000;
-    accessTokenCache.set(key, { token: parsed.access_token, expires_at });
-    return parsed.access_token;
-  } catch (err) {
-    return { error: `Microsoft OAuth refresh threw: ${errorMessage(err)}` };
-  }
 }
 
-// Path-prefix → required Graph scope. Used to render helpful 403 messages
-// pointing the user at the exact scope they need to reconnect with.
 const SCOPE_HINTS: Array<{ prefix: string; scope: string }> = [
   { prefix: "/me/messages", scope: "Mail.ReadWrite" },
   { prefix: "/me/mailFolders", scope: "Mail.ReadWrite" },
@@ -231,16 +163,7 @@ function backoffFor(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 4000);
 }
 
-// Shared Graph fetch for the lib/tools/communications Microsoft tools.
-// Returns parsed JSON, `{ ok: true }` for 204, or `{ error, url? }`.
-//   - 401 → drop the cached token and retry once with a fresh one.
-//   - 429 / 503 → honour `Retry-After` (capped at 30s) or back off; up to 3 retries.
-//   - 403 → append a "reconnect with scope X" hint.
-export async function graphFetch(
-  auth: MicrosoftAuth,
-  path: string,
-  init?: RequestInit,
-): Promise<unknown> {
+export async function graphFetch(auth: MicrosoftAuth, path: string, init?: RequestInit): Promise<unknown> {
   let target: URL;
   try {
     target = path.startsWith("http")
@@ -280,7 +203,7 @@ export async function graphFetch(
 
     if (res.status === 401 && !triedReauth) {
       triedReauth = true;
-      bustAccessToken(auth);
+      accessTokenCache.delete(auth.refresh_token);
       continue;
     }
 
@@ -306,8 +229,6 @@ export async function graphFetch(
   }
 }
 
-// Follow @odata.nextLink (up to `maxPages`, default 5, to bound context cost)
-// and concatenate `value` arrays; returns the first page error unchanged.
 export async function graphPaged(
   auth: MicrosoftAuth,
   path: string,

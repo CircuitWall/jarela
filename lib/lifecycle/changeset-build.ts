@@ -1,9 +1,3 @@
-/**
- * Release-time changeset generation. Diffs the committed surface snapshot
- * (docs/adoption/surface-snapshot.json) against the current one and records
- * the prompt and tool deltas for the release version. Run through
- * `npm run release:changeset`; never imported by the running app.
- */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,7 +16,6 @@ export const SNAPSHOT_FILE = `${ADOPTION_DOCS_DIR}/surface-snapshot.json`;
 export const CHANGESETS_PAGE = `${ADOPTION_DOCS_DIR}/index.md`;
 const MAX_COMMITS = 40;
 
-/** Bullets under `### Adoption` in the version's CHANGELOG section. */
 export function extractAdoptionHints(changelog: string, version: string): string[] {
   const lines = changelog.split(/\r?\n/);
   const start = lines.findIndex((line) => new RegExp(`^## \\[?${version.replace(/\./g, "\\.")}\\]?(\\s|$)`).test(line));
@@ -156,20 +149,12 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
-/**
- * Records the changeset for `version` against the committed snapshot, then
- * moves the committed snapshot forward. Re-running for the same version
- * replaces that entry, diffing against the snapshot committed at the
- * predecessor's release tag.
- */
 export function writeReleaseChangeset(input: {
   root: string;
   version: string;
   nextSnapshot: SurfaceSnapshot;
   date: string;
-  /** Git ref the release is cut from, for commit subjects. Defaults to HEAD. */
   ref?: string;
-  /** Snapshot to diff against instead of the committed one (backfill). */
   previousSnapshot?: SurfaceSnapshot;
 }): ReleaseChangeset {
   const snapshotPath = join(input.root, SNAPSHOT_FILE);

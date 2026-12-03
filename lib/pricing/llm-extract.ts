@@ -49,10 +49,6 @@ interface LlmExtractEnvelope {
 
 function readEnvelope(text: string | null): LlmExtractEnvelope | null {
   if (!text) return null;
-  // Tolerate leading/trailing markdown fences or stray prose by extracting the
-  // first balanced JSON object. We don't run a full parser — pricing extractors
-  // are run on trusted internal calls, and a malformed payload just falls back
-  // to regex extraction.
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
   const candidate = (fenced ? fenced[1] : text).trim();
   const start = candidate.indexOf("{");
@@ -69,8 +65,6 @@ function normalizeRate(raw: number | null | undefined): number | null {
   if (raw == null) return null;
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) return null;
-  // Reject obviously bogus values (a per-1M token price above $1,000 almost
-  // certainly means the model misread a per-hour/per-image/per-seat number).
   if (n > 1000) return null;
   return n;
 }
@@ -104,15 +98,10 @@ function pickExtractorConfig() {
     }
     return getDefaultModelConfig();
   } catch {
-    // model-config store opens the SQLite DB on import. In unit-test runs
-    // the DB may not be initialised; treat that as "no extractor available".
     return null;
   }
 }
 
-// Trim source HTML to a single, dense plain-text view of the pricing table.
-// Strips scripts/styles, collapses whitespace, and hard-caps the payload so we
-// never ship a 500KB page to the LLM.
 export function preparePageForLlm(html: string): string {
   const plain = html
     .replace(/<script[\s\S]*?<\/script>/gi, " ")

@@ -1,6 +1,3 @@
-// Local store for tool-produced artifacts (generated images, downloads) under
-// <dataDir>/files/, served by GET /api/v1/files/[name] for the chat renderer.
-
 import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { getDataDir } from "@/lib/db/data-dir";
@@ -9,8 +6,7 @@ export const FILES_DIR = join(getDataDir(), "files");
 
 mkdirSync(FILES_DIR, { recursive: true });
 
-// Name must be a single path segment with no separators or "..". Callers
-// generate names from randomUUID() so this is mostly defense-in-depth.
+// Single path segment only: no separators or "..".
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 
 export function isSafeFileName(name: string): boolean {

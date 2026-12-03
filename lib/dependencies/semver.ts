@@ -1,11 +1,3 @@
-/**
- * Minimal semver range evaluation for `node-runtime` engine ranges (e.g.
- * `^24.15.0 || >=26.0.0`): `||`, whitespace-separated comparators, `^ ~ >= > <=
- * < =`, partial versions and `x`/`X`/`*` wildcards. Prerelease/build suffixes
- * are ignored; no `~>`/hyphen ranges. An unparseable range is invalid so the
- * probe reports `unverified` rather than "missing".
- */
-
 export interface ParsedVersion {
   major: number;
   minor: number;
@@ -33,10 +25,6 @@ export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
   return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
 }
 
-/**
- * Parse a range into alternatives (OR) of comparator groups (AND).
- * Returns null when the range is not understood.
- */
 export function parseRange(range: string): ParsedRange | null {
   const alternatives = range.split("||");
   if (alternatives.length === 0) return null;
@@ -55,7 +43,6 @@ export function parseRange(range: string): ParsedRange | null {
   return parsed.length > 0 ? parsed : null;
 }
 
-/** True when `version` satisfies `range`; false for invalid ranges. */
 export function satisfiesRange(version: string, range: string): boolean {
   const target = parseVersion(version);
   const parsed = parseRange(range);
@@ -84,7 +71,6 @@ function version(major: number, minor: number, patch: number): ParsedVersion {
   return { major, minor, patch };
 }
 
-/** Concrete prefix of a partial version; `null` entries are wildcards. */
 function partialOf(input: string): Array<number | null> | null {
   const parts = coreParts(input);
   if (!parts || parts.length === 0 || parts.length > 3) return null;
@@ -109,12 +95,10 @@ function concreteCount(nums: Array<number | null>): number {
   return count;
 }
 
-/** Lowest version covered by a partial version (`24.15` → 24.15.0). */
 function lowest(nums: Array<number | null>): ParsedVersion {
   return version(nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0);
 }
 
-/** Exclusive upper bound for the band a partial version denotes; also `~`'s bound. */
 function bandUpper(nums: Array<number | null>): ParsedVersion {
   const count = concreteCount(nums);
   if (count === 0) return version(Infinity, Infinity, Infinity);
@@ -155,12 +139,10 @@ function expandToken(token: string): Comparator[] | null {
     case ">=":
       return [{ op: ">=", version: low }];
     case ">":
-      // npm couples `>` with partial versions: `>24.15` means `>=24.16.0`.
       return isExact ? [{ op: ">", version: low }] : [{ op: ">=", version: bandUpper(partial) }];
     case "<":
       return [{ op: "<", version: low }];
     case "<=":
-      // `<=24.15` means `<24.16.0`.
       return isExact ? [{ op: "<=", version: low }] : [{ op: "<", version: bandUpper(partial) }];
     default:
       return null;

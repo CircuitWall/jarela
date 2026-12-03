@@ -1,7 +1,4 @@
-// One-time, idempotent migration that rewrites legacy plaintext values
-// in the four secret-bearing surfaces with `enc:v1:` envelopes
-// (ADR-0005). Safe to run on every boot — already-encrypted rows are
-// detected by the prefix and skipped.
+// ADR-0005: idempotent; already-encrypted rows are skipped.
 
 import type { DatabaseSync } from "node:sqlite";
 import { encrypt, isEncrypted } from "./envelope";
@@ -9,7 +6,6 @@ import { SENSITIVE_MEMORY_NAMESPACES } from "./sensitive";
 
 interface MemoryStoreRow { namespace: string; key: string; value: string }
 
-// Encrypt every plaintext `column` value in a name-keyed table.
 function encryptNamedRows(
   db: DatabaseSync,
   table: "model_configs" | "mcp_servers",
@@ -32,7 +28,6 @@ function encryptNamedRows(
 export function runCryptoMigration(db: DatabaseSync): void {
   let touched = 0;
 
-  // 1) memory_store rows in sensitive namespaces.
   const nsList = [...SENSITIVE_MEMORY_NAMESPACES];
   const placeholders = nsList.map(() => "?").join(",");
   const memoryRows = db
@@ -48,7 +43,6 @@ export function runCryptoMigration(db: DatabaseSync): void {
     touched++;
   }
 
-  // 2) model_configs.params and 3) mcp_servers.spec — every row.
   touched += encryptNamedRows(db, "model_configs", "params", now);
   touched += encryptNamedRows(db, "mcp_servers", "spec", now);
 

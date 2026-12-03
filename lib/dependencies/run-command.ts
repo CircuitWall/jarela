@@ -1,9 +1,3 @@
-/**
- * Process boundary for dependency installs, kept apart from `install.ts` so the
- * install decisions stay unit-testable (swapped via `_setInstallRunnerForTests`)
- * and the one place that spawns `npm` stays thin and auditable. argv arrays
- * only — never a shell string; captured stderr is bounded.
- */
 import spawn from "cross-spawn";
 
 export type CommandRunner = (command: string[], cwd: string | null, timeoutMs: number) => Promise<void>;

@@ -1,5 +1,3 @@
-// Global session registry, shared across Next.js module instances via Symbol.for.
-
 import { TerminalSession } from "./session";
 
 const REG_KEY = Symbol.for("@jarela/terminal-registry");
@@ -39,7 +37,6 @@ export function sessionCount(): number {
   return store().size;
 }
 
-/** Close sessions idle longer than ttlMs. Called by the scheduler tick. */
 export function evictIdleSessions(ttlMs: number): void {
   for (const [id, s] of store()) {
     if (s.isDead || s.idleMs > ttlMs) {

@@ -1,8 +1,4 @@
-// macOS keychain → PEM bundle export (ADR-0020). A TLS-intercepting
-// corporate proxy's root lands in the System/Login keychains via MDM or
-// manual install. We export those certs to one PEM file under the data dir
-// and point undici's `requestTls.ca` (live) and the launchd plist's
-// `NODE_EXTRA_CA_CERTS` (next restart) at it — no manual paste.
+// macOS keychain → PEM bundle export (ADR-0020).
 
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync, chmodSync } from "node:fs";
@@ -20,19 +16,15 @@ export interface KeychainExtractResult {
 const KEYCHAINS_TO_TRY = [
   "/Library/Keychains/System.keychain",
   "/System/Library/Keychains/SystemRootCertificates.keychain",
-  // login.keychain-db lives under each user's home; resolved at runtime.
 ];
 
 const PEM_BLOCK_RE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 
-// Deduped PEM blocks in first-seen order (pure parser; no fs / spawn).
 export function parseSecurityFindCertificate(stdout: string): string[] {
   const seen = new Set<string>();
   const blocks: string[] = [];
   const matches = stdout.match(PEM_BLOCK_RE) ?? [];
   for (const raw of matches) {
-    // Normalise line endings so a CR-different copy of the same cert
-    // doesn't slip past the dedupe.
     const normalised = raw.replace(/\r\n/g, "\n").trim();
     if (seen.has(normalised)) continue;
     seen.add(normalised);
@@ -41,12 +33,8 @@ export function parseSecurityFindCertificate(stdout: string): string[] {
   return blocks;
 }
 
-// Write all macOS trust-store certificates to <dataDir>/system-ca.pem.
-// Returns { error } off darwin: proceed without an injected bundle.
 export function extractSystemKeychainCAs(): KeychainExtractResult | { error: string } {
-  if (process.platform !== "darwin") {
-    return { error: "system trust extraction is macOS-only in v1" };
-  }
+  if (process.platform !== "darwin") return { error: "system trust extraction is macOS-only in v1" };
 
   const candidates = [...KEYCHAINS_TO_TRY, join(homedir(), "Library/Keychains/login.keychain-db")];
   const used: string[] = [];
@@ -55,7 +43,6 @@ export function extractSystemKeychainCAs(): KeychainExtractResult | { error: str
   for (const kc of candidates) {
     if (!existsSync(kc)) continue;
     try {
-      // -a = all matches, -p = PEM, restricted to this keychain. Fixed argv, no shell.
       const out = execFileSync(
         "/usr/bin/security",
         ["find-certificate", "-a", "-p", kc],
@@ -67,12 +54,10 @@ export function extractSystemKeychainCAs(): KeychainExtractResult | { error: str
         allPem.push(...blocks);
       }
     } catch (err) {
-      // Empty keychain or permission refusal: skip; partial extraction is fine.
       console.warn(`[jarela/keychain] could not read ${kc}: ${(err as Error).message}`);
     }
   }
 
-  // The same root commonly appears in System and SystemRootCertificates.
   const deduped = parseSecurityFindCertificate(allPem.join("\n"));
 
   if (deduped.length === 0) {
@@ -88,7 +73,6 @@ export function extractSystemKeychainCAs(): KeychainExtractResult | { error: str
     deduped.join("\n") +
     "\n";
   writeFileSync(pemPath, body, "utf8");
-  // Not secret, but user-scoped state: match the SQLite file's 0600.
   try { chmodSync(pemPath, 0o600); } catch { /* best-effort */ }
 
   return {

@@ -6,8 +6,6 @@ import {
   getAppShortName,
 } from "./app-config";
 
-// PWA manifest derived from the NEXT_PUBLIC_APP_* brand config, so overlays
-// rebrand without editing JSON. app/manifest.ts is the thin route wrapper.
 export function buildManifest(): MetadataRoute.Manifest {
   const icons = getAppIcons();
   return {
@@ -20,8 +18,6 @@ export function buildManifest(): MetadataRoute.Manifest {
     display_override: ["minimal-ui", "standalone"],
     background_color: "#09090b",
     theme_color: "#09090b",
-    // Not in Next's Manifest type, but valid per the Edge side-panel spec —
-    // carried over from the static manifest this replaced.
     ...({ edge_side_panel: { preferred_width: 480 } } as Record<string, unknown>),
     icons: [
       { src: icons.icon192, sizes: "192x192", type: "image/png", purpose: "any" },

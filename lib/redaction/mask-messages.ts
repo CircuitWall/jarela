@@ -1,6 +1,3 @@
-// Mask InvokeMessage[] payloads against a MaskContext, recording
-// per-payload summaries on the run context for the UI.
-
 import type { InvokeMessage, ContentPart } from "@/lib/tools/runtime/types";
 import { mergeSummaries, type MaskContext, type RedactionSummary } from "./mask";
 import { getMaskRunContext, recordSummary } from "./context";
@@ -25,8 +22,6 @@ export function maskContentWith(ctx: MaskContext, content: string | ContentPart[
   return { content: parts, summary: mergeSummaries(...summaries) };
 }
 
-// Mask JSON tool-call arguments so the provider doesn't see secrets the
-// model is passing forward from earlier tool outputs.
 function maskJsonArgs(ctx: MaskContext, jsonStr: string): { args: string; summary: RedactionSummary } {
   let parsed: unknown;
   try {
@@ -60,14 +55,10 @@ function maskMessageWith(ctx: MaskContext, m: InvokeMessage): { message: InvokeM
   return { message: masked, summary: mergeSummaries(...summaries) };
 }
 
-// Mask an InvokeMessage[] payload against an explicit MaskContext without
-// recording run summaries. Used by background model calls.
 export function maskInvokeMessagesWith(ctx: MaskContext, messages: InvokeMessage[]): InvokeMessage[] {
   return messages.map((m) => maskMessageWith(ctx, m).message);
 }
 
-// Mask against the current run, recording summaries keyed by index + role
-// so the UI can attribute what was held back to the right bubble.
 export function maskInvokeMessages(messages: InvokeMessage[]): InvokeMessage[] {
   const run = getMaskRunContext();
   if (!run) return messages;

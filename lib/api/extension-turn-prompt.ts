@@ -1,8 +1,3 @@
-// Browser-extension turn message (refine / fill / rewrite_clipboard).
-// `composePrompt` lives next to the server handler so the format is
-// authored once. `parseExtensionTurn` reverses it for the chat UI so the
-// user bubble can show a tight collapsible card instead of raw text.
-
 import { z } from "zod";
 
 export const ExtensionActionEnum = z.enum(["refine", "fill", "rewrite_clipboard"]);
@@ -25,10 +20,6 @@ export function composePrompt(action: ExtensionAction, input: ExtensionPromptInp
       : "[Extension rewrite to clipboard turn] Rewrite ONLY the text under 'Selected context:' according to the instruction. Ignore any URL/title/heading hints — they are NOT the rewrite target. Return ONLY the rewritten text, no commentary, no quotes, no labels.";
 
   const lines = [header, `Instruction: ${input.instruction}`];
-  // rewrite_clipboard is intentionally selection-sovereign: the selection IS
-  // the input. Page metadata adds noise and the model has been observed
-  // echoing the page H1/H2 as the "rewrite" instead of operating on the
-  // selection. Strip every page hint for this action.
   if (action !== "rewrite_clipboard") {
     if (input.url) lines.push(`URL: ${input.url}`);
     if (input.title) lines.push(`Title: ${input.title}`);

@@ -1,9 +1,4 @@
-/**
- * Dependency plans — turn an enabling target (`tool:`, `integration:`,
- * `package:`, `manifest:`, `mcp:`, `runtime:` + id) into "what is missing, and
- * what would fix it". The plan is pure data: probe results plus the exact argv
- * Jarela would run. Nothing here installs — see `install.ts` and ADR-0121.
- */
+// ADR-0121
 import { getManifest as getIntegrationManifest } from "@/lib/integrations/registry";
 import { getMcpServer } from "@/lib/stores/mcp-servers";
 import { defaultPackageDependencies } from "@/lib/tools/packages/default-packages";
@@ -33,9 +28,7 @@ export type DependencyPlanStatus = "ready" | "unverified" | "install_required" |
 export interface InstallStep {
   dependency: DependencyStatus;
   spec: DependencySpec;
-  /** Full argv, including the manager name. Never run through a shell. */
   command: string[];
-  /** Working directory, or null for global installs. */
   cwd: string | null;
   publisher: string;
   allowlisted: boolean;
@@ -88,10 +81,6 @@ function mcpDependencies(name: string): DependencySpec[] {
   ];
 }
 
-/**
- * Dependency declarations for a target. Unknown ids resolve to `[]`, which the
- * caller reports as `unknown_target` rather than "ready".
- */
 export function specsForTarget(target: DependencyTarget): DependencySpec[] | null {
   switch (target.kind) {
     case "tool": {
@@ -116,8 +105,6 @@ export function specsForTarget(target: DependencyTarget): DependencySpec[] | nul
     }
     case "runtime": {
       // On-demand runtimes belong to no single tool or integration (ADR-0122).
-      // Only catalogue entries are installable this way, so the target cannot
-      // be used to pull an arbitrary allowlisted package.
       const entry = findOptionalPackage(target.id);
       return entry ? [entry.spec] : null;
     }
@@ -128,11 +115,7 @@ function specWithVersion(spec: DependencySpec): string {
   return spec.version ? `${spec.id}@${spec.version}` : spec.id;
 }
 
-/** The argv Jarela would run for one dependency, or null when manual. */
-export function buildInstallStep(
-  spec: DependencySpec,
-  status: DependencyStatus,
-): InstallStep | null {
+export function buildInstallStep(spec: DependencySpec, status: DependencyStatus): InstallStep | null {
   if (spec.kind !== "node-package") return null;
   const scope = spec.scope ?? "managed";
   const command = ["npm", "install", scope === "global" ? "-g" : "--save", "--no-fund", "--no-audit", specWithVersion(spec)];
@@ -148,7 +131,6 @@ export function buildInstallStep(
 }
 
 export interface ResolveOptions {
-  /** Bypass the probe cache (used right before/after an install). */
   force?: boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;

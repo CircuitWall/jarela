@@ -1,6 +1,4 @@
 "use client";
-// Global loading-state store: components register as busy and the single
-// top-level progress bar shows while the aggregate count is > 0.
 import { useEffect, useState } from "react";
 
 let activeCount = 0;
@@ -10,7 +8,6 @@ function notify() {
   for (const l of listeners) l(activeCount);
 }
 
-// Returns a cleanup function — call it when work finishes (or on effect unmount).
 export function startLoading(): () => void {
   activeCount += 1;
   notify();
@@ -23,17 +20,12 @@ export function startLoading(): () => void {
   };
 }
 
-// Registers while `active` is true; unregisters when it flips false or on unmount.
 export function useTrackLoading(active: boolean): void {
   useEffect(() => {
     if (!active) return;
     return startLoading();
   }, [active]);
 }
-
-// Activity label channel, independent of the loading count: callers push a
-// human-readable "what's happening" label (e.g. "using web_search") onto a
-// stack and the header renders the top entry.
 
 interface ActivitySlot { id: number; label: string; inflightTools: number }
 
@@ -43,8 +35,6 @@ const activityListeners = new Set<(state: ActivityState) => void>();
 
 export interface ActivityState {
   label: string | null;
-  // Tools currently executing. The header ring pauses its drain while this
-  // is non-zero, mirroring the wall-clock accounting in run-registry.
   inflightTools: number;
 }
 
@@ -60,8 +50,6 @@ function notifyActivity() {
   for (const l of activityListeners) l(top);
 }
 
-// Push a label and return handles for the same slot; updates keep the stack
-// position so layered activities don't reorder.
 export function pushActivity(label: string): {
   set: (next: string) => void;
   setInflightTools: (n: number) => void;
@@ -101,9 +89,6 @@ export function useActivity(): ActivityState {
   return state;
 }
 
-// Surface a labelled activity for as long as `active` holds. Lets load states
-// (history, agent config, profile) report in the header rather than squatting
-// in the composer placeholder, which should describe what typing will do.
 export function useActivityWhile(active: boolean, label: string): void {
   useEffect(() => {
     if (!active) return;

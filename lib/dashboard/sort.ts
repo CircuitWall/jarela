@@ -1,6 +1,3 @@
-// Pure sort + filter helpers for dashboard report panels. Extracted from the
-// React component so each rule can be table-tested without rendering.
-
 import { detectModelFunctionality } from "./classify";
 
 export type ModelSort =
@@ -48,10 +45,7 @@ function confidenceRank(c: Confidence): number {
   return c === "high" ? 3 : c === "medium" ? 2 : 1;
 }
 
-export function filterModelRates<T extends ModelRateRow>(
-  rows: ReadonlyArray<T>,
-  filter: ModelFilter,
-): T[] {
+export function filterModelRates<T extends ModelRateRow>(rows: ReadonlyArray<T>, filter: ModelFilter): T[] {
   const query = (filter.search ?? "").trim().toLowerCase();
   return rows.filter((row) => {
     if (filter.vendor && filter.vendor !== "all" && row.provider !== filter.vendor) return false;
@@ -71,7 +65,6 @@ type RateComparator = (a: ModelRateRow, b: ModelRateRow) => number;
 
 const INF = Number.POSITIVE_INFINITY;
 
-// Confidence sorts fall back to model id on ties; every other sort returns its own result.
 const MODEL_COMPARATORS: Partial<Record<ModelSort, RateComparator>> = {
   model_desc: (a, b) => b.model_id.localeCompare(a.model_id),
   input_desc: (a, b) => (b.input_per_1m_usd ?? -1) - (a.input_per_1m_usd ?? -1),
@@ -82,10 +75,7 @@ const MODEL_COMPARATORS: Partial<Record<ModelSort, RateComparator>> = {
   confidence_asc: (a, b) => confidenceRank(a.confidence) - confidenceRank(b.confidence),
 };
 
-export function sortModelRates<T extends ModelRateRow>(
-  rows: ReadonlyArray<T>,
-  sort: ModelSort,
-): T[] {
+export function sortModelRates<T extends ModelRateRow>(rows: ReadonlyArray<T>, sort: ModelSort): T[] {
   const compare = MODEL_COMPARATORS[sort];
   const tieBreaks = !compare || sort.startsWith("confidence");
   return [...rows].sort((a, b) => {
@@ -95,9 +85,7 @@ export function sortModelRates<T extends ModelRateRow>(
   });
 }
 
-export function groupModelRatesByVendor<T extends ModelRateRow>(
-  rows: ReadonlyArray<T>,
-): Array<[string, T[]]> {
+export function groupModelRatesByVendor<T extends ModelRateRow>(rows: ReadonlyArray<T>): Array<[string, T[]]> {
   const grouped = new Map<string, T[]>();
   for (const row of rows) {
     const arr = grouped.get(row.provider) ?? [];
@@ -107,10 +95,7 @@ export function groupModelRatesByVendor<T extends ModelRateRow>(
   return [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 }
 
-export function sortTools<T extends ToolRow>(
-  rows: ReadonlyArray<T>,
-  sort: ToolSort,
-): T[] {
+export function sortTools<T extends ToolRow>(rows: ReadonlyArray<T>, sort: ToolSort): T[] {
   return [...rows].sort((a, b) => {
     if (sort === "calls_desc") {
       if (b.call_count !== a.call_count) return b.call_count - a.call_count;

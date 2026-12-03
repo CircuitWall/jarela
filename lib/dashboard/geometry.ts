@@ -1,12 +1,4 @@
-// SVG arc geometry helper for donut/pie charts.
-
-export function arcPath(
-  cx: number,
-  cy: number,
-  r: number,
-  startAngle: number,
-  endAngle: number,
-): string {
+export function arcPath(cx: number, cy: number, r: number, startAngle: number, endAngle: number): string {
   if (!(endAngle > startAngle)) return "";
   const x1 = cx + r * Math.cos(startAngle);
   const y1 = cy + r * Math.sin(startAngle);

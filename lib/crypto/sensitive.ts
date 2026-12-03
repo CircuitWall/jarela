@@ -1,7 +1,4 @@
-// Sensitive namespaces in `memory_store` whose `value` column holds
-// secret material that must be encrypted at rest (ADR-0005).
-//
-// Centralised here so stores and the migration agree on the same list.
+// Memory namespaces whose values must be encrypted at rest (ADR-0005).
 
 export const SENSITIVE_MEMORY_NAMESPACES: ReadonlySet<string> = new Set([
   "integrations",         // Atlassian / Gmail OAuth / Gemini keys

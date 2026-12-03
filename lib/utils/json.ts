@@ -1,4 +1,3 @@
-// JSON.parse with a fallback for malformed input (e.g. an HTML 502 page).
 export function parseJsonSafe<T>(text: string, fallback: T): T;
 export function parseJsonSafe<T>(text: string): T | undefined;
 export function parseJsonSafe<T>(text: string, fallback?: T): T | undefined {

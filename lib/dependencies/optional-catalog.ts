@@ -1,8 +1,4 @@
-/**
- * Catalogue of optional, on-demand packages (ADR-0122): per category, what can
- * be installed later, its size, and what works without it. Also the allowlist
- * for the `runtime:<id>` target. List only genuinely optional packages.
- */
+// ADR-0122
 import { DependencySpecSchema, type DependencySpec } from "./schema";
 
 export const OPTIONAL_PACKAGE_CATEGORIES = ["embeddings", "agent-runtimes", "messaging", "connectors"] as const;
@@ -17,21 +13,16 @@ export const OPTIONAL_PACKAGE_CATEGORY_LABELS: Record<OptionalPackageCategory, s
 };
 
 export interface OptionalPackageEntry {
-  /** npm package name; also the id of the `runtime:<id>` target. */
   id: string;
   category: OptionalPackageCategory;
   label: string;
-  /** One line: what installing it turns on. */
   summary: string;
-  /** What keeps working (or degrades) while it is not installed. */
   withoutIt: string;
-  /** Approximate installed size in MB, measured on a development checkout. */
   sizeMb: number;
   docsUrl?: string;
   spec: DependencySpec;
 }
 
-/** A managed npm package entry: its id, npm docs page, and dependency spec. */
 function managedPackage(id: string, hint: string): Pick<OptionalPackageEntry, "id" | "docsUrl" | "spec"> {
   return {
     id,
@@ -40,10 +31,7 @@ function managedPackage(id: string, hint: string): Pick<OptionalPackageEntry, "i
   };
 }
 
-/**
- * Measured sizes (ADR-0122). Keep `sizeMb` in whole megabytes so the UI can
- * say "≈426 MB" without implying false precision.
- */
+// ADR-0122
 export const OPTIONAL_PACKAGES: readonly OptionalPackageEntry[] = [
   {
     ...managedPackage("@huggingface/transformers", "Install local embeddings from Settings → Tools → Packages."),

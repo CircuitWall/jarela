@@ -1,6 +1,3 @@
-// Heuristic model-functionality classifier driving the dashboard's
-// functionality filter. Pure so it can be exercised with table-driven tests.
-
 export type ModelFunctionality =
   | "embeddings"
   | "reranking"

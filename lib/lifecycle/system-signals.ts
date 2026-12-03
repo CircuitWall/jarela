@@ -13,7 +13,6 @@ export function runtimeInstanceId(): string {
   return getOrCreateGlobal("__jarela_runtime_instance_id", randomUUID);
 }
 
-/** Signal ownership fields for an existing thread, or null when it is unknown. */
 function threadOwner(threadId: unknown): { agentId: string; threadId: string; originInstance: string } | null {
   if (typeof threadId !== "string") return null;
   const thread = getThread(threadId);
@@ -25,11 +24,6 @@ export function recordThreadSignal(threadId: unknown, kind: SystemSignalKind, op
   if (owner) emitSystemSignal({ kind, operationId, ...owner, payload });
 }
 
-/**
- * One MCP server's toolset change on reconnect. Agents are matched through the
- * exact `before`/`after` name sets, not a name prefix, so an aliased or renamed
- * tool still targets the agents that select it.
- */
 export interface ToolsetChangeNotice {
   server: string;
   added: string[];
@@ -42,9 +36,7 @@ const MAX_SERVER_CHARS = 100;
 const MAX_TOOL_LIST_CHARS = 900;
 const MAX_MESSAGE_CHARS = 1000;
 const MAX_MESSAGE_LIST_CHARS = 200;
-// lib/stores/system-signals' payloadSchema rejects JSON longer than this.
 const MAX_PAYLOAD_CHARS = 2000;
-// Reserve room for JSON escaping of list contents and server names.
 const PAYLOAD_SAFETY_CHARS = 32;
 
 function truncateChars(value: string, maxChars: number): string {
@@ -71,7 +63,6 @@ function buildToolsetChangeMessage(server: string, added: string, removed: strin
   return truncateChars(message, MAX_MESSAGE_CHARS);
 }
 
-/** Split a shared character budget between two tool lists in proportion to their sizes. */
 function splitListBudget(added: string, removed: string, budget: number): [string, string] {
   const total = added.length + removed.length;
   if (total <= budget) return [added, removed];
@@ -79,11 +70,6 @@ function splitListBudget(added: string, removed: string, budget: number): [strin
   return [truncateChars(added, addedBudget), truncateChars(removed, budget - addedBudget)];
 }
 
-/**
- * Bound every field to the store payload contract: the message keeps its full
- * guidance; only the lists (and the samples it embeds) shrink to fit
- * `MAX_PAYLOAD_CHARS`.
- */
 function buildToolsetChangePayload(change: ToolsetChangeNotice): SignalPayload {
   const server = truncateChars(change.server, MAX_SERVER_CHARS);
   let added = truncateChars(formatToolNames(change.added), MAX_TOOL_LIST_CHARS);
@@ -100,11 +86,6 @@ function buildToolsetChangePayload(change: ToolsetChangeNotice): SignalPayload {
   return { server, added, removed, added_count: addedCount, removed_count: removedCount, message };
 }
 
-/**
- * Record a durable, non-waking `configuration.tools_changed` signal on the
- * thread of each agent whose selected tools intersect a change's toolsets.
- * One failing agent or signal never aborts the batch.
- */
 export function recordToolsetChangesForAgents(changes: readonly ToolsetChangeNotice[]): void {
   if (changes.length === 0) return;
   let agents: ReturnType<typeof listAgentConfigs>;

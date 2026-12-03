@@ -1,6 +1,3 @@
-// Imperative in-app confirmation. Replaces window.confirm so every
-// destructive or discard prompt looks and behaves the same (and works in an
-// installed PWA, where native dialogs are jarring or suppressed).
 import { useSyncExternalStore } from "react";
 
 export interface ConfirmOptions {
@@ -8,7 +5,6 @@ export interface ConfirmOptions {
   title?: string;
   confirmLabel?: string;
   cancelLabel?: string;
-  /** Red confirm button; initial focus lands on Cancel. */
   destructive?: boolean;
 }
 
@@ -25,7 +21,6 @@ function emit() {
   for (const l of listeners) l();
 }
 
-/** Resolves true on confirm, false on cancel / backdrop / Escape. */
 export function confirmAction(options: ConfirmOptions): Promise<boolean> {
   return new Promise((resolve) => {
     queue = [...queue, { ...options, id: nextId++, resolve }];

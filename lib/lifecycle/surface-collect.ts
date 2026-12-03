@@ -1,9 +1,3 @@
-/**
- * Collects the live model-facing surface (see surface-snapshot.ts). Imports
- * the agent runtime, so callers must point JARELA_DB_DIR at a scratch
- * directory first. Used only by the release changeset generator and its
- * tests — never by the running app.
- */
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { allBuiltins } from "@/lib/tools";
 import { listStaticPrompts } from "@/lib/agents/prompt-registry";
@@ -17,7 +11,6 @@ import {
 } from "./surface-snapshot";
 
 const SYSTEM_PROMPT_SOURCE = "lib/agents/prepare/system-prompt.ts";
-/** Richest variant first so shared sections keep their fullest form. */
 const VARIANT_PRIORITY = ["pinned-tools-all-bound", "delivery-channel", "proxy-only-and-provider-cap", "minimal-agent"];
 
 function sortedRecord<T>(record: Record<string, T>): Record<string, T> {

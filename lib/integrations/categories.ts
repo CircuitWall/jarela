@@ -1,9 +1,3 @@
-// Persona → integration-category filter. Showing every integration to every
-// user overwhelms first boot, so each usage profile selects a small,
-// conservative discovery filter ("home" still gets LLM keys, "work" the
-// office toolbelt; "dev" and "custom" see everything). Saved credentials
-// stay visible regardless.
-
 import type { IntegrationCategory } from "@/lib/stores/integrations";
 import type { UsageProfile } from "@/lib/agents/usage-profile";
 import type { IntegrationDefinition, IntegrationStatus } from "@/api/types";

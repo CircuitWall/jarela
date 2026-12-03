@@ -1,13 +1,7 @@
-// Ephemeral state store + shared auth helpers for the in-app Atlassian OAuth
-// flow, mirroring lib/integrations/gmail-oauth.ts and microsoft-oauth.ts:
-// /oauth/start stashes client_id + client_secret under a random `state` and
-// returns the authorize URL; /oauth/callback exchanges the code and persists
-// the integration. Flows are pinned to globalThis so dev HMR doesn't lose them.
-
 import { createOAuthFlowStore, type OAuthFlow } from "@/lib/utils/oauth-flow-store";
 import { parseJsonSafe } from "@/lib/utils/json";
 import { errorMessage } from "@/lib/utils/error";
-import { sanitizeOAuthInput, secretFingerprint } from "@/lib/utils/oauth-input";
+import { createAccessTokenCache, oauthErrorText, sanitizeOAuthInput, secretFingerprint } from "@/lib/utils/oauth-input";
 
 export type { OAuthFlow };
 
@@ -17,8 +11,6 @@ export const createFlow = flowStore.create;
 export const getFlow = flowStore.get;
 export const updateFlow = flowStore.update;
 
-// Read + write Jira and Confluence plus profile; offline_access yields a
-// refresh_token for long-lived sessions.
 export const ATLASSIAN_SCOPES = [
   "manage:jira-project",
   "manage:jira-configuration",
@@ -75,8 +67,6 @@ export function buildAuthorizeUrl(opts: {
   return `https://auth.atlassian.com/authorize?${p.toString()}`;
 }
 
-// POST a grant to Atlassian's OAuth token endpoint; throws the provider's
-// error description on rejection.
 async function postTokenGrant<T>(
   grant: Record<string, string>,
   clientIdInput: string,
@@ -94,11 +84,7 @@ async function postTokenGrant<T>(
   const text = await res.text();
   const parsed = parseJsonSafe<Record<string, unknown>>(text, {});
   if (!res.ok) {
-    const err =
-      (parsed["error_description"] as string) ||
-      (parsed["error"] as string) ||
-      text ||
-      `HTTP ${res.status}`;
+    const err = oauthErrorText(parsed, text, res.status);
     console.error(
       `[atlassian-oauth] token ${action} rejected (${res.status}): ${err} | client_id ${secretFingerprint(clientId)}`,
     );
@@ -107,7 +93,6 @@ async function postTokenGrant<T>(
   return parsed as T;
 }
 
-// Exchange the authorization code for an access_token + refresh_token.
 export async function exchangeCode(opts: {
   code: string;
   clientId: string;
@@ -127,7 +112,6 @@ export async function exchangeCode(opts: {
   );
 }
 
-// Use refresh_token to get a new access_token when the current one expires.
 export async function refreshAccessToken(opts: {
   clientId: string;
   clientSecret: string;
@@ -154,13 +138,10 @@ async function fetchAtlassianJson<T>(url: string, what: string, accessToken: str
     signal: AbortSignal.timeout(15_000),
   });
   const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`Failed to fetch ${what}: ${res.status} ${text.slice(0, 200)}`);
-  }
+  if (!res.ok) throw new Error(`Failed to fetch ${what}: ${res.status} ${text.slice(0, 200)}`);
   return JSON.parse(text) as T;
 }
 
-// Accessible Atlassian resources (cloud sites) for the token, with cloud IDs.
 export async function getAccessibleResources(
   accessToken: string,
 ): Promise<Array<{ id: string; url: string; name: string; scopes: string[]; avatarUrl: string }>> {
@@ -171,15 +152,9 @@ export async function getAccessibleResources(
   );
 }
 
-export async function getUserInfo(
-  accessToken: string,
-): Promise<{ name: string; email: string; account_id: string }> {
+export async function getUserInfo(accessToken: string): Promise<{ name: string; email: string; account_id: string }> {
   return fetchAtlassianJson("https://api.atlassian.com/me", "user info", accessToken);
 }
-
-// ---------------------------------------------------------------------------
-// Shared Atlassian Cloud auth helpers
-// ---------------------------------------------------------------------------
 
 export interface AtlassianAuth {
   client_id: string;
@@ -188,24 +163,15 @@ export interface AtlassianAuth {
   cloud_id?: string;
 }
 
-// Token cache — shared by the Atlassian Graph / Jira / Confluence tools that
-// need a live bearer token without hitting the refresh endpoint every call.
-interface CachedAccessToken {
-  token: string;
-  expires_at: number;
-}
-const accessTokenCache = new Map<string, CachedAccessToken>();
+const accessTokenCache = createAccessTokenCache();
 
 export function bustAccessToken(auth: AtlassianAuth): void {
-  accessTokenCache.delete(auth.refresh_token.slice(0, 20));
+  accessTokenCache.delete(auth.refresh_token);
 }
 
-export async function getAtlassianAccessToken(
-  auth: AtlassianAuth,
-): Promise<string | { error: string }> {
-  const key = auth.refresh_token.slice(0, 20);
-  const cached = accessTokenCache.get(key);
-  if (cached && cached.expires_at > Date.now() + 60_000) return cached.token;
+export async function getAtlassianAccessToken(auth: AtlassianAuth): Promise<string | { error: string }> {
+  const cached = accessTokenCache.get(auth.refresh_token);
+  if (cached) return cached;
 
   try {
     const tok = await refreshAccessToken({
@@ -213,34 +179,19 @@ export async function getAtlassianAccessToken(
       clientSecret: auth.client_secret,
       refreshToken: auth.refresh_token,
     });
-    const expires_at = Date.now() + (tok.expires_in ?? 3600) * 1000;
-    accessTokenCache.set(key, { token: tok.access_token, expires_at });
+    accessTokenCache.set(auth.refresh_token, tok.access_token, tok.expires_in ?? 3600);
     return tok.access_token;
   } catch (err) {
     return { error: `Atlassian OAuth refresh failed: ${errorMessage(err)}` };
   }
 }
 
-// Generic authed fetch for Atlassian REST APIs. Resolves an access token,
-// attaches it as a Bearer header, and returns parsed JSON or an error shape.
-export async function atlassianFetch(
-  auth: AtlassianAuth,
-  pathOrUrl: string,
-  init?: RequestInit,
-): Promise<unknown> {
+export async function atlassianFetch(auth: AtlassianAuth, pathOrUrl: string, init?: RequestInit): Promise<unknown> {
   const token = await getAtlassianAccessToken(auth);
   if (typeof token !== "string") return token;
 
-  let url: string;
-  if (pathOrUrl.startsWith("http")) {
-    url = pathOrUrl;
-  } else {
-    // Default to Jira/Confluence via the cloud gateway.
-    const base = auth.cloud_id
-      ? `https://api.atlassian.com/ex/jira/${auth.cloud_id}`
-      : "https://api.atlassian.com";
-    url = `${base}${pathOrUrl}`;
-  }
+  const base = auth.cloud_id ? `https://api.atlassian.com/ex/jira/${auth.cloud_id}` : "https://api.atlassian.com";
+  const url = pathOrUrl.startsWith("http") ? pathOrUrl : `${base}${pathOrUrl}`;
 
   try {
     const res = await fetch(url, {
@@ -255,9 +206,7 @@ export async function atlassianFetch(
     });
     if (res.status === 204) return { ok: true };
     const text = await res.text();
-    if (!res.ok) {
-      return { error: `Atlassian ${res.status}: ${text.slice(0, 500)}`, url };
-    }
+    if (!res.ok) return { error: `Atlassian ${res.status}: ${text.slice(0, 500)}`, url };
     try {
       return JSON.parse(text);
     } catch {

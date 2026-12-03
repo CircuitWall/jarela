@@ -1,9 +1,3 @@
-// Pure probe functions: hit the cheapest authoritative vendor endpoint for a
-// configured integration or LLM provider and return a structured
-// `HealthResult`. Used by /api/v1/integrations/[name]/test, the periodic
-// runner (./runner.ts, which owns cooldown/notifications) and /api/v1/health.
-// Each probe is light enough to poll every few minutes without burning quota.
-
 import { resolvePackageAuth } from "@/lib/tools/runtime/auth-registry";
 import { spawnSync } from "node:child_process";
 import { errorMessageWithCause as describeError } from "@/lib/utils/error";
@@ -11,9 +5,6 @@ import { invalidCloudIdMessage, isAtlassianCloudId } from "@/lib/integrations/at
 
 type AtlassianAuth = { url?: string; email?: string; apiToken?: string; accessToken?: string; cloudId?: string };
 type JiraAlignAuth = { url: string; apiToken: string };
-// Register the default package auth resolvers before the first probe (the
-// scheduler can probe before any tool call loads builtins.ts). Skipped during
-// `next build`, where parallel workers would race on the SQLite migration lock.
 import { registerDefaultPackages } from "@/lib/tools/packages/default-packages";
 if (process.env.NEXT_PHASE !== "phase-production-build") {
   registerDefaultPackages();
@@ -63,9 +54,6 @@ export interface HealthResult {
   ok: boolean;
   error?: string;
   detail?: Record<string, unknown>;
-  // Distinguishes "credentials missing" from "credentials rejected" so the
-  // runner can stay silent for the former (operator never configured the
-  // integration) while alerting on the latter (configured but broken).
   status: "ok" | "unconfigured" | "auth_failed" | "transient" | "error";
 }
 
@@ -85,8 +73,8 @@ function probeError(error: string): HealthResult {
   return { ok: false, status: "error", error };
 }
 
-function probeSignal(timeoutMs: number): AbortSignal {
-  return AbortSignal.timeout(timeoutMs);
+function probeFetch(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(DEFAULT_PROBE_TIMEOUT_MS) });
 }
 
 async function responseError(label: string, res: Response): Promise<HealthResult> {
@@ -94,14 +82,6 @@ async function responseError(label: string, res: Response): Promise<HealthResult
   return probeError(`${label} ${res.status}: ${body.slice(0, 200)}`);
 }
 
-// ────────────────────────────────────────────────────────────────────
-// Integration probes
-// ────────────────────────────────────────────────────────────────────
-
-// A saved Cloud ID sends the request through the api.atlassian.com gateway,
-// which only knows real site UUIDs and, for Basic auth, only accepts scoped API
-// tokens. Turn the two confusing gateway answers into guidance; every other
-// status falls through to the normal handling.
 function atlassianGatewayFailure(product: "Jira" | "Confluence", status: number, auth: AtlassianAuth): HealthResult | null {
   if (!auth.cloudId) return null;
   if (status === 404) {
@@ -145,7 +125,6 @@ export async function probeAtlassian(): Promise<HealthResult> {
   const resolved = await resolvePackageAuth<AtlassianAuth>("atlassian");
   if ("error" in resolved) return unconfigured(resolved.error);
   const auth = resolved;
-  // A malformed Cloud ID can never address a site; say so without a request.
   if (auth.cloudId && !isAtlassianCloudId(auth.cloudId)) return authFailed(invalidCloudIdMessage(auth.cloudId));
   try {
     const authHeaders = {
@@ -157,17 +136,15 @@ export async function probeAtlassian(): Promise<HealthResult> {
     const productUrl = (product: "jira" | "confluence", path: string) => auth.cloudId
       ? `https://api.atlassian.com/ex/${product}/${encodeURIComponent(auth.cloudId)}${path}`
       : `${(auth.url ?? "").replace(/\/+$/, "")}${path}`;
-    const jiraRes = await fetch(productUrl("jira", "/rest/api/3/myself"), {
+    const jiraRes = await probeFetch(productUrl("jira", "/rest/api/3/myself"), {
       headers: authHeaders,
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     const jiraFailure = await atlassianResponseFailure("Jira", jiraRes, auth);
     if (jiraFailure) return jiraFailure;
     const me = await readJsonResponse<{ displayName?: string; emailAddress?: string; accountId?: string }>(jiraRes);
 
-    const confluenceRes = await fetch(productUrl("confluence", "/wiki/api/v2/spaces?limit=1"), {
+    const confluenceRes = await probeFetch(productUrl("confluence", "/wiki/api/v2/spaces?limit=1"), {
       headers: authHeaders,
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     const confluenceFailure = await atlassianResponseFailure("Confluence", confluenceRes, auth);
     if (confluenceFailure) return confluenceFailure;
@@ -181,13 +158,11 @@ export async function probeJiraAlign(): Promise<HealthResult> {
   const auth = await resolvePackageAuth<JiraAlignAuth>("jira_align");
   if ("error" in auth) return unconfigured(auth.error);
   try {
-    const res = await fetch(`${auth.url}/rest/align/api/2/programs?limit=1`, {
+    const res = await probeFetch(`${auth.url}/rest/align/api/2/programs?limit=1`, {
       headers: { Authorization: `Bearer ${auth.apiToken}`, Accept: "application/json" },
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     if (res.status === 401) return authFailed(`Jira Align rejected the token (401). Re-issue in Settings → Personal Access Tokens.`);
     if (res.status === 403) {
-      // Auth ok, just no read scope on programs.
       return ok({ note: "token authenticated but has no read access on /programs — agent may still work for other endpoints" });
     }
     if (res.status === 429) return transient(`Jira Align rate-limited the probe (429).`);
@@ -209,15 +184,11 @@ export async function probeGmail(): Promise<HealthResult> {
       grant_type: "refresh_token",
     });
     if (auth.client_secret) refreshBody.set("client_secret", auth.client_secret);
-    // Bundled-client traffic must go through Jarela's OAuth proxy, which
-    // injects client_secret from Secret Manager. Hitting Google directly
-    // for the bundled client fails with "client_secret is missing."
     const endpoint = resolveGoogleTokenEndpoint(auth.client_id, Boolean(auth.client_secret));
-    const tokenRes = await fetch(endpoint, {
+    const tokenRes = await probeFetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: refreshBody.toString(),
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     if (tokenRes.status === 400 || tokenRes.status === 401) {
       const body = await tokenRes.text().catch(() => "");
@@ -226,13 +197,10 @@ export async function probeGmail(): Promise<HealthResult> {
     if (!tokenRes.ok) return responseError("OAuth refresh failed", tokenRes);
     const { access_token } = await readJsonResponse<{ access_token?: string }>(tokenRes);
     if (!access_token) return probeError("OAuth response missing access_token");
-    const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/labels", {
+    const res = await probeFetch("https://gmail.googleapis.com/gmail/v1/users/me/labels", {
       headers: { Authorization: `Bearer ${access_token}`, Accept: "application/json" },
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
-    if (res.status === 401 || res.status === 403) {
-      return authFailed(`Gmail rejected the access token (${res.status}).`);
-    }
+    if (res.status === 401 || res.status === 403) return authFailed(`Gmail rejected the access token (${res.status}).`);
     if (res.status === 429) return transient(`Gmail rate-limited the probe (429).`);
     if (!res.ok) return responseError("Gmail", res);
     const data = await readJsonResponse<{ labels?: Array<{ id: string; name: string }> }>(res);
@@ -248,9 +216,8 @@ export async function probeOutlook(): Promise<HealthResult> {
   try {
     const token = await getMicrosoftAccessToken(auth);
     if (typeof token !== "string") return authFailed(token.error);
-    const res = await fetch("https://graph.microsoft.com/v1.0/me", {
+    const res = await probeFetch("https://graph.microsoft.com/v1.0/me", {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 403) {
       return authFailed(`Microsoft Graph rejected the token (${res.status}). The refresh token may have expired — re-run OAuth setup.`);
@@ -264,23 +231,17 @@ export async function probeOutlook(): Promise<HealthResult> {
   }
 }
 
-// ────────────────────────────────────────────────────────────────────
-// iCloud (CalDAV PROPFIND with HTTP Basic — apple_id + app_password)
-// ────────────────────────────────────────────────────────────────────
-
 export async function probeICloud(): Promise<HealthResult> {
   const raw = getIntegrationRaw("icloud");
   const appleId = raw?.apple_id?.trim();
   const appPassword = raw?.app_password?.replace(/[\u200B-\u200D\uFEFF\s-]/g, "");
-  if (!appleId || !appPassword) {
-    return unconfigured("Apple ID + app-specific password not configured");
-  }
+  if (!appleId || !appPassword) return unconfigured("Apple ID + app-specific password not configured");
   try {
     const auth = "Basic " + Buffer.from(`${appleId}:${appPassword}`).toString("base64");
     const body =
       '<?xml version="1.0" encoding="UTF-8"?>' +
       '<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/></d:prop></d:propfind>';
-    const res = await fetch("https://caldav.icloud.com/", {
+    const res = await probeFetch("https://caldav.icloud.com/", {
       method: "PROPFIND",
       headers: {
         Authorization: auth,
@@ -288,7 +249,6 @@ export async function probeICloud(): Promise<HealthResult> {
         "Content-Type": "application/xml; charset=utf-8",
       },
       body,
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 403) {
       return authFailed(
@@ -297,7 +257,6 @@ export async function probeICloud(): Promise<HealthResult> {
       );
     }
     if (res.status === 429) return transient("iCloud rate-limited the probe (429).");
-    // iCloud returns 207 Multi-Status on success.
     if (res.status !== 207 && !res.ok) return responseError("iCloud CalDAV", res);
     return ok({ host: "caldav.icloud.com" });
   } catch (err) {
@@ -306,21 +265,16 @@ export async function probeICloud(): Promise<HealthResult> {
 }
 
 export async function probeGithubCopilot(): Promise<HealthResult> {
-  // Device-flow OAuth token stored under the github-copilot-auth namespace.
-  // Legacy PAT credentials used GitHub Models, which has been retired.
   const oauth = getStoredCopilotOAuthToken();
   if (oauth) {
     try {
-      const res = await fetch("https://api.github.com/copilot_internal/v2/token", {
+      const res = await probeFetch("https://api.github.com/copilot_internal/v2/token", {
         headers: { Authorization: `token ${oauth}`, "User-Agent": "Jarela" },
-        signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
       });
       if (res.status === 401 || res.status === 403) {
         return authFailed(`GitHub rejected the Copilot OAuth token (${res.status}). Sign in again from the Models panel.`);
       }
-      if (res.status === 404) {
-        return authFailed("GitHub Copilot subscription not found for this account.");
-      }
+      if (res.status === 404) return authFailed("GitHub Copilot subscription not found for this account.");
       if (res.status === 429) return transient("GitHub Copilot rate-limited the probe (429).");
       if (!res.ok) return responseError("GitHub Copilot", res);
       const json = await readJsonResponse<{ expires_at?: string }>(res);
@@ -355,19 +309,15 @@ export async function probeClaudeCode(): Promise<HealthResult> {
       return ok({ version: versionText, auth: "local-login-or-settings", bin: cfg.bin });
     }
 
-    if (cfg.authToken && !cfg.apiKey) {
-      // Claude Code token auth is verified by the CLI itself at runtime.
-      return ok({ version: versionText, auth: "auth_token", bin: cfg.bin });
-    }
+    if (cfg.authToken && !cfg.apiKey) return ok({ version: versionText, auth: "auth_token", bin: cfg.bin });
 
     const apiKey = cfg.apiKey;
     if (!apiKey) {
       return probeError("Claude Code auth mode is ambiguous. Set either API key or auth token in Credentials -> Claude Code.");
     }
 
-    const res = await fetch("https://api.anthropic.com/v1/models", {
+    const res = await probeFetch("https://api.anthropic.com/v1/models", {
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-      signal: probeSignal(DEFAULT_PROBE_TIMEOUT_MS),
     });
     if (res.status === 401 || res.status === 403) {
       return authFailed("Anthropic rejected the Claude Code API key (401/403). Regenerate it at console.anthropic.com.");
@@ -400,10 +350,6 @@ export async function probeOpenAICodex(): Promise<HealthResult> {
     return transient(describeError(error));
   }
 }
-
-// ────────────────────────────────────────────────────────────────────
-// Routing helpers
-// ────────────────────────────────────────────────────────────────────
 
 export type ProbeName = string;
 

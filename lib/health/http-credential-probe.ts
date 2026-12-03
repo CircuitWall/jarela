@@ -48,9 +48,7 @@ export async function runHttpCredentialProbe(
     return { ok: false, status: "error", error: "Credential probe configuration is invalid." };
   }
   const credential = configuredCredential(probe, integration);
-  if (!credential) {
-    return { ok: false, status: "unconfigured", error: `Credential not configured for ${integration}.` };
-  }
+  if (!credential) return { ok: false, status: "unconfigured", error: `Credential not configured for ${integration}.` };
 
   const url = new URL(probe.endpoint);
   const headers: Record<string, string> = { ...probe.headers };
@@ -83,7 +81,6 @@ export async function runHttpCredentialProbe(
       try {
         body = await response.json();
       } catch {
-        // A 2xx that is not JSON usually means a proxy or captive portal; do not echo parser details.
         if (response.ok) {
           return { ok: false, status: "transient", error: `${integration} returned an unreadable response (${response.status}); expected JSON.` };
         }
@@ -99,7 +96,6 @@ export async function runHttpCredentialProbe(
       detail: { httpStatus: response.status, ...responseSummary(body, probe) },
     };
   } catch {
-    // Do not echo fetch errors: query-auth providers may embed credentials in the URL.
     return { ok: false, status: "transient", error: `${integration} credential probe could not reach its endpoint.` };
   }
 }

@@ -12,8 +12,6 @@ export function currentProcessOwner(): ProcessOwner {
   return { ...owner };
 }
 
-// An expired lease, different UUID, reused PID or permission error is not proof
-// of death. Conservative false negatives retain state rather than replay writes.
 export async function isProcessOwnerDead(value: ProcessOwner): Promise<boolean> {
   const parsed = ProcessOwnerSchema.safeParse(value);
   if (!parsed.success || parsed.data.pid === process.pid) return false;

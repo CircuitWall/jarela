@@ -1,8 +1,3 @@
-// Persistent shell session wrapping child_process.spawn(). Each exec() writes a
-// unique sentinel after the command that echoes the exit code and cwd, so we
-// know exactly when the shell finished. Piped I/O only (no PTY): fine for REPLs
-// and build tools, not full-screen apps.
-
 import { spawn, type ChildProcess } from "node:child_process";
 import { platform } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -27,16 +22,11 @@ function clip(s: string, max = MAX_BUF): string {
   return s.length <= max ? s : `[... truncated ...]\n${s.slice(s.length - max)}`;
 }
 
-// Sentinel embeds exit code AND cwd so the registry can track directory changes.
 function sentinelLine(uuid: string, shell: string): string {
   if (isPs(shell)) {
-    // $LASTEXITCODE = last external-process code; $? = bool for PS cmdlets.
     return `Write-Host "##JARELA:${uuid}##$(if ($LASTEXITCODE -ne $null) { $LASTEXITCODE } else { if ($?) { 0 } else { 1 } })##$(Get-Location)##"\n`;
   }
-  if (isCmd(shell)) {
-    return `echo ##JARELA:${uuid}##%ERRORLEVEL%##%CD%##\r\n`;
-  }
-  // bash / sh / zsh / POSIX
+  if (isCmd(shell)) return `echo ##JARELA:${uuid}##%ERRORLEVEL%##%CD%##\r\n`;
   return `echo "##JARELA:${uuid}##$?##$(pwd)##"\n`;
 }
 
@@ -64,7 +54,6 @@ export class TerminalSession {
   private readonly onOutput?: (chunk: string) => void;
   private outputListener: ((chunk: string) => void) | null = null;
 
-  // At most one exec waiter at a time — queued via promise chaining.
   private execChain: Promise<void> = Promise.resolve();
 
   constructor(opts: {
@@ -73,7 +62,6 @@ export class TerminalSession {
     cwd?: string;
     env?: Record<string, string>;
     workspaceRoot?: string;
-    /** Called with each stdout/stderr chunk as it arrives (streaming); buffered results are unchanged. */
     onOutput?: (chunk: string) => void;
   }) {
     this.sessionId = opts.sessionId;
@@ -84,14 +72,11 @@ export class TerminalSession {
     this.startCwd = resolved.cwd;
     this._cwd = resolved.cwd;
 
-    // -NoLogo: suppress banner text that would pollute the output buffer.
-    // -NonInteractive: prevent Read-Host from hanging unattended sessions.
     const shellArgs = isPs(this.shell) ? ["-NoLogo", "-NonInteractive"] : [];
 
     this.proc = spawn(this.shell, shellArgs, { cwd: resolved.cwd, env: resolved.env, stdio: ["pipe", "pipe", "pipe"] });
 
     if (isPs(this.shell)) {
-      // Force UTF-8 so non-ASCII output isn't garbled (critical for PS 5.1).
       this.proc.stdin!.write("$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n");
     }
 
@@ -108,7 +93,6 @@ export class TerminalSession {
     this.proc.on("close", () => { this._closed = true; });
   }
 
-  /** Decode a chunk, mark activity, and fan it out to progress sinks. */
   private onChunk(chunk: Buffer): string {
     const t = chunk.toString("utf8");
     this._lastActivity = Date.now();
@@ -121,15 +105,12 @@ export class TerminalSession {
     try { this.outputListener?.(chunk); } catch { /* progress sinks must not break the session */ }
   }
 
-  /** Attach a transient output listener around one exec call (sessions are shared per thread). */
   setOutputListener(fn: ((chunk: string) => void) | null): void {
     this.outputListener = fn;
   }
 
-  /** Run a command and wait for its sentinel. Serialised — callers queue automatically. */
   exec(command: string, timeoutMs = 60_000): Promise<ExecResult> {
     const result = this.execChain.then(() => this._execImmediate(command, timeoutMs));
-    // Chain next exec after this one resolves (even on error)
     this.execChain = result.then(() => undefined, () => undefined);
     return result;
   }
@@ -144,7 +125,6 @@ export class TerminalSession {
       this.pendingErr = "";
 
       const sentinel = `##JARELA:${uuid}##`;
-      // Groups: (exitCode)(cwd) — cwd captured from the sentinel itself.
       const re = new RegExp(`##JARELA:${uuid}##(\\d+)##(.+)##`);
 
       const checkInterval = setInterval(() => {
@@ -182,14 +162,12 @@ export class TerminalSession {
     });
   }
 
-  /** Send raw input to the running process's stdin (for interactive programs). */
   send(input: string): void {
     if (this._closed) throw new Error("session is closed");
     this.proc.stdin!.write(input);
     this._lastActivity = Date.now();
   }
 
-  /** Read buffered stdout accumulated since last read. */
   readBuffer(clear = false): string {
     const out = this.outBuf;
     if (clear) { this.outBuf = ""; this.errBuf = ""; }
@@ -199,7 +177,6 @@ export class TerminalSession {
   close(): void {
     if (!this._closed) {
       this._closed = true;
-      // Node translates SIGTERM to TerminateProcess on Windows — safe on all platforms.
       try { this.proc.kill("SIGTERM"); } catch { /* ignore */ }
     }
   }

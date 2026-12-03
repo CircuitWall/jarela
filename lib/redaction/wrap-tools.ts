@@ -1,6 +1,4 @@
-// Rehydrates «SECRET:...» placeholders in tool input against the current
-// run before the real tool runs, so agents can use values they never saw
-// (the "put this key in an email" flow, ADR-0064).
+// ADR-0064: rehydrate placeholders in tool input before the real tool runs.
 
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { getCurrentMaskContext } from "./context";
@@ -24,11 +22,7 @@ function rehydrateValue(v: unknown): unknown {
   }
 }
 
-// A Proxy keeps the prototype chain (LangChain instanceof checks) and
-// intercepts only `invoke`.
-export function wrapToolForRehydrate(
-  tool: StructuredToolInterface,
-): StructuredToolInterface {
+export function wrapToolForRehydrate(tool: StructuredToolInterface): StructuredToolInterface {
   return new Proxy(tool, {
     get(target, prop, receiver) {
       if (prop === "invoke") {
@@ -46,8 +40,6 @@ export function wrapToolForRehydrate(
   });
 }
 
-export function wrapToolsForRehydrate(
-  tools: StructuredToolInterface[],
-): StructuredToolInterface[] {
+export function wrapToolsForRehydrate(tools: StructuredToolInterface[]): StructuredToolInterface[] {
   return tools.map(wrapToolForRehydrate);
 }

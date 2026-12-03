@@ -1,6 +1,4 @@
-// Provider-level redaction (ADR-0064): getProvider() wraps every provider so
-// all model traffic — chat, background calls, embeddings — is masked before
-// it leaves the process and responses are rehydrated for local callers.
+// Provider-level redaction (ADR-0064): all model traffic is masked before it leaves the process.
 
 import type { ModelProvider, ProviderMessage, ProviderStreamEvent } from "@/lib/providers/types";
 import { isRedactionEnabled } from "@/lib/stores/app-settings";
@@ -10,8 +8,6 @@ import { maskContentWith, maskInvokeMessagesWith } from "./mask-messages";
 import { loadRedactionConfig } from "./patterns";
 import { StreamRehydrator } from "./stream-rehydrate";
 
-// The active chat run's context keeps placeholder ids consistent with the
-// turn; calls outside a run (background jobs, embeddings) get a fresh one.
 export function resolveMaskContext(): MaskContext | null {
   const current = getCurrentMaskContext();
   if (current) return current;
@@ -40,9 +36,6 @@ async function* rehydrateTextStream(ctx: MaskContext, stream: AsyncIterable<stri
   if (trailing) yield trailing;
 }
 
-// Placeholders can split across deltas in every channel, so text, thinking,
-// and each tool call's argument stream get their own rehydrator. Held-back
-// text is flushed before `stop` and at end of stream.
 async function* rehydrateEventStream(
   ctx: MaskContext,
   events: AsyncIterable<ProviderStreamEvent>,
@@ -76,7 +69,6 @@ async function* rehydrateEventStream(
         args.set(event.index, rehydrator);
       }
       const delta = event.args_delta ? rehydrator.push(event.args_delta) : event.args_delta;
-      // Keep id/name/provider_meta chunks even when the args are held back.
       if (delta || event.id || event.name || event.provider_meta) yield { ...event, args_delta: delta || undefined };
     } else if (event.type === "citation") {
       yield { ...event, ...(event.snippet ? { snippet: ctx.rehydrate(event.snippet) } : {}) };
@@ -141,9 +133,6 @@ export function withRedaction(provider: ModelProvider): ModelProvider {
   return wrapped;
 }
 
-// Mask text for non-ModelProvider traffic (image generation, TTS), whose
-// responses need no rehydration. `speakable` swaps placeholders for a plain
-// word so TTS doesn't read the syntax aloud.
 export function maskOutboundText(text: string, opts: { speakable?: boolean } = {}): string {
   const ctx = resolveMaskContext();
   if (!ctx) return text;

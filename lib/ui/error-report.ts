@@ -1,22 +1,15 @@
 "use client";
-// User-facing error reporting: error toasts with expandable details and a
-// "Report this issue" link that opens a pre-filled GitHub issue. The user
-// submits it themselves, so nothing leaves the app (no telemetry). Forks set
-// NEXT_PUBLIC_APP_ISSUE_URL to point at their own tracker.
 
 import { pushToast } from "./toasts";
 import { getAppIssueUrl } from "@/lib/env/app-config";
 import { truncateBytes } from "@/lib/utils/text";
 
-// Some clients silently drop "new issue" bodies past ~8KB; stay under it.
 const MAX_ISSUE_BODY_BYTES = 7000;
 
 export interface ErrorReportInput {
-  // Short headline, e.g. "Couldn't toggle MCP server".
   title: string;
   summary?: string;
   error: unknown;
-  // Echoed into the issue body, e.g. { panel: "scheduled-tasks", action: "task.toggle" }.
   context?: Record<string, unknown>;
 }
 
@@ -27,17 +20,13 @@ export interface ReportEnv {
   ts: string;
 }
 
-// Most useful string form of an unknown error (stack > message > JSON). Never throws.
 export function stringifyError(err: unknown): string {
   if (err == null) return "(no error provided)";
-  if (err instanceof Error) {
-    return err.stack ?? err.message ?? err.name ?? "Error";
-  }
+  if (err instanceof Error) return err.stack ?? err.message ?? err.name ?? "Error";
   if (typeof err === "string") return err;
   try {
     return JSON.stringify(err, null, 2);
   } catch {
-    // JSON.stringify can throw on circular refs.
     return String(err);
   }
 }
@@ -58,11 +47,7 @@ function formatContext(ctx: Record<string, unknown> | undefined): string {
   return `**Context:**\n${lines.join("\n")}\n\n`;
 }
 
-// Pure: build the markdown body and the issue title.
-export function formatReport(
-  input: ErrorReportInput,
-  env: ReportEnv,
-): { title: string; body: string } {
+export function formatReport(input: ErrorReportInput, env: ReportEnv): { title: string; body: string } {
   const summary = input.summary ?? input.title;
   const errStr = stringifyError(input.error);
   const ctxBlock = formatContext(input.context);
@@ -83,8 +68,6 @@ export function formatReport(
   return { title: input.title, body };
 }
 
-// Pure: prefilled GitHub issue URL; over-long bodies are truncated with a
-// footer pointing at the clipboard copy.
 export function buildIssueUrl(report: { title: string; body: string }): string {
   let body = report.body;
   if (Buffer.byteLength(body, "utf8") > MAX_ISSUE_BODY_BYTES) {
@@ -96,8 +79,6 @@ export function buildIssueUrl(report: { title: string; body: string }): string {
   return `${getAppIssueUrl()}?${params.toString()}`;
 }
 
-// App version, fetched once per session; failures report "unknown" rather
-// than blocking the user from filing an issue.
 let cachedVersion: string | null = null;
 let inFlight: Promise<string> | null = null;
 
@@ -112,7 +93,6 @@ async function readAppVersion(): Promise<string> {
       cachedVersion = j.version ?? "unknown";
       return cachedVersion;
     } catch {
-      // Endpoint missing in tests, or offline first launch. Don't surface.
       return "unknown";
     } finally {
       inFlight = null;
@@ -132,14 +112,6 @@ export function buildEnv(appVersion: string): ReportEnv {
   };
 }
 
-// Push an error toast carrying details + report payload (the Toaster renders
-// the expand chevron and Copy / Report buttons). The version fetch is not
-// awaited.
-//
-// Deduped by title, or by `context.dedupeKey` when one title covers several
-// independent failures, so a re-firing error collapses to one card. The 30s
-// TTL refreshes on every re-push: it persists while broken and auto-dismisses
-// once fixed.
 export function pushErrorToast(input: ErrorReportInput): string {
   const details = stringifyError(input.error);
   void readAppVersion();
@@ -161,10 +133,7 @@ export function pushErrorToast(input: ErrorReportInput): string {
   });
 }
 
-// Used by Toaster on Copy / Report; awaits the version so the report is accurate.
-export async function buildReport(
-  input: ErrorReportInput,
-): Promise<{ title: string; body: string; url: string }> {
+export async function buildReport(input: ErrorReportInput): Promise<{ title: string; body: string; url: string }> {
   const appVersion = cachedVersion ?? (await readAppVersion());
   const env = buildEnv(appVersion);
   const report = formatReport(input, env);

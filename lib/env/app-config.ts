@@ -1,11 +1,3 @@
-// Branding knobs from NEXT_PUBLIC_* env vars so forks can rebrand without
-// patching source. Next.js inlines these at build time, so client components
-// read them directly; keep this module client-safe (no Node/DB/FS imports).
-//
-// IMPORTANT: spell every read as the literal `process.env.NEXT_PUBLIC_X`.
-// The build-time substitution is textual, so `process.env[key]` resolves to
-// `undefined` in the browser bundle.
-
 const DEFAULT_APP_NAME = "Jarela";
 const DEFAULT_APP_DESCRIPTION = "Jarela — local chat interface for LangGraph agents";
 const DEFAULT_ISSUE_URL = "https://github.com/CircuitWall/jarela/issues/new";
@@ -25,18 +17,8 @@ const DEFAULT_ICONS = {
   appleTouchIcon: "/apple-touch-icon.png",
 } as const;
 
-/**
- * Upstream project identity. Deliberately NOT overridable: rebranded
- * overlays still surface a "Powered by Jarela" credit, and upstream-facing
- * machinery (update checks, tool-telemetry issue drafts) keeps pointing
- * here. `getAppIssueUrl()` is the separate, overridable knob for a fork's
- * *own* bug tracker.
- *
- * @public
- */
 export const UPSTREAM_NAME = "Jarela";
 
-/** @public */
 export const UPSTREAM_URL = "https://github.com/CircuitWall/jarela";
 
 function pick(value: string | undefined, fallback: string): string {
@@ -44,22 +26,18 @@ function pick(value: string | undefined, fallback: string): string {
   return trimmed ? trimmed : fallback;
 }
 
-/** @public */
 export function getAppName(): string {
   return pick(process.env.NEXT_PUBLIC_APP_NAME, DEFAULT_APP_NAME);
 }
 
-/** @public */
 export function getAppSystemName(): string {
   return pick(process.env.NEXT_PUBLIC_SYSTEM_NAME, getAppName());
 }
 
-/** @public */
 export function getAppAssistantName(): string {
   return pick(process.env.NEXT_PUBLIC_APP_ASSISTANT_NAME, "");
 }
 
-/** @public */
 export function getAppAssistantIdentity(): string {
   return pick(
     process.env.NEXT_PUBLIC_APP_ASSISTANT_IDENTITY,
@@ -67,39 +45,22 @@ export function getAppAssistantIdentity(): string {
   );
 }
 
-/**
- * PWA `short_name`. Falls back to the full app name, so an overlay only has
- * to set `NEXT_PUBLIC_APP_SHORT_NAME` when its name is too long for a
- * home-screen label.
- *
- * @public
- */
 export function getAppShortName(): string {
   return pick(process.env.NEXT_PUBLIC_APP_SHORT_NAME, getAppName());
 }
 
-/** @public */
 export function getAppDescription(): string {
   return pick(process.env.NEXT_PUBLIC_APP_DESCRIPTION, DEFAULT_APP_DESCRIPTION);
 }
 
-/** @public */
 export function getAppIssueUrl(): string {
   return pick(process.env.NEXT_PUBLIC_APP_ISSUE_URL, DEFAULT_ISSUE_URL);
 }
 
-/**
- * In-app wordmark. Two variants so an overlay can supply marks tuned for
- * light and dark surfaces; the dark one falls back to the light one when a
- * fork ships only a single asset.
- *
- * @public
- */
 export function getAppLogoLight(): string {
   return pick(process.env.NEXT_PUBLIC_APP_LOGO_LIGHT, DEFAULT_LOGO_LIGHT);
 }
 
-/** @public */
 export function getAppLogoDark(): string {
   const dark = process.env.NEXT_PUBLIC_APP_LOGO_DARK?.trim();
   if (dark) return dark;
@@ -107,7 +68,6 @@ export function getAppLogoDark(): string {
   return light ? light : DEFAULT_LOGO_DARK;
 }
 
-/** @public */
 export interface AppIcons {
   readonly faviconSvg: string;
   readonly faviconIco: string;
@@ -122,13 +82,6 @@ export interface AppIcons {
   readonly appleTouchIcon: string;
 }
 
-/**
- * Favicon / PWA icon set. An overlay that drops replacement files into
- * `public/` under the same names needs none of these; the env vars exist
- * for overlays that keep their assets on other paths or a CDN.
- *
- * @public
- */
 export function getAppIcons(): AppIcons {
   return {
     faviconSvg: pick(process.env.NEXT_PUBLIC_APP_FAVICON_SVG, DEFAULT_ICONS.faviconSvg),
@@ -171,27 +124,13 @@ const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 function hexOrNull(raw: string | undefined): string | null {
   const v = raw?.trim();
   if (!v) return null;
-  // We inject this straight into a <style> block, so reject anything that
-  // isn't a plain hex literal rather than passing it through.
   return HEX.test(v) ? v : null;
 }
 
-/**
- * Accent recolor for the overlay's brand color. `null` means "leave the
- * stylesheet alone".
- *
- * @public
- */
 export function getAppAccentColor(): string | null {
   return hexOrNull(process.env.NEXT_PUBLIC_APP_ACCENT_COLOR);
 }
 
-/**
- * Hover shade for the accent. When the overlay sets only the base accent,
- * this derives a darker shade so hover states stay coherent.
- *
- * @public
- */
 export function getAppAccentHoverColor(): string | null {
   const explicit = hexOrNull(process.env.NEXT_PUBLIC_APP_ACCENT_HOVER_COLOR);
   if (explicit) return explicit;

@@ -1,11 +1,3 @@
-// Central runtime configuration resolved from environment variables. Code
-// MUST NOT read these `process.env` keys directly — use `getConfig()`.
-//
-// Resolution order: explicit JARELA_* var → legacy/standard var where one
-// exists (PORT/HOSTNAME for Next.js) → schema default (lib/env/schema.ts).
-// Values are cached on first read; tests and the env-override PATCH endpoint
-// call `resetConfigCache()`.
-
 import { getDataDir } from "@/lib/db/data-dir";
 import { getAppName, getAppDescription, getAppIssueUrl } from "./app-config";
 import {
@@ -20,100 +12,12 @@ import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
-export interface JarelaConfig {
-  // network
-  readonly port: number;
-  readonly hostname: string;
-  readonly dataDir: string;
-  readonly toolsDir: string;
-  readonly httpRequestTimeoutMs: number;
-  readonly sseConnectTimeoutMs: number;
-  readonly healthCheckTimeoutMs: number;
-  readonly httpMaxAttempts: number;
-  readonly allowPrivateFetch: boolean;
-
-  // agent
-  readonly recursionLimit: number;
-  readonly llmStreamMaxMs: number;
-  readonly runIdleMs: number;
-  readonly runMaxMs: number;
-  readonly runRegistryTtlMs: number;
-  readonly runBufferSize: number;
-  readonly maxStallRetries: number;
-  readonly maxTransientRetries: number;
-  readonly maxDelegationDepth: number;
-  readonly streamParseTripwire: number;
-  readonly recallBudgetMs: number;
-  readonly warmSummaryBudgetMs: number;
-  readonly compactionTimeoutMs: number;
-  readonly maxThreadMessages: number;
-  readonly maxSessionArchives: number;
-
-  // tools
-  readonly voiceTimeoutMs: number;
-  readonly imageTimeoutMs: number;
-  readonly fetchToolMaxBytes: number;
-  readonly mcpRegistryTimeoutMs: number;
-  readonly execMaxOutputBytes: number;
-  readonly toolResultMaxBytes: number;
-  readonly filesMaxReadBytes: number;
-  readonly filesMaxWriteBytes: number;
-  readonly providerToolLimit: number;
-  readonly toolBindBudget: number;
-
-  // lifecycle
-  readonly updateCheckTimeoutMs: number;
-  readonly shutdownDrainMs: number;
-  readonly shutdownSettleMs: number;
-  readonly disableUpdateCheck: boolean;
-
-  // limits
-  readonly notificationRingSize: number;
-
-  // logging
-  readonly logsRingSize: number;
-  readonly logLevel: "debug" | "info" | "warn" | "error";
-  readonly perfTelemetryEnabled: boolean;
-
-  // scheduler
-  readonly schedulerTickMs: number;
-  readonly fastRemoteSweepMs: number;
-
-  // documents
-  readonly docMaxFileBytes: number;
-  readonly docMaxFilesPerSource: number;
-  readonly pricingLlmExtract: boolean;
-  readonly pricingExtractorModel: string;
-
-  // providers
-  readonly enableMockProvider: boolean;
-  readonly providerRateLimits: string;
-
-  // read/write action-claim check
-  readonly hallucinationDetectorMode: "off" | "regex" | "model";
-  readonly hallucinationDetectorModel: string;
-  readonly terminalMaxSessions: number;
-  readonly terminalIdleTtlMs: number;
-  readonly modelRouterMode: "off" | "heuristic";
-  readonly modelRouterPolicy: "cheap" | "fast" | "balanced" | "quality";
-  readonly usageStrategy: UsageStrategy;
-  readonly citationCheckerTailChars: number;
-  readonly citationManifestMax: number;
-
-  // app metadata
-  readonly appName: string;
-  readonly appDescription: string;
-  readonly issueUrl: string;
-}
-
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
-// Like parsePositiveInt but accepts 0 as a valid value (used to disable
-// deadlines explicitly). Negative / NaN still fall through to the default.
 function parseNonNegativeInt(value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   const n = Number(value);
@@ -139,10 +43,7 @@ function parseEnum<T extends string>(value: string | undefined, allowed: readonl
   return (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
 }
 
-function parseUsageStrategy(
-  value: string | undefined,
-  fallback: JarelaConfig["usageStrategy"],
-): JarelaConfig["usageStrategy"] {
+function parseUsageStrategy(value: string | undefined, fallback: UsageStrategy): UsageStrategy {
   return parseCanonicalUsageStrategy(value?.trim().toLowerCase()) ?? fallback;
 }
 
@@ -152,12 +53,12 @@ function expandHome(p: string): string {
   return p.startsWith("~") ? p.replace(/^~/, homedir()) : p;
 }
 
-export function getConfig(): JarelaConfig {
-  if (configState.value) return configState.value;
+export type JarelaConfig = Readonly<ReturnType<typeof readConfig>>;
+
+function readConfig() {
   const env = process.env;
   const dataDir = getDataDir();
-  configState.value = {
-    // network
+  return {
     port: parsePort(env.JARELA_PORT ?? env.PORT, ENV_DEFAULTS.port),
     hostname: (env.JARELA_HOSTNAME ?? env.HOSTNAME ?? ENV_DEFAULTS.hostname).trim() || ENV_DEFAULTS.hostname,
     dataDir,
@@ -168,7 +69,6 @@ export function getConfig(): JarelaConfig {
     httpMaxAttempts: parsePositiveInt(env.JARELA_HTTP_MAX_ATTEMPTS, ENV_DEFAULTS.httpMaxAttempts),
     allowPrivateFetch: parseBool(env.JARELA_ALLOW_PRIVATE_FETCH, ENV_DEFAULTS.allowPrivateFetch),
 
-    // agent
     recursionLimit: parsePositiveInt(env.JARELA_RECURSION_LIMIT, ENV_DEFAULTS.recursionLimit),
     llmStreamMaxMs: parseNonNegativeInt(env.JARELA_LLM_STREAM_MAX_MS, ENV_DEFAULTS.llmStreamMaxMs),
     runIdleMs: parsePositiveInt(env.JARELA_RUN_IDLE_MS, ENV_DEFAULTS.runIdleMs),
@@ -185,7 +85,6 @@ export function getConfig(): JarelaConfig {
     maxThreadMessages: parsePositiveInt(env.JARELA_MAX_THREAD_MESSAGES, ENV_DEFAULTS.maxThreadMessages),
     maxSessionArchives: parsePositiveInt(env.JARELA_MAX_SESSION_ARCHIVES, ENV_DEFAULTS.maxSessionArchives),
 
-    // tools
     voiceTimeoutMs: parsePositiveInt(env.JARELA_VOICE_TIMEOUT_MS, ENV_DEFAULTS.voiceTimeoutMs),
     imageTimeoutMs: parsePositiveInt(env.JARELA_IMAGE_TIMEOUT_MS, ENV_DEFAULTS.imageTimeoutMs),
     fetchToolMaxBytes: parsePositiveInt(env.JARELA_FETCH_TOOL_MAX_BYTES, ENV_DEFAULTS.fetchToolMaxBytes),
@@ -197,35 +96,28 @@ export function getConfig(): JarelaConfig {
     providerToolLimit: parsePositiveInt(env.JARELA_PROVIDER_TOOL_LIMIT, ENV_DEFAULTS.providerToolLimit),
     toolBindBudget: parseNonNegativeInt(env.JARELA_TOOL_BIND_BUDGET, ENV_DEFAULTS.toolBindBudget),
 
-    // lifecycle
     updateCheckTimeoutMs: parsePositiveInt(env.JARELA_UPDATE_CHECK_TIMEOUT_MS, ENV_DEFAULTS.updateCheckTimeoutMs),
     shutdownDrainMs: parsePositiveInt(env.JARELA_SHUTDOWN_DRAIN_MS, ENV_DEFAULTS.shutdownDrainMs),
     shutdownSettleMs: parseNonNegativeInt(env.JARELA_SHUTDOWN_SETTLE_MS, ENV_DEFAULTS.shutdownSettleMs),
     disableUpdateCheck: parseBool(env.JARELA_DISABLE_UPDATE_CHECK, false),
 
-    // limits
     notificationRingSize: parsePositiveInt(env.JARELA_NOTIFICATION_RING_SIZE, ENV_DEFAULTS.notificationRingSize),
 
-    // logging
     logsRingSize: parsePositiveInt(env.JARELA_LOGS_RING_SIZE, ENV_DEFAULTS.logsRingSize),
     logLevel: parseEnum(env.JARELA_LOG_LEVEL, LOG_LEVEL_VALUES, ENV_DEFAULTS.logLevel),
     perfTelemetryEnabled: parseBool(env.JARELA_PERF_TELEMETRY_ENABLED, ENV_DEFAULTS.perfTelemetryEnabled),
 
-    // scheduler
     schedulerTickMs: parsePositiveInt(env.JARELA_SCHEDULER_TICK_MS, ENV_DEFAULTS.schedulerTickMs),
     fastRemoteSweepMs: parsePositiveInt(env.JARELA_FAST_REMOTE_SWEEP_MS, ENV_DEFAULTS.fastRemoteSweepMs),
 
-    // documents
     docMaxFileBytes: parsePositiveInt(env.JARELA_DOC_MAX_FILE_BYTES, ENV_DEFAULTS.docMaxFileBytes),
     docMaxFilesPerSource: parsePositiveInt(env.JARELA_DOC_MAX_FILES_PER_SOURCE, ENV_DEFAULTS.docMaxFilesPerSource),
     pricingLlmExtract: parseBool(env.JARELA_PRICING_LLM_EXTRACT, ENV_DEFAULTS.pricingLlmExtract),
     pricingExtractorModel: (env.JARELA_PRICING_EXTRACTOR_MODEL ?? ENV_DEFAULTS.pricingExtractorModel).trim(),
 
-    // providers
     enableMockProvider: parseBool(env.JARELA_ENABLE_MOCK_PROVIDER, ENV_DEFAULTS.enableMockProvider),
     providerRateLimits: (env.JARELA_PROVIDER_RATE_LIMITS ?? ENV_DEFAULTS.providerRateLimits).trim(),
 
-    // read/write action-claim check
     hallucinationDetectorMode: parseEnum(
       env.JARELA_HALLUCINATION_DETECTOR_MODE,
       HALLUCINATION_DETECTOR_MODES,
@@ -240,15 +132,17 @@ export function getConfig(): JarelaConfig {
     terminalMaxSessions: parsePositiveInt(env.JARELA_TERMINAL_MAX_SESSIONS, ENV_DEFAULTS.terminalMaxSessions),
     terminalIdleTtlMs: parsePositiveInt(env.JARELA_TERMINAL_IDLE_TTL_MS, ENV_DEFAULTS.terminalIdleTtlMs),
 
-    // app metadata
     appName: getAppName(),
     appDescription: getAppDescription(),
     issueUrl: getAppIssueUrl(),
   };
+}
+
+export function getConfig(): JarelaConfig {
+  configState.value ??= readConfig();
   return configState.value;
 }
 
-/** Drop the memoised config so the next read picks up env edits. Used by tests + the env-override PATCH endpoint. */
 export function resetConfigCache(): void {
   configState.value = null;
 }

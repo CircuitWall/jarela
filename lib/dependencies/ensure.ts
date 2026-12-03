@@ -1,12 +1,3 @@
-/**
- * "Make it work" helpers: enabling a capability is explicit user intent, so
- * install what it needs. The trust model is unchanged — only allowlisted
- * publishers install unattended; anything else reports `pending_approval`.
- *
- * Safe to call fire-and-forget: single-flight per target, a cooldown after a
- * failure so a broken registry is not hammered every turn, and the last
- * outcome cached for the UI to poll.
- */
 import { installDependencies, type InstallOutcome, type InstallOutcomeStatus } from "./install";
 import { formatTarget as targetKey, resolveDependencies, type DependencyTarget } from "./plan";
 import type { DependencyStatus } from "./schema";
@@ -16,7 +7,6 @@ export type EnsureStatus = "ready" | "installed" | "pending_approval" | "blocked
 export interface EnsureOutcome {
   target: DependencyTarget;
   status: EnsureStatus;
-  /** Human-readable summary, safe to show in the UI. */
   message: string;
   install: InstallOutcome | null;
   missing: DependencyStatus[];
@@ -64,7 +54,6 @@ function cooldownFailure(target: DependencyTarget): EnsureOutcome | null {
 }
 
 export interface EnsureOptions {
-  /** Retry even if a previous attempt failed inside the cooldown window. */
   force?: boolean;
 }
 
@@ -102,7 +91,6 @@ async function runEnsure(target: DependencyTarget, options: EnsureOptions): Prom
   });
 }
 
-/** Install whatever `target` is missing. Single-flight and failure-cooled. */
 export function ensureTarget(target: DependencyTarget, options: EnsureOptions = {}): Promise<EnsureOutcome> {
   const key = targetKey(target);
   const existing = inFlight.get(key);
@@ -113,7 +101,6 @@ export function ensureTarget(target: DependencyTarget, options: EnsureOptions = 
   return promise;
 }
 
-/** Last observed outcome for a target, or null. */
 export function getEnsureOutcome(target: DependencyTarget): EnsureOutcome | null {
   const entry = lastOutcome.get(targetKey(target));
   if (!entry) return null;
@@ -121,7 +108,6 @@ export function getEnsureOutcome(target: DependencyTarget): EnsureOutcome | null
   return outcome;
 }
 
-/** Ensure several targets; failures do not abort the rest. */
 export async function ensureTargets(
   targets: readonly DependencyTarget[],
   options: EnsureOptions = {},
@@ -129,7 +115,6 @@ export async function ensureTargets(
   return Promise.all(targets.map((target) => ensureTarget(target, options)));
 }
 
-/** @internal — test-only. */
 export function _resetEnsureState(): void {
   inFlight.clear();
   lastOutcome.clear();
