@@ -32,6 +32,25 @@ interface GeminiResponse {
   error?: { message?: string };
 }
 
+async function generateContent(
+  opts: { apiKey: string; model: string },
+  body: unknown,
+  label: string,
+): Promise<GeminiPart[]> {
+  const url = `${ENDPOINT}/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.apiKey)}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: timeoutSignal(getConfig().voiceTimeoutMs),
+  });
+  const json = (await res.json()) as GeminiResponse;
+  if (!res.ok) {
+    throw new Error(`${label} ${res.status}: ${json.error?.message ?? "request failed"}`);
+  }
+  return json.candidates?.[0]?.content?.parts ?? [];
+}
+
 /**
  * Synthesize speech with Gemini TTS. Gemini returns PCM L16 (raw 16-bit
  * little-endian, 24 kHz mono); we wrap it with a WAV header so any
@@ -51,7 +70,6 @@ export async function geminiTts(opts: {
   style?: string;
   speakers?: Array<{ name: string; voiceName: string }>;
 }): Promise<{ wav: Buffer; mime: "audio/wav" }> {
-  const url = `${ENDPOINT}/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.apiKey)}`;
   const style = opts.style?.trim();
   const spoken = maskOutboundText(style ? `${style.replace(/:\s*$/, "")}: ${opts.text}` : opts.text, { speakable: true });
   const speakers = (opts.speakers ?? []).filter((s) => s.name && s.voiceName).slice(0, 2);
@@ -65,29 +83,12 @@ export async function geminiTts(opts: {
             })),
           },
         }
-      : {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: opts.voiceName },
-          },
-        };
+      : { voiceConfig: { prebuiltVoiceConfig: { voiceName: opts.voiceName } } };
   const body = {
     contents: [{ role: "user", parts: [{ text: spoken }] }],
-    generationConfig: {
-      responseModalities: ["AUDIO"],
-      speechConfig,
-    },
+    generationConfig: { responseModalities: ["AUDIO"], speechConfig },
   };
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: timeoutSignal(getConfig().voiceTimeoutMs),
-  });
-  const json = (await res.json()) as GeminiResponse;
-  if (!res.ok) {
-    throw new Error(`Gemini TTS ${res.status}: ${json.error?.message ?? "request failed"}`);
-  }
-  const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const parts = await generateContent(opts, body, "Gemini TTS");
   for (const p of parts) {
     const inline = p.inlineData ?? p.inline_data;
     const data = inline?.data;
@@ -114,7 +115,6 @@ export async function geminiStt(opts: {
   audio: Buffer;
   mimeType: string;
 }): Promise<{ text: string }> {
-  const url = `${ENDPOINT}/${encodeURIComponent(opts.model)}:generateContent?key=${encodeURIComponent(opts.apiKey)}`;
   const body = {
     contents: [{
       role: "user",
@@ -129,17 +129,7 @@ export async function geminiStt(opts: {
       ],
     }],
   };
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: timeoutSignal(getConfig().voiceTimeoutMs),
-  });
-  const json = (await res.json()) as GeminiResponse;
-  if (!res.ok) {
-    throw new Error(`Gemini STT ${res.status}: ${json.error?.message ?? "request failed"}`);
-  }
-  const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const parts = await generateContent(opts, body, "Gemini STT");
   const text = parts.map((p) => p.text).filter(Boolean).join("").trim();
   if (!text) throw new Error("Gemini STT returned no transcript");
   return { text };

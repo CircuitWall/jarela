@@ -149,43 +149,41 @@ function launchOwned(input: Launch): OwnedSkillProcess {
   timer = setTimeout(() => {
     fail(); forceBroker(); socket?.destroy(); closeServer();
   }, STARTUP_MS);
-  {
-    const pipe = `\\\\.\\pipe\\jarela-skill-${randomBytes(24).toString("hex")}`;
-    // Never accept control on stdout/stderr: script output is untrusted bytes.
-    server.on("connection", (connection) => {
-      if (socket) { connection.destroy(); return; }
-      socket = connection;
-      closeServer();
-      let pending = "";
-      connection.setEncoding("utf8");
-      connection.on("data", (chunk: string) => {
-        pending += chunk;
-        if (pending.length > 4096) { fail(); forceBroker(); connection.destroy(); return; }
-        let newline: number;
-        while ((newline = pending.indexOf("\n")) !== -1) {
-          const line = pending.slice(0, newline);
-          pending = pending.slice(newline + 1);
-          try { onMessage(JSON.parse(line)); }
-          catch { fail(); forceBroker(); connection.destroy(); }
-        }
-      });
-      connection.on("error", fail);
-      connection.on("close", () => {
-        if (!drainVerified) { fail(); forceBroker(); }
-      });
+  const pipe = `\\\\.\\pipe\\jarela-skill-${randomBytes(24).toString("hex")}`;
+  // Never accept control on stdout/stderr: script output is untrusted bytes.
+  server.on("connection", (connection) => {
+    if (socket) { connection.destroy(); return; }
+    socket = connection;
+    closeServer();
+    let pending = "";
+    connection.setEncoding("utf8");
+    connection.on("data", (chunk: string) => {
+      pending += chunk;
+      if (pending.length > 4096) { fail(); forceBroker(); connection.destroy(); return; }
+      let newline: number;
+      while ((newline = pending.indexOf("\n")) !== -1) {
+        const line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        try { onMessage(JSON.parse(line)); }
+        catch { fail(); forceBroker(); connection.destroy(); }
+      }
     });
-    server.once("error", () => { fail(); clearTimeout(timer); finishStreams(); });
-    server.listen(pipe, () => {
-      if (stopping) { clearTimeout(timer); closeServer(); finishStreams(); fail(); return; }
-      attach(spawn(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", WINDOWS_SCRIPT], {
-        env: BROKER_ENV, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-      }));
-      broker!.stdin!.write(JSON.stringify({
-        executable: input.executable, args: input.args, cwd: input.cwd,
-        stdinBase64: Buffer.from(input.stdin, "utf8").toString("base64"), pipe: pipe.slice("\\\\.\\pipe\\".length),
-      }) + "\n");
+    connection.on("error", fail);
+    connection.on("close", () => {
+      if (!drainVerified) { fail(); forceBroker(); }
     });
-  }
+  });
+  server.once("error", () => { fail(); clearTimeout(timer); finishStreams(); });
+  server.listen(pipe, () => {
+    if (stopping) { clearTimeout(timer); closeServer(); finishStreams(); fail(); return; }
+    attach(spawn(POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", WINDOWS_SCRIPT], {
+      env: BROKER_ENV, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    }));
+    broker!.stdin!.write(JSON.stringify({
+      executable: input.executable, args: input.args, cwd: input.cwd,
+      stdinBase64: Buffer.from(input.stdin, "utf8").toString("base64"), pipe: pipe.slice("\\\\.\\pipe\\".length),
+    }) + "\n");
+  });
 
   return {
     stdout, stderr, completion,

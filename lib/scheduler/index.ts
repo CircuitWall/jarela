@@ -83,12 +83,7 @@ export function startScheduler(): void {
   // so a freshly-started server surfaces a broken token / unreachable
   // vendor on the first SSE subscription. Fire-and-forget; cheap.
   if (!isMasterKeyLocked()) {
-    runAllHealthProbes().catch((err) => {
-      console.error(
-        "[scheduler] initial health probe failed:",
-        errorMessage(err),
-      );
-    });
+    runAllHealthProbes().catch(logFailure("initial health probe"));
   }
   // Drain catch-up firings the moment the user unlocks, instead of
   // waiting up to POLL_INTERVAL_MS for the next timer tick. Idempotent:
@@ -103,6 +98,26 @@ export function stopScheduler(): void {
     state.timer = null;
   }
   state.started = false;
+}
+
+type TickCounter = "tickCount" | "healthTickCount" | "fileGcTickCount" | "documentLifecycleTickCount" | "dreamTickCount";
+
+// Advance a periodic counter; true on the tick where the sweep is due.
+function due(counter: TickCounter, everyTicks: number): boolean {
+  state[counter] = (state[counter] + 1) % everyTicks;
+  return state[counter] === 0;
+}
+
+function logFailure(label: string): (err: unknown) => void {
+  return (err) => console.error(`[scheduler] ${label} failed:`, errorMessage(err));
+}
+
+async function guarded(label: string, work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch (err) {
+    logFailure(label)(err);
+  }
 }
 
 async function tick(): Promise<void> {
@@ -132,10 +147,7 @@ async function tick(): Promise<void> {
         state.lastDeferredCount = ids.length;
       }
     } catch (err) {
-      console.error(
-        "[scheduler] locked-tick deferral bookkeeping failed:",
-        errorMessage(err),
-      );
+      logFailure("locked-tick deferral bookkeeping")(err);
     }
     return;
   }
@@ -148,75 +160,42 @@ async function tick(): Promise<void> {
     // Document-RAG reindex sweep (ADR-0024). This backstops fs-watch events
     // and covers platforms where recursive filesystem watching is unavailable.
     // Failures are logged but never block the tick.
-    state.tickCount = (state.tickCount + 1) % DOC_SWEEP_EVERY_TICKS;
-    if (state.tickCount === 0) {
-      try {
-        await indexAllSources();
-      } catch (err) {
-        console.error(
-          "[scheduler] document index sweep failed:",
-          errorMessage(err),
-        );
-      }
+    if (due("tickCount", DOC_SWEEP_EVERY_TICKS)) {
+      await guarded("document index sweep", () => indexAllSources());
     }
 
     // Document-index lifecycle (ADR-0133): purge disabled sources past their
     // retention window, then reclaim freed pages incrementally. The sweep
     // starts background work and returns immediately.
-    state.documentLifecycleTickCount =
-      (state.documentLifecycleTickCount + 1) % DOCUMENT_LIFECYCLE_EVERY_TICKS;
-    if (state.documentLifecycleTickCount === 0) {
-      try {
-        const started = await runDocumentIndexLifecycleSweep();
-        if (started) console.log("[scheduler] document index lifecycle started");
-      } catch (err) {
-        console.error(
-          "[scheduler] document index lifecycle sweep failed:",
-          errorMessage(err),
-        );
-      }
+    if (due("documentLifecycleTickCount", DOCUMENT_LIFECYCLE_EVERY_TICKS)) {
+      await guarded("document index lifecycle sweep", async () => {
+        if (await runDocumentIndexLifecycleSweep()) console.log("[scheduler] document index lifecycle started");
+      });
     }
 
     // Agent dreaming (ADR-0135): one light dream for an idle agent, or the
     // default agent's weekly deep maintenance. Evaluation is local reads; the
     // started dream runs in the background and holds the global dream lock.
-    state.dreamTickCount = (state.dreamTickCount + 1) % DREAM_SWEEP_EVERY_TICKS;
-    if (state.dreamTickCount === 0) {
-      try {
+    if (due("dreamTickCount", DREAM_SWEEP_EVERY_TICKS)) {
+      await guarded("dreaming sweep", async () => {
         if (await runDreamingSweep()) console.log("[scheduler] agent dream started");
-      } catch (err) {
-        console.error("[scheduler] dreaming sweep failed:", errorMessage(err));
-      }
+      });
     }
 
     // Health probe sweep. Tracks integrations + LLM keys, publishes
     // health_alert notifications on state transitions. Runs out-of-band
     // from triggers so a slow vendor doesn't delay scheduled-task firing.
-    state.healthTickCount = (state.healthTickCount + 1) % HEALTH_SWEEP_EVERY_TICKS;
-    if (state.healthTickCount === 0) {
-      runAllHealthProbes().catch((err) => {
-        console.error(
-          "[scheduler] health probe sweep failed:",
-          errorMessage(err),
-        );
-      });
-      maybeAutoFileToolTelemetryIssue().catch((err) => {
-        console.error(
-          "[scheduler] tool telemetry issue filing failed:",
-          errorMessage(err),
-        );
-      });
+    if (due("healthTickCount", HEALTH_SWEEP_EVERY_TICKS)) {
+      runAllHealthProbes().catch(logFailure("health probe sweep"));
+      maybeAutoFileToolTelemetryIssue().catch(logFailure("tool telemetry issue filing"));
     }
 
-    state.fileGcTickCount = (state.fileGcTickCount + 1) % FILE_GC_EVERY_TICKS;
-    if (state.fileGcTickCount === 0) {
+    if (due("fileGcTickCount", FILE_GC_EVERY_TICKS)) {
       runSpillFileGc().then((r) => {
         if (r.removed > 0) {
           console.log(`[scheduler] spill file GC removed ${r.removed} file(s), ${r.removed_bytes} byte(s)`);
         }
-      }).catch((err) => {
-        console.error("[scheduler] spill file GC failed:", errorMessage(err));
-      });
+      }).catch(logFailure("spill file GC"));
     }
   } catch (err) {
     console.error("[scheduler] tick failed:", errorMessage(err));

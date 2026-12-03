@@ -19,6 +19,26 @@ import { publish as publishNotification } from "@/lib/notifications/bus";
 import { randomUUID } from "node:crypto";
 import { recordThreadSignal } from "@/lib/lifecycle/system-signals";
 
+function activityLabel(firing: TriggerFiring): string {
+  if (typeof firing.meta?.label === "string") return firing.meta.label;
+  if (typeof firing.meta?.description === "string") return firing.meta.description;
+  return firing.kind === "watcher" ? "Watcher check" : "Scheduled task";
+}
+
+function startActivity(firing: TriggerFiring, threadId: string, detail: string) {
+  return createAutomationActivity({
+    threadId,
+    sourceKind: firing.kind === "watcher" ? "watcher" : "scheduled_task",
+    sourceId: firing.id,
+    label: activityLabel(firing),
+    detail,
+  });
+}
+
+function publishActivity(threadId: string, agentId: string): void {
+  publishNotification({ type: "automation_activity", thread_id: threadId, agent_id: agentId, ts: Date.now() });
+}
+
 /**
  * Invoke an agent for one prompt firing. Extracted from the original
  * scheduler `runTask` so any handler that wants chat semantics goes
@@ -31,12 +51,7 @@ import { recordThreadSignal } from "@/lib/lifecycle/system-signals";
 export async function runTriggerAgent(firing: PromptFiring): Promise<TriggerOutcome> {
   const agent = getAgentConfig(firing.agentId);
   if (!agent) {
-    return {
-      status: "error",
-      preview: "",
-      threadId: "",
-      error: `Agent "${firing.agentId}" not found`,
-    };
+    return { status: "error", preview: "", threadId: "", error: `Agent "${firing.agentId}" not found` };
   }
   const thread = getOrCreateAgentThread(firing.agentId);
   const category = firing.category ?? firing.kind;
@@ -47,29 +62,8 @@ export async function runTriggerAgent(firing: PromptFiring): Promise<TriggerOutc
   // scope rather than degenerating to an empty "channels" fetch.
   const AUTOMATION_CHANNELS: readonly string[] = ["scheduled_task", "watcher", "bridge"];
   const channels = AUTOMATION_CHANNELS.includes(category) ? [category] : undefined;
-  const label = typeof firing.meta?.label === "string"
-    ? firing.meta.label
-    : typeof firing.meta?.description === "string"
-      ? firing.meta.description
-      : firing.kind === "watcher"
-        ? "Watcher check"
-        : "Scheduled task";
-  const activity = createAutomationActivity({
-    threadId: thread.thread_id,
-    sourceKind: firing.kind === "watcher" ? "watcher" : "scheduled_task",
-    sourceId: firing.id,
-    label,
-    detail: firing.prompt,
-  });
-  const publishActivity = () => {
-    publishNotification({
-      type: "automation_activity",
-      thread_id: thread.thread_id,
-      agent_id: firing.agentId,
-      ts: Date.now(),
-    });
-  };
-  publishActivity();
+  const activity = startActivity(firing, thread.thread_id, firing.prompt);
+  publishActivity(thread.thread_id, firing.agentId);
 
   // Silent mode: wrap the prompt with a "reply only if material" directive
   // AND a NO_REPLY sentinel so the post-run code can drop the assistant
@@ -89,15 +83,11 @@ export async function runTriggerAgent(firing: PromptFiring): Promise<TriggerOutc
       channels,
       silent: firing.silent === true,
       queue_lane: firing.meta?.queueLane === "interactive" ? "interactive" : "background",
-      queue_expires_at: typeof firing.meta?.expiresAt === "number"
-        ? firing.meta.expiresAt
-        : undefined,
+      queue_expires_at: typeof firing.meta?.expiresAt === "number" ? firing.meta.expiresAt : undefined,
       persist_user_message: false,
       on_queue_state: (state) => {
-        updateAutomationActivity(activity.msg_id, {
-          state: state === "queued" ? "queued" : "checking",
-        });
-        publishActivity();
+        updateAutomationActivity(activity.msg_id, { state: state === "queued" ? "queued" : "checking" });
+        publishActivity(thread.thread_id, firing.agentId);
       },
     });
     const outcome: TriggerOutcome = {
@@ -129,25 +119,13 @@ export async function runTriggerAgent(firing: PromptFiring): Promise<TriggerOutc
   } catch (err) {
     if (err instanceof QueueExpiredError) {
       finalizeAutomationActivity(activity.msg_id, { disposition: "expired" });
-      return {
-        status: "expired",
-        preview: "",
-        threadId: thread.thread_id,
-      };
+      return { status: "expired", preview: "", threadId: thread.thread_id };
     }
     const msg = err instanceof Error
       ? (err instanceof QueueFullError ? `queue full: ${err.message}` : err.message)
       : String(err);
-    finalizeAutomationActivity(activity.msg_id, {
-      disposition: "failed",
-      error: msg,
-    });
-    return {
-      status: "error",
-      preview: "",
-      threadId: thread.thread_id,
-      error: msg,
-    };
+    finalizeAutomationActivity(activity.msg_id, { disposition: "failed", error: msg });
+    return { status: "error", preview: "", threadId: thread.thread_id, error: msg };
   }
 }
 
@@ -160,77 +138,24 @@ export async function runTriggerScript(firing: ScriptFiring): Promise<TriggerOut
   const fn = getScript(firing.script);
   const agentId = typeof firing.meta?.agent_id === "string" ? firing.meta.agent_id : null;
   const thread = agentId ? getOrCreateAgentThread(agentId) : null;
-  const label = typeof firing.meta?.label === "string"
-    ? firing.meta.label
-    : typeof firing.meta?.description === "string"
-      ? firing.meta.description
-      : firing.kind === "watcher"
-        ? "Watcher check"
-        : "Scheduled task";
-  const activity = thread
-    ? createAutomationActivity({
-        threadId: thread.thread_id,
-        sourceKind: firing.kind === "watcher" ? "watcher" : "scheduled_task",
-        sourceId: firing.id,
-        label,
-        detail: `Run script ${firing.script}`,
-      })
-    : null;
-  const publishScriptActivity = () => {
-    if (!activity || !agentId || !thread) return;
-    publishNotification({
-      type: "automation_activity",
-      thread_id: thread.thread_id,
-      agent_id: agentId,
-      ts: Date.now(),
-    });
-  };
-  publishScriptActivity();
-  if (!fn) {
-    const error = `Script "${firing.script}" not registered`;
-    if (activity) {
-      finalizeAutomationActivity(activity.msg_id, {
-        disposition: "failed",
-        error,
-      });
-      publishScriptActivity();
+  const threadId = thread?.thread_id ?? "";
+  const activity = thread ? startActivity(firing, thread.thread_id, `Run script ${firing.script}`) : null;
+  if (activity && agentId) publishActivity(threadId, agentId);
+  const finish = (outcome: TriggerOutcome): TriggerOutcome => {
+    if (activity && agentId) {
+      finalizeAutomationActivity(activity.msg_id, outcome.status === "done"
+        ? { disposition: "action", preview: outcome.preview }
+        : { disposition: "failed", error: outcome.error });
+      publishActivity(threadId, agentId);
     }
-    return {
-      status: "error",
-      preview: "",
-      threadId: thread?.thread_id ?? "",
-      error,
-    };
-  }
+    return outcome;
+  };
+  if (!fn) return finish({ status: "error", preview: "", threadId, error: `Script "${firing.script}" not registered` });
   try {
     const result = await fn(firing.args ?? {});
-    if (activity) {
-      finalizeAutomationActivity(activity.msg_id, {
-        disposition: "action",
-        preview: result.preview,
-      });
-      publishScriptActivity();
-    }
-    return {
-      status: "done",
-      preview: result.preview,
-      threadId: thread?.thread_id ?? "",
-    };
+    return finish({ status: "done", preview: result.preview, threadId });
   } catch (err) {
-    const msg = errorMessage(err);
-    if (activity) {
-      finalizeAutomationActivity(activity.msg_id, {
-        disposition: "failed",
-        error: msg,
-      });
-      publishScriptActivity();
-    }
-    return {
-      status: "error",
-      preview: "",
-      threadId: thread?.thread_id ?? "",
-      error: msg,
-    };
+    return finish({ status: "error", preview: "", threadId, error: errorMessage(err) });
   }
 }
 

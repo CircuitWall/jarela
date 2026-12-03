@@ -14,6 +14,10 @@ function decodeManifest(bytes: Buffer): string {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes).replace(/^\uFEFF/, "");
 }
 
+function fileLimit(path: string) {
+  return path === "execution.json" ? SKILL_INSPECTION_LIMITS.manifestBytes : SKILL_INSPECTION_LIMITS.fileBytes;
+}
+
 function rootIdentity(root: string) {
   const stat = lstatSync(root);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Skill directory must not be a symbolic link");
@@ -76,8 +80,7 @@ export class SkillExecutionArtifact {
       }
       folded.add(key);
       const bytes = Buffer.from(file.content, "utf8");
-      const limit = file.path === "execution.json" ? SKILL_INSPECTION_LIMITS.manifestBytes : SKILL_INSPECTION_LIMITS.fileBytes;
-      if (bytes.length > limit || (total += bytes.length) > SKILL_INSPECTION_LIMITS.totalBytes) throw new SkillFileSizeError("Artifact exceeds size limits");
+      if (bytes.length > fileLimit(file.path) || (total += bytes.length) > SKILL_INSPECTION_LIMITS.totalBytes) throw new SkillFileSizeError("Artifact exceeds size limits");
       contents.set(file.path, bytes);
     }
     if (!contents.has("SKILL.md") || !contents.has("execution.json")) throw new Error("Artifact metadata is required");
@@ -101,15 +104,14 @@ export class SkillExecutionArtifact {
     const contents = new Map<string, Buffer>();
     let total = 0;
     for (const path of [...paths].sort()) {
-      const bytes = path === "execution.json" ? manifestBytes : readSkillFileBytes(root, path, SKILL_INSPECTION_LIMITS.fileBytes);
+      const bytes = path === "execution.json" ? manifestBytes : readSkillFileBytes(root, path, fileLimit(path));
       total += bytes.length;
       if (total > SKILL_INSPECTION_LIMITS.totalBytes) throw new SkillFileSizeError("Captured artifact exceeds 4 MiB including metadata");
       contents.set(path, bytes);
     }
     // Detect ordinary source changes across capture; this is not an atomic filesystem snapshot.
     for (const [path, bytes] of contents) {
-      const limit = path === "execution.json" ? SKILL_INSPECTION_LIMITS.manifestBytes : SKILL_INSPECTION_LIMITS.fileBytes;
-      if (!bytes.equals(readSkillFileBytes(root, path, limit))) throw new Error("Skill source changed during artifact capture");
+      if (!bytes.equals(readSkillFileBytes(root, path, fileLimit(path)))) throw new Error("Skill source changed during artifact capture");
     }
     const final = rootIdentity(root);
     if (identity.device !== final.device || identity.inode !== final.inode || identity.realpath !== final.realpath) {

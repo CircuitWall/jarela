@@ -97,18 +97,14 @@ export class SkillExecutionService {
     let complete!: (result: ExecutionResult) => void;
     let fail!: (error: Error) => void;
     const completion = new Promise<ExecutionResult>((done, reject) => { complete = done; fail = reject; });
-    void completion.then(
-      () => request.signal?.removeEventListener("abort", externalAbort),
-      () => request.signal?.removeEventListener("abort", externalAbort),
-    );
-    // A caller need not wait: check_proposal is the ordinary asynchronous path.
-    void completion.catch(() => {});
+    // A caller need not wait: check_proposal is the ordinary asynchronous path,
+    // so the rejection branch also keeps an unobserved failure from surfacing.
+    const detach = () => request.signal?.removeEventListener("abort", externalAbort);
+    void completion.then(detach, detach);
     const timer = setTimeout(() => {
       const entry = this.#requests.get(id);
       if (!entry) return;
-      entry.controller.abort();
-      entry.consent.close();
-      entry.fail(new Error("Skill execution request expired"));
+      this.#stop(entry, "Skill execution request expired");
       if (entry.status === "pending") {
         try { this.dependencies.expire(entry.proposalId); }
         catch (error) { console.error("[skill-execution] failed to expire proposal:", error instanceof Error ? error.message : "unknown failure"); }
@@ -200,8 +196,7 @@ export class SkillExecutionService {
   cancel(id: string, agentId?: string) {
     const entry = this.#entry(id, agentId);
     if (entry.status === "finished") throw new Error("Skill execution is already finished");
-    entry.controller.abort(); entry.consent.close();
-    entry.fail(new Error("Skill execution cancelled"));
+    this.#stop(entry, "Skill execution cancelled");
     if (entry.status === "pending") {
       try { if (entry.proposalId) this.dependencies.expire(entry.proposalId); }
       finally { clearTimeout(entry.timer); this.#requests.delete(id); }
@@ -227,8 +222,7 @@ export class SkillExecutionService {
     for (const entry of this.#requests.values()) {
       clearTimeout(entry.timer);
       if (entry.status !== "finished") {
-        entry.controller.abort(); entry.consent.close();
-        entry.fail(new Error("Skill execution service shut down"));
+        this.#stop(entry, "Skill execution service shut down");
         if (entry.status === "pending" && entry.proposalId) {
           try { this.dependencies.expire(entry.proposalId); }
           catch (error) { console.error("[skill-execution] shutdown proposal invalidation failed:", error); }
@@ -242,6 +236,11 @@ export class SkillExecutionService {
       }
     }
     this.#requests.clear();
+  }
+  #stop(entry: { controller: AbortController; consent: SkillRunConsent; fail(error: Error): void }, message: string) {
+    entry.controller.abort();
+    entry.consent.close();
+    entry.fail(new Error(message));
   }
   #entry(id: string, agentId?: string) {
     const entry = this.#requests.get(id);
@@ -276,7 +275,6 @@ export function skillExecutionService() {
       if (getPendingAction(id)?.status === "pending") {
         setActionStatus(id, "failed", { error: "Execution request cancelled or expired; request fresh approval" });
       }
-
     },
   });
 }

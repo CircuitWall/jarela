@@ -3,10 +3,7 @@ import { getOrCreateGlobal } from "@/lib/utils/global-state";
 
 // Module-level registry. getOrCreateGlobal so HMR / repeated imports in
 // dev don't lose registrations across module re-evaluations.
-interface RegistryState {
-  handlers: Map<string, TriggerHandler>;
-}
-const state = getOrCreateGlobal<RegistryState>("__jarela_trigger_registry", () => ({
+const state = getOrCreateGlobal<{ handlers: Map<string, TriggerHandler> }>("__jarela_trigger_registry", () => ({
   handlers: new Map(),
 }));
 
@@ -18,8 +15,7 @@ export function listTriggerHandlers(): TriggerHandler[] {
   return Array.from(state.handlers.values());
 }
 
-// Test helper. Not exposed in the public surface — only the test file
-// reaches in to reset.
+/** Test-only helper. */
 export function __resetTriggerRegistry(): void {
   state.handlers.clear();
 }

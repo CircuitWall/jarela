@@ -15,19 +15,12 @@ export interface ScriptResult {
 
 export type ScriptFn = (args: Record<string, unknown>) => Promise<ScriptResult>;
 
-interface ScriptRegistryState {
-  scripts: Map<string, ScriptFn>;
-}
-
-const state = getOrCreateGlobal<ScriptRegistryState>(
-  "__jarela_trigger_scripts",
-  () => ({ scripts: new Map() }),
-);
+const state = getOrCreateGlobal<{ scripts: Map<string, ScriptFn> }>("__jarela_trigger_scripts", () => ({
+  scripts: new Map(),
+}));
 
 export function registerScript(name: string, fn: ScriptFn): void {
-  // Idempotent re-registration is fine — HMR and repeated module imports
-  // in dev re-execute the registration calls. We just overwrite with the
-  // latest function, matching the trigger handler registry's behaviour.
+  // HMR and repeated module imports re-run registration; the latest function wins.
   state.scripts.set(name, fn);
 }
 

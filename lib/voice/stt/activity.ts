@@ -1,12 +1,7 @@
 // Mic-level voice activity monitor for the server STT engines (Whisper and
 // Gemini). Web Speech owns its own audio, so the browser engine drives the
 // same silence detector from transcript inactivity instead (see InputBar).
-import {
-  computeRms,
-  createSilenceDetector,
-  VOICE_TIMING,
-  type SilenceEvent,
-} from "./silence";
+import { computeRms, createSilenceDetector, VOICE_TIMING, type SilenceEvent } from "./silence";
 
 const SAMPLE_INTERVAL_MS = 100;
 
@@ -71,13 +66,9 @@ export function monitorVoiceActivity(
 
   void context.resume?.().catch(() => {});
 
+  // Every other threshold is the shared VOICE_TIMING default.
   const detector = createSilenceDetector(Date.now(), {
-    pauseAfterMs: VOICE_TIMING.pauseAfterMs,
-    endAfterMs: VOICE_TIMING.endAfterMs,
     noSpeechMs: options.noSpeechMs ?? VOICE_TIMING.noSpeechMs,
-    maxCaptureMs: VOICE_TIMING.maxCaptureMs,
-    speechThreshold: VOICE_TIMING.speechThreshold,
-    speechStartMs: VOICE_TIMING.speechStartMs,
   });
   const buffer = new Uint8Array(analyser.fftSize);
   let stopped = false;

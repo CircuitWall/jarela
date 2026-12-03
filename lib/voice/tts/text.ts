@@ -4,6 +4,17 @@
 // splitter (text that is still streaming in). Both must never read markdown
 // noise, code, table markup, or file URLs aloud.
 
+// Inline markdown shared by both readers. A voice clip is the answer, not prose
+// to read back, so local audio links are dropped entirely and the generic
+// reader cannot say "Voice clip".
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[[^\]]*\]\(\s*\/api\/v1\/files\/[^)]*\.(?:wav|mp3|ogg|webm|m4a)[^)]*\)/gi, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+}
+
 /** Best-effort plain-text projection of a finished message body. */
 export function plainTextForTts(content: unknown): string {
   let text = "";
@@ -16,15 +27,9 @@ export function plainTextForTts(content: unknown): string {
       }
     }
   }
-  text = text
+  text = stripInlineMarkdown(text
     .replace(/<refs>[\s\S]*?<\/refs>/gi, " ")
-    .replace(/```[\s\S]*?```/g, " [code] ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    // A voice clip is the answer, not prose to read back. Drop local audio
-    // links entirely so the generic reader cannot say "Voice clip".
-    .replace(/\[[^\]]*\]\(\s*\/api\/v1\/files\/[^)]*\.(?:wav|mp3|ogg|webm|m4a)[^)]*\)/gi, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " [code] "))
     .replace(/[#>*_~]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -38,12 +43,7 @@ export function plainTextForTts(content: unknown): string {
  * instead of being sent to a voice.
  */
 export function cleanSpeechChunk(raw: string): string {
-  const text = raw
-    .replace(/<refs>[\s\S]*?<\/refs>/gi, " ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]\(\s*\/api\/v1\/files\/[^)]*\.(?:wav|mp3|ogg|webm|m4a)[^)]*\)/gi, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+  const text = stripInlineMarkdown(raw.replace(/<refs>[\s\S]*?<\/refs>/gi, " "))
     // Table rows ("| a | b |") are markup, not prose.
     .replace(/^[ \t]*\|.*$/gm, " ")
     .replace(/[#>*_~]+/g, " ")

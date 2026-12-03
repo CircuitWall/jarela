@@ -24,8 +24,7 @@ import { isScreenLocked } from "@/lib/security/screen-lock";
 import { resolveSafetyMode } from "@/lib/tools/security/safety";
 import { portableSkillPath, readSkillFileBytes } from "@/lib/skills/bundle-files";
 import { listSkillRepos } from "@/lib/stores/skill-repos";
-import { SECRET_PATTERNS } from "../security/secret-patterns.mjs";
-import { ContributionBundleInput, prepareContributionBundle } from "./authoring";
+import { containsSensitive, ContributionBundleInput, prepareContributionBundle } from "./authoring";
 
 const execFileAsync = promisify(execFile);
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -106,10 +105,10 @@ type Operation = {
   commit?: string;
   remote?: Remote;
   testEvidence?: { command: string; evidence: string };
-  hostWork?: Promise<unknown>;
   gitEvidence?: Array<{ command: string; status: string; cleanup_verified: boolean; output_sha256?: string }>;
 };
 
+type SkillRunPolicy = Parameters<typeof runStagedSkill>[0]["policy"];
 type GithubAuth = { token: string };
 type GithubFetch = (auth: GithubAuth, path: string, init?: RequestInit) => Promise<unknown>;
 const githubFetch = optionalFunction<GithubFetch>(
@@ -129,7 +128,7 @@ export interface ContributionDependencies {
   githubFetch(auth: GithubAuth, path: string, init?: RequestInit): Promise<unknown>;
 }
 
-function isErrno(error: unknown, code: string) {
+function isErrno(error: unknown, code: string | number) {
   return error !== null && typeof error === "object" && "code" in error && error.code === code;
 }
 
@@ -140,6 +139,14 @@ function identity(path: string) {
   const stat = lstatSync(path);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Workspace must be an unlinked directory");
   return `${stat.dev}:${stat.ino}`;
+}
+
+function nulPaths(text: string) {
+  return text.split("\0").filter(Boolean).sort();
+}
+
+function samePaths(actual: string[], files: readonly RepoFile[]) {
+  return JSON.stringify(actual) === JSON.stringify(files.map((file) => file.path).sort());
 }
 
 function inside(parent: string, child: string) {
@@ -176,7 +183,7 @@ async function git(root: string, args: string[], maxBuffer = 256 * 1024): Promis
       ], { cwd: root, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024, windowsHide: true, encoding: "utf8", env: cleanGitEnv() });
       filterKeys = filters.stdout.split("\0").filter(Boolean);
     } catch (error) {
-      if (!isErrno(error, "1") && !(error !== null && typeof error === "object" && "code" in error && error.code === 1)) throw error;
+      if (!isErrno(error, "1") && !isErrno(error, 1)) throw error;
     }
     if (filterKeys.length > 128 || filterKeys.some((key) => !/^filter\.[^\r\n\0]+\.(?:clean|smudge|process|required)$/i.test(key))) {
       throw new Error("Unsupported Git filter configuration");
@@ -240,14 +247,6 @@ function decodeText(bytes: Buffer | null, label: string) {
   } catch {
     throw new Error(`${label} must be a regular UTF-8 text file`);
   }
-}
-
-function secretContent(content: string) {
-  return SECRET_PATTERNS.some(({ re }) => re.test(content))
-    || /\bgithub_pat_[A-Za-z0-9_]{20,}\b/.test(content)
-    || /\b(?:authorization\s*[:=]\s*["']?(?:bearer|basic)\s+\S+|(?:password|api[_-]?key|client_secret|refresh_token|access_token)\s*[:=]\s*["']?[A-Za-z0-9_+/=-]{8,})/i.test(content)
-    || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(content)
-    || /(?:[A-Z]:[\\/](?:Users|Documents and Settings)[\\/]|\/(?:home|Users)\/)[^\\/\s"']+/i.test(content);
 }
 
 function processEnvForTests(): Record<string, string> {
@@ -418,6 +417,10 @@ function parseRemote(value: string): Remote {
   return { kind: "unsupported", display: "unsupported origin (only GitHub HTTPS/SSH or an explicit local remote is supported)" };
 }
 
+function repoPath(remote: Extract<Remote, { kind: "github" }>) {
+  return `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`;
+}
+
 function responseError(value: unknown): string | null {
   return value !== null && typeof value === "object" && "error" in value && typeof value.error === "string"
     ? value.error : null;
@@ -429,7 +432,7 @@ function messageFor(error: unknown) {
     .replace(/(?:[A-Za-z]:[\\/]|\/(?:home|Users)\/)[^\s"'<>]+/gi, "[path]")
     .replace(/\b(?:https?|ssh):\/\/[^/\s@]+@/gi, "https://[redacted]@")
     .slice(0, 240);
-  if (secretContent(message) || /[A-Za-z]:[\\/]|\/(?:home|Users)\//i.test(message)) {
+  if (containsSensitive(message) || /[A-Za-z]:[\\/]|\/(?:home|Users)\//i.test(message)) {
     return "Contribution operation failed; inspect actual local and remote effects before retrying";
   }
   return message;
@@ -538,13 +541,10 @@ export class ContributionService {
     await this.#verifySource(op);
     await this.#verifyCommitFiles(op, op.commit);
     const remote = await this.#remote(op);
-    if (remote.kind !== "github" || remote.owner.toLowerCase() !== op.input.destination.split("/")[0].toLowerCase()
-      || remote.repo.toLowerCase() !== op.input.destination.split("/")[1].toLowerCase()) {
-      throw new Error("GitHub origin does not match the reviewed destination");
-    }
+    if (remote.kind !== "github") throw new Error("GitHub origin does not match the reviewed destination");
     const auth = await this.dependencies.githubAuth();
     if ("error" in auth) throw new Error("GitHub credentials are unavailable; configure the existing GitHub integration first");
-    const repo = await this.dependencies.githubFetch(auth, `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`);
+    const repo = await this.dependencies.githubFetch(auth, repoPath(remote));
     if (responseError(repo)) throw new Error("GitHub could not verify the selected destination");
     const base = (repo as { default_branch?: unknown })?.default_branch;
     if (typeof base !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(base)) {
@@ -618,11 +618,7 @@ export class ContributionService {
       return this.inspectOperation(id, agentId);
     }
     if (op.state === "pending") {
-      op.controller.abort();
-      op.state = "finished";
-      op.outcome = "cancelled";
-      op.error = "Cancelled before execution; no operation was started";
-      this.#expireProposal(op);
+      this.#cancelPending(op, "Cancelled before execution; no operation was started");
       return this.inspectOperation(id, agentId);
     }
     if (op.state === "running") {
@@ -644,18 +640,14 @@ export class ContributionService {
         op.controller.abort();
         active.push(op.work.catch(() => undefined));
       } else if (op.state === "pending") {
-        op.controller.abort();
-        op.state = "finished";
-        op.outcome = "cancelled";
-        op.error = "App stopped before this approval was used; request fresh approval";
-        this.#expireProposal(op);
+        this.#cancelPending(op, "App stopped before this approval was used; request fresh approval");
       }
     }
     await Promise.all(active);
   }
 
   async #startOperation(agentId: string, workspace: string, workspaceIdentity: string, input: CreateInput) {
-    this.#verifyWorkspaceRoot(workspace, workspaceIdentity);
+    this.#verifyWorkspace({ workspace, workspaceIdentity });
     if (!this.#ownedProcessAvailable()) throw new Error("Owned process execution is unavailable on this host; repository tests are blocked");
     await repositoryRoot(workspace);
     const tracked = await gitText(workspace, ["ls-files", "--stage"]);
@@ -691,7 +683,7 @@ export class ContributionService {
       const bytes = Buffer.byteLength(source, "utf8");
       testBytes += bytes;
       if (bytes > MAX_TEST_FILE_BYTES || testBytes > MAX_TEST_BYTES) throw new Error("Selected test source exceeds the reviewed execution limit");
-      if (secretContent(source)) throw new Error(`Sensitive markers detected in selected test source: ${path}`);
+      if (containsSensitive(source)) throw new Error(`Sensitive markers detected in selected test source: ${path}`);
       const actual = decodeText(safeReadRepoFile(workspace, path, MAX_TEST_FILE_BYTES), path);
       if (actual !== (patch ? patch.before : source)) throw new Error("Selected test bytes differ from the exact base revision");
       tests.push({ path, content: source, sha256: HASH(source) });
@@ -800,7 +792,7 @@ export class ContributionService {
   }
 
   async #stageTestWorktree(op: Operation): Promise<void> {
-    this.#checkInputRevision(op);
+    if (op.revision !== op.preview.revision) throw new Error("Contribution review revision changed");
     await this.#verifySource(op);
     if (this.#vitestHash(op.vitestEntrypoint) !== op.vitestSha256) {
       throw new Error("The reviewed Vitest runner changed after authorization; request a fresh test approval");
@@ -817,9 +809,7 @@ export class ContributionService {
       await this.#verifyHooks(op.workspace, ["post-checkout"], op.testHooks);
       await this.#ownedGit(op, op.workspace, ["worktree", "add", "--no-checkout", "-b", op.input.branch, op.worktree, op.input.base_revision]);
     } catch {
-      op.state = "unknown";
-      op.error = "Worktree creation or post-checkout hook failed; inspect local branch and worktree effects";
-      throw new Error(op.error);
+      this.#fail(op, "Worktree creation or post-checkout hook failed; inspect local branch and worktree effects");
     }
     op.state = "unknown";
     await this.#verifyHooks(op.workspace, ["post-checkout"], op.testHooks);
@@ -827,8 +817,7 @@ export class ContributionService {
     await repositoryRoot(op.worktree);
     const isolatedHooks = await this.#captureHooks(op.worktree, ["post-checkout"]);
     if (!this.#sameHookCode(isolatedHooks, op.testHooks)) {
-      op.error = "Linked-worktree post-checkout hook differs from the reviewed hook; no checkout code was run";
-      throw new Error(op.error);
+      this.#fail(op, "Linked-worktree post-checkout hook differs from the reviewed hook; no checkout code was run");
     }
     await this.#ownedGit(op, op.worktree, ["-c", "core.autocrlf=false", "checkout", op.input.branch]);
     await this.#verifyHooks(op.worktree, ["post-checkout"], isolatedHooks);
@@ -840,121 +829,87 @@ export class ContributionService {
     }
     const changed = await gitText(op.worktree, ["status", "--porcelain=v1", "--untracked-files=all"]);
     if (!changed) throw new Error("Isolated worktree does not contain the reviewed change");
-    const expectedPaths = op.files.map((file) => file.path).sort();
-    const actualPaths = (await gitText(op.worktree, ["ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "-z"]))
-      .split("\0").filter(Boolean).sort();
-    if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) {
-      throw new Error("Isolated worktree changes do not match the reviewed file selection");
-    }
+    const actualPaths = nulPaths(await gitText(op.worktree, ["ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "-z"]));
+    if (!samePaths(actualPaths, op.files)) throw new Error("Isolated worktree changes do not match the reviewed file selection");
     await this.#verifyCandidateFiles(op);
   }
 
   async #runTests(op: Operation) {
     await this.#stageTestWorktree(op);
     const testPolicy = this.#testPolicy(op);
-    const binding = {
-      agentId: op.agentId, runId: op.id, workspace: op.workspace,
-      artifactRevision: op.testArtifact!.revision, inputDigest: skillInvocationDigest(JSON.stringify({
-        workspace: op.worktree,
-        vitest_entrypoint: op.vitestEntrypoint,
-        test_files: op.tests.map((test) => test.path),
-        environment: processEnvForTests(),
-      })),
-      runtimeVersion: process.version, timeoutMs: 120_000, maxOutputBytes: 2_048,
-    };
     const inputJson = JSON.stringify({
       workspace: op.worktree,
       vitest_entrypoint: op.vitestEntrypoint,
       test_files: op.tests.map((test) => test.path),
       environment: processEnvForTests(),
     });
-    const consent = new SkillRunConsent({ agentId: op.agentId, runId: op.id, workspace: op.workspace }, op.controller.signal);
-    const proposal = consent.propose(binding);
-    consent.decide(proposal.id, "approve");
-    try {
-      const run = await runStagedSkill({
-        artifact: op.testArtifact!, inputJson, binding, consent, proposalId: proposal.id,
-        signal: op.controller.signal, policy: testPolicy, owner: this.dependencies.processOwner?.() ?? createSkillProcessOwner(),
-      });
-      if (!run.cleanupVerified) {
-        op.state = "unknown";
-        op.error = "Owned test process cleanup is unverified; inspect host effects and do not retry";
-        throw new Error(op.error);
-      }
-      if (run.status !== "succeeded" || op.controller.signal.aborted) {
-        op.state = "unknown";
-        op.error = "Approved tests failed or were cancelled; full-trust side effects are unknown and retry is blocked";
-        throw new Error(op.error);
-      }
-      const parsedOutput = z.strictObject({
-        exit_code: z.number().int().min(0).max(255),
-        stdout_bytes: z.number().int().nonnegative(),
-        stderr_bytes: z.number().int().nonnegative(),
-        passed_tests: z.number().int().nonnegative(),
-        passed_files: z.number().int().nonnegative(),
-        output_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-      }).safeParse(run.output);
-      if (!parsedOutput.success || parsedOutput.data.exit_code !== 0
-        || parsedOutput.data.passed_tests < 1 || parsedOutput.data.passed_files !== op.tests.length) {
-        op.state = "unknown";
-        op.error = "Test runner returned incomplete evidence; outcome is unknown and retry is blocked";
-        throw new Error(op.error);
-      }
-      const result = parsedOutput.data;
-      const command = `${TEST_COMMAND} ${op.tests.map((test) => test.path).join(" ")}`;
-      const evidence = `Vitest exit 0; ${result.passed_tests} passed assertion(s) across exactly ${result.passed_files} selected file(s); none skipped or pending; output sha256 ${result.output_sha256}; cleanup verified; artifact ${run.revision}`;
-      op.testEvidence = { command, evidence };
-      const bundle = prepareContributionBundle({
-        destination: op.input.destination, branch: op.input.branch, base_revision: op.input.base_revision,
-        classification: op.input.classification, summary: op.input.summary, ownership: op.input.ownership,
-        license_review: op.input.license_review, worktree: "clean",
-        tests: { status: "passed", command, evidence },
-        files: op.files,
-      });
-      if (!bundle.ok || bundle.revision === undefined) {
-        op.state = "unknown";
-        op.error = "Observed test evidence could not produce the canonical sanitized review bundle";
-        throw new Error(op.error);
-      }
-      await this.#verifyCandidateFiles(op);
-      op.bundle = {
-        ...bundle,
-        checks: { ...bundle.checks, tests: "executed_by_approved_owned_process", worktree: "verified_isolated_worktree" },
-        repository_evidence: { status: "verified", base: op.input.base_revision, branch: op.input.branch, selected_bytes: "exact" },
-        test_execution: {
-          status: "passed", command, evidence, cleanup_verified: true,
-          output_sha256: result.output_sha256, isolated_worktree: op.worktree,
-          passed_tests: result.passed_tests, passed_files: result.passed_files,
-        },
-        test_sources: op.tests,
-        publication_authorized: false,
-        execution_authorized: false,
-      };
-      op.bundleRevision = bundle.revision;
-      op.revision = HASH(JSON.stringify({
-        bundle_revision: bundle.revision,
-        test_artifact_revision: op.testArtifact!.revision,
-        vitest_sha256: op.vitestSha256,
-        test_evidence: evidence,
-        test_command: command,
-        test_output_sha256: result.output_sha256,
-      }));
-      op.preview = {
-        ...op.preview,
-        ...op.bundle,
-        operation_id: op.id,
-        operation_type: "contribution",
-        stage: "tests",
-        status: "finished",
-        revision: op.revision,
-        test_execution: op.bundle.test_execution,
-        review: { ...(op.preview.review as Record<string, unknown>), commit_message: op.input.commit_message },
-        required_gates: ["exact_local_commit_review", "push", "draft_pr"],
-        execution_authorized: false,
-        publication_authorized: false,
-      };
-      return { tests: "passed", revision: op.revision, cleanup_verified: true, output_sha256: result.output_sha256 };
-    } finally { consent.close(); }
+    const run = await this.#runOwned(op, op.testArtifact!, inputJson, testPolicy);
+    if (!run.cleanupVerified) this.#fail(op, "Owned test process cleanup is unverified; inspect host effects and do not retry");
+    if (run.status !== "succeeded" || op.controller.signal.aborted) {
+      this.#fail(op, "Approved tests failed or were cancelled; full-trust side effects are unknown and retry is blocked");
+    }
+    const parsedOutput = z.strictObject({
+      exit_code: z.number().int().min(0).max(255),
+      stdout_bytes: z.number().int().nonnegative(),
+      stderr_bytes: z.number().int().nonnegative(),
+      passed_tests: z.number().int().nonnegative(),
+      passed_files: z.number().int().nonnegative(),
+      output_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    }).safeParse(run.output);
+    if (!parsedOutput.success || parsedOutput.data.exit_code !== 0
+      || parsedOutput.data.passed_tests < 1 || parsedOutput.data.passed_files !== op.tests.length) {
+      this.#fail(op, "Test runner returned incomplete evidence; outcome is unknown and retry is blocked");
+    }
+    const result = parsedOutput.data;
+    const command = `${TEST_COMMAND} ${op.tests.map((test) => test.path).join(" ")}`;
+    const evidence = `Vitest exit 0; ${result.passed_tests} passed assertion(s) across exactly ${result.passed_files} selected file(s); none skipped or pending; output sha256 ${result.output_sha256}; cleanup verified; artifact ${run.revision}`;
+    op.testEvidence = { command, evidence };
+    const bundle = prepareContributionBundle({
+      destination: op.input.destination, branch: op.input.branch, base_revision: op.input.base_revision,
+      classification: op.input.classification, summary: op.input.summary, ownership: op.input.ownership,
+      license_review: op.input.license_review, worktree: "clean",
+      tests: { status: "passed", command, evidence },
+      files: op.files,
+    });
+    if (!bundle.ok || bundle.revision === undefined) this.#fail(op, "Observed test evidence could not produce the canonical sanitized review bundle");
+    await this.#verifyCandidateFiles(op);
+    op.bundle = {
+      ...bundle,
+      checks: { ...bundle.checks, tests: "executed_by_approved_owned_process", worktree: "verified_isolated_worktree" },
+      repository_evidence: { status: "verified", base: op.input.base_revision, branch: op.input.branch, selected_bytes: "exact" },
+      test_execution: {
+        status: "passed", command, evidence, cleanup_verified: true,
+        output_sha256: result.output_sha256, isolated_worktree: op.worktree,
+        passed_tests: result.passed_tests, passed_files: result.passed_files,
+      },
+      test_sources: op.tests,
+      publication_authorized: false,
+      execution_authorized: false,
+    };
+    op.bundleRevision = bundle.revision;
+    op.revision = HASH(JSON.stringify({
+      bundle_revision: bundle.revision,
+      test_artifact_revision: op.testArtifact!.revision,
+      vitest_sha256: op.vitestSha256,
+      test_evidence: evidence,
+      test_command: command,
+      test_output_sha256: result.output_sha256,
+    }));
+    op.preview = {
+      ...op.preview,
+      ...op.bundle,
+      operation_id: op.id,
+      operation_type: "contribution",
+      stage: "tests",
+      status: "finished",
+      revision: op.revision,
+      test_execution: op.bundle.test_execution,
+      review: { ...(op.preview.review as Record<string, unknown>), commit_message: op.input.commit_message },
+      required_gates: ["exact_local_commit_review", "push", "draft_pr"],
+      execution_authorized: false,
+      publication_authorized: false,
+    };
+    return { tests: "passed", revision: op.revision, cleanup_verified: true, output_sha256: result.output_sha256 };
   }
 
   async #commit(op: Operation) {
@@ -966,12 +921,9 @@ export class ContributionService {
     if (!status) throw new Error("Reviewed patch is missing from the isolated worktree");
     await this.#verifyHooks(op.worktree, ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"], op.commitHooks ?? []);
     op.state = "unknown";
-    const staged = await this.#ownedGit(op, op.worktree, ["add", "--", ...op.files.map((file) => file.path)]);
-    void staged;
-    const stagedPaths = (await gitText(op.worktree, ["diff", "--cached", "--name-only", "--no-renames", "-z"]))
-      .split("\0").filter(Boolean).sort();
-    const expected = op.files.map((file) => file.path).sort();
-    if (JSON.stringify(stagedPaths) !== JSON.stringify(expected)) throw new Error("Staged paths differ from the exact reviewed bundle");
+    await this.#ownedGit(op, op.worktree, ["add", "--", ...op.files.map((file) => file.path)]);
+    const stagedPaths = nulPaths(await gitText(op.worktree, ["diff", "--cached", "--name-only", "--no-renames", "-z"]));
+    if (!samePaths(stagedPaths, op.files)) throw new Error("Staged paths differ from the exact reviewed bundle");
     const beforeCommit = await git(op.worktree, ["diff", "--cached", "--binary", "--no-ext-diff"], MAX_OUTPUT_BYTES);
     const expectedDiff = (op.bundle!.diff as string);
     // The canonical preview is the review contract; this recheck compares tree bytes and paths, not Git's formatting.
@@ -980,25 +932,15 @@ export class ContributionService {
     try {
       await this.#ownedGit(op, op.worktree, ["commit", "-m", op.input.commit_message]);
     } catch {
-      op.state = "unknown";
-      op.error = "Git commit or a configured hook failed; inspect HEAD, hooks and side effects before any retry";
-      throw new Error(op.error);
+      this.#fail(op, "Git commit or a configured hook failed; inspect HEAD, hooks and side effects before any retry");
     }
     const commit = await gitText(op.worktree, ["rev-parse", "--verify", "HEAD^{commit}"]);
     const parent = await gitText(op.worktree, ["rev-parse", "--verify", "HEAD^"]);
-    if (parent !== op.input.base_revision) {
-      op.state = "unknown";
-      op.error = "Commit ancestry differs from the reviewed base; inspect local repository effects";
-      throw new Error(op.error);
-    }
+    if (parent !== op.input.base_revision) this.#fail(op, "Commit ancestry differs from the reviewed base; inspect local repository effects");
     await this.#verifyCommitFiles(op, commit);
     op.commit = commit;
     const commitDiff = await gitText(op.worktree, ["diff", "--name-only", "--no-renames", `${op.input.base_revision}..${commit}`, "-z"]);
-    if (JSON.stringify(commitDiff.split("\0").filter(Boolean).sort()) !== JSON.stringify(op.files.map((file) => file.path).sort())) {
-      op.state = "unknown";
-      op.error = "Committed paths differ from the reviewed bundle; inspect before retrying";
-      throw new Error(op.error);
-    }
+    if (!samePaths(nulPaths(commitDiff), op.files)) this.#fail(op, "Committed paths differ from the reviewed bundle; inspect before retrying");
     return { commit, branch: op.input.branch, revision: op.revision, hooks_bypassed: false };
   }
 
@@ -1018,16 +960,10 @@ export class ContributionService {
         `${op.commit}:refs/heads/${op.input.branch}`,
       ]);
     } catch {
-      op.state = "unknown";
-      op.error = "Push failed or timed out; remote effects are unknown and automatic retry is prohibited";
-      throw new Error(op.error);
+      this.#fail(op, "Push failed or timed out; remote effects are unknown and automatic retry is prohibited");
     }
     const remoteHead = await this.#remoteHead(op);
-    if (remoteHead !== op.commit) {
-      op.state = "unknown";
-      op.error = "Push returned success but the remote ref does not match the reviewed commit";
-      throw new Error(op.error);
-    }
+    if (remoteHead !== op.commit) this.#fail(op, "Push returned success but the remote ref does not match the reviewed commit");
     return { pushed: true, destination: remote.display, branch: op.input.branch, commit: op.commit };
   }
 
@@ -1043,34 +979,26 @@ export class ContributionService {
     const auth = await this.dependencies.githubAuth();
     if ("error" in auth) throw new Error("GitHub credentials are unavailable; draft PR was not attempted");
     const request = op.preview.pull_request as { title: string; head: string; base: string; body: string; draft: true };
-    const repo = await this.dependencies.githubFetch(auth, `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}`);
+    const repo = await this.dependencies.githubFetch(auth, repoPath(remote));
     if (responseError(repo) || (repo as { default_branch?: unknown })?.default_branch !== request.base) {
       op.state = "unknown";
       throw new Error("GitHub base branch changed after draft-PR review; request a fresh preview");
     }
     let response: unknown;
     try {
-      response = await this.dependencies.githubFetch(auth, `/repos/${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.repo)}/pulls`, {
+      response = await this.dependencies.githubFetch(auth, `${repoPath(remote)}/pulls`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/vnd.github+json" },
         body: JSON.stringify(request),
       });
     } catch {
-      op.state = "unknown";
-      op.error = "GitHub response was unavailable; draft PR creation outcome is unknown and retry is prohibited";
-      throw new Error(op.error);
+      this.#fail(op, "GitHub response was unavailable; draft PR creation outcome is unknown and retry is prohibited");
     }
-    if (responseError(response)) {
-      op.state = "unknown";
-      op.error = "GitHub rejected or ambiguously processed draft PR creation; inspect GitHub before retrying";
-      throw new Error(op.error);
-    }
+    if (responseError(response)) this.#fail(op, "GitHub rejected or ambiguously processed draft PR creation; inspect GitHub before retrying");
     const pr = response as { number?: unknown; draft?: unknown; html_url?: unknown; head?: { ref?: unknown; sha?: unknown }; base?: { ref?: unknown } };
     if (!Number.isInteger(pr?.number) || pr.draft !== true || pr.head?.ref !== op.input.branch || pr.head?.sha !== op.commit
       || pr.base?.ref !== request.base || typeof pr.html_url !== "string") {
-      op.state = "unknown";
-      op.error = "GitHub response did not verify the exact draft pull request; inspect before retrying";
-      throw new Error(op.error);
+      this.#fail(op, "GitHub response did not verify the exact draft pull request; inspect before retrying");
     }
     return { draft_pr: true, number: pr.number, url: pr.html_url, head: op.input.branch, commit: op.commit, base: request.base };
   }
@@ -1096,14 +1024,7 @@ export class ContributionService {
     return evaluate;
   }
 
-  async #ownedGit(op: Operation, cwd: string, argv: string[]) {
-    if (op.controller.signal.aborted) throw new Error("Approved Git operation cancelled before launch");
-    const artifact = gitExecutionArtifact(this.dependencies.gitTimeoutMs ?? GIT_TIMEOUT_MS);
-    const environment = { ...cleanGitEnv() } as Record<string, string>;
-    for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SSH_AUTH_SOCK"]) {
-      if (process.env[name] !== undefined) environment[name] = process.env[name]!;
-    }
-    const inputJson = JSON.stringify({ cwd, argv, environment });
+  async #runOwned(op: Operation, artifact: SkillExecutionArtifact, inputJson: string, policy: SkillRunPolicy) {
     const manifest = artifact.getManifest();
     const binding = {
       agentId: op.agentId, runId: op.id, workspace: op.workspace,
@@ -1113,40 +1034,44 @@ export class ContributionService {
     const consent = new SkillRunConsent({ agentId: op.agentId, runId: op.id, workspace: op.workspace }, op.controller.signal);
     const proposal = consent.propose(binding);
     consent.decide(proposal.id, "approve");
-    const owner = this.dependencies.processOwner?.() ?? createSkillProcessOwner();
+    try {
+      return await runStagedSkill({
+        artifact, inputJson, binding, consent, proposalId: proposal.id,
+        signal: op.controller.signal, policy, owner: this.dependencies.processOwner?.() ?? createSkillProcessOwner(),
+      });
+    } finally { consent.close(); }
+  }
+
+  async #ownedGit(op: Operation, cwd: string, argv: string[]) {
+    if (op.controller.signal.aborted) throw new Error("Approved Git operation cancelled before launch");
+    const artifact = gitExecutionArtifact(this.dependencies.gitTimeoutMs ?? GIT_TIMEOUT_MS);
+    const environment = { ...cleanGitEnv() } as Record<string, string>;
+    for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SSH_AUTH_SOCK"]) {
+      if (process.env[name] !== undefined) environment[name] = process.env[name]!;
+    }
     // Keep ownership through the runner's settlement, even if the operation becomes unknown.
     op.state = "unknown";
-    const work = runStagedSkill({
-      artifact, inputJson, binding, consent, proposalId: proposal.id,
-      signal: op.controller.signal, policy: this.#testPolicy(op, artifact), owner,
-    });
-    op.hostWork = work;
-    try {
-      const run = await work;
-      const evidence = { command: argv[0] === "-c" ? argv[2] : argv[0], status: run.status, cleanup_verified: run.cleanupVerified };
-      op.gitEvidence = [...(op.gitEvidence ?? []), evidence].slice(-16);
-      if (run.status !== "succeeded" || !run.cleanupVerified || op.controller.signal.aborted) {
-        op.state = "unknown";
-        const code = run.status === "succeeded" ? "cancelled_after_exit"
-          : /^[a-z_]+$/.test(run.error) ? run.error : "execution_failed";
-        throw new Error(`Approved Git execution failed (${code}; exit=${run.exitCode}; cleanup=${run.cleanupVerified}); external effects may be unknown; retry blocked`);
-      }
-      const parsed = z.strictObject({
-        exit_code: z.number().int().min(0).max(1),
-        stdout_base64: z.string().regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
-        output_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-      }).safeParse(run.output);
-      if (!parsed.success || parsed.data.exit_code !== 0) {
-        evidence.status = "failed";
-        op.state = "unknown";
-        throw new Error("Approved Git command or hook failed; inspect actual effects; retry blocked");
-      }
-      op.gitEvidence[op.gitEvidence.length - 1] = { ...evidence, output_sha256: parsed.data.output_sha256 };
-      return Buffer.from(parsed.data.stdout_base64, "base64");
-    } finally {
-      consent.close();
-      op.hostWork = undefined;
+    const run = await this.#runOwned(op, artifact, JSON.stringify({ cwd, argv, environment }), this.#testPolicy(op, artifact));
+    const evidence = { command: argv[0] === "-c" ? argv[2] : argv[0], status: run.status, cleanup_verified: run.cleanupVerified };
+    op.gitEvidence = [...(op.gitEvidence ?? []), evidence].slice(-16);
+    if (run.status !== "succeeded" || !run.cleanupVerified || op.controller.signal.aborted) {
+      op.state = "unknown";
+      const code = run.status === "succeeded" ? "cancelled_after_exit"
+        : /^[a-z_]+$/.test(run.error) ? run.error : "execution_failed";
+      throw new Error(`Approved Git execution failed (${code}; exit=${run.exitCode}; cleanup=${run.cleanupVerified}); external effects may be unknown; retry blocked`);
     }
+    const parsed = z.strictObject({
+      exit_code: z.number().int().min(0).max(1),
+      stdout_base64: z.string().regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+      output_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    }).safeParse(run.output);
+    if (!parsed.success || parsed.data.exit_code !== 0) {
+      evidence.status = "failed";
+      op.state = "unknown";
+      throw new Error("Approved Git command or hook failed; inspect actual effects; retry blocked");
+    }
+    op.gitEvidence[op.gitEvidence.length - 1] = { ...evidence, output_sha256: parsed.data.output_sha256 };
+    return Buffer.from(parsed.data.stdout_base64, "base64");
   }
 
   #vitestEntrypoint(workspace: string) {
@@ -1211,7 +1136,7 @@ export class ContributionService {
       } catch {
         throw new Error("Configured Git hook is not a safely reviewable UTF-8 script");
       }
-      if (secretContent(content)) throw new Error("Sensitive markers in configured Git hooks block contribution actions");
+      if (containsSensitive(content)) throw new Error("Sensitive markers in configured Git hooks block contribution actions");
       hooks.push({ name, path: hookPath, content, sha256: HASH(content), executable: (stat.mode & 0o111) !== 0 });
     }
     return hooks;
@@ -1231,9 +1156,7 @@ export class ContributionService {
 
   async #verifyCandidateFiles(op: Operation) {
     await this.#verifySource(op);
-    if (!op.worktreeIdentity || identity(op.worktree) !== op.worktreeIdentity) {
-      throw new Error("Isolated contribution worktree changed identity");
-    }
+    this.#verifyWorktreeIdentity(op);
     await repositoryRoot(op.worktree);
     if (await gitText(op.worktree, ["rev-parse", "--abbrev-ref", "HEAD"]) !== op.input.branch) {
       throw new Error("Isolated worktree is no longer on the reviewed topic branch");
@@ -1250,16 +1173,12 @@ export class ContributionService {
       const actual = decodeText(safeReadRepoFile(op.worktree, test.path, MAX_TEST_FILE_BYTES), test.path);
       if (actual !== test.content) throw new Error("Selected test bytes changed after test approval");
     }
-    const untracked = await gitText(op.worktree, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    const allowedUntracked = op.files.filter((file) => file.before === null).map((file) => file.path).sort();
-    if (JSON.stringify(untracked.split("\0").filter(Boolean).sort()) !== JSON.stringify(allowedUntracked)) {
+    const untracked = nulPaths(await gitText(op.worktree, ["ls-files", "--others", "--exclude-standard", "-z"]));
+    if (!samePaths(untracked, op.files.filter((file) => file.before === null))) {
       throw new Error("Tests created unreviewed untracked files; inspect them before requesting commit");
     }
-    const paths = (await gitText(op.worktree, ["ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "-z"]))
-      .split("\0").filter(Boolean).sort();
-    if (JSON.stringify(paths) !== JSON.stringify(op.files.map((file) => file.path).sort())) {
-      throw new Error("Candidate diff paths changed after test approval");
-    }
+    const paths = nulPaths(await gitText(op.worktree, ["ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "-z"]));
+    if (!samePaths(paths, op.files)) throw new Error("Candidate diff paths changed after test approval");
   }
 
   #assertExactBundle(op: Operation) {
@@ -1269,15 +1188,16 @@ export class ContributionService {
     }
   }
 
-  async #verifyCommitFiles(op: Operation, commit: string) {
+  #verifyWorktreeIdentity(op: Operation) {
     if (!op.worktreeIdentity || identity(op.worktree) !== op.worktreeIdentity) {
       throw new Error("Isolated contribution worktree changed identity");
     }
-    const actualPaths = (await gitText(op.worktree, ["diff", "--name-only", "--no-renames", `${op.input.base_revision}..${commit}`, "-z"]))
-      .split("\0").filter(Boolean).sort();
-    if (JSON.stringify(actualPaths) !== JSON.stringify(op.files.map((file) => file.path).sort())) {
-      throw new Error("Commit paths differ from the exact reviewed bundle");
-    }
+  }
+
+  async #verifyCommitFiles(op: Operation, commit: string) {
+    this.#verifyWorktreeIdentity(op);
+    const actualPaths = nulPaths(await gitText(op.worktree, ["diff", "--name-only", "--no-renames", `${op.input.base_revision}..${commit}`, "-z"]));
+    if (!samePaths(actualPaths, op.files)) throw new Error("Commit paths differ from the exact reviewed bundle");
     for (const file of op.files) {
       const actual = decodeText(await this.#baseFile(op.worktree, commit, file.path), file.path);
       if (actual !== file.after) throw new Error("Committed bytes differ from the exact reviewed bundle");
@@ -1360,8 +1280,8 @@ export class ContributionService {
     }
   }
 
-  #verifyWorkspace(op: Operation) {
-    this.#verifyWorkspaceRoot(op.workspace, op.workspaceIdentity);
+  #verifyWorkspace(op: Pick<Operation, "workspace" | "workspaceIdentity">) {
+    if (identity(op.workspace) !== op.workspaceIdentity) throw new Error("Selected workspace changed identity");
   }
 
   async #verifySource(op: Operation) {
@@ -1372,14 +1292,6 @@ export class ContributionService {
       || await gitText(op.workspace, ["rev-parse", "--abbrev-ref", "HEAD"]) !== op.sourceBranch) {
       throw new Error("Source repository changed after the contribution preview");
     }
-  }
-
-  #verifyWorkspaceRoot(workspace: string, expectedIdentity: string) {
-    if (identity(workspace) !== expectedIdentity) throw new Error("Selected workspace changed identity");
-  }
-
-  #checkInputRevision(op: Operation) {
-    if (op.revision !== op.preview.revision) throw new Error("Contribution review revision changed");
   }
 
   #pullRequestBody(op: Operation) {
@@ -1422,6 +1334,14 @@ export class ContributionService {
       payload: { operation_id: op.id, operation_type: "contribution", stage, revision },
       reason: `Review exact contribution ${stage}; each lifecycle stage requires independent approval`,
     }).id;
+  }
+
+  #cancelPending(op: Operation, message: string) {
+    op.controller.abort();
+    op.state = "finished";
+    op.outcome = "cancelled";
+    op.error = message;
+    this.#expireProposal(op);
   }
 
   #expireProposal(op: Operation) {
@@ -1467,11 +1387,7 @@ export class ContributionService {
         op.state = "unknown";
         op.error = "Operation expired while running; owned settlement is awaited; external effects are unknown";
       } else if (op.state === "pending") {
-        op.controller.abort();
-        op.state = "finished";
-        op.outcome = "cancelled";
-        op.error = "Contribution operation expired; request fresh approval";
-        this.#expireProposal(op);
+        this.#cancelPending(op, "Contribution operation expired; request fresh approval");
       } else if (op.state === "running") {
         op.controller.abort();
         op.state = "unknown";
@@ -1480,6 +1396,12 @@ export class ContributionService {
         this.#operations.delete(op.id);
       }
     }
+  }
+
+  #fail(op: Operation, message: string): never {
+    op.state = "unknown";
+    op.error = message;
+    throw new Error(message);
   }
 
   #now() { return this.dependencies.now?.() ?? Date.now(); }
@@ -1500,12 +1422,4 @@ export function contributionService() {
     ownedProcessAvailable() { return getSkillProcessOwnerAvailability().available; },
     githubFetch(auth, path, init) { return githubFetch(auth, path, init); },
   });
-}
-
-export async function inspectContributionOperation(id: string, agentId?: string) {
-  return contributionService().inspectOperation(id, agentId);
-}
-
-export async function requestContributionStart(agentId: string, workspace: string, input: unknown) {
-  return contributionService().start(agentId, workspace, input);
 }

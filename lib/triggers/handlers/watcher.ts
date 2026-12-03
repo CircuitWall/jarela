@@ -29,12 +29,10 @@ import { registeredCapability, registeredTools } from "@/lib/tools/runtime/regis
 import { publish as publishNotification } from "@/lib/notifications/bus";
 import { truncateBytes } from "@/lib/utils/text";
 import type { TriggerFiring, TriggerHandler, TriggerOutcome } from "../types";
+import { parseScriptArgs, publishFiringOutcome } from "./outcome";
 import { errorMessage } from "@/lib/utils/error";
 import { getOrCreateAgentThread } from "@/lib/stores/threads";
-import {
-  createAutomationActivity,
-  finalizeAutomationActivity,
-} from "@/lib/stores/automation-activity";
+import { createAutomationActivity, finalizeAutomationActivity } from "@/lib/stores/automation-activity";
 
 export const WATCHER_KIND = "watcher";
 
@@ -44,11 +42,7 @@ function fingerprint(s: string): string {
 
 function stringifyResult(value: unknown): string {
   if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
+  try { return JSON.stringify(value); } catch { return String(value); }
 }
 
 const DEFAULT_REACTION_DIRECTIVE =
@@ -61,11 +55,7 @@ const DEFAULT_REACTION_DIRECTIVE =
 const MAX_DIFF_CONTEXT_BYTES = 3500;
 
 function normalizeForDiff(raw: string): string {
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
+  try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
 }
 
 function buildDiffForPrompt(previous: string | null, current: string): string {
@@ -75,9 +65,7 @@ function buildDiffForPrompt(previous: string | null, current: string): string {
   const curr = normalizeForDiff(current).split(/\r?\n/);
 
   let start = 0;
-  while (start < prev.length && start < curr.length && prev[start] === curr[start]) {
-    start += 1;
-  }
+  while (start < prev.length && start < curr.length && prev[start] === curr[start]) start += 1;
 
   let prevEnd = prev.length - 1;
   let currEnd = curr.length - 1;
@@ -88,16 +76,10 @@ function buildDiffForPrompt(previous: string | null, current: string): string {
 
   const removed = prev.slice(start, prevEnd + 1);
   const added = curr.slice(start, currEnd + 1);
-  if (removed.length === 0 && added.length === 0) {
-    return "(no textual diff after normalization)";
-  }
+  if (removed.length === 0 && added.length === 0) return "(no textual diff after normalization)";
 
   const hunkHeader = `@@ old:${start + 1}-${Math.max(start, prevEnd + 1)} new:${start + 1}-${Math.max(start, currEnd + 1)} @@`;
-  const raw = [
-    hunkHeader,
-    ...removed.map((l) => `- ${l}`),
-    ...added.map((l) => `+ ${l}`),
-  ].join("\n");
+  const raw = [hunkHeader, ...removed.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join("\n");
 
   const bytes = Buffer.byteLength(raw, "utf8");
   const clipped = truncateBytes(raw, MAX_DIFF_CONTEXT_BYTES);
@@ -106,10 +88,6 @@ function buildDiffForPrompt(previous: string | null, current: string): string {
 }
 
 function buildFiringPrompt(watcher: WatcherRow, previous: string | null, current: string): string {
-  const argsPretty = (() => {
-    try { return JSON.stringify(JSON.parse(watcher.tool_args), null, 2); }
-    catch { return watcher.tool_args; }
-  })();
   // ADR-0030: a non-null reaction_prompt swaps in for the default directive.
   // The diff envelope (label/tool/args/diff) is unchanged so the agent
   // always has the change context regardless of the user's instruction.
@@ -118,7 +96,7 @@ function buildFiringPrompt(watcher: WatcherRow, previous: string | null, current
     `Watcher "${watcher.label}" detected a change.`,
     ``,
     `Tool: ${watcher.tool_name}`,
-    `Args: ${argsPretty}`,
+    `Args: ${normalizeForDiff(watcher.tool_args)}`,
     ``,
     `--- Diff (previous -> current) ---`,
     buildDiffForPrompt(previous, current),
@@ -135,21 +113,8 @@ function buildFiringPrompt(watcher: WatcherRow, previous: string | null, current
  * script can access both the static config and the change context.
  */
 function buildScriptArgs(watcher: WatcherRow, previous: string | null, current: string): Record<string, unknown> {
-  let userArgs: Record<string, unknown> = {};
-  if (watcher.reaction_script_args) {
-    try {
-      const parsed = JSON.parse(watcher.reaction_script_args);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        userArgs = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Persisted args are validated at write time; a parse error here
-      // means storage corruption. Fall back to empty so the script still
-      // runs with diff context.
-    }
-  }
   return {
-    ...userArgs,
+    ...parseScriptArgs(watcher.reaction_script_args),
     watcher: {
       id: watcher.id,
       label: watcher.label,
@@ -173,6 +138,8 @@ function safeJson(s: string): unknown {
  * the trigger runner with no LLM round-trip.
  */
 function buildFiring(watcher: WatcherRow, previous: string | null, current: string): TriggerFiring {
+  // `silent` is carried so markFired can mark the notification silent when muted.
+  const meta = { label: watcher.label, tool_name: watcher.tool_name, silent: watcher.silent === 1 };
   if (watcher.reaction_kind === "script" && watcher.reaction_script) {
     return {
       id: watcher.id,
@@ -180,16 +147,7 @@ function buildFiring(watcher: WatcherRow, previous: string | null, current: stri
       mode: "script",
       script: watcher.reaction_script,
       args: buildScriptArgs(watcher, previous, current),
-      meta: {
-        label: watcher.label,
-        tool_name: watcher.tool_name,
-        agent_id: watcher.agent_id,
-        reaction_kind: "script",
-        reaction_script: watcher.reaction_script,
-        // Carry silent through so markFired can suppress the
-        // task_completed notification when the user has muted this watcher.
-        silent: watcher.silent === 1,
-      },
+      meta: { ...meta, agent_id: watcher.agent_id, reaction_kind: "script", reaction_script: watcher.reaction_script },
     };
   }
   return {
@@ -200,21 +158,11 @@ function buildFiring(watcher: WatcherRow, previous: string | null, current: stri
     prompt: buildFiringPrompt(watcher, previous, current),
     silent: watcher.silent === 1,
     category: "watcher",
-    meta: {
-      label: watcher.label,
-      tool_name: watcher.tool_name,
-      reaction_kind: "agent_prompt",
-      silent: watcher.silent === 1,
-      expiresAt: Date.now() + watcher.interval_seconds * 1000,
-    },
+    meta: { ...meta, reaction_kind: "agent_prompt", expiresAt: Date.now() + watcher.interval_seconds * 1000 },
   };
 }
 
-function recordPollActivity(
-  watcher: WatcherRow,
-  disposition: "no_action" | "failed",
-  error?: string,
-): void {
+function recordPollActivity(watcher: WatcherRow, disposition: "no_action" | "failed", error?: string): void {
   const thread = getOrCreateAgentThread(watcher.agent_id);
   const activity = createAutomationActivity({
     threadId: thread.thread_id,
@@ -223,10 +171,7 @@ function recordPollActivity(
     label: watcher.label,
     detail: `Checked ${watcher.tool_name}`,
   });
-  finalizeAutomationActivity(activity.msg_id, {
-    disposition,
-    ...(error ? { error } : {}),
-  });
+  finalizeAutomationActivity(activity.msg_id, { disposition, ...(error ? { error } : {}) });
   publishNotification({
     type: "task_completed",
     task_id: watcher.id,
@@ -275,37 +220,43 @@ async function invokeWatcherTool(watcher: WatcherRow): Promise<string> {
 }
 
 /**
- * Poll every due watcher and produce firings only for those whose
- * tool result changed since the last poll. Updates polling state
- * synchronously so subsequent ticks see the advanced next_run_at.
+ * Poll one watcher and record the result. Returns a firing only when the
+ * tool result changed since the last poll (the first run just establishes
+ * the baseline). Polling errors are recorded on the row and rethrown.
+ */
+async function pollWatcher(watcher: WatcherRow): Promise<TriggerFiring | null> {
+  try {
+    const result = await invokeWatcherTool(watcher);
+    const fp = fingerprint(result);
+    const changed = watcher.last_fingerprint !== null && fp !== watcher.last_fingerprint;
+    recordWatcherPoll({ id: watcher.id, fingerprint: fp, result, fired: changed });
+    if (!changed) {
+      recordPollActivity(watcher, "no_action");
+      return null;
+    }
+    return buildFiring(watcher, watcher.last_result, result);
+  } catch (err) {
+    const msg = errorMessage(err);
+    recordWatcherPollError(watcher.id, msg);
+    recordPollActivity(watcher, "failed", msg);
+    throw err;
+  }
+}
+
+/**
+ * Poll every due watcher. Polling state is updated synchronously so
+ * subsequent ticks see the advanced next_run_at.
  */
 async function pollDueWatchers(asOf: Date): Promise<TriggerFiring[]> {
-  const due = getDueWatchers(asOf);
   const firings: TriggerFiring[] = [];
-  for (const watcher of due) {
+  for (const watcher of getDueWatchers(asOf)) {
     try {
-      const result = await invokeWatcherTool(watcher);
-      const fp = fingerprint(result);
-      const firstRun = watcher.last_fingerprint === null;
-      const changed = !firstRun && fp !== watcher.last_fingerprint;
-      recordWatcherPoll({
-        id: watcher.id,
-        fingerprint: fp,
-        result,
-        fired: changed,
-      });
-      if (changed) {
-        firings.push(buildFiring(watcher, watcher.last_result, result));
-      } else {
-        recordPollActivity(watcher, "no_action");
-      }
+      const firing = await pollWatcher(watcher);
+      if (firing) firings.push(firing);
     } catch (err) {
-      const msg = errorMessage(err);
-      recordWatcherPollError(watcher.id, msg);
-      recordPollActivity(watcher, "failed", msg);
       // A polling error doesn't fire the agent; it's surfaced via
-      // last_error on the row + UI. Logging only.
-      console.error(`[watcher] poll ${watcher.id} (${watcher.tool_name}) failed:`, msg);
+      // last_error on the row + UI.
+      console.error(`[watcher] poll ${watcher.id} (${watcher.tool_name}) failed:`, errorMessage(err));
     }
   }
   return firings;
@@ -319,50 +270,11 @@ export const watcherHandler: TriggerHandler = {
   },
 
   markFired(firing: TriggerFiring, outcome: TriggerOutcome): void {
-    // Polling state (last_run_at, last_fingerprint, last_result,
-    // next_run_at) was already advanced inside getDueFirings — we only
-    // publish a notification here so the UI's event stream lights up.
-    // ADR-0031 — script firings publish too; reuse `task_completed` with
-    // a synthesised prompt and the watcher's agent_id from meta (script
-    // firings have no thread, so threadId is empty).
-    // Silent watchers still publish a refresh event for the inline activity
-    // row; the client suppresses its toast/OS-notification layer.
-    const silent = firing.mode === "prompt"
-      ? firing.silent === true
-      : firing.meta?.silent === true;
-    if (firing.mode === "prompt") {
-      publishNotification({
-        type: "task_completed",
-        task_id: firing.id,
-        agent_id: firing.agentId,
-        prompt: firing.prompt,
-        thread_id: outcome.threadId,
-        status: outcome.status,
-        preview: outcome.preview,
-        error: outcome.error,
-        silent,
-        ...(outcome.status === "cancelled"
-          ? { cancel_actor: outcome.cancelActor ?? "system", cancel_reason: outcome.cancelDetail }
-          : {}),
-        ts: Date.now(),
-      });
-      return;
-    }
-    const meta = (firing.meta ?? {}) as { label?: string; agent_id?: string; reaction_script?: string };
-    const label = meta.label ?? "(watcher)";
-    const scriptName = meta.reaction_script ?? firing.script;
-    publishNotification({
-      type: "task_completed",
-      task_id: firing.id,
-      agent_id: meta.agent_id ?? "",
-      prompt: `Watcher "${label}" fired script ${scriptName}`,
-      thread_id: "",
-      status: outcome.status === "skipped" ? "done" : outcome.status,
-      preview: outcome.preview,
-      error: outcome.error,
-      silent,
-      ts: Date.now(),
-    });
+    // Polling state was already advanced inside getDueFirings; this only
+    // publishes so the UI's event stream lights up (ADR-0031 covers script
+    // firings, which carry the watcher's agent_id in meta).
+    publishFiringOutcome(firing, outcome, (meta, scriptName) =>
+      `Watcher "${(meta.label as string | undefined) ?? "(watcher)"}" fired script ${scriptName}`);
   },
 };
 
@@ -374,22 +286,5 @@ export const watcherHandler: TriggerHandler = {
  */
 export async function firingForWatcherIdNow(id: string): Promise<TriggerFiring | null> {
   const watcher = getWatcher(id);
-  if (!watcher) return null;
-  try {
-    const result = await invokeWatcherTool(watcher);
-    const fp = fingerprint(result);
-    const firstRun = watcher.last_fingerprint === null;
-    const changed = !firstRun && fp !== watcher.last_fingerprint;
-    recordWatcherPoll({ id: watcher.id, fingerprint: fp, result, fired: changed });
-    if (!changed) {
-      recordPollActivity(watcher, "no_action");
-      return null;
-    }
-    return buildFiring(watcher, watcher.last_result, result);
-  } catch (err) {
-    const msg = errorMessage(err);
-    recordWatcherPollError(watcher.id, msg);
-    recordPollActivity(watcher, "failed", msg);
-    throw err;
-  }
+  return watcher ? pollWatcher(watcher) : null;
 }

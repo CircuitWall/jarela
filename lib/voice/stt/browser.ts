@@ -6,28 +6,15 @@
 // Chrome/Edge send audio to the vendor's ASR service; Jarela never sees it.
 import type { SttSession, SttStartOptions } from "./types";
 
-interface SpeechAlternativeLike {
-  transcript: string;
-}
-
 interface SpeechResultLike {
   readonly isFinal: boolean;
   readonly length: number;
-  [index: number]: SpeechAlternativeLike;
-}
-
-interface SpeechResultListLike {
-  readonly length: number;
-  [index: number]: SpeechResultLike;
+  [index: number]: { transcript: string };
 }
 
 interface SpeechResultEventLike {
   resultIndex: number;
-  results: SpeechResultListLike;
-}
-
-interface SpeechErrorEventLike {
-  error: string;
+  results: { readonly length: number; [index: number]: SpeechResultLike };
 }
 
 interface SpeechRecognitionLike {
@@ -39,7 +26,7 @@ interface SpeechRecognitionLike {
   stop(): void;
   abort(): void;
   onresult: ((event: SpeechResultEventLike) => void) | null;
-  onerror: ((event: SpeechErrorEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
 }
 
@@ -52,10 +39,6 @@ function recognitionCtor(): SpeechRecognitionCtor | null {
     webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
-}
-
-export function isBrowserSttAvailable(): boolean {
-  return recognitionCtor() !== null;
 }
 
 /**
@@ -125,9 +108,7 @@ export function startBrowserStt({ lang, onPartial, onEnd }: SttStartOptions = {}
   let resolveDone: (text: string) => void = () => {};
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const done = new Promise<string>((resolve) => {
-    resolveDone = resolve;
-  });
+  const done = new Promise<string>((resolve) => { resolveDone = resolve; });
 
   function settle() {
     if (settled) return;
@@ -185,9 +166,7 @@ export function startBrowserStt({ lang, onPartial, onEnd }: SttStartOptions = {}
     abortQuietly();
     settle();
   };
-  recognition.onend = () => {
-    settle();
-  };
+  recognition.onend = settle;
 
   try {
     recognition.start();
