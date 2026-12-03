@@ -1,23 +1,14 @@
-// Document-index lifecycle (ADR-0133).
-//
-// Post-ingestion management over `documents` / `document_chunks`:
-//
-//   - purge one source's index while keeping the source row (files and
-//     upstream content are untouched; the next sweep re-indexes it),
-//   - opt-in retention that purges disabled sources after a grace period,
-//   - per-source chunk counters for the Documents panel,
-//   - live space reclamation: bounded incremental vacuum, plus the explicit
-//     one-time full VACUUM that switches an existing database to incremental
-//     auto-vacuum.
+// Document-index lifecycle (ADR-0133): purge a source's index (keeping the
+// source row), opt-in retention for disabled sources, index inventory, and
+// space reclamation (bounded incremental vacuum plus the one-time full VACUUM
+// that switches an existing database to incremental auto-vacuum).
 //
 // The write connection is synchronous, so deleting 177k chunks (measured on a
-// live install) or vacuuming a 3 GB file on it would freeze every handler and
-// stream. Maintenance writes therefore run on a dedicated writer worker pool,
-// one action at a time, and incremental reclaim yields between batches so app
-// writes can interleave. The one-time full VACUUM is the exception: it runs in
-// a `node:sqlite` child process (ADR-0143), because opening the same file
-// through a second SQLite build in this process is the mixed-build corruption
-// hazard reported in issue #1090.
+// live install) on it would freeze every handler and stream. Maintenance
+// writes run on a dedicated writer worker pool, one action at a time, and
+// reclaim yields between batches. The full VACUUM runs in a `node:sqlite`
+// child process instead (ADR-0143): a second SQLite build on the same file in
+// this process is the mixed-build corruption hazard of issue #1090.
 
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
@@ -40,7 +31,7 @@ import type {
 } from "@/api/document-lifecycle";
 import { decodeEmbedding, encodeEmbedding } from "./embedding-codec";
 import { refreshDocumentSourceStats } from "./source-stats-cache";
-import { runVacuumChild } from "./vacuum-child";
+import { runVacuumChild, type VacuumChildResult } from "./vacuum-child";
 
 type MaintenancePool = Awaited<ReturnType<typeof sqlite3Type.pool>>;
 
@@ -50,10 +41,9 @@ const RECLAIM_YIELD_MS = 20;
 const DEFAULT_RECLAIM_BUDGET_MS = 60_000;
 const POST_PURGE_RECLAIM_BUDGET_MS = 30_000;
 const SCHEDULER_RECLAIM_BUDGET_MS = 10_000;
+const COMPACTION_HINT = "Run database compaction to return the freed pages to the filesystem.";
 
-// ---------------------------------------------------------------------------
-// Writer worker pool
-// ---------------------------------------------------------------------------
+// ── Writer worker pool ──
 
 interface LifecycleRuntime {
   pool: Promise<MaintenancePool> | null;
@@ -82,10 +72,6 @@ function emptyStatus(): DocumentIndexMaintenanceStatus {
   };
 }
 
-function snapshot(): DocumentIndexMaintenanceStatus {
-  return { ...runtime.status };
-}
-
 function maintenancePool(): Promise<MaintenancePool> {
   if (!runtime.pool) {
     runtime.pool = import("@appthreat/sqlite3")
@@ -112,25 +98,31 @@ export async function closeDocumentIndexMaintenancePool(): Promise<void> {
   if (current) await (await current).close();
 }
 
-async function poolPragma(pool: MaintenancePool, name: string): Promise<number> {
-  const row = await pool.get(`PRAGMA ${name}`);
+function firstNumber(row: Record<string, unknown> | undefined): number {
   const value = row ? Object.values(row)[0] : 0;
   return typeof value === "number" ? value : Number(value) || 0;
 }
 
+async function poolPragma(pool: MaintenancePool, name: string): Promise<number> {
+  return firstNumber(await pool.get(`PRAGMA ${name}`));
+}
+
 function pragmaNumber(db: ReturnType<typeof getDb>, name: string): number {
-  const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
-  const value = row ? Object.values(row)[0] : 0;
-  return typeof value === "number" ? value : Number(value) || 0;
+  return firstNumber(db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined);
+}
+
+/** A finite requested batch size clamped to [1, max], else the default. */
+function batchSize(requested: number | undefined, fallback: number, max: number): number {
+  return typeof requested === "number" && Number.isFinite(requested)
+    ? Math.max(1, Math.min(Math.floor(requested), max))
+    : fallback;
 }
 
 function autoVacuumName(value: number): DocumentIndexAutoVacuum {
   return value === 2 ? "incremental" : value === 1 ? "full" : "none";
 }
 
-// ---------------------------------------------------------------------------
-// Inventory and settings
-// ---------------------------------------------------------------------------
+// ── Inventory and settings ──
 
 export interface DocumentIndexLifecycleState {
   settings: DocumentIndexLifecycleSettings;
@@ -138,10 +130,7 @@ export interface DocumentIndexLifecycleState {
   status: DocumentIndexMaintenanceStatus;
 }
 
-/**
- * Cheap index inventory. Both database counters and the document aggregate
- * are index/header reads; nothing here scans `document_chunks`.
- */
+/** Cheap index inventory: header pragmas plus a `documents` aggregate, never `document_chunks`. */
 export async function getDocumentIndexInventory(): Promise<DocumentIndexInventory> {
   const db = getDb();
   const pageSize = pragmaNumber(db, "page_size");
@@ -163,7 +152,7 @@ export async function readDocumentIndexLifecycleState(): Promise<DocumentIndexLi
   return {
     settings: getDocumentIndexLifecycleSettings(),
     inventory: await getDocumentIndexInventory(),
-    status: snapshot(),
+    status: getDocumentIndexMaintenanceStatus(),
   };
 }
 
@@ -174,12 +163,10 @@ export function saveDocumentIndexLifecycleSettings(
 }
 
 export function getDocumentIndexMaintenanceStatus(): DocumentIndexMaintenanceStatus {
-  return snapshot();
+  return { ...runtime.status };
 }
 
-// ---------------------------------------------------------------------------
-// Purging
-// ---------------------------------------------------------------------------
+// ── Purging ──
 
 export interface PurgeSourceIndexResult {
   source_id: string;
@@ -211,6 +198,23 @@ async function deleteSourceIndex(sourceId: string): Promise<PurgeSourceIndexResu
   return { source_id: sourceId, ...deleted };
 }
 
+function purgeTotals(sources: PurgeSourceIndexResult[]): { documents: number; chunks: number } {
+  return {
+    documents: sources.reduce((sum, source) => sum + source.documents, 0),
+    chunks: sources.reduce((sum, source) => sum + source.chunks, 0),
+  };
+}
+
+/** Disabled sources, limited to those disabled on or before `cutoff` when given. */
+function disabledSources(cutoff: string | null): DocumentSourceRow[] {
+  return listDocumentSources().filter((source) => source.enabled === 0
+    && (cutoff === null || (source.disabled_at !== null && source.disabled_at <= cutoff)));
+}
+
+function retentionCutoff(olderThanDays: number, now: Date): string {
+  return new Date(now.getTime() - olderThanDays * DAY_MS).toISOString();
+}
+
 export async function purgeSourceIndex(sourceId: string): Promise<PurgeSourceIndexResult> {
   const result = await deleteSourceIndex(sourceId);
   await refreshDocumentSourceStats().catch(() => undefined);
@@ -227,19 +231,11 @@ export async function purgeDisabledSourceIndexes(opts?: {
   now?: Date;
 }): Promise<PurgeDisabledSourcesResult> {
   const olderThanDays = opts?.olderThanDays ?? null;
-  const cutoff = olderThanDays === null
-    ? null
-    : new Date((opts?.now ?? new Date()).getTime() - olderThanDays * DAY_MS).toISOString();
-  const targets = listDocumentSources().filter((source) => source.enabled === 0
-    && (cutoff === null || (source.disabled_at !== null && source.disabled_at <= cutoff)));
+  const cutoff = olderThanDays === null ? null : retentionCutoff(olderThanDays, opts?.now ?? new Date());
   const sources: PurgeSourceIndexResult[] = [];
-  for (const source of targets) sources.push(await deleteSourceIndex(source.id));
+  for (const source of disabledSources(cutoff)) sources.push(await deleteSourceIndex(source.id));
   if (sources.length > 0) await refreshDocumentSourceStats().catch(() => undefined);
-  return {
-    sources,
-    documents: sources.reduce((sum, source) => sum + source.documents, 0),
-    chunks: sources.reduce((sum, source) => sum + source.chunks, 0),
-  };
+  return { sources, ...purgeTotals(sources) };
 }
 
 /** Sources a retention sweep would purge right now. */
@@ -247,15 +243,10 @@ export function disabledSourcesPastRetention(
   olderThanDays: number,
   now: Date = new Date(),
 ): DocumentSourceRow[] {
-  if (olderThanDays <= 0) return [];
-  const cutoff = new Date(now.getTime() - olderThanDays * DAY_MS).toISOString();
-  return listDocumentSources().filter((source) => source.enabled === 0
-    && source.disabled_at !== null && source.disabled_at <= cutoff);
+  return olderThanDays <= 0 ? [] : disabledSources(retentionCutoff(olderThanDays, now));
 }
 
-// ---------------------------------------------------------------------------
-// Embedding storage format (ADR-0134)
-// ---------------------------------------------------------------------------
+// ── Embedding storage format (ADR-0134) ──
 
 export interface RewriteEmbeddingFormatResult {
   scanned: number;
@@ -270,21 +261,16 @@ const REWRITE_BATCH_ROWS = 500;
 const DEFAULT_REWRITE_BUDGET_MS = 60_000;
 
 /**
- * Rewrite legacy JSON-text embeddings as float32 BLOBs. New writes use the
- * compact format already; this converts existing rows in bounded batches on
- * the worker so search keeps working while it runs. Resumable: a partial run
- * returns `completed: false` and the next call continues from the start of the
- * remaining text rows.
+ * Rewrite legacy JSON-text embeddings as float32 BLOBs in bounded worker
+ * batches so search keeps working meanwhile. Resumable: a partial run returns
+ * `completed: false` and the next call continues with the remaining text rows.
  */
 export async function rewriteLegacyDocumentEmbeddings(opts?: {
   batchSize?: number;
   budgetMs?: number;
 }): Promise<RewriteEmbeddingFormatResult> {
   const pool = await maintenancePool();
-  const requestedBatch = opts?.batchSize;
-  const batchSize = typeof requestedBatch === "number" && Number.isFinite(requestedBatch)
-    ? Math.max(1, Math.min(Math.floor(requestedBatch), 5_000))
-    : REWRITE_BATCH_ROWS;
+  const rowsPerBatch = batchSize(opts?.batchSize, REWRITE_BATCH_ROWS, 5_000);
   const deadline = Date.now() + (opts?.budgetMs ?? DEFAULT_REWRITE_BUDGET_MS);
   const result: RewriteEmbeddingFormatResult = {
     scanned: 0, rewritten: 0, skipped: 0, bytes_before: 0, bytes_after: 0, completed: false,
@@ -295,14 +281,10 @@ export async function rewriteLegacyDocumentEmbeddings(opts?: {
       `SELECT id, embedding FROM document_chunks
         WHERE typeof(embedding)='text' AND id > ?
         ORDER BY id LIMIT ?`,
-      [cursor, batchSize],
+      [cursor, rowsPerBatch],
     ) as Array<{ id: string; embedding: string | Uint8Array }>;
-    if (rows.length === 0) {
-      result.completed = true;
-      break;
-    }
     result.scanned += rows.length;
-    cursor = String(rows[rows.length - 1].id);
+    if (rows.length > 0) cursor = String(rows[rows.length - 1].id);
     const updates: Array<{ id: string; blob: Uint8Array; before: number }> = [];
     for (const row of rows) {
       const vector = decodeEmbedding(row.embedding);
@@ -330,7 +312,7 @@ export async function rewriteLegacyDocumentEmbeddings(opts?: {
         return changed;
       }, { mode: "immediate" });
     }
-    if (rows.length < batchSize) {
+    if (rows.length < rowsPerBatch) {
       result.completed = true;
       break;
     }
@@ -338,9 +320,7 @@ export async function rewriteLegacyDocumentEmbeddings(opts?: {
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// Space reclamation
-// ---------------------------------------------------------------------------
+// ── Space reclamation ──
 
 export interface ReclaimIndexSpaceResult {
   auto_vacuum: DocumentIndexAutoVacuum;
@@ -369,21 +349,17 @@ export async function reclaimIndexSpace(opts?: {
     );
   }
   const freeBefore = await poolPragma(pool, "freelist_count");
-  if (mode === "full") {
-    // Full auto-vacuum truncates freed pages at commit; there is nothing for
-    // incremental_vacuum to do.
-    return {
-      auto_vacuum: mode,
-      free_bytes_before: freeBefore * pageSize,
-      free_bytes_after: freeBefore * pageSize,
-      reclaimed_bytes: 0,
-      completed: true,
-    };
-  }
-  const requestedBatch = opts?.batchPages;
-  const batchPages = typeof requestedBatch === "number" && Number.isFinite(requestedBatch)
-    ? Math.max(1, Math.min(Math.floor(requestedBatch), 100_000))
-    : RECLAIM_BATCH_PAGES;
+  const result = (freeAfter: number, completed: boolean): ReclaimIndexSpaceResult => ({
+    auto_vacuum: mode,
+    free_bytes_before: freeBefore * pageSize,
+    free_bytes_after: freeAfter * pageSize,
+    reclaimed_bytes: Math.max(0, freeBefore - freeAfter) * pageSize,
+    completed,
+  });
+  // Full auto-vacuum truncates freed pages at commit; there is nothing for
+  // incremental_vacuum to do.
+  if (mode === "full") return result(freeBefore, true);
+  const batchPages = batchSize(opts?.batchPages, RECLAIM_BATCH_PAGES, 100_000);
   const deadline = Date.now() + (opts?.budgetMs ?? DEFAULT_RECLAIM_BUDGET_MS);
   let free = freeBefore;
   while (free > 0 && Date.now() < deadline) {
@@ -394,34 +370,18 @@ export async function reclaimIndexSpace(opts?: {
     await sleep(RECLAIM_YIELD_MS);
   }
   const freeAfter = await poolPragma(pool, "freelist_count");
-  return {
-    auto_vacuum: mode,
-    free_bytes_before: freeBefore * pageSize,
-    free_bytes_after: freeAfter * pageSize,
-    reclaimed_bytes: Math.max(0, freeBefore - freeAfter) * pageSize,
-    completed: freeAfter === 0,
-  };
+  return result(freeAfter, freeAfter === 0);
 }
 
-export interface VacuumIndexDatabaseResult {
-  size_bytes_before: number;
-  size_bytes_after: number;
-  reclaimed_bytes: number;
-  auto_vacuum: "incremental";
-}
+export type VacuumIndexDatabaseResult = VacuumChildResult;
 
 /**
  * One-time full VACUUM. Rewrites the file, reclaiming every free page and
  * switching existing databases to incremental auto-vacuum (the pragma only
  * takes effect across a VACUUM). Needs disk space for the compacted copy and
- * holds SQLite's write lock for the rewrite; callers must treat it as an
- * explicit, warned maintenance action.
- *
- * The rewrite runs in a child process on `node:sqlite` — the app's own SQLite
- * build — instead of the in-process `@appthreat/sqlite3` pool, and the child
- * verifies the result with `PRAGMA quick_check` before this resolves
- * (ADR-0143, amending ADR-0133). A rewrite that fails or leaves a malformed
- * file is reported as an error, never as success.
+ * holds SQLite's write lock; callers treat it as an explicit, warned action.
+ * The rewrite runs in a `node:sqlite` child that verifies the result with
+ * `PRAGMA quick_check` (ADR-0143); a failed or malformed rewrite is an error.
  */
 export async function vacuumIndexDatabase(): Promise<VacuumIndexDatabaseResult> {
   const pool = await maintenancePool();
@@ -435,14 +395,9 @@ export async function vacuumIndexDatabase(): Promise<VacuumIndexDatabaseResult> 
       `Not enough free disk space to compact the database: ${formatBytes(available)} available, ${formatBytes(required)} required.`,
     );
   }
-  const result = await runVacuumChild(DB_PATH);
-  runtime.autoVacuumOverride = result.auto_vacuum;
-  return {
-    size_bytes_before: result.size_bytes_before,
-    size_bytes_after: result.size_bytes_after,
-    reclaimed_bytes: result.reclaimed_bytes,
-    auto_vacuum: result.auto_vacuum,
-  };
+  const { size_bytes_before, size_bytes_after, reclaimed_bytes, auto_vacuum } = await runVacuumChild(DB_PATH);
+  runtime.autoVacuumOverride = auto_vacuum;
+  return { size_bytes_before, size_bytes_after, reclaimed_bytes, auto_vacuum };
 }
 
 async function availableBytes(directory: string): Promise<number | null> {
@@ -455,9 +410,7 @@ async function availableBytes(directory: string): Promise<number | null> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Background action runner
-// ---------------------------------------------------------------------------
+// ── Background action runner ──
 
 export interface MaintenanceJob {
   action: DocumentIndexMaintenanceActionName;
@@ -476,15 +429,8 @@ export interface MaintenanceStart {
  * `getDocumentIndexMaintenanceStatus()` for the outcome.
  */
 export function startDocumentIndexMaintenance(job: MaintenanceJob): MaintenanceStart {
-  if (runtime.status.running) return { started: false, status: snapshot() };
-  runtime.status = {
-    running: true,
-    action: job.action,
-    started_at: new Date().toISOString(),
-    finished_at: null,
-    summary: null,
-    error: null,
-  };
+  if (runtime.status.running) return { started: false, status: getDocumentIndexMaintenanceStatus() };
+  runtime.status = { ...emptyStatus(), running: true, action: job.action, started_at: new Date().toISOString() };
   runtime.current = runMaintenance(job)
     .then((summary) => { runtime.status.summary = summary; })
     .catch((error: unknown) => { runtime.status.error = errorMessage(error); })
@@ -493,7 +439,7 @@ export function startDocumentIndexMaintenance(job: MaintenanceJob): MaintenanceS
       runtime.status.finished_at = new Date().toISOString();
       runtime.current = null;
     });
-  return { started: true, status: snapshot() };
+  return { started: true, status: getDocumentIndexMaintenanceStatus() };
 }
 
 async function runMaintenance(job: MaintenanceJob): Promise<string> {
@@ -507,18 +453,14 @@ async function runMaintenance(job: MaintenanceJob): Promise<string> {
       const result = await purgeDisabledSourceIndexes({ olderThanDays: null });
       return summarizePurge(result.sources, await reclaimQuietly(POST_PURGE_RECLAIM_BUDGET_MS));
     }
-    case "reclaim": {
-      const result = await reclaimIndexSpace();
-      return summarizeReclaim(result);
-    }
+    case "reclaim":
+      return summarizeReclaim(await reclaimIndexSpace());
     case "rewrite_embeddings": {
       const result = await rewriteLegacyDocumentEmbeddings();
       return summarizeRewrite(result, await reclaimQuietly(POST_PURGE_RECLAIM_BUDGET_MS));
     }
-    case "vacuum": {
-      const result = await vacuumIndexDatabase();
-      return `Compacted the database: ${formatBytes(result.reclaimed_bytes)} reclaimed.`;
-    }
+    case "vacuum":
+      return `Compacted the database: ${formatBytes((await vacuumIndexDatabase()).reclaimed_bytes)} reclaimed.`;
     case "lifecycle": {
       const parts: string[] = [];
       if ((job.retentionDays ?? 0) > 0) {
@@ -536,9 +478,8 @@ async function reclaimQuietly(budgetMs: number): Promise<ReclaimIndexSpaceResult
   try {
     return await reclaimIndexSpace({ budgetMs });
   } catch (error) {
-    // Incremental reclaim is opportunistic after a purge. A database that
-    // still needs its one-time compaction is reported through the inventory,
-    // not as a failed purge.
+    // Opportunistic after a purge: a database that still needs its one-time
+    // compaction is reported through the inventory, not as a failed purge.
     console.warn("[documents] space reclamation skipped:", errorMessage(error));
     return null;
   }
@@ -548,13 +489,10 @@ function summarizePurge(
   sources: PurgeSourceIndexResult[],
   reclaimed: ReclaimIndexSpaceResult | null,
 ): string {
-  const documents = sources.reduce((sum, source) => sum + source.documents, 0);
-  const chunks = sources.reduce((sum, source) => sum + source.chunks, 0);
+  const { documents, chunks } = purgeTotals(sources);
   if (sources.length === 0) return "No disabled sources have indexed content to purge.";
   const purged = `Purged ${chunks.toLocaleString()} chunks from ${documents.toLocaleString()} documents in ${sources.length} source${sources.length === 1 ? "" : "s"}.`;
-  if (!reclaimed) {
-    return `${purged} Run database compaction to return the freed pages to the filesystem.`;
-  }
+  if (!reclaimed) return `${purged} ${COMPACTION_HINT}`;
   if (reclaimed.reclaimed_bytes === 0 && reclaimed.completed) return purged;
   return `${purged} ${summarizeReclaim(reclaimed)}`;
 }
@@ -573,9 +511,7 @@ function summarizeRewrite(
   const base = `Rewrote ${result.rewritten.toLocaleString()} of ${result.scanned.toLocaleString()} legacy embeddings `
     + `(${formatBytes(result.bytes_before)} → ${formatBytes(result.bytes_after)})${skipped}.`;
   if (!result.completed) return `${base} Run it again to continue.`;
-  if (reclaimed === null) {
-    return `${base} Run database compaction to return the freed pages to the filesystem.`;
-  }
+  if (reclaimed === null) return `${base} ${COMPACTION_HINT}`;
   return reclaimed.reclaimed_bytes > 0
     ? `${base} Reclaimed ${formatBytes(reclaimed.reclaimed_bytes)}.`
     : base;
@@ -587,15 +523,12 @@ function summarizeRewrite(
  */
 export async function runDocumentIndexLifecycleSweep(): Promise<boolean> {
   if (runtime.status.running) return false;
-  const settings = getDocumentIndexLifecycleSettings();
+  const retentionDays = getDocumentIndexLifecycleSettings().purge_disabled_after_days;
   const inventory = await getDocumentIndexInventory();
-  const expired = disabledSourcesPastRetention(settings.purge_disabled_after_days).length > 0;
+  const expired = disabledSourcesPastRetention(retentionDays).length > 0;
   const reclaimable = inventory.auto_vacuum === "incremental" && inventory.free_bytes > 0;
   if (!expired && !reclaimable) return false;
-  return startDocumentIndexMaintenance({
-    action: "lifecycle",
-    retentionDays: settings.purge_disabled_after_days,
-  }).started;
+  return startDocumentIndexMaintenance({ action: "lifecycle", retentionDays }).started;
 }
 
 /** Await the in-flight maintenance action, if any. Test seam. */

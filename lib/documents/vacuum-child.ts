@@ -1,17 +1,12 @@
 // Full-database compaction runs in a child process on `node:sqlite` — the
-// same SQLite build as the app connection — instead of the in-process
-// `@appthreat/sqlite3` maintenance pool (ADR-0143, amending ADR-0133).
+// app connection's own SQLite build — instead of the in-process
+// `@appthreat/sqlite3` pool (ADR-0143, amending ADR-0133): two SQLite builds
+// on one file in one process is a documented corruption path (issue #1090).
+// The child keeps the multi-GB VACUUM off the event loop and runs
+// `PRAGMA quick_check` afterwards so a scrambled file is reported as failure.
 //
-// ADR-0133 chose the pool so a multi-GB VACUUM would not block the
-// synchronous app connection. That left two SQLite builds open on the same
-// file in one process, the mixed-build locking hazard SQLite documents as a
-// corruption path (issue #1090). A child process keeps the event-loop win,
-// uses the app's own SQLite build, and the child runs `PRAGMA quick_check`
-// after the rewrite so a scrambled file is reported as a failure instead of
-// success.
-//
-// The child receives the database path as its only argument and prints one
-// JSON line on success. Any diagnostic goes to stderr; a non-zero exit or an
+// The child takes the database path as its only argument and prints one JSON
+// line on success; diagnostics go to stderr. A non-zero exit or an
 // unparseable result is a failure.
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -84,8 +79,7 @@ try {
 `;
 
 function lastDiagnostic(stderr: string): string {
-  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  return lines.at(-1) ?? "";
+  return stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
 }
 
 function parseResult(stdout: string): VacuumChildResult | null {
@@ -169,13 +163,12 @@ export function runVacuumChild(dbPath: string, options: VacuumChildOptions = {})
     child.on("close", (code) => {
       if (settled) return;
       const result = parseResult(stdout);
-      if (code !== 0 || !result) {
-        const diagnostic = lastDiagnostic(stderr);
-        const reason = diagnostic || (code === 0 ? "invalid result" : `exit ${code}`) || "unknown error";
-        finish(new Error(`Database compaction failed: ${reason}`));
+      if (code === 0 && result) {
+        finish(null, result);
         return;
       }
-      finish(null, result);
+      const reason = lastDiagnostic(stderr) || (code === 0 ? "invalid result" : `exit ${code}`) || "unknown error";
+      finish(new Error(`Database compaction failed: ${reason}`));
     });
   });
 }

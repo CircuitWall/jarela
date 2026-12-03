@@ -1,59 +1,31 @@
-// Shared upsert path for remote document sources (ADR-0026).
-//
-// Remote sources (Jira issues, Confluence pages) don't have an mtime or a
-// stable filesystem path — the upstream `updated` timestamp plays the same
-// role as mtime, and we synthesize a stable `path` per item (`jira://KEY`
-// or `confluence://pageId`). The rest of the indexed shape matches local
-// folder documents so retrieval through searchDocuments works unchanged.
+// Shared upsert path for remote document sources (ADR-0026). Remote items
+// have no mtime or filesystem path: the upstream `updated` timestamp plays
+// the mtime role and each item gets a stable synthetic `path` (`jira://KEY`,
+// `confluence://pageId`). The rest matches local documents, so
+// searchDocuments works unchanged.
 
 import { randomUUID, createHash } from "node:crypto";
 import { getDb } from "@/lib/db";
-import { chunkAndEmbedDocument } from "../indexer";
+import { chunkAndEmbedDocument, hashContent } from "../indexer";
 
 export interface RemoteDocInput {
   /** Stable synthetic path, e.g. "jira://ABC-123" or "confluence://12345". */
   path: string;
-  /** Human-readable title shown in retrieval results (Jira key+summary,
-   *  Confluence page title). Stored in `rel_path` so the existing search
-   *  UI shows it without schema changes. */
+  /** Title shown in retrieval results; stored in `rel_path` (no schema change). */
   title: string;
-  /** ISO timestamp of the upstream `updated` field. Drives change detection
-   *  via the same column the local indexer uses for filesystem mtime
-   *  (re-purposed: we hash this string into mtime_ms). */
+  /** ISO timestamp of the upstream `updated` field, stored in `mtime_ms`. */
   externalUpdatedAt: string;
-  /** Plain-text body to chunk + embed. Already flattened (ADF→text,
-   *  HTML→text) by the caller. */
+  /** Plain-text body to chunk + embed, already flattened by the caller. */
   text: string;
 }
 
-interface IndexedRow {
-  id: string;
-  mtime_ms: number;
-  content_hash: string;
-}
-
-function findExisting(sourceId: string, path: string): IndexedRow | null {
-  const row = getDb()
-    .prepare("SELECT id, mtime_ms, content_hash FROM documents WHERE source_id=? AND path=?")
-    .get(sourceId, path) as IndexedRow | undefined;
-  return row ?? null;
-}
-
-// Map an ISO string to a stable integer so we can store it in the existing
-// `mtime_ms` column without a schema change. Hashing keeps the column
-// useful for "did the upstream record change?" checks even though ms
-// resolution is meaningless for remote sources.
+// Map an ISO string to a stable integer for the existing `mtime_ms` column.
+// An unparseable string falls back to a deterministic hash so repeated calls
+// still produce the same value.
 function isoToMtime(iso: string): number {
   const t = Date.parse(iso);
   if (Number.isFinite(t)) return t;
-  // Fall back to a deterministic hash so duplicate calls with the same
-  // string still produce the same value.
-  const h = createHash("sha1").update(iso).digest();
-  return h.readUInt32BE(0);
-}
-
-function hashContent(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
+  return createHash("sha1").update(iso).digest().readUInt32BE(0);
 }
 
 export interface UpsertResult {
@@ -80,7 +52,8 @@ export async function upsertRemoteDocument(
   const t = new Date().toISOString();
   const hash = hashContent(input.text);
   const mtime = isoToMtime(input.externalUpdatedAt);
-  const existing = findExisting(sourceId, input.path);
+  const existing = db.prepare("SELECT id, content_hash FROM documents WHERE source_id=? AND path=?")
+    .get(sourceId, input.path) as { id: string; content_hash: string } | undefined;
 
   if (existing && existing.content_hash === hash) {
     db.prepare("UPDATE documents SET mtime_ms=?, last_indexed_at=? WHERE id=?")
@@ -107,32 +80,21 @@ export async function upsertRemoteDocument(
   }
 
   const r = await chunkAndEmbedDocument(docId, input.text, input.path);
-  return {
-    status: existing ? "updated" : "added",
-    chunks: r.chunks,
-    embedded: r.embedded,
-    embedError: r.embedError,
-  };
+  return { status: existing ? "updated" : "added", ...r };
 }
 
 /**
  * Drop every indexed document for `sourceId` whose `path` isn't in the
- * keep-set. Returns the count removed. Remote indexers use this only for
- * "full re-sync" semantics — incremental syncs don't call it (an upstream
- * item disappearing doesn't necessarily mean it should be evicted; we'd
- * rather keep stale-but-useful content than punch holes silently).
+ * keep-set; returns the count removed. Only "mirror" re-syncs call this: an
+ * item missing from an incremental sync is not evidence it was deleted, and
+ * stale-but-useful content beats silent holes.
  */
 export function evictMissing(sourceId: string, keepPaths: Set<string>): number {
   const db = getDb();
   const rows = db.prepare("SELECT id, path FROM documents WHERE source_id=?")
     .all(sourceId) as Array<{ id: string; path: string }>;
-  let removed = 0;
   const del = db.prepare("DELETE FROM documents WHERE id=?");
-  for (const r of rows) {
-    if (!keepPaths.has(r.path)) {
-      del.run(r.id);
-      removed++;
-    }
-  }
-  return removed;
+  const missing = rows.filter((r) => !keepPaths.has(r.path));
+  for (const r of missing) del.run(r.id);
+  return missing.length;
 }

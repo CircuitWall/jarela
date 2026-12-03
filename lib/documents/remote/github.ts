@@ -1,28 +1,21 @@
 // GitHub remote indexer (ADR-0029).
 //
-// Source kinds handled:
-//   - github_pulls â†’ all PRs of one repo + their issue comments + review
-//                    bodies, flattened to one document per PR.
-//   - github_repo  â†’ text files on one branch of one repo (default branch
-//                    by default), walked via the Git Trees API. Filtered
-//                    by the same extension allowlist + binary heuristic
-//                    as the local-folder walker so the two surfaces stay
-//                    in sync.
+//   - github_pulls: every PR of one repo with its issue comments and review
+//     bodies, flattened to one document per PR.
+//   - github_repo: text files on one branch (the default branch unless
+//     configured), walked via the Git Trees API and filtered by the local
+//     walker's extension allowlist and binary heuristic.
 //
-// On-demand helpers (called via lib/documents/remote/index.ts'
-// indexOnDemand) cover one-shot indexing of a PR / issue / file URL
-// under the shared `on_demand_url` source row.
+// On-demand helpers index one PR / issue / file URL under the shared
+// `on_demand_url` source row (see indexOnDemand in remote/index.ts).
 
 import { optionalFunction } from "@/lib/tools/packages/optional-package";
 import { resolvePackageAuth } from "@/lib/tools/runtime/auth-registry";
 import { getConfig } from "@/lib/env/config";
-import {
-  parseSourceConfig,
-  updateDocumentSourceCursor,
-  type DocumentSourceRow,
-} from "@/lib/stores/document-sources";
+import { parseSourceConfig, type DocumentSourceRow } from "@/lib/stores/document-sources";
 import { ALLOWED_EXT, isLikelyBinary, lowerExt } from "../indexer";
-import { upsertRemoteDocument, type UpsertResult } from "./upsert";
+import { emptyCursorStats, recordCursorUpsert, saveCursor, type CursorIndexStats } from "./flatten";
+import { upsertRemoteDocument, type RemoteDocInput, type UpsertResult } from "./upsert";
 
 interface GitHubAuth { token: string }
 const githubFetch = optionalFunction<(auth: GitHubAuth, path: string, init?: RequestInit) => Promise<unknown>>(
@@ -36,14 +29,16 @@ const MAX_PRS_PER_RUN = 200;
 const MAX_FILES_PER_RUN = 500;
 
 interface GhUserLite { login?: string }
-interface GhPull {
+interface GhIssue {
   number: number;
   title?: string;
-  state?: string;
   body?: string;
   updated_at?: string;
+  state?: string;
   html_url?: string;
   user?: GhUserLite;
+}
+interface GhPull extends GhIssue {
   draft?: boolean;
 }
 interface GhIssueComment {
@@ -57,125 +52,108 @@ interface GhReview {
   submitted_at?: string;
   body?: string;
 }
-interface GhIssue {
-  number: number;
-  title?: string;
-  body?: string;
-  updated_at?: string;
-  state?: string;
-  html_url?: string;
-  user?: GhUserLite;
-}
-interface GhTreeEntry {
-  path: string;
-  type: "blob" | "tree" | "commit";
-  size?: number;
-  sha?: string;
-}
 interface GhTreeResp {
   sha?: string;
-  tree?: GhTreeEntry[];
-  truncated?: boolean;
-}
-interface GhRepo {
-  default_branch?: string;
+  tree?: Array<{ path: string; type: "blob" | "tree" | "commit"; size?: number }>;
 }
 interface GhContents {
   type?: "file" | "dir" | "symlink" | "submodule";
   encoding?: string;
   content?: string;
-  size?: number;
-  sha?: string;
+}
+type GhResult<T> = T & { error?: string };
+
+async function githubAuth(): Promise<GitHubAuth> {
+  const auth = await resolvePackageAuth<GitHubAuth>("github");
+  if ("error" in auth) throw new Error(auth.error);
+  return auth;
 }
 
-function ghError(data: unknown): string | null {
-  return (data as { error?: string })?.error ?? null;
+function repoPath(owner: string, repo: string, suffix = ""): string {
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${suffix}`;
+}
+
+function contentsPath(owner: string, repo: string, path: string, ref: string): string {
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  return repoPath(owner, repo, `/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`);
+}
+
+async function fetchOrThrow<T>(auth: GitHubAuth, path: string): Promise<T> {
+  const data = await githubFetch(auth, path) as GhResult<T>;
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+
+function decodeContents(content: string, encoding: string | undefined): Buffer {
+  return Buffer.from(content.replace(/\s+/g, ""), encoding === "base64" ? "base64" : "utf8");
 }
 
 function liteAuthor(u: GhUserLite | undefined): string {
   return u?.login ?? "unknown";
 }
 
-// One-document-per-PR text body. Mirrors the Jira flattener: title +
-// URL on the first lines so retrieval results read sensibly even when
-// only the leading chunk surfaces.
-function flattenPull(
+function datedEntry(heading: string, date: string | undefined, body: string): string {
+  const ts = date ? ` (${date.slice(0, 10)})` : "";
+  return `${heading}${ts}:\n${body}`;
+}
+
+// One document per PR or issue. Mirrors the Jira flattener: title + URL on
+// the first lines so retrieval results read sensibly even when only the
+// leading chunk surfaces.
+function flattenItem(label: string, item: GhIssue, state: string, entries: string[]): string {
+  const parts = [`${label} #${item.number}: ${item.title ?? ""}`.trim()];
+  if (item.html_url) parts.push(item.html_url);
+  parts.push(`State: ${state} Â· author: ${liteAuthor(item.user)}`);
+  if (item.body && item.body.trim()) parts.push(item.body.trim());
+  return [...parts, ...entries].join("\n\n");
+}
+
+function commentEntries(comments: GhIssueComment[]): string[] {
+  return comments.filter((c) => c.body?.trim())
+    .map((c) => datedEntry(`Comment by ${liteAuthor(c.user)}`, c.created_at, c.body!.trim()));
+}
+
+function pullDocument(
+  owner: string,
+  repo: string,
+  number: number,
   pr: GhPull,
   comments: GhIssueComment[],
   reviews: GhReview[],
-): string {
-  const parts: string[] = [];
-  parts.push(`PR #${pr.number}: ${pr.title ?? ""}`.trim());
-  if (pr.html_url) parts.push(pr.html_url);
-  parts.push(`State: ${pr.state ?? "unknown"}${pr.draft ? " (draft)" : ""} Â· author: ${liteAuthor(pr.user)}`);
-  if (pr.body && pr.body.trim()) parts.push(pr.body.trim());
-  for (const c of comments) {
-    if (!c.body?.trim()) continue;
-    const ts = c.created_at ? ` (${c.created_at.slice(0, 10)})` : "";
-    parts.push(`Comment by ${liteAuthor(c.user)}${ts}:\n${c.body.trim()}`);
-  }
-  for (const r of reviews) {
-    if (!r.body?.trim()) continue;
-    const ts = r.submitted_at ? ` (${r.submitted_at.slice(0, 10)})` : "";
-    parts.push(`Review by ${liteAuthor(r.user)} â€” ${r.state ?? ""}${ts}:\n${r.body.trim()}`);
-  }
-  return parts.join("\n\n");
+  externalUpdatedAt: string,
+): RemoteDocInput {
+  const reviewEntries = reviews.filter((r) => r.body?.trim()).map((r) =>
+    datedEntry(`Review by ${liteAuthor(r.user)} â€” ${r.state ?? ""}`, r.submitted_at, r.body!.trim()));
+  const state = `${pr.state ?? "unknown"}${pr.draft ? " (draft)" : ""}`;
+  return {
+    path: `github-pull://${owner}/${repo}/${number}`,
+    title: `PR #${number}: ${pr.title ?? ""}`.trim(),
+    externalUpdatedAt,
+    text: flattenItem("PR", pr, state, [...commentEntries(comments), ...reviewEntries]),
+  };
 }
 
-function flattenIssue(issue: GhIssue, comments: GhIssueComment[]): string {
-  const parts: string[] = [];
-  parts.push(`Issue #${issue.number}: ${issue.title ?? ""}`.trim());
-  if (issue.html_url) parts.push(issue.html_url);
-  parts.push(`State: ${issue.state ?? "unknown"} Â· author: ${liteAuthor(issue.user)}`);
-  if (issue.body && issue.body.trim()) parts.push(issue.body.trim());
-  for (const c of comments) {
-    if (!c.body?.trim()) continue;
-    const ts = c.created_at ? ` (${c.created_at.slice(0, 10)})` : "";
-    parts.push(`Comment by ${liteAuthor(c.user)}${ts}:\n${c.body.trim()}`);
-  }
-  return parts.join("\n\n");
+async function listItems<T>(auth: GitHubAuth, owner: string, repo: string, suffix: string): Promise<T[]> {
+  const data = await githubFetch(auth, repoPath(owner, repo, `${suffix}?per_page=100`));
+  return Array.isArray(data) ? (data as T[]) : [];
 }
 
-async function listIssueComments(auth: GitHubAuth, owner: string, repo: string, n: number): Promise<GhIssueComment[]> {
-  const data = await githubFetch(
-    auth,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${n}/comments?per_page=100`,
-  );
-  return Array.isArray(data) ? (data as GhIssueComment[]) : [];
+function listIssueComments(auth: GitHubAuth, owner: string, repo: string, n: number): Promise<GhIssueComment[]> {
+  return listItems(auth, owner, repo, `/issues/${n}/comments`);
 }
 
-async function listReviews(auth: GitHubAuth, owner: string, repo: string, n: number): Promise<GhReview[]> {
-  const data = await githubFetch(
-    auth,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${n}/reviews?per_page=100`,
-  );
-  return Array.isArray(data) ? (data as GhReview[]) : [];
+function listReviews(auth: GitHubAuth, owner: string, repo: string, n: number): Promise<GhReview[]> {
+  return listItems(auth, owner, repo, `/pulls/${n}/reviews`);
 }
 
-export interface GithubIndexStats {
-  scanned: number;
-  added: number;
-  updated: number;
-  unchanged: number;
-  errors: number;
-  cursor: string | null;
-  embedFailed: number;
-  embedError: string | null;
+function settledOrEmpty<T>(res: PromiseSettledResult<T[]>, stats: CursorIndexStats, what: string): T[] {
+  if (res.status === "fulfilled") return res.value;
+  stats.errors++;
+  console.warn(`[github-indexer] ${what} failed:`, res.reason);
+  return [];
 }
 
-function emptyStats(cursor: string | null): GithubIndexStats {
-  return { scanned: 0, added: 0, updated: 0, unchanged: 0, errors: 0, cursor, embedFailed: 0, embedError: null };
-}
-
-function applyUpsert(stats: GithubIndexStats, res: UpsertResult): void {
-  if (res.status === "added") stats.added++;
-  else if (res.status === "updated") stats.updated++;
-  else stats.unchanged++;
-  stats.embedFailed += res.chunks - res.embedded;
-  if (res.embedError && !stats.embedError) stats.embedError = res.embedError;
-}
-
-// â”€â”€ github_pulls â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── github_pulls ──
 
 interface PullsConfig {
   owner?: string;
@@ -184,12 +162,12 @@ interface PullsConfig {
   state?: "open" | "closed" | "all";
 }
 
-async function runGithubPullsIndexer(source: DocumentSourceRow): Promise<GithubIndexStats> {
+async function runGithubPullsIndexer(source: DocumentSourceRow): Promise<CursorIndexStats> {
   const cfg = parseSourceConfig<PullsConfig>(source) ?? {};
-  if (!cfg.owner || !cfg.repo) throw new Error("github_pulls requires config.owner and config.repo");
-  const stats = emptyStats(source.last_cursor);
-  const auth = await resolvePackageAuth<GitHubAuth>("github");
-  if ("error" in auth) throw new Error(auth.error);
+  const { owner, repo } = cfg;
+  if (!owner || !repo) throw new Error("github_pulls requires config.owner and config.repo");
+  const stats = emptyCursorStats(source.last_cursor);
+  const auth = await githubAuth();
 
   const cutoffMs = cfg.recency_days && cfg.recency_days > 0
     ? Date.now() - cfg.recency_days * 86_400_000
@@ -202,12 +180,9 @@ async function runGithubPullsIndexer(source: DocumentSourceRow): Promise<GithubI
   // below the watermark or the recency cutoff.
   let page = 1;
   outer: while (stats.scanned < MAX_PRS_PER_RUN) {
-    const data = await githubFetch(
-      auth,
-      `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/pulls` +
-        `?state=${state}&sort=updated&direction=desc&per_page=${PR_PAGE_LIMIT}&page=${page}`,
-    );
-    const err = ghError(data);
+    const data = await githubFetch(auth, repoPath(owner, repo, "/pulls")
+      + `?state=${state}&sort=updated&direction=desc&per_page=${PR_PAGE_LIMIT}&page=${page}`);
+    const err = (data as { error?: string })?.error ?? null;
     if (err) throw new Error(err);
     const pulls = Array.isArray(data) ? (data as GhPull[]) : [];
     if (pulls.length === 0) break;
@@ -220,31 +195,16 @@ async function runGithubPullsIndexer(source: DocumentSourceRow): Promise<GithubI
       if (Number.isFinite(sinceMs) && Number.isFinite(updatedMs) && updatedMs <= sinceMs) break outer;
 
       try {
-        // allSettled so a failed comments fetch doesn't also discard
-        // the reviews (and vice versa); we still index what we have and
-        // count the partial as an error.
+        // allSettled so a failed comments fetch doesn't also discard the
+        // reviews (and vice versa); index what we have and count the error.
         const [commentsRes, reviewsRes] = await Promise.allSettled([
-          listIssueComments(auth, cfg.owner, cfg.repo, pr.number),
-          listReviews(auth, cfg.owner, cfg.repo, pr.number),
+          listIssueComments(auth, owner, repo, pr.number),
+          listReviews(auth, owner, repo, pr.number),
         ]);
-        const comments = commentsRes.status === "fulfilled" ? commentsRes.value : [];
-        const reviews = reviewsRes.status === "fulfilled" ? reviewsRes.value : [];
-        if (commentsRes.status === "rejected") {
-          stats.errors++;
-          console.warn(`[github-indexer] pr#${pr.number} comments failed:`, commentsRes.reason);
-        }
-        if (reviewsRes.status === "rejected") {
-          stats.errors++;
-          console.warn(`[github-indexer] pr#${pr.number} reviews failed:`, reviewsRes.reason);
-        }
-        const text = flattenPull(pr, comments, reviews);
-        const res = await upsertRemoteDocument(source.id, {
-          path: `github-pull://${cfg.owner}/${cfg.repo}/${pr.number}`,
-          title: `PR #${pr.number}: ${pr.title ?? ""}`.trim(),
-          externalUpdatedAt: updated || new Date().toISOString(),
-          text,
-        });
-        applyUpsert(stats, res);
+        const comments = settledOrEmpty(commentsRes, stats, `pr#${pr.number} comments`);
+        const reviews = settledOrEmpty(reviewsRes, stats, `pr#${pr.number} reviews`);
+        const doc = pullDocument(owner, repo, pr.number, pr, comments, reviews, updated || new Date().toISOString());
+        recordCursorUpsert(stats, await upsertRemoteDocument(source.id, doc));
         if (updated && (!highWater || updated > highWater)) highWater = updated;
       } catch (err) {
         stats.errors++;
@@ -255,14 +215,11 @@ async function runGithubPullsIndexer(source: DocumentSourceRow): Promise<GithubI
     page++;
   }
 
-  if (highWater && highWater !== source.last_cursor) {
-    updateDocumentSourceCursor(source.id, highWater);
-    stats.cursor = highWater;
-  }
+  saveCursor(stats, source, highWater);
   return stats;
 }
 
-// â”€â”€ github_repo â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── github_repo ──
 
 interface RepoConfig {
   owner?: string;
@@ -272,28 +229,23 @@ interface RepoConfig {
 }
 
 async function resolveDefaultBranch(auth: GitHubAuth, owner: string, repo: string): Promise<string> {
-  const data = await githubFetch(
-    auth,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
-  ) as GhRepo & { error?: string };
-  if (data.error) throw new Error(data.error);
+  const data = await fetchOrThrow<{ default_branch?: string }>(auth, repoPath(owner, repo));
   if (!data.default_branch) throw new Error(`could not resolve default branch for ${owner}/${repo}`);
   return data.default_branch;
 }
 
-async function runGithubRepoIndexer(source: DocumentSourceRow): Promise<GithubIndexStats> {
+async function runGithubRepoIndexer(source: DocumentSourceRow): Promise<CursorIndexStats> {
   const cfg = parseSourceConfig<RepoConfig>(source) ?? {};
-  if (!cfg.owner || !cfg.repo) throw new Error("github_repo requires config.owner and config.repo");
-  const stats = emptyStats(source.last_cursor);
-  const auth = await resolvePackageAuth<GitHubAuth>("github");
-  if ("error" in auth) throw new Error(auth.error);
+  const { owner, repo } = cfg;
+  if (!owner || !repo) throw new Error("github_repo requires config.owner and config.repo");
+  const stats = emptyCursorStats(source.last_cursor);
+  const auth = await githubAuth();
 
-  const ref = cfg.ref ?? await resolveDefaultBranch(auth, cfg.owner, cfg.repo);
-  const tree = await githubFetch(
+  const ref = cfg.ref ?? await resolveDefaultBranch(auth, owner, repo);
+  const tree = await fetchOrThrow<GhTreeResp>(
     auth,
-    `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
-  ) as GhTreeResp & { error?: string };
-  if (tree.error) throw new Error(tree.error);
+    repoPath(owner, repo, `/git/trees/${encodeURIComponent(ref)}?recursive=1`),
+  );
   const treeSha = tree.sha ?? null;
 
   // Cheap no-op: if the branch head hasn't moved since last walk, skip
@@ -305,56 +257,45 @@ async function runGithubRepoIndexer(source: DocumentSourceRow): Promise<GithubIn
 
   const prefix = (cfg.path_prefix ?? "").replace(/^\/+|\/+$/g, "");
   const maxFileBytes = getConfig().docMaxFileBytes;
-  const blobs = (tree.tree ?? []).filter((e) => {
-    if (e.type !== "blob") return false;
-    if (typeof e.size === "number" && e.size > maxFileBytes) return false;
-    if (!ALLOWED_EXT.has(lowerExt(e.path))) return false;
-    if (prefix && !(e.path === prefix || e.path.startsWith(prefix + "/"))) return false;
-    return true;
-  });
+  const blobs = (tree.tree ?? []).filter((e) => e.type === "blob"
+    && !(typeof e.size === "number" && e.size > maxFileBytes)
+    && ALLOWED_EXT.has(lowerExt(e.path))
+    && (!prefix || e.path === prefix || e.path.startsWith(prefix + "/")));
 
   for (const entry of blobs) {
     if (stats.scanned >= MAX_FILES_PER_RUN) break;
     stats.scanned++;
     try {
-      const contents = await githubFetch(
-        auth,
-        `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${entry.path
-          .split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`,
-      ) as GhContents & { error?: string };
+      const contents = await githubFetch(auth, contentsPath(owner, repo, entry.path, ref)) as GhResult<GhContents>;
       if (contents.error) { stats.errors++; continue; }
       if (contents.type !== "file" || !contents.content) continue;
-      const buf = Buffer.from(contents.content.replace(/\s+/g, ""), contents.encoding === "base64" ? "base64" : "utf8");
+      const buf = decodeContents(contents.content, contents.encoding);
       if (isLikelyBinary(buf)) continue;
-      const text = buf.toString("utf8");
       const res = await upsertRemoteDocument(source.id, {
-        path: `github-file://${cfg.owner}/${cfg.repo}@${ref}/${entry.path}`,
+        path: `github-file://${owner}/${repo}@${ref}/${entry.path}`,
         title: entry.path,
         externalUpdatedAt: new Date().toISOString(), // tree SHA carries the cursor; per-file mtime would need a commits API call we'd rather skip
-        text,
+        text: buf.toString("utf8"),
       });
-      applyUpsert(stats, res);
+      recordCursorUpsert(stats, res);
     } catch {
       stats.errors++;
     }
   }
 
-  if (treeSha && treeSha !== source.last_cursor) {
-    updateDocumentSourceCursor(source.id, treeSha);
-    stats.cursor = treeSha;
-  }
+  saveCursor(stats, source, treeSha);
   return stats;
 }
 
-// â”€â”€ Dispatcher entry-point used by lib/documents/remote/index.ts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Dispatcher entry-point used by lib/documents/remote/index.ts ──
 
-export async function runGithubIndexer(source: DocumentSourceRow): Promise<GithubIndexStats> {
+export async function runGithubIndexer(source: DocumentSourceRow): Promise<CursorIndexStats> {
   if (source.kind === "github_pulls") return runGithubPullsIndexer(source);
   if (source.kind === "github_repo")  return runGithubRepoIndexer(source);
   throw new Error(`runGithubIndexer called with unsupported kind: ${source.kind}`);
 }
 
-// â”€â”€ On-demand helpers (called from indexOnDemand) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── On-demand helpers (called from indexOnDemand) ──
 
 export async function indexGithubPullByUrl(
   sourceId: string,
@@ -362,24 +303,14 @@ export async function indexGithubPullByUrl(
   repo: string,
   number: number,
 ): Promise<UpsertResult> {
-  const auth = await resolvePackageAuth<GitHubAuth>("github");
-  if ("error" in auth) throw new Error(auth.error);
-  const pr = await githubFetch(
-    auth,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}`,
-  ) as GhPull & { error?: string };
-  if (pr.error) throw new Error(pr.error);
+  const auth = await githubAuth();
+  const pr = await fetchOrThrow<GhPull>(auth, repoPath(owner, repo, `/pulls/${number}`));
   const [comments, reviews] = await Promise.all([
     listIssueComments(auth, owner, repo, number),
     listReviews(auth, owner, repo, number),
   ]);
-  const text = flattenPull(pr, comments, reviews);
-  return upsertRemoteDocument(sourceId, {
-    path: `github-pull://${owner}/${repo}/${number}`,
-    title: `PR #${number}: ${pr.title ?? ""}`.trim(),
-    externalUpdatedAt: pr.updated_at ?? new Date().toISOString(),
-    text,
-  });
+  const updatedAt = pr.updated_at ?? new Date().toISOString();
+  return upsertRemoteDocument(sourceId, pullDocument(owner, repo, number, pr, comments, reviews, updatedAt));
 }
 
 export async function indexGithubIssueByUrl(
@@ -388,20 +319,14 @@ export async function indexGithubIssueByUrl(
   repo: string,
   number: number,
 ): Promise<UpsertResult> {
-  const auth = await resolvePackageAuth<GitHubAuth>("github");
-  if ("error" in auth) throw new Error(auth.error);
-  const issue = await githubFetch(
-    auth,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`,
-  ) as GhIssue & { error?: string };
-  if (issue.error) throw new Error(issue.error);
+  const auth = await githubAuth();
+  const issue = await fetchOrThrow<GhIssue>(auth, repoPath(owner, repo, `/issues/${number}`));
   const comments = await listIssueComments(auth, owner, repo, number);
-  const text = flattenIssue(issue, comments);
   return upsertRemoteDocument(sourceId, {
     path: `github-issue://${owner}/${repo}/${number}`,
     title: `Issue #${number}: ${issue.title ?? ""}`.trim(),
     externalUpdatedAt: issue.updated_at ?? new Date().toISOString(),
-    text,
+    text: flattenItem("Issue", issue, issue.state ?? "unknown", commentEntries(comments)),
   });
 }
 
@@ -412,18 +337,12 @@ export async function indexGithubFileByUrl(
   ref: string,
   path: string,
 ): Promise<UpsertResult> {
-  const auth = await resolvePackageAuth<GitHubAuth>("github");
-  if ("error" in auth) throw new Error(auth.error);
-  const contents = await githubFetch(
-    auth,
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${path
-      .split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`,
-  ) as GhContents & { error?: string };
-  if (contents.error) throw new Error(contents.error);
+  const auth = await githubAuth();
+  const contents = await fetchOrThrow<GhContents>(auth, contentsPath(owner, repo, path, ref));
   if (contents.type !== "file" || !contents.content) {
     throw new Error(`github contents at ${path} is not a file`);
   }
-  const buf = Buffer.from(contents.content.replace(/\s+/g, ""), contents.encoding === "base64" ? "base64" : "utf8");
+  const buf = decodeContents(contents.content, contents.encoding);
   if (isLikelyBinary(buf)) throw new Error(`github file ${path} appears to be binary`);
   return upsertRemoteDocument(sourceId, {
     path: `github-file://${owner}/${repo}@${ref}/${path}`,

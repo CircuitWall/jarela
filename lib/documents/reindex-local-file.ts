@@ -1,9 +1,7 @@
-// Single-file re-index path used by the fs-watch trigger.
-//
-// The full sweep in indexer.ts handles "scan everything" semantics —
-// allowlists, size caps, deletion sweeps. For watcher firings we
-// already know the absolute path, so we duplicate just the per-file
-// part: stat → read → hash → upsert (or delete).
+// Single-file re-index path used by the fs-watch trigger. Watcher firings
+// already know the absolute path, so this runs only the per-file part of the
+// indexer.ts sweep: stat → filter → read → hash → upsert (or delete), reusing
+// the sweep's filters.
 
 import { promises as fs } from "node:fs";
 import { basename, relative, sep } from "node:path";
@@ -27,19 +25,16 @@ export interface ReindexResult {
 }
 
 /**
- * Names the sweep exclusion that applies to `abs`, or null when the
- * full walk would index it. Mirrors indexer.ts: generated/bundled file
- * names (isSkippedFileName) and directories under SKIP_DIRS are never
- * indexed. The source root itself is not checked — walk() starts below
- * it — so only segments after the root are tested against SKIP_DIRS.
+ * Names the sweep exclusion that applies to `abs`, or null when the full walk
+ * would index it (same isSkippedFileName and SKIP_DIRS rules as indexer.ts).
+ * walk() starts below the source root, so only later segments are checked.
  */
 function sweepExclusion(abs: string, sourceRoot: string): string | null {
   if (isSkippedFileName(basename(abs))) {
     return "excluded file name";
   }
   const segments = relative(sourceRoot, abs).split(sep);
-  // The last segment is the file itself; SKIP_DIRS is a directory
-  // denylist, matching how walk() only applies it to directories.
+  // The last segment is the file itself; SKIP_DIRS only applies to directories.
   for (let i = 0; i < segments.length - 1; i++) {
     if (SKIP_DIRS.has(segments[i])) {
       return `excluded directory "${segments[i]}"`;
@@ -64,22 +59,16 @@ export async function reindexLocalFile(args: {
   }
 
   const db = getDb();
+  // Chunks cascade via FK.
+  const deleteRow = () => db.prepare("DELETE FROM documents WHERE source_id=? AND path=?")
+    .run(args.source_id, args.abs).changes;
 
   let stat;
   try {
     stat = await fs.stat(args.abs);
   } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code === "ENOENT") {
-      // File gone — drop the row (chunks cascade via FK).
-      const info = db
-        .prepare("DELETE FROM documents WHERE source_id=? AND path=?")
-        .run(args.source_id, args.abs);
-      return {
-        preview: info.changes > 0 ? `deleted ${args.abs}` : `skipped: not indexed (${args.abs})`,
-      };
-    }
-    throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return { preview: deleteRow() > 0 ? `deleted ${args.abs}` : `skipped: not indexed (${args.abs})` };
   }
 
   if (!stat.isFile()) return { preview: `skipped: not a regular file (${args.abs})` };
@@ -87,22 +76,16 @@ export async function reindexLocalFile(args: {
     return { preview: `skipped: file exceeds configured document size limit (${args.abs})` };
   }
 
-  // Watchers don't pre-filter by extension as aggressively as the
-  // sweep does, so re-check here. Keeps the allowlist as the single
-  // source of truth even if a future caller forgets.
+  // Watcher firings and scheduled `documents.reindex_local_file` calls bypass
+  // the sweep's walk, so re-apply its filters here; otherwise e.g. a
+  // package-lock.json save would be chunked and embedded. If an older build
+  // indexed an excluded file, evict the row now.
   if (!ALLOWED_EXT.has(lowerExt(args.abs))) {
     return { preview: `skipped: ext not allowed (${args.abs})` };
   }
-
-  // The sweep's walk also drops generated/bundled file names and
-  // SKIP_DIRS subtrees before reading them. Watcher firings and
-  // scheduled `documents.reindex_local_file` calls bypass that walk,
-  // so re-check here; otherwise e.g. a package-lock.json save would be
-  // chunked and embedded. If an older build indexed such a file, evict
-  // the row now (chunks cascade via FK).
   const exclusion = sweepExclusion(args.abs, source.path);
   if (exclusion) {
-    db.prepare("DELETE FROM documents WHERE source_id=? AND path=?").run(args.source_id, args.abs);
+    deleteRow();
     return { preview: `skipped: ${exclusion} (${args.abs})` };
   }
 
@@ -110,46 +93,36 @@ export async function reindexLocalFile(args: {
   if (text === null) return { preview: `skipped: binary or unreadable (${args.abs})` };
 
   const hash = hashContent(text);
-  const existing = db
-    .prepare(
-      "SELECT id, mtime_ms, size_bytes, content_hash FROM documents WHERE source_id=? AND path=?",
-    )
-    .get(args.source_id, args.abs) as
-    | { id: string; mtime_ms: number; size_bytes: number; content_hash: string }
-    | undefined;
-
-  if (existing && existing.content_hash === hash) {
-    // Mtime/size may have shifted (touch / OneDrive sync) but content
-    // is unchanged — touch the row instead of re-embedding.
-    db.prepare(
-      "UPDATE documents SET mtime_ms=?, size_bytes=?, last_indexed_at=? WHERE id=?",
-    ).run(Math.floor(stat.mtimeMs), stat.size, new Date().toISOString(), existing.id);
-    return { preview: `unchanged ${args.abs}` };
-  }
-
+  const existing = db.prepare("SELECT id, content_hash FROM documents WHERE source_id=? AND path=?")
+    .get(args.source_id, args.abs) as { id: string; content_hash: string } | undefined;
   const f: FileEntry = {
     abs: args.abs,
     rel: relative(source.path, args.abs).split(sep).join("/"),
     mtime_ms: Math.floor(stat.mtimeMs),
     size: stat.size,
   };
+
+  if (existing && existing.content_hash === hash) {
+    // Mtime/size may have shifted (touch / OneDrive sync) but content
+    // is unchanged — touch the row instead of re-embedding.
+    db.prepare("UPDATE documents SET mtime_ms=?, size_bytes=?, last_indexed_at=? WHERE id=?")
+      .run(f.mtime_ms, f.size, new Date().toISOString(), existing.id);
+    return { preview: `unchanged ${args.abs}` };
+  }
+
   await upsertLocalDocument(args.source_id, f, text, hash, existing?.id);
   return { preview: existing ? `updated ${args.abs}` : `added ${args.abs}` };
 }
 
-// Registry side-effect: register the script the fs-watch handler
-// emits. Importing this module wires it. Call sites are
-// instrumentation.ts (boot) and the fs-watch handler module
-// (defensive in case boot order changes).
+// Registry side-effect: importing this module registers the script the
+// fs-watch handler emits (imported at boot and, defensively, by the handler).
 let registered = false;
 export function registerDocumentScripts(): void {
   if (registered) return;
   registerScript("documents.reindex_local_file", async (args) => {
     const sourceId = String(args.source_id ?? "");
     const abs = String(args.abs ?? "");
-    if (!sourceId || !abs) {
-      return { preview: "skipped: missing source_id or abs" };
-    }
+    if (!sourceId || !abs) return { preview: "skipped: missing source_id or abs" };
     return reindexLocalFile({ source_id: sourceId, abs });
   });
   registered = true;

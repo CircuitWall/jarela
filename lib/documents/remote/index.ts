@@ -1,8 +1,5 @@
-// Remote document-source dispatcher (ADR-0026).
-//
-// `lib/documents/indexer.ts` walks local folders. For non-local kinds it
-// delegates to one of these per-kind handlers. Keeping the dispatcher tiny
-// (just a switch) keeps the local-folder happy path untouched.
+// Remote document-source dispatcher (ADR-0026). `lib/documents/indexer.ts`
+// walks local folders and delegates every other kind to a handler here.
 
 import {
   createDocumentSource,
@@ -41,58 +38,53 @@ export function isRemoteKind(kind: string): boolean {
   return kind !== "local_folder";
 }
 
+/**
+ * Source-row error for a finished run. A fetch error wins; otherwise surface
+ * an embed-failure summary so the operator sees that semantic search is
+ * degraded for this source without grepping logs. Shared with the local
+ * indexer so both surfaces report the same message.
+ */
+export function sourceRunError(lastError: string | null, embedFailed: number, embedError: string | null | undefined): string | null {
+  if (lastError) return lastError;
+  if (embedFailed <= 0) return null;
+  return `${embedFailed} chunk${embedFailed === 1 ? "" : "s"} failed to embed${embedError ? ": " + embedError : ""}`;
+}
+
+async function runRemoteKind(source: DocumentSourceRow): Promise<RemoteIndexStats | null> {
+  switch (source.kind) {
+    case "confluence_space":
+    case "confluence_cql":
+      return runConfluenceIndexer(source);
+    case "jira_project":
+    case "jira_jql":
+      return runJiraIndexer(source);
+    case "github_pulls":
+    case "github_repo":
+      return runGithubIndexer(source);
+    case "gmail_mail":
+    case "outlook_mail":
+    case "icloud_mail":
+      return runMailIndexer(source);
+    case "on_demand_url":
+      // No background sweep — items are added one-at-a-time via
+      // indexOnDemand() from the tool / API surface.
+      return null;
+    default:
+      throw new Error(`unsupported remote source kind: ${source.kind}`);
+  }
+}
+
 export async function runRemoteSource(source: DocumentSourceRow): Promise<RemoteIndexStats> {
   let lastError: string | null = null;
   let stats: RemoteIndexStats = { scanned: 0, added: 0, updated: 0, unchanged: 0, errors: 0 };
   try {
-    switch (source.kind) {
-      case "confluence_space":
-      case "confluence_cql": {
-        const s = await runConfluenceIndexer(source);
-        stats = s;
-        break;
-      }
-      case "jira_project":
-      case "jira_jql": {
-        const s = await runJiraIndexer(source);
-        stats = s;
-        break;
-      }
-      case "github_pulls":
-      case "github_repo": {
-        const s = await runGithubIndexer(source);
-        stats = s;
-        break;
-      }
-      case "gmail_mail":
-      case "outlook_mail":
-      case "icloud_mail": {
-        const s = await runMailIndexer(source);
-        stats = s;
-        break;
-      }
-      case "on_demand_url":
-        // No background sweep — items are added one-at-a-time via
-        // indexOnDemand() from the tool / API surface.
-        break;
-      default:
-        throw new Error(`unsupported remote source kind: ${source.kind}`);
-    }
+    stats = await runRemoteKind(source) ?? stats;
   } catch (err) {
     lastError = errorMessage(err);
     stats.error = lastError;
     stats.errors++;
   }
-  // Mirror the local indexer's surfacing rule: a fetch error wins; otherwise
-  // bubble up an embed-failure summary so the operator sees that semantic
-  // search is degraded for this source without grepping logs.
-  const embedFailed = stats.embedFailed ?? 0;
-  const composite = lastError
-    ? lastError
-    : embedFailed > 0
-      ? `${embedFailed} chunk${embedFailed === 1 ? "" : "s"} failed to embed${stats.embedError ? ": " + stats.embedError : ""}`
-      : null;
-  markSourceScanned(source.id, composite);
+  markSourceScanned(source.id, sourceRunError(lastError, stats.embedFailed ?? 0, stats.embedError));
   return stats;
 }
 
@@ -107,6 +99,42 @@ export function getOrCreateOnDemandSource(): DocumentSourceRow {
     kind: "on_demand_url",
     config: null,
   });
+}
+
+interface OnDemandMatch {
+  kind: "jira" | "confluence" | "github";
+  identifier: string;
+  run: (sourceId: string) => Promise<UpsertResult>;
+}
+
+const GITHUB_ITEM_URL = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)/;
+const GITHUB_BLOB_URL = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/;
+
+/** First matching on-demand target, checked in precedence order. */
+function matchOnDemand(input: string): OnDemandMatch | null {
+  // Bare Jira key, then a Jira /browse/<KEY> URL.
+  const jiraKey = input.match(/^[A-Z][A-Z0-9_]+-\d+$/)?.[0] ?? input.match(/\/browse\/([A-Z][A-Z0-9_]+-\d+)/)?.[1];
+  if (jiraKey) return { kind: "jira", identifier: jiraKey, run: (id) => indexJiraIssueByKey(id, jiraKey) };
+  // Confluence /wiki/spaces/.../pages/<id>, then ?pageId=<id>.
+  const pageId = input.match(/\/wiki\/spaces\/[^/]+\/pages\/(\d+)/)?.[1] ?? input.match(/[?&]pageId=(\d+)/)?.[1];
+  if (pageId) return { kind: "confluence", identifier: pageId, run: (id) => indexConfluencePageById(id, pageId) };
+  const item = input.match(GITHUB_ITEM_URL);
+  if (item) {
+    const [, owner, repo, type, n] = item;
+    const index = type === "pull" ? indexGithubPullByUrl : indexGithubIssueByUrl;
+    return { kind: "github", identifier: `${owner}/${repo}#${n}`, run: (id) => index(id, owner, repo, Number(n)) };
+  }
+  const blob = input.match(GITHUB_BLOB_URL);
+  if (blob) {
+    const [, owner, repo, ref, path] = blob;
+    const cleanPath = path.split("?")[0].split("#")[0];
+    return {
+      kind: "github",
+      identifier: `${owner}/${repo}@${ref}/${cleanPath}`,
+      run: (id) => indexGithubFileByUrl(id, owner, repo, ref, cleanPath),
+    };
+  }
+  return null;
 }
 
 /**
@@ -125,53 +153,10 @@ export async function indexOnDemand(input: string): Promise<{
   if (!trimmed) throw new Error("input is required");
   const source = getOrCreateOnDemandSource();
 
-  // Bare Jira key.
-  const bareKey = /^[A-Z][A-Z0-9_]+-\d+$/;
-  if (bareKey.test(trimmed)) {
-    const result = await indexJiraIssueByKey(source.id, trimmed);
-    return { kind: "jira", identifier: trimmed, result, source_id: source.id };
+  const match = matchOnDemand(trimmed);
+  if (match) {
+    return { kind: match.kind, identifier: match.identifier, result: await match.run(source.id), source_id: source.id };
   }
-  // Jira /browse/<KEY>
-  const browse = trimmed.match(/\/browse\/([A-Z][A-Z0-9_]+-\d+)/);
-  if (browse) {
-    const result = await indexJiraIssueByKey(source.id, browse[1]);
-    return { kind: "jira", identifier: browse[1], result, source_id: source.id };
-  }
-  // Confluence /wiki/spaces/.../pages/<id>
-  const pages = trimmed.match(/\/wiki\/spaces\/[^/]+\/pages\/(\d+)/);
-  if (pages) {
-    const result = await indexConfluencePageById(source.id, pages[1]);
-    return { kind: "confluence", identifier: pages[1], result, source_id: source.id };
-  }
-  // Confluence ?pageId=<id>
-  const pageId = trimmed.match(/[?&]pageId=(\d+)/);
-  if (pageId) {
-    const result = await indexConfluencePageById(source.id, pageId[1]);
-    return { kind: "confluence", identifier: pageId[1], result, source_id: source.id };
-  }
-  // GitHub PR /pull/<n>
-  const ghPull = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
-  if (ghPull) {
-    const [, owner, repo, n] = ghPull;
-    const result = await indexGithubPullByUrl(source.id, owner, repo, Number(n));
-    return { kind: "github", identifier: `${owner}/${repo}#${n}`, result, source_id: source.id };
-  }
-  // GitHub issue /issues/<n>
-  const ghIssue = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)/);
-  if (ghIssue) {
-    const [, owner, repo, n] = ghIssue;
-    const result = await indexGithubIssueByUrl(source.id, owner, repo, Number(n));
-    return { kind: "github", identifier: `${owner}/${repo}#${n}`, result, source_id: source.id };
-  }
-  // GitHub file /blob/<ref>/<path>
-  const ghBlob = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/);
-  if (ghBlob) {
-    const [, owner, repo, ref, path] = ghBlob;
-    const cleanPath = path.split("?")[0].split("#")[0];
-    const result = await indexGithubFileByUrl(source.id, owner, repo, ref, cleanPath);
-    return { kind: "github", identifier: `${owner}/${repo}@${ref}/${cleanPath}`, result, source_id: source.id };
-  }
-
   throw new Error(
     "could not recognise input — expected a Jira issue key (ABC-123), a /browse/<KEY> URL, " +
     "a Confluence /wiki/spaces/.../pages/<id> URL, or a GitHub /pull/<n>, /issues/<n>, or " +

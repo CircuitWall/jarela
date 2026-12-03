@@ -1,11 +1,8 @@
-// Filesystem walker + indexer for document RAG (ADR-0024).
-//
-// Walks each enabled document_source, identifies text files whose
-// mtime/size differs from the indexed copy, re-chunks + re-embeds them.
-// Files removed on disk are evicted (chunks + document row).
-//
-// Ingestion ceilings are configurable; the extension allowlist and directory
-// denylist keep generated and binary-heavy trees out of the index.
+// Filesystem walker + indexer for document RAG (ADR-0024). Walks each enabled
+// document_source, re-chunks and re-embeds text files whose content changed,
+// and evicts files removed on disk. Ingestion ceilings are configurable; the
+// extension allowlist and directory denylist keep generated and binary-heavy
+// trees out of the index.
 
 import { randomUUID, createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -23,7 +20,7 @@ import {
 import { chunkText } from "./chunker";
 import { encodeEmbedding } from "./embedding-codec";
 import { refreshDocumentSourceStats } from "./source-stats-cache";
-import { isRemoteKind, runRemoteSource, type RemoteIndexStats } from "./remote";
+import { isRemoteKind, runRemoteSource, sourceRunError, type RemoteIndexStats } from "./remote";
 import { errorMessage } from "@/lib/utils/error";
 
 // ADR-0024 records the allowlist and indexing rationale.
@@ -106,12 +103,10 @@ async function walk(root: string): Promise<{ files: FileEntry[]; truncated: bool
   const out: FileEntry[] = [];
   const { docMaxFileBytes, docMaxFilesPerSource } = getConfig();
   const walkLimit = docMaxFilesPerSource + 1;
-  // Cloud-synced filesystems (OneDrive's macOS file provider in
-  // particular) can re-emit the same entry from readdir during sync
-  // transitions, sometimes with a different Unicode normalization
-  // (NFC vs NFD). Without dedupe, the second visit would attempt a
-  // second INSERT for the same (source_id, path) and trip the UNIQUE
-  // constraint on `documents`.
+  // Cloud-synced filesystems (OneDrive's macOS file provider in particular)
+  // can re-emit the same readdir entry during sync, sometimes in a different
+  // Unicode normalization. Without dedupe the second visit would trip the
+  // UNIQUE(source_id, path) constraint on `documents`.
   const seen = new Set<string>();
   async function visit(dir: string): Promise<void> {
     if (out.length >= walkLimit) return;
@@ -123,24 +118,17 @@ async function walk(root: string): Promise<{ files: FileEntry[]; truncated: bool
     }
     for (const e of entries) {
       if (out.length >= walkLimit) return;
-      if (e.name.startsWith(".")) {
-        // Hide dot-dirs by default. Users who want them indexed should
-        // pick a more specific subdirectory as the source.
-        if (e.isDirectory()) continue;
-        // Keep dot-files like .env, .gitignore as text candidates.
-      }
+      // Dot-dirs are hidden (pick a more specific subdirectory to index one);
+      // dot-files like .env and .gitignore stay text candidates.
+      const candidate = e.isDirectory()
+        ? !e.name.startsWith(".") && !SKIP_DIRS.has(e.name)
+        : e.isFile() && ALLOWED_EXT.has(lowerExt(e.name)) && !isSkippedFileName(e.name);
       const abs = join(dir, e.name);
+      if (!candidate || seen.has(abs)) continue;
+      seen.add(abs);
       if (e.isDirectory()) {
-        if (SKIP_DIRS.has(e.name)) continue;
-        if (seen.has(abs)) continue;
-        seen.add(abs);
         await visit(abs);
-      } else if (e.isFile()) {
-        const ext = lowerExt(e.name);
-        if (!ALLOWED_EXT.has(ext)) continue;
-        if (isSkippedFileName(e.name)) continue;
-        if (seen.has(abs)) continue;
-        seen.add(abs);
+      } else {
         let st;
         try { st = await fs.stat(abs); } catch { continue; }
         if (st.size > docMaxFileBytes) continue;
@@ -177,15 +165,10 @@ function listIndexedDocs(sourceId: string): Promise<IndexedDocRow[]> {
   );
 }
 
-interface UnembeddedChunkRow {
-  id: string;
-  text: string;
-}
-
-function listUnembeddedChunks(documentId: string): Promise<UnembeddedChunkRow[]> {
+function listUnembeddedChunks(documentId: string): Promise<Array<{ id: string; text: string }>> {
   // Per-document and index-backed, but a large document can hold thousands of
   // chunks (0.6s measured): keep it off the writer.
-  return readAppRows<UnembeddedChunkRow>(
+  return readAppRows<{ id: string; text: string }>(
     `SELECT id, text
      FROM document_chunks
      WHERE document_id=? AND embedding IS NULL AND embed_failed_at IS NULL
@@ -197,9 +180,7 @@ function listUnembeddedChunks(documentId: string): Promise<UnembeddedChunkRow[]>
 async function backfillDocumentEmbeddings(documentId: string): Promise<{ missing: number; embedded: number; embedError: string | null }> {
   const rows = await listUnembeddedChunks(documentId);
   if (rows.length === 0) return { missing: 0, embedded: 0, embedError: null };
-
-  const { vectors, error, terminal, modelSignature } = await embedBestEffort(rows.map((r) => r.text));
-  const embedded = persistEmbedResults(rows.map((r) => r.id), vectors, terminal, error, modelSignature);
+  const { embedded, error } = await embedChunks(rows.map((r) => r.id), rows.map((r) => r.text));
   return { missing: rows.length, embedded, embedError: error };
 }
 
@@ -232,17 +213,13 @@ export async function backfillSourceEmbeddings(sourceId: string): Promise<{
 }
 
 /**
- * Persists whichever vectors came back and marks terminal failures so
+ * Embeds chunk texts best-effort (embedBestEffort retries and halves batches
+ * internally, so one bad input or a transient 429 doesn't drop the whole
+ * set), persists whichever vectors came back, and marks terminal failures so
  * `listUnembeddedChunks` stops resubmitting them on every future tick.
- * Returns the count of chunks that got a vector.
  */
-function persistEmbedResults(
-  chunkIds: string[],
-  vectors: (number[] | null)[],
-  terminal: boolean[],
-  error: string | null,
-  modelSignature: string | null,
-): number {
+async function embedChunks(chunkIds: string[], texts: string[]): Promise<{ embedded: number; error: string | null }> {
+  const { vectors, error, terminal, modelSignature } = await embedBestEffort(texts);
   const db = getDb();
   const updateEmb = db.prepare("UPDATE document_chunks SET embedding=?, embedding_model_signature=? WHERE id=?");
   const markFailed = db.prepare("UPDATE document_chunks SET embed_failed_at=?, embed_error=? WHERE id=?");
@@ -261,7 +238,7 @@ function persistEmbedResults(
       }
     }
   });
-  return embedded;
+  return { embedded, error };
 }
 
 export async function readTextFile(abs: string): Promise<string | null> {
@@ -296,14 +273,13 @@ export async function indexSource(
   let embedFailed = 0;
   let embedError: string | null = null;
 
-  // Resolve real files on disk.
   const { files, truncated } = await walk(source.path);
   stats.scanned = files.length;
 
   const indexed = new Map((await listIndexedDocs(source.id)).map((row) => [row.path, row]));
   const onDisk = new Set<string>(files.map((f) => f.abs));
 
-  // Drop entries whose file is gone.
+  // Drop entries whose file is gone. A truncated walk did not see every file.
   for (const [path, row] of indexed.entries()) {
     if (!truncated && !onDisk.has(path)) {
       db.prepare("DELETE FROM documents WHERE id=?").run(row.id);
@@ -311,7 +287,6 @@ export async function indexSource(
     }
   }
 
-  // Index new + changed files.
   const maxThisRun = opts?.maxFiles ?? MAX_INDEX_PER_TICK_PER_SOURCE;
   let processed = 0;
   for (const f of files) {
@@ -356,28 +331,15 @@ export async function indexSource(
     if (unchanged) stats.unchanged++;
   }
 
-  // Embed failures are not fetch failures — but if everything else
-  // succeeded we still want them visible on the row, so the operator
-  // doesn't have to grep server logs to discover that semantic search
-  // is degraded for this source.
-  const composite = lastError
-    ? lastError
-    : embedFailed > 0
-      ? `${embedFailed} chunk${embedFailed === 1 ? "" : "s"} failed to embed${embedError ? ": " + embedError : ""}`
-      : null;
   if (embedFailed > 0) {
     stats.embed_failed = embedFailed;
     stats.embed_error = embedError;
   }
-  markSourceScanned(source.id, composite);
+  markSourceScanned(source.id, sourceRunError(lastError, embedFailed, embedError));
   return stats;
 }
 
-/**
- * Upsert one local document row (and its chunks). Exported so
- * single-file watcher firings can reuse it without going through
- * a full source sweep.
- */
+/** Upsert one local document row and its chunks; shared with the watcher path. */
 export async function upsertLocalDocument(
   sourceId: string,
   f: FileEntry,
@@ -389,26 +351,13 @@ export async function upsertLocalDocument(
   const t = new Date().toISOString();
   const docId = existingId ?? randomUUID();
 
-  // Two writers can race on (source_id, path): the full sweep in
-  // indexSource() loads listIndexedDocs() once and iterates, while
-  // fs-watch firings call reindexLocalFile() per file. If a watcher
-  // event lands mid-sweep, both paths can see "no existing row" and
-  // both try to INSERT, tripping UNIQUE(source_id, path)
-  // (lib/db/migrations.ts). REPLACE INTO is unsafe: document_chunks
-  // has ON DELETE CASCADE on documents.id, so REPLACE would nuke every
-  // chunk on each call. Use ON CONFLICT DO NOTHING, and if we lost the
-  // race, adopt the winner's id and overwrite via UPDATE so the latest
-  // content still wins.
-  let writeId = docId;
-  if (existingId) {
-    db.prepare(
-      `UPDATE documents
-       SET path=?, rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
-       WHERE id=?`,
-    ).run(f.abs, f.rel, f.mtime_ms, f.size, hash, t, existingId);
-    db.prepare("DELETE FROM document_chunks WHERE document_id=?").run(existingId);
-    writeId = existingId;
-  } else {
+  // The sweep and a mid-sweep watcher firing can both see "no existing row"
+  // and race to INSERT the same (source_id, path). REPLACE INTO is unsafe
+  // (ON DELETE CASCADE would drop every chunk on each call), so insert with
+  // ON CONFLICT DO NOTHING; on a lost race adopt the winner's id and
+  // overwrite it so the latest content still wins.
+  let replaceId = existingId;
+  if (!replaceId) {
     const info = db.prepare(
       `INSERT INTO documents
        (id, source_id, path, rel_path, mtime_ms, size_bytes, content_hash, last_indexed_at, chunk_count)
@@ -416,29 +365,27 @@ export async function upsertLocalDocument(
        ON CONFLICT(source_id, path) DO NOTHING`,
     ).run(docId, sourceId, f.abs, f.rel, f.mtime_ms, f.size, hash, t);
     if (info.changes === 0) {
-      const winner = db
-        .prepare("SELECT id FROM documents WHERE source_id=? AND path=?")
-        .get(sourceId, f.abs) as { id: string } | undefined;
-      if (winner) {
-        db.prepare(
-          `UPDATE documents
-           SET rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
-           WHERE id=?`,
-        ).run(f.rel, f.mtime_ms, f.size, hash, t, winner.id);
-        db.prepare("DELETE FROM document_chunks WHERE document_id=?").run(winner.id);
-        writeId = winner.id;
-      }
+      replaceId = (db.prepare("SELECT id FROM documents WHERE source_id=? AND path=?")
+        .get(sourceId, f.abs) as { id: string } | undefined)?.id;
     }
   }
+  if (replaceId) {
+    // The race winner's row already has this path, so setting it is a no-op there.
+    db.prepare(
+      `UPDATE documents
+       SET path=?, rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
+       WHERE id=?`,
+    ).run(f.abs, f.rel, f.mtime_ms, f.size, hash, t, replaceId);
+    db.prepare("DELETE FROM document_chunks WHERE document_id=?").run(replaceId);
+  }
 
-  return chunkAndEmbedDocument(writeId, text, f.rel);
+  return chunkAndEmbedDocument(replaceId ?? docId, text, f.rel);
 }
 
 /**
- * Chunk a document's text, persist the chunks, and best-effort embed
- * them. Shared between the local sweep, single-file watcher firings,
- * and remote-source upserts. Returns counts so the caller can aggregate
- * embed failures up to the source row instead of swallowing them.
+ * Chunk a document's text, persist the chunks, and best-effort embed them.
+ * Shared by the local sweep, watcher firings, and remote upserts. Returns
+ * counts so callers can aggregate embed failures up to the source row.
  */
 export async function chunkAndEmbedDocument(
   documentId: string,
@@ -452,9 +399,8 @@ export async function chunkAndEmbedDocument(
     return { chunks: 0, embedded: 0, embedError: null };
   }
 
-  // Insert chunks first without embeddings — recall falls back to
-  // substring scan, so they're useful immediately. Then attempt to embed
-  // in a single batch; persist whichever vectors came back.
+  // Insert chunks without embeddings first: substring recall makes them
+  // useful immediately, before the embed batch returns.
   const insertChunk = db.prepare(
     `INSERT INTO document_chunks
      (id, document_id, chunk_index, text, start_offset, end_offset, embedding)
@@ -472,10 +418,7 @@ export async function chunkAndEmbedDocument(
     db.prepare("UPDATE documents SET chunk_count=? WHERE id=?").run(chunks.length, documentId);
   });
 
-  // embedBestEffort handles retry + halving fallback internally so a
-  // single bad input or transient 429 doesn't drop the whole document.
-  const { vectors, error, terminal, modelSignature } = await embedBestEffort(chunks.map((c) => c.text));
-  const embedded = persistEmbedResults(chunkIds, vectors, terminal, error, modelSignature);
+  const { embedded, error } = await embedChunks(chunkIds, chunks.map((c) => c.text));
   return { chunks: chunks.length, embedded, embedError: error };
 }
 
@@ -484,19 +427,14 @@ export async function indexAllSources(opts?: { maxFilesPerSource?: number }): Pr
   path: string;
   stats: IndexStats | RemoteIndexStats;
 }[]> {
-  const sources = listEnabledDocumentSources();
   const out: { source_id: string; path: string; stats: IndexStats | RemoteIndexStats }[] = [];
-  for (const s of sources) {
+  for (const s of listEnabledDocumentSources()) {
     try {
-      if (isRemoteKind(s.kind)) {
-        // Delegate to the per-kind remote handler (ADR-0026). Remote
-        // sources don't have an mtime stat — they have their own
-        // incremental cursor stored in document_sources.last_cursor.
-        const stats = await runRemoteSource(s);
-        out.push({ source_id: s.id, path: s.path, stats });
-        continue;
-      }
-      const stats = await indexSource(s, { maxFiles: opts?.maxFilesPerSource });
+      // Remote sources (ADR-0026) have no mtime; their per-kind handler keeps
+      // an incremental cursor in document_sources.last_cursor.
+      const stats = isRemoteKind(s.kind)
+        ? await runRemoteSource(s)
+        : await indexSource(s, { maxFiles: opts?.maxFilesPerSource });
       out.push({ source_id: s.id, path: s.path, stats });
     } catch (err) {
       const msg = errorMessage(err);
@@ -504,9 +442,8 @@ export async function indexAllSources(opts?: { maxFilesPerSource?: number }): Pr
       console.error("[documents] index failed for", s.path, msg);
     }
   }
-  // The system prompt and the sources UI read cached counters; recompute them
-  // off-thread now that the corpus changed instead of making the next turn pay
-  // for a full count on the synchronous connection.
+  // The prompt and sources UI read cached counters; recompute them off-thread
+  // now that the corpus changed.
   if (out.length > 0) {
     await refreshDocumentSourceStats().catch(() => undefined);
   }

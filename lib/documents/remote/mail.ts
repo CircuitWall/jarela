@@ -9,12 +9,14 @@ import { googleFetch, resolveGoogleAuth } from "@/lib/integrations/gmail-oauth";
 import { graphFetch, resolveMicrosoftAuth } from "@/lib/integrations/microsoft-oauth";
 import { parseSourceConfig, type DocumentSourceRow } from "@/lib/stores/document-sources";
 import { parseMailSourceConfig } from "@/lib/documents/mail-source-config";
+import { recordMailUpsert } from "./flatten";
 import { indexICloudMail } from "./icloud";
 import { evictMissing, upsertRemoteDocument } from "./upsert";
 
 import type { RemoteIndexStats } from "./index";
 
 const BODY_CAP = 40_000;
+const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
 interface Header {
   name?: string;
@@ -22,40 +24,32 @@ interface Header {
 }
 
 interface GmailMessageList {
-  messages?: Array<{ id: string; threadId?: string }>;
+  messages?: Array<{ id: string }>;
   nextPageToken?: string;
-  resultSizeEstimate?: number;
   error?: string;
+}
+
+interface GmailPart {
+  headers?: Header[];
+  mimeType?: string;
+  filename?: string;
+  body?: { data?: string };
+  parts?: GmailPart[];
 }
 
 interface GmailMessage {
-  id?: string;
-  threadId?: string;
   internalDate?: string;
   snippet?: string;
-  labelIds?: string[];
-  payload?: {
-    headers?: Header[];
-    mimeType?: string;
-    filename?: string;
-    body?: { data?: string };
-    parts?: GmailMessage["payload"][];
-  };
+  payload?: GmailPart;
   error?: string;
 }
 
-interface GraphEmailAddress {
-  name?: string;
-  address?: string;
-}
-
 interface GraphRecipient {
-  emailAddress?: GraphEmailAddress;
+  emailAddress?: { name?: string; address?: string };
 }
 
 interface GraphMessage {
   id?: string;
-  conversationId?: string;
   subject?: string;
   bodyPreview?: string;
   body?: { contentType?: "html" | "text"; content?: string };
@@ -64,12 +58,18 @@ interface GraphMessage {
   ccRecipients?: GraphRecipient[];
   receivedDateTime?: string;
   lastModifiedDateTime?: string;
-  isRead?: boolean;
-  isDraft?: boolean;
-  hasAttachments?: boolean;
-  categories?: string[];
-  parentFolderId?: string;
-  webLink?: string;
+}
+
+function emptyStats(): RemoteIndexStats {
+  return { scanned: 0, added: 0, updated: 0, unchanged: 0, errors: 0 };
+}
+
+function joinLines(lines: Array<string | null>): string {
+  return lines.filter((line): line is string => line !== null).join("\n");
+}
+
+function gmailFetch(auth: Parameters<typeof googleFetch>[0], path: string): Promise<unknown> {
+  return googleFetch(auth, "Gmail", GMAIL_API, path);
 }
 
 function header(headers: Header[] | undefined, name: string): string | null {
@@ -85,21 +85,21 @@ function decodeBase64Url(s: string): string {
   }
 }
 
-function findPart(part: { mimeType?: string; filename?: string; body?: { data?: string }; parts?: Array<unknown> } | undefined, mime: string): { mimeType?: string; filename?: string; body?: { data?: string }; parts?: Array<unknown> } | null {
+function findPart(part: GmailPart | undefined, mime: string): GmailPart | null {
   if (!part) return null;
   if (part.mimeType === mime && !part.filename && part.body?.data) return part;
   for (const child of part.parts ?? []) {
-    const hit = findPart(child as Parameters<typeof findPart>[0], mime);
+    const hit = findPart(child, mime);
     if (hit) return hit;
   }
   return null;
 }
 
-function extractGmailBody(payload: GmailMessage["payload"] | undefined): string {
+function extractGmailBody(payload: GmailPart | undefined): string {
   if (!payload) return "";
-  const plain = findPart(payload, "text/plain") as { body?: { data?: string } } | null;
+  const plain = findPart(payload, "text/plain");
   if (plain?.body?.data) return decodeBase64Url(plain.body.data);
-  const html = findPart(payload, "text/html") as { body?: { data?: string } } | null;
+  const html = findPart(payload, "text/html");
   if (html?.body?.data) {
     return stripHtml(decodeBase64Url(html.body.data), { preserveParagraphs: true });
   }
@@ -113,7 +113,7 @@ function recipientToStr(r?: GraphRecipient): string | null {
   return name && name !== addr ? `${name} <${addr}>` : addr;
 }
 
-function summarizeGraphMessage(m: GraphMessage): { title: string; text: string; updatedAt: string } {
+function summarizeGraphMessage(m: GraphMessage): { title: string; externalUpdatedAt: string; text: string } {
   const from = recipientToStr(m.from) ?? "";
   const to = (m.toRecipients ?? []).map(recipientToStr).filter(Boolean).join(", ");
   const cc = (m.ccRecipients ?? []).map(recipientToStr).filter(Boolean).join(", ");
@@ -122,7 +122,7 @@ function summarizeGraphMessage(m: GraphMessage): { title: string; text: string; 
     ? stripHtml(body, { preserveParagraphs: true })
     : body;
   const { text: capped } = truncateBytes(plain, BODY_CAP);
-  const text = [
+  const text = joinLines([
     `From: ${from}`,
     to ? `To: ${to}` : null,
     cc ? `Cc: ${cc}` : null,
@@ -130,11 +130,11 @@ function summarizeGraphMessage(m: GraphMessage): { title: string; text: string; 
     m.receivedDateTime ? `Date: ${m.receivedDateTime}` : null,
     "",
     capped,
-  ].filter((line): line is string => line !== null).join("\n");
+  ]);
   return {
     title: m.subject?.trim() || m.id || "(no subject)",
+    externalUpdatedAt: m.lastModifiedDateTime ?? m.receivedDateTime ?? new Date().toISOString(),
     text,
-    updatedAt: m.lastModifiedDateTime ?? m.receivedDateTime ?? new Date().toISOString(),
   };
 }
 
@@ -144,7 +144,7 @@ async function indexGmailMail(row: DocumentSourceRow): Promise<RemoteIndexStats>
   const { query, max_results, page_size, scope, folder, retention } = parseMailSourceConfig(parseSourceConfig(row));
   let labelId = scope === "inbox" ? "INBOX" : undefined;
   if (scope === "folder") {
-    const labels = await googleFetch(auth, "Gmail", "https://gmail.googleapis.com/gmail/v1/users/me", "/labels") as {
+    const labels = await gmailFetch(auth, "/labels") as {
       labels?: Array<{ id: string; name: string }>; error?: string;
     };
     if (labels.error) throw new Error(labels.error);
@@ -152,7 +152,7 @@ async function indexGmailMail(row: DocumentSourceRow): Promise<RemoteIndexStats>
     if (!labelId) throw new Error("Gmail label not found. Use an exact label name or ID.");
   }
 
-  const stats: RemoteIndexStats = { scanned: 0, added: 0, updated: 0, unchanged: 0, errors: 0 };
+  const stats = emptyStats();
   const keep = new Set<string>();
   let pageToken: string | undefined;
   let messageErrors = 0;
@@ -164,42 +164,31 @@ async function indexGmailMail(row: DocumentSourceRow): Promise<RemoteIndexStats>
     if (labelId) qs.set("labelIds", labelId);
     if (scope === "all" || scope === "folder") qs.set("includeSpamTrash", "true");
     if (pageToken) qs.set("pageToken", pageToken);
-    const list = await googleFetch(
-      auth,
-      "Gmail",
-      "https://gmail.googleapis.com/gmail/v1/users/me",
-      `/messages?${qs.toString()}`,
-    ) as GmailMessageList;
+    const list = await gmailFetch(auth, `/messages?${qs.toString()}`) as GmailMessageList;
     if (list.error) throw new Error(list.error);
 
     const batch = list.messages ?? [];
     if (batch.length === 0) break;
 
-    // Use allSettled so a single 404/transient 5xx on one message
-    // doesn't bin the whole page (and stall the cursor on the next
-    // run). Failures get counted into stats.errors instead.
+    // allSettled so one 404/transient 5xx doesn't bin the whole page (and
+    // stall the next run); failures are counted into stats.errors instead.
     const settled = await Promise.allSettled(batch.slice(0, limit).map(async (entry) => {
-      const msg = await googleFetch(
-        auth,
-        "Gmail",
-        "https://gmail.googleapis.com/gmail/v1/users/me",
-        `/messages/${encodeURIComponent(entry.id)}?format=full`,
-      ) as GmailMessage;
+      const msg = await gmailFetch(auth, `/messages/${encodeURIComponent(entry.id)}?format=full`) as GmailMessage;
       if (msg.error) throw new Error(msg.error);
-      const title = msg.payload ? header(msg.payload.headers, "Subject") ?? entry.id : entry.id;
-      const body = extractGmailBody(msg.payload);
-      const text = [
-        `From: ${header(msg.payload?.headers, "From") ?? ""}`,
-        `To: ${header(msg.payload?.headers, "To") ?? ""}`,
+      const headers = msg.payload?.headers;
+      const title = msg.payload ? header(headers, "Subject") ?? entry.id : entry.id;
+      const text = joinLines([
+        `From: ${header(headers, "From") ?? ""}`,
+        `To: ${header(headers, "To") ?? ""}`,
         `Subject: ${title}`,
-        `Date: ${header(msg.payload?.headers, "Date") ?? ""}`,
+        `Date: ${header(headers, "Date") ?? ""}`,
         msg.snippet ? `Snippet: ${msg.snippet}` : null,
         "",
-        body,
-      ].filter((line): line is string => line !== null).join("\n");
+        extractGmailBody(msg.payload),
+      ]);
       const updatedAt = msg.internalDate
         ? new Date(Number(msg.internalDate)).toISOString()
-        : header(msg.payload?.headers, "Date") ?? new Date().toISOString();
+        : header(headers, "Date") ?? new Date().toISOString();
       return upsertRemoteDocument(row.id, {
         path: `gmail://${entry.id}`,
         title,
@@ -218,13 +207,7 @@ async function indexGmailMail(row: DocumentSourceRow): Promise<RemoteIndexStats>
         console.warn(`[mail-indexer] message ${id} failed:`, outcome.reason);
         continue;
       }
-      const item = outcome.value;
-      stats.added += item.status === "added" ? 1 : 0;
-      stats.updated += item.status === "updated" ? 1 : 0;
-      stats.unchanged += item.status === "unchanged" ? 1 : 0;
-      stats.errors += item.embedError ? 1 : 0;
-      stats.embedFailed = (stats.embedFailed ?? 0) + Math.max(item.chunks - item.embedded, 0);
-      if (item.embedError && !stats.embedError) stats.embedError = item.embedError;
+      recordMailUpsert(stats, outcome.value);
     }
 
     pageToken = list.nextPageToken;
@@ -248,16 +231,13 @@ async function indexOutlookMail(row: DocumentSourceRow): Promise<RemoteIndexStat
   const headers: Record<string, string> = { ConsistencyLevel: "eventual" };
   if (scope) headers.Prefer = 'IdType="ImmutableId"';
 
-  const stats: RemoteIndexStats = { scanned: 0, added: 0, updated: 0, unchanged: 0, errors: 0 };
+  const stats = emptyStats();
   const keep = new Set<string>();
   let nextLink: string | null = null;
 
   while (stats.scanned < max_results) {
     const limit = Math.min(page_size, max_results - stats.scanned);
-    const qs = new URLSearchParams({
-      "$top": String(limit),
-      "$select": "id",
-    });
+    const qs = new URLSearchParams({ "$top": String(limit), "$select": "id" });
     if (query) qs.set("$search", `"${query.replace(/"/g, '\\"')}"`);
     else qs.set("$orderby", "receivedDateTime desc");
     const data = await graphFetch(auth, nextLink ?? `${endpoint}?${qs}`, { headers });
@@ -271,25 +251,14 @@ async function indexOutlookMail(row: DocumentSourceRow): Promise<RemoteIndexStat
       if (!entry.id) throw new Error("Outlook returned a message without an ID.");
       const msg = await graphFetch(auth, `/me/messages/${encodeURIComponent(entry.id)}`, { headers }) as GraphMessage & { error?: string };
       if (msg.error) throw new Error(msg.error);
-      const summary = summarizeGraphMessage(msg);
-      return upsertRemoteDocument(row.id, {
-        path: `outlook://${msg.id ?? entry.id}`,
-        title: summary.title,
-        externalUpdatedAt: summary.updatedAt,
-        text: summary.text,
-      });
+      return upsertRemoteDocument(row.id, { path: `outlook://${msg.id ?? entry.id}`, ...summarizeGraphMessage(msg) });
     }));
 
     for (const [index, item] of results.entries()) {
       const id = batch[index]?.id ?? "";
       if (id) keep.add(`outlook://${id}`);
       stats.scanned++;
-      stats.added += item.status === "added" ? 1 : 0;
-      stats.updated += item.status === "updated" ? 1 : 0;
-      stats.unchanged += item.status === "unchanged" ? 1 : 0;
-      stats.errors += item.embedError ? 1 : 0;
-      stats.embedFailed = (stats.embedFailed ?? 0) + Math.max(item.chunks - item.embedded, 0);
-      if (item.embedError && !stats.embedError) stats.embedError = item.embedError;
+      recordMailUpsert(stats, item);
     }
 
     nextLink = payload["@odata.nextLink"] ?? null;

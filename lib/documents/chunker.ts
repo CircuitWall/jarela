@@ -1,14 +1,8 @@
-// Plain-text chunker for document RAG (ADR-0024).
-//
-// Strategy:
-// 1. Split on blank-line paragraph boundaries.
-// 2. Greedily pack paragraphs into chunks up to ~MAX_CHARS.
-// 3. Overlap: prepend the trailing portion of the previous chunk to each
-//    new chunk so cross-chunk context survives splits (helps recall when
-//    a question spans a paragraph boundary).
-//
-// Char count is used as a token proxy — 1 token ≈ 4 chars for English.
-// MAX_CHARS = 3200 ≈ 800 tokens, well under any embedding-model limit.
+// Plain-text chunker for document RAG (ADR-0024). Splits on blank-line
+// paragraph boundaries, greedily packs paragraphs into chunks up to MAX_CHARS,
+// and prepends the previous chunk's tail to each new chunk so context
+// survives a split. Chars proxy tokens (≈4 per token in English): 3200 chars
+// ≈ 800 tokens, well under any embedding-model limit.
 
 const MAX_CHARS = 3200;
 const OVERLAP_CHARS = 400;
@@ -26,13 +20,9 @@ export function chunkText(text: string): Chunk[] {
   // so offsets stay accurate.
   const paragraphs: { text: string; start: number; end: number }[] = [];
   let cursor = 0;
-  const re = /\n\s*\n/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const start = cursor;
-    const end = m.index;
-    paragraphs.push({ text: text.slice(start, end), start, end });
-    cursor = re.lastIndex;
+  for (const m of text.matchAll(/\n\s*\n/g)) {
+    paragraphs.push({ text: text.slice(cursor, m.index), start: cursor, end: m.index });
+    cursor = m.index + m[0].length;
   }
   if (cursor < text.length) {
     paragraphs.push({ text: text.slice(cursor), start: cursor, end: text.length });
@@ -83,9 +73,8 @@ export function chunkText(text: string): Chunk[] {
         start_offset: c.start_offset + pos,
         end_offset: c.start_offset + end,
       });
-      pos = end - OVERLAP_CHARS;
-      if (pos < 0) pos = 0;
       if (end === c.text.length) break;
+      pos = Math.max(0, end - OVERLAP_CHARS);
     }
   }
   return out;

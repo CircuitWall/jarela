@@ -1,14 +1,10 @@
 // Cached document-source statistics.
 //
-// `document_sources` stats require counting a corpus that is millions of rows
-// wide in real installs (244k chunks measured on a live database). Counting it
-// synchronously costs 0.3–2.2s per source — and the system prompt asked for
-// those counts on every single agent turn, so each turn froze the whole
-// process for ~3s (node:sqlite is synchronous).
-//
-// The counts are only advertising ("you have N indexed chunks"), so they are
-// computed on the read-only worker pool and served from memory. Nobody blocks
-// on them: the prompt reads the snapshot, the HTTP route refreshes it first.
+// Counting the corpus synchronously cost 0.3–2.2s per source (244k chunks on a
+// live database), and the system prompt asked for the counts on every agent
+// turn, freezing the process for ~3s. The counts are only advertising, so
+// they are computed on the read-only worker pool and served from memory: the
+// prompt reads the snapshot, the HTTP route refreshes it first.
 
 import { readAppRows } from "@/lib/db/read-pool";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
@@ -24,9 +20,7 @@ const SOURCE_STATS_QUERY = `
   LEFT JOIN documents d ON d.source_id = s.id
   GROUP BY s.id`;
 
-// Counting a 51k-document corpus takes ~35 ms on the read pool, but the
-// system prompt asks for it every turn; cache the snapshot and refresh it
-// behind request handlers.
+// ~35 ms on the read pool for a 51k-document corpus; refreshed behind requests.
 const DEFAULT_REFRESH_TTL_MS = 5 * 60_000;
 
 interface StatsSnapshot {
@@ -43,14 +37,8 @@ function snapshot(): StatsSnapshot {
   }));
 }
 
-function emptyStats(sourceId: string): DocumentSourceStats {
-  return { source_id: sourceId, document_count: 0, chunk_count: 0 };
-}
-
-interface StatsRow {
-  source_id: string;
-  document_count: number;
-  chunk_count: number;
+function stats(sourceId: string, documents: unknown = 0, chunks: unknown = 0): DocumentSourceStats {
+  return { source_id: sourceId, document_count: Number(documents) || 0, chunk_count: Number(chunks) || 0 };
 }
 
 /**
@@ -62,16 +50,11 @@ export function refreshDocumentSourceStats(): Promise<void> {
   if (state.refreshing) return state.refreshing;
   state.refreshing = (async () => {
     try {
-      const rows = await readAppRows<StatsRow>(SOURCE_STATS_QUERY);
-      const next = new Map<string, DocumentSourceStats>();
-      for (const row of rows) {
-        next.set(row.source_id, {
-          source_id: row.source_id,
-          document_count: Number(row.document_count) || 0,
-          chunk_count: Number(row.chunk_count) || 0,
-        });
-      }
-      state.by_source = next;
+      const rows = await readAppRows<DocumentSourceStats>(SOURCE_STATS_QUERY);
+      state.by_source = new Map(rows.map((row) => [
+        row.source_id,
+        stats(row.source_id, row.document_count, row.chunk_count),
+      ]));
       state.computed_at = Date.now();
     } catch (error) {
       console.warn("[documents] source stats refresh failed:", error);
@@ -88,11 +71,6 @@ export function cachedDocumentSourceStats(sourceId: string): DocumentSourceStats
   return snapshot().by_source.get(sourceId) ?? null;
 }
 
-/** Cached counters for every source, keyed by source id. */
-export function cachedDocumentSourceStatsMap(): ReadonlyMap<string, DocumentSourceStats> {
-  return snapshot().by_source;
-}
-
 /** Milliseconds since the snapshot was computed, or null before the first one. */
 export function documentSourceStatsAgeMs(): number | null {
   const computed = snapshot().computed_at;
@@ -102,7 +80,7 @@ export function documentSourceStatsAgeMs(): number | null {
 /** Async, authoritative read for HTTP handlers: refresh, then return. */
 export async function documentSourceStatsAsync(sourceId: string): Promise<DocumentSourceStats> {
   await refreshForRequest();
-  return cachedDocumentSourceStats(sourceId) ?? emptyStats(sourceId);
+  return cachedDocumentSourceStats(sourceId) ?? stats(sourceId);
 }
 
 /**
@@ -124,10 +102,9 @@ export async function refreshForRequest(ttlMs = DEFAULT_REFRESH_TTL_MS): Promise
 }
 
 /**
- * Prompt-path warm-up. Prompt builds are synchronous, so a missing snapshot
- * means the whole "Indexed documents" section is omitted; request one on a
- * worker thread instead of staying silent until a sources route is visited.
- * Returns whether a refresh was started.
+ * Prompt-path warm-up: synchronous prompt builds omit the "Indexed documents"
+ * section without a snapshot, so request one instead of waiting for a sources
+ * route visit. Returns whether a refresh was started.
  */
 export function warmDocumentSourceStatsIfMissing(): boolean {
   if (documentSourceStatsAgeMs() !== null) return false;
@@ -140,11 +117,7 @@ export function warmDocumentSourceStatsIfMissing(): boolean {
  * snapshot (or zeros) is better than a 500 on the sources page.
  */
 export async function refreshQuietly(): Promise<void> {
-  try {
-    await refreshDocumentSourceStats();
-  } catch {
-    /* keep the previous snapshot */
-  }
+  await refreshDocumentSourceStats().catch(() => undefined); // keep the previous snapshot
 }
 
 /** Test seam. */
