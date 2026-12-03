@@ -71,10 +71,7 @@ export function SkillEditor({ state, onClose, onSaved }: Props) {
 
   async function handleDelete() {
     if (!isEdit) return;
-    if (!(await confirmAction({
-      message: `Delete skill "${id}"? This removes the file from the writable repo.`,
-      destructive: true,
-    }))) return;
+    if (!(await confirmAction({ message: `Delete skill "${id}"? This removes the file from the writable repo.`, destructive: true }))) return;
     setSaving(true);
     try {
       await api.skills.delete(id);

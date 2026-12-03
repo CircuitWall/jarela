@@ -14,11 +14,7 @@ interface Props {
   onClose: () => void;
 }
 
-// FolderPickerDialog — modal browser over the local filesystem via
-// /api/v1/fs/browse. Used by DocumentsPanel to add an indexed folder
-// without making the user type an absolute path. Hidden dotfiles are
-// filtered server-side; users can paste a path into the text input
-// at the top to jump anywhere they have read access to.
+// Local folder browser over /api/v1/fs/browse (dotfiles filtered server-side); the path input jumps anywhere readable.
 export function FolderPickerDialog({ initialPath, onSelect, onClose }: Props) {
   const [cwd, setCwd] = useState<string>(initialPath ?? "");
   const [parent, setParent] = useState<string | null>(null);

@@ -1,6 +1,6 @@
 "use client";
 import { Menu } from "lucide-react";
-import { Activity, useCallback, useEffect, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { useAppContext } from "@/contexts/AppContext";
 import { useAgentSession } from "@/hooks/useAgentSession";
 import { useAgents } from "@/hooks/useAgents";
@@ -35,6 +35,10 @@ import { AgentSwitcher } from "./AgentSwitcher";
 
 const ADVANCED_TABS = new Set(["dashboard", "tasks", "tools", "memory", "bridges", "logs", "env"]);
 
+type ShellState = ReturnType<typeof useAppContext>["state"];
+type ShellDispatch = ReturnType<typeof useAppContext>["dispatch"];
+type BooleanSetter = Dispatch<SetStateAction<boolean>>;
+
 /**
  * Coordinates agent/thread selection, notification focus, and lock recovery.
  * Panels mount on first visit and retain state across tab switches; stable chat
@@ -52,11 +56,8 @@ export function AppShell() {
 
   const [showMenu, setShowMenu] = useState(false);
 
-  // Lazy-mount tabs on first visit, then keep them mounted via <Activity> so
-  // state survives subsequent switches. Without this, opening the app forces
-  // React to render and commit all 8 panel trees up front — Safari (esp. iOS
-  // PWA) takes long enough on that synchronous commit that the initial
-  // agents fetch in this very component visibly stalls.
+  // Lazy-mount tabs on first visit, then keep them mounted via <Activity>; committing every
+  // panel up front stalls the initial agents fetch on Safari (esp. iOS PWA).
   const [mountedTabs, setMountedTabs] = useState<Set<string>>(
     () => new Set([state.activeTab]),
   );
@@ -90,11 +91,7 @@ export function AppShell() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // Stable callback references — without these, AppShell re-renders (e.g. on
-  // menu toggle, unread counter clearing) hand ChatView fresh function
-  // identities. ChatView's hooks re-derive cascading useCallbacks (handleDone
-  // → useSSE.consume → useSSE.attach), and effects keyed on `attach` re-fire,
-  // forcing a message refetch + chat-window scroll. Stable refs break the cascade.
+  // Stable callbacks: fresh identities cascade through ChatView's useSSE.attach and refetch messages.
   const onMessageSent = useCallback(() => { }, []);
   const onSelectAgent = useCallback((agentId: string) => {
     setShowMenu(false);
@@ -104,34 +101,18 @@ export function AppShell() {
 
   useShellNotifications({ dispatch, state, unreadCount, showMenu, stateRef, agentsRef });
 
-  const { screenLocked, setScreenLocked, masterKeyLocked, setMasterKeyLocked, bootSeq, landOnAgentPicker } = useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRef, refreshAgents });
+  const lock = useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRef, refreshAgents });
 
   return (
-    // `dvh` natively tracks the visible viewport on iOS 16.4+ / modern
-    // Chromium, including the on-screen keyboard. The `--actual-vh`
-    // override (set by the iOS-standalone-PWA shim in layout.tsx) covers
-    // the separate WebKit bug where 100dvh under-reports the physical
-    // screen by ~safe-area-inset-top, which leaves a white strip above
-    // the home indicator. Inline style instead of `h-[...]` because
+    // `--actual-vh` (iOS standalone shim in layout.tsx) corrects WebKit's short 100dvh; inline because
     // Tailwind arbitrary values choke on commas inside `var(...)`.
     <div
       className="app-shell flex flex-col text-fg overflow-hidden"
       style={{ height: "var(--actual-vh, 100dvh)" }}
     >
-      <SessionGates bootSeq={bootSeq} agents={agents} agentsLoaded={agentsLoaded} agentsError={agentsError} onRetryAgents={refreshAgents} state={state} dispatch={dispatch} screenLocked={screenLocked} masterKeyLocked={masterKeyLocked} landOnAgentPicker={landOnAgentPicker} setScreenLocked={setScreenLocked} setMasterKeyLocked={setMasterKeyLocked} />
+      <SessionGates lock={lock} agents={agents} agentsLoaded={agentsLoaded} agentsError={agentsError} onRetryAgents={refreshAgents} state={state} dispatch={dispatch} />
       <Toaster />
-      {/*
-        Spacer reserving the slot the floating header visually occupies.
-        Keeps the flex layout intact so panel content doesn't slide under
-        the bar — the bar itself is `fixed` (like TopProgressBar) so it
-        always sits on top of scrolling content with a glassy backdrop.
-
-        Omitted on the chat tab: the MessageList scroll viewport has a
-        top mask-image fade designed to dissolve messages under the glass
-        header. Reserving the slot would defeat that — messages would
-        butt against an empty band beneath the header instead of scrolling
-        behind it.
-      */}
+      {/* Spacer for the fixed glass header; omitted on chat so messages scroll behind it. */}
       {state.activeTab !== "chat" && (
         <div
           className="shrink-0"
@@ -188,24 +169,16 @@ export function AppShell() {
 function useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRef, refreshAgents }: {
   agentsLoaded: boolean;
   agents: AgentConfig[];
-  state: ReturnType<typeof useAppContext>["state"];
-  dispatch: ReturnType<typeof useAppContext>["dispatch"];
-  stateRef: import("react").RefObject<ReturnType<typeof useAppContext>["state"]>;
+  state: ShellState;
+  dispatch: ShellDispatch;
+  stateRef: RefObject<ShellState>;
   refreshAgents: () => Promise<void>;
 }) {
-  // Screen-lock overlay (presence check) AND master-key-locked overlay
-  // (decrypt). Distinct from the boot-time gate in `app/page.tsx`:
-  // those mounts are triggered mid-session — either by an idle timer
-  // (screen-lock) or by the master key being re-locked by an external
-  // process (decrypt). Both are signalled by the API client when it
-  // sees the matching 423 response.
+  // Mid-session screen-lock (idle) and master-key (decrypt) overlays, signalled by 423 responses.
   const [screenLocked, setScreenLocked] = useState(false);
   const [masterKeyLocked, setMasterKeyLocked] = useState(false);
   const [postUnlockPreferredAgentId, setPostUnlockPreferredAgentId] = useState<string | null | undefined>(undefined);
-  // Bumped after each unlock so BootScreen remounts with fresh state
-  // (its `done` / `pickedId` / `prefetchStartedRef` would otherwise
-  // suppress the picker on the second appearance). Both unlock paths
-  // bump this — the agent selector is always the post-unlock landing.
+  // Bumped after each unlock so BootScreen remounts and shows the agent picker again.
   const [bootSeq, setBootSeq] = useState(0);
   useEffect(() => {
     let cancelled = false;
@@ -220,22 +193,17 @@ function useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRe
     window.addEventListener("jarela:screen-locked", onScreenLocked);
     window.addEventListener("jarela:master-key-locked", onMasterKeyLocked);
 
-    // Soft poll every 30s so the overlay still appears if no user
-    // action triggered a request after the idle timer elapsed.
+    // Poll every 30s so the overlay appears even when no request hit the 423.
     async function probe() {
       try {
         const res = await fetch("/api/v1/security/state");
         if (!res.ok) return;
-        const body = (await res.json()) as {
-          screen_locked?: boolean;
-          state?: string;
-        };
+        const body = (await res.json()) as { screen_locked?: boolean; state?: string };
         if (cancelled) return;
         if (body.state === "locked") setMasterKeyLocked(true);
         if (body.screen_locked === true) setScreenLocked(true);
       } catch (err) {
-        // Network blip; try again next tick. Logged at debug-level so
-        // a sustained outage is at least findable in devtools.
+        // Network blip; retry next tick.
         if (process.env.NODE_ENV !== "production") {
           console.debug("[security/state] probe failed:", err);
         }
@@ -252,9 +220,7 @@ function useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRe
     };
   }, []);
 
-  // After unlocking, the app may have temporarily lost in-memory list state
-  // due to 423 responses. Rehydrate a usable active agent automatically so
-  // mobile PWA users are not stranded on a "no agent configured" state.
+  // Rehydrate a usable active agent after unlock (423s may have emptied list state).
   useEffect(() => {
     if (postUnlockPreferredAgentId === undefined) return;
     if (!agentsLoaded) return;
@@ -271,10 +237,7 @@ function useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRe
     setPostUnlockPreferredAgentId(undefined);
   }, [agents, agentsLoaded, dispatch, postUnlockPreferredAgentId, state.activeAgentId]);
 
-  // Shared post-unlock landing: clear the current chat and force the
-  // BootScreen to remount so the user lands on the agent picker. Used
-  // by BOTH the screen-unlock and the master-key decrypt paths so the
-  // two transitions feel identical from the user's side.
+  // Shared post-unlock landing for both unlock paths: clear the chat and remount BootScreen.
   const landOnAgentPicker = useCallback(() => {
     const preferredAgentId = stateRef.current.activeAgentId;
     dispatch({ type: "NEW_CHAT" });
@@ -288,7 +251,7 @@ function useSessionLockRecovery({ agentsLoaded, agents, state, dispatch, stateRe
 
 function WorkspacePanels({ mountedTabs, state, threadId, sessionLoading, sessionError, onMessageSent, isFullMode }: {
   mountedTabs: Set<string>;
-  state: ReturnType<typeof useAppContext>["state"];
+  state: ShellState;
   threadId: string | null;
   sessionLoading: boolean;
   sessionError: string | null;
@@ -336,19 +299,17 @@ const WORKSPACE_PANELS: Array<{ tab: string; Panel: React.ComponentType; fullOnl
 
 function WorkspaceNavigation({ agents, state, agentsLoading, onSelectAgent, showMenu, setShowMenu, unreadCount }: {
   agents: AgentConfig[];
-  state: ReturnType<typeof useAppContext>["state"];
+  state: ShellState;
   agentsLoading: boolean;
   onSelectAgent: (agentId: string) => void;
   showMenu: boolean;
-  setShowMenu: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+  setShowMenu: BooleanSetter;
   unreadCount: number;
 }) {
   return (<>
     <header
       className="glass app-header fixed top-0 left-0 right-0 z-40 flex items-center px-4 border-b border-border/60"
       style={{
-        // Top safe-area is mobile-scoped via --app-safe-top so desktop
-        // windows stay flush to the edge.
         paddingTop: "var(--app-safe-top)",
         paddingLeft: "calc(env(safe-area-inset-left) + var(--workspace-gutter))",
         paddingRight: "calc(env(safe-area-inset-right) + var(--workspace-gutter))",
@@ -396,18 +357,14 @@ function WorkspaceNavigation({ agents, state, agentsLoading, onSelectAgent, show
 }
 
 function useShellNotifications({ dispatch, state, unreadCount, showMenu, stateRef, agentsRef }: {
-  dispatch: ReturnType<typeof useAppContext>["dispatch"];
-  state: ReturnType<typeof useAppContext>["state"];
+  dispatch: ShellDispatch;
+  state: ShellState;
   unreadCount: number;
   showMenu: boolean;
-  stateRef: import("react").RefObject<ReturnType<typeof useAppContext>["state"]>;
-  agentsRef: import("react").RefObject<AgentConfig[]>;
+  stateRef: RefObject<ShellState>;
+  agentsRef: RefObject<AgentConfig[]>;
 }) {
-  // Click on an OS Web Notification → useEventNotifications fires a custom
-  // event; handle it here to switch to the relevant agent's chat. Prefers
-  // landing on the exact thread the event happened in (run reply, scheduled
-  // task, bridge message) so the user sees the originating message, not just
-  // the agent's last-active thread.
+  // OS notification click: focus the originating thread when known, else the agent's chat.
   useEffect(() => {
     function handler(e: Event) {
       const detail = (e as CustomEvent<{ agentId?: string; threadId?: string | null }>).detail;
@@ -423,18 +380,14 @@ function useShellNotifications({ dispatch, state, unreadCount, showMenu, stateRe
     return () => window.removeEventListener("jarela:focus-agent", handler);
   }, [dispatch]);
 
-  // When the user is actively viewing an agent's chat, drain that agent's
-  // unread bucket. This keeps the per-agent breakdown honest: badges only
-  // count notifications the user hasn't yet seen in context.
+  // Viewing an agent's chat drains that agent's unread bucket.
   useEffect(() => {
     if (state.activeTab === "chat") {
       clearUnreadForAgent(state.activeAgentId ?? null);
     }
   }, [state.activeTab, state.activeAgentId, unreadCount]);
 
-  // Opening the menu is the only place where global/system alerts are
-  // visible when they aren't tied to a specific agent. Consume the null
-  // bucket here so the header badge doesn't stay sticky.
+  // Opening the menu shows global alerts, so it drains the agent-less bucket.
   useEffect(() => {
     if (!showMenu) return;
     clearUnreadForAgent(null);
@@ -442,21 +395,9 @@ function useShellNotifications({ dispatch, state, unreadCount, showMenu, stateRe
 
   useEventNotifications({
     shouldNotify: (ev) => {
-      // Scheduled task firings ALWAYS notify. The user explicitly set them up
-      // out-of-band — "remind me at 3pm", "every weekday morning". Even if
-      // they happen to be on that agent's chat, they may not be actively
-      // reading right when the task fires; the whole point is the ping.
+      // Scheduled task firings always notify; the ping is the point.
       if (ev.type === "task_completed") return true;
-
-      // For ordinary run completions (the agent finished a turn the user
-      // just sent), suppress only when the user is actively reading that
-      // exact chat — the new message is already on screen.
-      //
-      // Otherwise notify in either of two cases:
-      //   1. The PWA isn't focused (background tab, minimized, focused on
-      //      another app). Detected via document.hidden + !hasFocus().
-      //   2. The PWA IS focused but the user is on a different agent / a
-      //      different tab inside the app (Memory, Tasks, Models, …).
+      // Other runs notify unless the focused app is showing that agent's chat.
       const pwaUnfocused =
         typeof document !== "undefined" &&
         (document.hidden || !document.hasFocus());
@@ -469,38 +410,21 @@ function useShellNotifications({ dispatch, state, unreadCount, showMenu, stateRe
 
       return pwaUnfocused || !onSameAgentChat;
     },
-    resolveAgentName: (agentId) => {
-      if (!agentId) return getAppName();
-      const a = agentsRef.current.find((x) => x.id === agentId);
-      return a?.name ?? getAppName();
-    },
-    resolveAgentIcon: (agentId) => {
-      if (!agentId) return null;
-      const a = agentsRef.current.find((x) => x.id === agentId);
-      return a?.icon ?? null;
-    },
+    resolveAgentName: (agentId) => (agentId ? agentsRef.current.find((x) => x.id === agentId)?.name : undefined) ?? getAppName(),
+    resolveAgentIcon: (agentId) => (agentId ? agentsRef.current.find((x) => x.id === agentId)?.icon ?? null : null),
   });
-
 }
 
-function SessionGates({
-  bootSeq, agents, agentsLoaded, agentsError, onRetryAgents, state,
-  dispatch, screenLocked, masterKeyLocked, landOnAgentPicker,
-  setScreenLocked, setMasterKeyLocked,
-}: {
-  bootSeq: number;
+function SessionGates({ lock, agents, agentsLoaded, agentsError, onRetryAgents, state, dispatch }: {
+  lock: ReturnType<typeof useSessionLockRecovery>;
   agents: AgentConfig[];
   agentsLoaded: boolean;
   agentsError: string | null;
   onRetryAgents: () => Promise<void>;
-  state: ReturnType<typeof useAppContext>["state"];
-  dispatch: import("react").Dispatch<{ type: "SELECT_THREAD"; threadId: string; agentId: string; } | { type: "NEW_CHAT"; } | { type: "SET_AGENT"; agentId: string; } | { type: "SET_TAB"; tab: import("@/contexts/AppContext").Tab; } | { type: "SET_EXPERIENCE_MODE"; mode: import("@/contexts/AppContext").ExperienceMode; } | { type: "SET_FIRST_RUN_CHAT_KICKOFF"; kickoff: import("@/contexts/AppContext").FirstRunChatKickoff | null; } | { type: "SET_SELECTION"; tab: import("@/contexts/AppContext").Tab; itemId: string | null; }>;
-  screenLocked: boolean;
-  masterKeyLocked: boolean;
-  landOnAgentPicker: () => void;
-  setScreenLocked: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  setMasterKeyLocked: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+  state: ShellState;
+  dispatch: ShellDispatch;
 }) {
+  const { bootSeq, screenLocked, masterKeyLocked, landOnAgentPicker, setScreenLocked, setMasterKeyLocked } = lock;
   return (<>
     <BootScreen
       key={bootSeq}
@@ -524,23 +448,13 @@ function SessionGates({
     {screenLocked && !masterKeyLocked && (
       <ScreenLock
         onUnlock={() => {
-          // Drop the user back on the picker so they consciously
-          // re-enter their workspace rather than landing mid-chat.
           landOnAgentPicker();
           setScreenLocked(false);
         }}
       />
     )}
     {masterKeyLocked && (
-      // Master key got re-locked mid-session (e.g. external lock
-      // command). Mount the decrypt splash — same shared keypad as
-      // boot — and on success drop back to the agent picker. The
-      // existing components below stay mounted underneath; once
-      // unlocked they resume against the now-unlocked DB.
-      //
-      // If the screen-lock flag is also up (idle overlap), the
-      // decrypt route clears it server-side, so we also drop the
-      // screen-lock flag here. One PIN entry covers both.
+      // Master key re-locked mid-session; decrypt also clears the screen lock server-side.
       <UnlockScreen
         onUnlock={() => {
           landOnAgentPicker();

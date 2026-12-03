@@ -92,16 +92,7 @@ export function MemoryPanel({ embedded = false }: { embedded?: boolean } = {}) {
             onEdit={() => setEditing(item)}
             onRemove={async () => {
               await remove(item.namespace, item.key);
-              pushToast({
-                kind: "info",
-                source: "system",
-                sourceLabel: "Memory",
-                title: "Memory item deleted",
-                body: `${item.namespace}/${item.key}`,
-                agent_id: null,
-                thread_id: null,
-                ttl: 3000,
-              });
+              pushToast({ kind: "info", source: "system", sourceLabel: "Memory", title: "Memory item deleted", body: `${item.namespace}/${item.key}`, agent_id: null, thread_id: null, ttl: 3000 });
             }}
           />
         ))}
@@ -113,11 +104,7 @@ export function MemoryPanel({ embedded = false }: { embedded?: boolean } = {}) {
   );
 }
 
-function MemoryRow({
-  item,
-  onEdit,
-  onRemove,
-}: {
+function MemoryRow({ item, onEdit, onRemove }: {
   item: MemoryItem;
   onEdit: () => void;
   onRemove: () => Promise<void>;
@@ -144,11 +131,8 @@ function MemoryRow({
             e.stopPropagation();
             if (deleting) return;
             setDeleting(true);
-            try {
-              await onRemove();
-            } finally {
-              setDeleting(false);
-            }
+            try { await onRemove(); }
+            finally { setDeleting(false); }
           }}
           disabled={deleting}
           className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50"

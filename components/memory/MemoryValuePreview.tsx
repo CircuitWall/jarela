@@ -1,11 +1,6 @@
 "use client";
 
-// Memory values are arbitrary JSON. The list rendering used to flatten
-// them with a single `JSON.stringify(item.value)`, which is unreadable
-// once values contain more than a few fields. This component renders a
-// compact preview; clicking the row opens the full JSON editor. It also
-// masks values whose key name strongly suggests a secret so a glance at
-// the panel doesn't leak tokens to anyone peering at the screen.
+// Compact preview of an arbitrary JSON memory value; values under secret-looking keys are masked.
 
 const SECRET_KEY_PATTERN =
   /(^|_)(token|secret|password|passwd|api_?key|client_secret|refresh_token|access_token|private_?key|auth)($|_)/i;
@@ -22,32 +17,25 @@ function truncate(s: string, max: number): string {
   return s.slice(0, max - 1) + "…";
 }
 
-/** Format a leaf value for inline display. Strings stay unquoted so
- *  short notes read naturally; everything else falls back to JSON. */
+/** Inline leaf: strings stay unquoted; containers show their size. */
 function formatLeaf(v: unknown, key?: string): string {
   if (key && typeof v === "string" && isSecretKey(key)) return SECRET_MASK;
   if (v === null) return "null";
   if (typeof v === "string") return truncate(v, MAX_INLINE_STRING);
   if (typeof v === "number" || typeof v === "boolean") return String(v);
-  if (Array.isArray(v)) {
-    if (v.length === 0) return "[]";
-    return `${v.length} item${v.length === 1 ? "" : "s"}`;
-  }
+  if (Array.isArray(v)) return v.length === 0 ? "[]" : `${v.length} item${v.length === 1 ? "" : "s"}`;
   if (typeof v === "object") {
-    const keys = Object.keys(v as object);
-    if (keys.length === 0) return "{}";
-    return `${keys.length} field${keys.length === 1 ? "" : "s"}`;
+    const count = Object.keys(v as object).length;
+    return count === 0 ? "{}" : `${count} field${count === 1 ? "" : "s"}`;
   }
   return truncate(JSON.stringify(v), MAX_INLINE_STRING);
 }
 
 export function MemoryValuePreview({ value }: { value: unknown }) {
-  // ── String / primitive / null ──────────────────────────────────────
   if (value === null) {
     return <p className="text-xs text-fg-subtle italic">null</p>;
   }
   if (typeof value === "string") {
-    // Multi-line strings deserve a real <pre>; one-liners stay inline.
     if (value.includes("\n")) {
       return (
         <pre className="text-xs text-fg-subtle whitespace-pre-wrap font-mono leading-snug max-h-32 overflow-y-auto">
@@ -61,7 +49,6 @@ export function MemoryValuePreview({ value }: { value: unknown }) {
     return <p className="text-xs text-fg-subtle font-mono">{String(value)}</p>;
   }
 
-  // ── Array ───────────────────────────────────────────────────────────
   if (Array.isArray(value)) {
     if (value.length === 0) {
       return <p className="text-xs text-fg-faint italic">empty list</p>;
@@ -78,20 +65,13 @@ export function MemoryValuePreview({ value }: { value: unknown }) {
     );
   }
 
-  // ── Object ──────────────────────────────────────────────────────────
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
     const entries = Object.entries(record);
     if (entries.length === 0) {
       return <p className="text-xs text-fg-faint italic">empty object</p>;
     }
-    const summary = record.summary;
-    const content = record.content;
-    const readableSummary = typeof summary === "string" && summary.trim()
-      ? summary
-      : typeof content === "string" && content.trim()
-        ? content
-        : null;
+    const readableSummary = [record.summary, record.content].find((text): text is string => typeof text === "string" && text.trim() !== "") ?? null;
     if (readableSummary) {
       return (
         <p className="text-xs text-fg-subtle whitespace-pre-wrap break-words line-clamp-2" title={readableSummary}>
@@ -116,7 +96,6 @@ export function MemoryValuePreview({ value }: { value: unknown }) {
     );
   }
 
-  // Fallback — shouldn't happen for JSON-decoded input, but keep the
-  // component total so callers never have to special-case undefined.
+  // Not reachable for JSON input; keeps the component total.
   return <p className="text-xs text-fg-subtle truncate">{String(value)}</p>;
 }

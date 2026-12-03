@@ -14,6 +14,10 @@ interface Props {
   onChanged: () => void;
 }
 
+function skillsToast(title: string, body: string) {
+  pushToast({ kind: "info", source: "system", sourceLabel: "Skills", title, body, agent_id: null, thread_id: null, ttl: 3000 });
+}
+
 export function SkillRepoSection({ repos, onChanged }: Props) {
   const [path, setPath] = useState("");
   const [label, setLabel] = useState("");
@@ -27,16 +31,7 @@ export function SkillRepoSection({ repos, onChanged }: Props) {
     setError(null);
     try {
       await api.skills.repos.create({ path: trimmedPath, label: label.trim() || null });
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Skills",
-        title: "Skill repo added",
-        body: trimmedPath,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      skillsToast("Skill repo added", trimmedPath);
       setPath("");
       setLabel("");
       onChanged();
@@ -62,16 +57,7 @@ export function SkillRepoSection({ repos, onChanged }: Props) {
     if (!(await confirmAction({ message: `Remove skill repo "${repo.label ?? repo.path}"? Files on disk are left untouched.`, destructive: true, confirmLabel: "Remove" }))) return;
     await withBusy(repo.id, async () => {
       await api.skills.repos.delete(repo.id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Skills",
-        title: "Skill repo removed",
-        body: repo.label ?? repo.path,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      skillsToast("Skill repo removed", repo.label ?? repo.path);
     });
   }
 
@@ -134,8 +120,8 @@ export function SkillRepoSection({ repos, onChanged }: Props) {
           key={repo.id}
           repo={repo}
           busy={busy[repo.id] ?? false}
-          onWritable={() => void withBusy(repo.id, () => api.skills.repos.update(repo.id, { writable: true }).then(() => undefined))}
-          onToggle={() => void withBusy(repo.id, () => api.skills.repos.update(repo.id, { enabled: !repo.enabled }).then(() => undefined))}
+          onWritable={() => void withBusy(repo.id, async () => { await api.skills.repos.update(repo.id, { writable: true }); })}
+          onToggle={() => void withBusy(repo.id, async () => { await api.skills.repos.update(repo.id, { enabled: !repo.enabled }); })}
           onRemove={() => void remove(repo)}
         />
       ))}
@@ -154,8 +140,7 @@ function SkillRepoRow({ repo: r, busy, onWritable, onToggle, onRemove }: {
     <div className="rounded-lg border border-border bg-surface-2 px-3 py-2.5 flex items-center gap-2">
       <FolderOpen size={13} className="text-fg-subtle shrink-0" />
       <span className="font-mono text-xs text-fg break-all flex-1">
-        {r.label ? <strong>{r.label}</strong> : null}
-        {r.label ? <span className="text-fg-faint"> — </span> : null}
+        {r.label && <><strong>{r.label}</strong><span className="text-fg-faint"> — </span></>}
         {r.path}
       </span>
       <button

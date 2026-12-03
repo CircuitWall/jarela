@@ -11,41 +11,10 @@ import { useDirty } from "@/hooks/useDismissGuard";
 
 const SECRET_MASK = "********";
 
-// Network / proxy configuration card (ADR-0009, ADR-0012). Lives inside
-// the Integrations tab so all credential-bearing config sits in one place
-// rather than getting its own top-level menu entry.
+// Network / proxy configuration card (ADR-0009, ADR-0012), kept with the other credential-bearing config.
 export function NetworkSection() {
-  const {
-    loading,
-    envOverride,
-    mode,
-    setMode,
-    host,
-    setHost,
-    port,
-    setPort,
-    scheme,
-    setScheme,
-    username,
-    setUsername,
-    password,
-    setPassword,
-    noProxy,
-    setNoProxy,
-    fileInputRef,
-    onCaFile,
-    caLabel,
-    removeCa,
-    error,
-    result,
-    save,
-    saving,
-    configured,
-    clear,
-    dirty,
-    env,
-    seed,
-  } = useProxySettings();
+  const p = useProxySettings();
+  const { mode } = p;
 
   return (
     <div className="mb-3 rounded-lg border border-border bg-surface-2 overflow-hidden">
@@ -61,23 +30,23 @@ export function NetworkSection() {
       </div>
 
       <div className="px-3 py-3 space-y-2">
-        {loading && <p className="text-fg-faint text-xs py-2">Loading…</p>}
+        {p.loading && <p className="text-fg-faint text-xs py-2">Loading…</p>}
 
-        {envOverride && (
+        {p.envOverride && (
           <div className="px-2 py-1.5 rounded bg-amber-950/30 border border-amber-800 text-[11px] text-amber-700 dark:text-amber-300">
             <code>HTTPS_PROXY</code> is set in the process environment. The in-app config is saved but not applied
             while the env var is present.
           </div>
         )}
 
-        {!loading && (
+        {!p.loading && (
           <>
             <label className="block text-xs text-fg-subtle">
               Mode
               <select
                 value={mode}
-                onChange={(e) => setMode(e.target.value as ProxyMode)}
-                className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg"
+                onChange={(e) => p.setMode(e.target.value as ProxyMode)}
+                className={FIELD}
               >
                 <option value="off">Off — direct connection</option>
                 <option value="manual">Manual — host / port below</option>
@@ -86,54 +55,35 @@ export function NetworkSection() {
             </label>
 
             {mode === "manual" && (
-              <ManualProxyFields
-                host={host}
-                setHost={setHost}
-                port={port}
-                setPort={setPort}
-                scheme={scheme}
-                setScheme={setScheme}
-                username={username}
-                setUsername={setUsername}
-                password={password}
-                setPassword={setPassword}
-              />
+              <ManualProxyFields p={p} />
             )}
 
             {mode !== "off" && (
-              <ProxyTrustFields
-                noProxy={noProxy}
-                setNoProxy={setNoProxy}
-                mode={mode}
-                fileInputRef={fileInputRef}
-                onCaFile={onCaFile}
-                caLabel={caLabel}
-                removeCa={removeCa}
-              />
+              <ProxyTrustFields p={p} />
             )}
 
-            {error && (
+            {p.error && (
               <div className="px-2 py-1.5 rounded bg-rose-950/40 border border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-                {error}
+                {p.error}
               </div>
             )}
 
-            {result && <ProxyApplyStatus result={result} />}
+            {p.result && <ProxyApplyStatus result={p.result} />}
 
             <div className="flex items-center gap-2 pt-1">
               {mode === "system" && (
                 <button
-                  onClick={save}
-                  disabled={saving}
+                  onClick={p.save}
+                  disabled={p.saving}
                   className="inline-flex items-center gap-1 px-2 py-1.5 text-xs rounded border border-border text-fg-muted hover:text-fg disabled:opacity-50"
                   title="Re-extract the macOS keychain trust store"
                 >
                   <RefreshCw size={11} /> Refresh trust store
                 </button>
               )}
-              {configured && (
+              {p.configured && (
                 <button
-                  onClick={clear}
+                  onClick={p.clear}
                   className="ml-auto inline-flex items-center gap-1 px-2 py-1.5 text-xs text-fg-faint hover:text-rose-700 dark:hover:text-rose-400"
                   title="Clear saved proxy configuration"
                 >
@@ -142,10 +92,10 @@ export function NetworkSection() {
               )}
             </div>
             <StickyActionBar
-              dirty={dirty}
-              saving={saving}
-              onSave={() => void save()}
-              onDiscard={() => { if (env) seed(env); }}
+              dirty={p.dirty}
+              saving={p.saving}
+              onSave={() => void p.save()}
+              onDiscard={() => { if (p.env) p.seed(p.env); }}
               saveLabel="Save & apply"
             />
           </>
@@ -168,7 +118,7 @@ function useProxySettings() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProxyApplyResult | null>(null);
 
-  // Editable form state. Re-seeded from server on load and after save.
+  // Editable form state, re-seeded from the server on load and after save.
   const [mode, setMode] = useState<ProxyMode>("off");
   const [scheme, setScheme] = useState<ProxyScheme>("http");
   const [host, setHost] = useState("");
@@ -190,18 +140,21 @@ function useProxySettings() {
     seedCertificate(c.ca_bundle ?? null);
   }, [seedCertificate]);
 
+  const applyEnvelope = useCallback((r: ProxyConfigEnvelope) => {
+    setEnv(r);
+    seed(r);
+  }, [seed]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await api.proxy.get();
-      setEnv(r);
-      seed(r);
+      applyEnvelope(await api.proxy.get());
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, [seed]);
+  }, [applyEnvelope]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -219,8 +172,7 @@ function useProxySettings() {
         no_proxy: noProxy.trim() || null,
         ca_bundle: caBundle && caBundle.length > 0 ? caBundle : null,
       });
-      setEnv(r);
-      seed(r);
+      applyEnvelope(r);
       setResult(r.applied ?? null);
     } catch (e) {
       setError(errorMessage(e));
@@ -234,8 +186,7 @@ function useProxySettings() {
     setError(null);
     try {
       const r = await api.proxy.clear();
-      setEnv(r);
-      seed(r);
+      applyEnvelope(r);
       setResult(r.applied ?? null);
     } catch (e) {
       setError(errorMessage(e));
@@ -251,35 +202,9 @@ function useProxySettings() {
   const configured = env?.config.mode !== "off" && env?.config.updated_at != null;
 
   return {
-    loading,
-    envOverride,
-    mode,
-    setMode,
-    host,
-    setHost,
-    port,
-    setPort,
-    scheme,
-    setScheme,
-    username,
-    setUsername,
-    password,
-    setPassword,
-    noProxy,
-    setNoProxy,
-    fileInputRef,
-    onCaFile,
-    caLabel,
-    removeCa,
-    error,
-    result,
-    save,
-    saving,
-    configured,
-    clear,
-    dirty,
-    env,
-    seed,
+    loading, envOverride, env, seed, error, result, saving, configured, dirty, save, clear,
+    mode, setMode, host, setHost, port, setPort, scheme, setScheme, username, setUsername,
+    password, setPassword, noProxy, setNoProxy, fileInputRef, onCaFile, caLabel, removeCa,
   };
 }
 
@@ -344,48 +269,38 @@ function ProxyApplyStatus({ result }: { result: ProxyApplyResult }) {
   );
 }
 
-function ManualProxyFields({ host, setHost, port, setPort, scheme, setScheme, username, setUsername, password, setPassword }: {
-  host: string;
-  setHost: React.Dispatch<React.SetStateAction<string>>;
-  port: string;
-  setPort: React.Dispatch<React.SetStateAction<string>>;
-  scheme: ProxyScheme;
-  setScheme: React.Dispatch<React.SetStateAction<ProxyScheme>>;
-  username: string;
-  setUsername: React.Dispatch<React.SetStateAction<string>>;
-  password: string;
-  setPassword: React.Dispatch<React.SetStateAction<string>>;
-}) {
+const FIELD = "mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg";
+
+type ProxySettings = ReturnType<typeof useProxySettings>;
+
+function ProxyInput({ label, className = "block text-xs text-fg-subtle", ...input }: {
+  label: string;
+  className?: string;
+} & React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <label className={className}>
+      {label}
+      <input {...input} className={`${FIELD} font-mono`} />
+    </label>
+  );
+}
+
+function ManualProxyFields({ p }: { p: ProxySettings }) {
   return (
     <>
       <div className="grid grid-cols-4 gap-2">
-        <label className="col-span-2 block text-xs text-fg-subtle">
-          Host
-          <input
-            type="text"
-            value={host}
-            onChange={(e) => setHost(e.target.value)}
-            placeholder="proxy.corp.example"
-            className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
-          />
-        </label>
-        <label className="block text-xs text-fg-subtle">
-          Port
-          <input
-            type="number"
-            value={port}
-            onChange={(e) => setPort(e.target.value)}
-            placeholder="8080"
-            className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
-          />
-        </label>
+        <ProxyInput
+          label="Host"
+          className="col-span-2 block text-xs text-fg-subtle"
+          type="text"
+          value={p.host}
+          onChange={(e) => p.setHost(e.target.value)}
+          placeholder="proxy.corp.example"
+        />
+        <ProxyInput label="Port" type="number" value={p.port} onChange={(e) => p.setPort(e.target.value)} placeholder="8080" />
         <label className="block text-xs text-fg-subtle">
           Scheme
-          <select
-            value={scheme}
-            onChange={(e) => setScheme(e.target.value as ProxyScheme)}
-            className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg"
-          >
+          <select value={p.scheme} onChange={(e) => p.setScheme(e.target.value as ProxyScheme)} className={FIELD}>
             <option value="http">http</option>
             <option value="https">https</option>
           </select>
@@ -393,79 +308,54 @@ function ManualProxyFields({ host, setHost, port, setPort, scheme, setScheme, us
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <label className="block text-xs text-fg-subtle">
-          Username (optional)
-          <input
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder=""
-            className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
-          />
-        </label>
-        <label className="block text-xs text-fg-subtle">
-          Password (optional)
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            onFocus={(e) => {
-              // Clicking the masked sentinel clears the field so the
-              // user can type a new password without manually erasing
-              // the dots.
-              if (e.target.value === SECRET_MASK) setPassword("");
-            }}
-            placeholder=""
-            className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
-          />
-        </label>
+        <ProxyInput
+          label="Username (optional)"
+          type="text"
+          value={p.username}
+          onChange={(e) => p.setUsername(e.target.value)}
+          placeholder=""
+        />
+        <ProxyInput
+          label="Password (optional)"
+          type="password"
+          value={p.password}
+          onChange={(e) => p.setPassword(e.target.value)}
+          // Focusing the masked sentinel clears it so a new password can be typed.
+          onFocus={(e) => { if (e.target.value === SECRET_MASK) p.setPassword(""); }}
+          placeholder=""
+        />
       </div>
     </>
   );
 }
 
-function ProxyTrustFields({ noProxy, setNoProxy, mode, fileInputRef, onCaFile, caLabel, removeCa }: {
-  noProxy: string;
-  setNoProxy: React.Dispatch<React.SetStateAction<string>>;
-  mode: ProxyMode;
-  fileInputRef: React.RefObject<HTMLInputElement | null>;
-  onCaFile: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
-  caLabel: string | null;
-  removeCa: () => void;
-}) {
+function ProxyTrustFields({ p }: { p: ProxySettings }) {
   return (
     <>
-      <label className="block text-xs text-fg-subtle">
-        No proxy (comma-separated, optional; localhost is always direct)
-        <input
-          type="text"
-          value={noProxy}
-          onChange={(e) => setNoProxy(e.target.value)}
-          placeholder=".internal,corp.example"
-          className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
-        />
-      </label>
+      <ProxyInput
+        label="No proxy (comma-separated, optional; localhost is always direct)"
+        type="text"
+        value={p.noProxy}
+        onChange={(e) => p.setNoProxy(e.target.value)}
+        placeholder=".internal,corp.example"
+      />
 
-      {/* In system mode the keychain extraction is the trust source — the
-          user-paste textarea would conflict with it (ADR-0020). Hide it. */}
-      {mode !== "system" && (
+      {/* System mode trusts the keychain extraction; a pasted bundle would conflict (ADR-0020). */}
+      {p.mode !== "system" && (
         <div className="block text-xs text-fg-subtle">
           CA bundle (optional — for proxies that intercept TLS with an internal CA)
           <div className="mt-1 flex items-center gap-2 flex-wrap">
             <input
-              ref={fileInputRef}
+              ref={p.fileInputRef}
               type="file"
               accept=".pem,.crt,.cer,.cert,application/x-x509-ca-cert,application/x-pem-file"
-              onChange={onCaFile}
+              onChange={p.onCaFile}
               className="text-[11px] text-fg-faint file:mr-2 file:px-2 file:py-1 file:rounded file:border-0 file:bg-surface-3 file:text-fg file:text-[11px] file:cursor-pointer"
             />
-            {caLabel && (
+            {p.caLabel && (
               <span className="inline-flex items-center gap-2 text-[11px] text-fg-muted">
-                <code className="text-fg">{caLabel}</code>
-                <button
-                  onClick={removeCa}
-                  className="text-rose-700 dark:text-rose-400 hover:underline"
-                >
+                <code className="text-fg">{p.caLabel}</code>
+                <button onClick={p.removeCa} className="text-rose-700 dark:text-rose-400 hover:underline">
                   remove
                 </button>
               </span>
@@ -474,7 +364,7 @@ function ProxyTrustFields({ noProxy, setNoProxy, mode, fileInputRef, onCaFile, c
         </div>
       )}
 
-      {mode === "system" && (
+      {p.mode === "system" && (
         <p className="text-[11px] text-fg-faint leading-snug">
           Trust store comes from the macOS keychain (System + login). MDM-pushed
           corporate roots are picked up automatically. Use “Refresh trust store”

@@ -10,12 +10,7 @@ interface LogEntry {
   text: string;
 }
 
-const LEVEL_LABEL: Record<LogEntry["level"], string> = {
-  log: "log",
-  info: "info",
-  warn: "warn",
-  error: "error",
-};
+const LEVELS: LogEntry["level"][] = ["log", "info", "warn", "error"];
 
 const LEVEL_BG: Record<LogEntry["level"], string> = {
   log: "bg-fg-faint/15",
@@ -31,42 +26,26 @@ const LEVEL_FG: Record<LogEntry["level"], string> = {
   error: "text-rose-700 dark:text-rose-300",
 };
 
-// Display cap. The server ring is 2000; we keep the same on the client so
-// scrollback stays bounded across long sessions even if the server ring
-// is bigger via env override.
+// Matches the server ring so scrollback stays bounded even if the server ring is raised.
 const CLIENT_RING_CAP = 2000;
 
-const DEFAULT_LEVELS: ReadonlySet<LogEntry["level"]> = new Set(["log", "info", "warn", "error"]);
-
-/**
- * Live server-log panel. Subscribes to /api/v1/logs (SSE), renders a
- * scrollback with level filters + free-text grep + autoscroll toggle +
- * export-to-clipboard.
- *
- * Reconnects via EventSource auto-retry. Passes `?since=<seq>` on
- * reconnect so the server replays only what we missed since the last
- * seen entry — no duplicates across drops.
- */
+/** Live /api/v1/logs SSE feed; reopening passes `?since=<seq>` so only missed entries replay. */
 function useLogPanel() {
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [paused, setPaused] = useState(false);
   const [autoscroll, setAutoscroll] = useState(true);
   const [search, setSearch] = useState("");
-  const [levels, setLevels] = useState<Set<LogEntry["level"]>>(new Set(DEFAULT_LEVELS));
+  const [levels, setLevels] = useState<Set<LogEntry["level"]>>(() => new Set(LEVELS));
   const [connected, setConnected] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastSeqRef = useRef<number>(0);
 
-  // Track lastSeq via ref so the EventSource handler doesn't re-bind on
-  // every entry update. Same pattern as useSSE in the chat hook.
+  // Ref so the EventSource handler doesn't re-bind on every entry.
   useEffect(() => {
     if (entries.length > 0) lastSeqRef.current = entries[entries.length - 1].seq;
   }, [entries]);
 
-  // Open the SSE feed once on mount; close on unmount. EventSource handles
-  // reconnect natively — we just have to re-subscribe to events on each
-  // reconnect (the stream is server-driven), and pass `?since=` on the
-  // initial open so the backlog reflects what we've already seen.
+  // EventSource reconnects natively; reopening after pause resumes from the last seen seq.
   useEffect(() => {
     if (paused) return;
     const since = lastSeqRef.current;
@@ -81,8 +60,7 @@ function useLogPanel() {
       try { parsed = JSON.parse(ev.data) as LogEntry; } catch { return; }
       if (!parsed || typeof parsed.seq !== "number") return;
       setEntries((prev) => {
-        // Drop dupes (same seq could arrive on reconnect if the server
-        // replayed it before we updated lastSeq).
+        // Drop replayed duplicates.
         if (prev.length > 0 && prev[prev.length - 1].seq >= parsed.seq) return prev;
         const next = prev.length >= CLIENT_RING_CAP ? prev.slice(prev.length - CLIENT_RING_CAP + 1) : prev;
         return [...next, parsed];
@@ -96,10 +74,7 @@ function useLogPanel() {
     };
   }, [paused]);
 
-  // Autoscroll only when the user hasn't manually scrolled away from the
-  // bottom. We piggy-back on the autoscroll toggle — when it's on, every
-  // new entry pins the scroll to the bottom; when off, the user can read
-  // arbitrary backlog without being yanked down.
+  // When autoscroll is on, every new entry pins the view to the bottom.
   useEffect(() => {
     if (!autoscroll) return;
     const el = scrollRef.current;
@@ -107,7 +82,6 @@ function useLogPanel() {
     el.scrollTop = el.scrollHeight;
   }, [entries, autoscroll]);
 
-  // Pre-filter once per render.
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entries.filter((e) => {
@@ -122,10 +96,8 @@ function useLogPanel() {
       const next = new Set(prev);
       if (next.has(level)) next.delete(level);
       else next.add(level);
-      // Don't allow zero levels — that would render an empty panel and
-      // confuse "is the feed broken or did I filter everything out?"
-      if (next.size === 0) return prev;
-      return next;
+      // Keep at least one level so an empty panel never means "everything filtered".
+      return next.size === 0 ? prev : next;
     });
   }
 
@@ -168,7 +140,7 @@ export function LogsPanel() {
         </span>
         <div className="flex-1" />
         <div className="flex items-center gap-1.5">
-          {(Object.keys(LEVEL_LABEL) as LogEntry["level"][]).map((level) => (
+          {LEVELS.map((level) => (
             <button
               key={level}
               type="button"
@@ -180,7 +152,7 @@ export function LogsPanel() {
               }`}
               title={`Toggle ${level} entries`}
             >
-              {LEVEL_LABEL[level]}
+              {level}
             </button>
           ))}
         </div>
@@ -202,30 +174,15 @@ export function LogsPanel() {
         >
           <ChevronDown size={14} />
         </button>
-        <button
-          type="button"
-          onClick={() => setPaused((v) => !v)}
-          className="p-1 rounded border border-border text-fg-faint hover:bg-surface-2"
-          title={paused ? "Resume streaming" : "Pause streaming"}
-        >
-          {paused ? <Play size={14} /> : <Pause size={14} />}
-        </button>
-        <button
-          type="button"
-          onClick={copyAll}
-          className="p-1 rounded border border-border text-fg-faint hover:bg-surface-2"
-          title="Copy filtered entries to clipboard"
-        >
-          <Download size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={clearLocal}
-          className="p-1 rounded border border-border text-fg-faint hover:bg-surface-2"
-          title="Clear locally (server ring keeps the entries)"
-        >
-          <Trash2 size={14} />
-        </button>
+        {[
+          { key: "pause", title: paused ? "Resume streaming" : "Pause streaming", onClick: () => setPaused((v) => !v), icon: paused ? <Play size={14} /> : <Pause size={14} /> },
+          { key: "copy", title: "Copy filtered entries to clipboard", onClick: copyAll, icon: <Download size={14} /> },
+          { key: "clear", title: "Clear locally (server ring keeps the entries)", onClick: clearLocal, icon: <Trash2 size={14} /> },
+        ].map(({ key, title, onClick, icon }) => (
+          <button key={key} type="button" onClick={onClick} className="p-1 rounded border border-border text-fg-faint hover:bg-surface-2" title={title}>
+            {icon}
+          </button>
+        ))}
       </div>
 
       <div
@@ -248,7 +205,7 @@ export function LogsPanel() {
                   {new Date(e.ts).toISOString().replace("T", " ").slice(11, 23)}
                 </span>
                 <span className={`shrink-0 px-1.5 rounded text-[10px] uppercase tracking-wider ${LEVEL_BG[e.level]}`}>
-                  {LEVEL_LABEL[e.level]}
+                  {e.level}
                 </span>
                 <span className="flex-1 whitespace-pre-wrap break-all">{e.text}</span>
               </li>

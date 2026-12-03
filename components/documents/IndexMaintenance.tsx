@@ -28,6 +28,15 @@ function formatBytes(bytes: number): string {
   return `${value >= 10 || index === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`;
 }
 
+const ACTION_LABELS: Record<string, string> = {
+  purge_source: "Purging indexed chunks…",
+  purge_disabled: "Purging indexed chunks…",
+  vacuum: "Compacting the database…",
+  rewrite_embeddings: "Rewriting embeddings…",
+  lifecycle: "Running index lifecycle…",
+  reclaim: "Reclaiming free pages…",
+};
+
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border border-border/60 bg-surface-3 px-2 py-1.5">
@@ -46,17 +55,18 @@ export function IndexMaintenance({
   useEffect(() => setDays(settings.purge_disabled_after_days), [settings.purge_disabled_after_days]);
   const changed = days !== settings.purge_disabled_after_days;
   const liveReclaim = inventory.auto_vacuum === "incremental";
-  const actionLabel = status.action === "purge_source" || status.action === "purge_disabled"
-    ? "Purging indexed chunks…"
-    : status.action === "vacuum"
-      ? "Compacting the database…"
-      : status.action === "rewrite_embeddings"
-        ? "Rewriting embeddings…"
-        : status.action === "lifecycle"
-          ? "Running index lifecycle…"
-          : status.action === "reclaim"
-            ? "Reclaiming free pages…"
-            : "Maintenance running…";
+  const actionLabel = (status.action && ACTION_LABELS[status.action]) || "Maintenance running…";
+  const buttons = [
+    { label: "Save retention", onClick: () => onSaveRetention(days), disabled: !changed || busy },
+    { label: "Purge disabled", onClick: onPurgeDisabled, disabled: busy || disabledChunks === 0 },
+    {
+      label: "Reclaim space",
+      onClick: onReclaim,
+      disabled: busy || !liveReclaim || inventory.free_bytes === 0,
+      title: liveReclaim ? "Reclaim free pages now" : "Run database compaction first",
+    },
+    { label: "Rewrite embeddings", onClick: onRewriteEmbeddings, disabled: busy, title: "Convert legacy JSON embeddings to compact float32 storage" },
+  ];
 
   return (
     <section className="space-y-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5">
@@ -103,40 +113,18 @@ export function IndexMaintenance({
       </label>
 
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => void onSaveRetention(days)}
-          disabled={!changed || busy}
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
-        >
-          Save retention
-        </button>
-        <button
-          type="button"
-          onClick={() => void onPurgeDisabled()}
-          disabled={busy || disabledChunks === 0}
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
-        >
-          Purge disabled
-        </button>
-        <button
-          type="button"
-          onClick={() => void onReclaim()}
-          disabled={busy || !liveReclaim || inventory.free_bytes === 0}
-          title={liveReclaim ? "Reclaim free pages now" : "Run database compaction first"}
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
-        >
-          Reclaim space
-        </button>
-        <button
-          type="button"
-          onClick={() => void onRewriteEmbeddings()}
-          disabled={busy}
-          title="Convert legacy JSON embeddings to compact float32 storage"
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
-        >
-          Rewrite embeddings
-        </button>
+        {buttons.map(({ label, onClick, disabled, title }) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => void onClick()}
+            disabled={disabled}
+            title={title}
+            className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
+          >
+            {label}
+          </button>
+        ))}
         <button
           type="button"
           onClick={() => void onVacuum()}

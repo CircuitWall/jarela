@@ -3,17 +3,20 @@ import { Cloud, Eraser, FolderOpen, Loader2, RefreshCw, Trash2 } from "lucide-re
 import type { DocumentSource, DocumentSourceKind } from "@/api/types";
 import { summarizeRemote } from "./helpers";
 
-interface Props {
-  sources: DocumentSource[];
-  loading: boolean;
-  busy: Record<string, boolean>;
+interface RowActions {
   onReindex: (id: string) => void;
   onRemove: (id: string, summary: string, kind: DocumentSourceKind) => void;
   onToggle: (s: DocumentSource) => void;
   onClearIndex: (id: string) => void;
 }
 
-export function SourceList({ sources, loading, busy, onReindex, onRemove, onToggle, onClearIndex }: Props) {
+interface Props extends RowActions {
+  sources: DocumentSource[];
+  loading: boolean;
+  busy: Record<string, boolean>;
+}
+
+export function SourceList({ sources, loading, busy, ...actions }: Props) {
   return (
     <section className="space-y-2">
       <label className="text-xs font-semibold text-fg-muted uppercase tracking-wide">Indexed sources</label>
@@ -26,27 +29,15 @@ export function SourceList({ sources, loading, busy, onReindex, onRemove, onTogg
         </p>
       )}
       {sources.map((s) => (
-        <SourceRow
-          key={s.id}
-          source={s}
-          busy={!!busy[s.id]}
-          onReindex={onReindex}
-          onRemove={onRemove}
-          onToggle={onToggle}
-          onClearIndex={onClearIndex}
-        />
+        <SourceRow key={s.id} source={s} busy={!!busy[s.id]} {...actions} />
       ))}
     </section>
   );
 }
 
-interface RowProps {
+interface RowProps extends RowActions {
   source: DocumentSource;
   busy: boolean;
-  onReindex: (id: string) => void;
-  onRemove: (id: string, summary: string, kind: DocumentSourceKind) => void;
-  onToggle: (s: DocumentSource) => void;
-  onClearIndex: (id: string) => void;
 }
 
 function SourceRow({ source: s, busy, onReindex, onRemove, onToggle, onClearIndex }: RowProps) {
@@ -58,8 +49,7 @@ function SourceRow({ source: s, busy, onReindex, onRemove, onToggle, onClearInde
           ? <FolderOpen size={13} className="text-fg-subtle shrink-0" />
           : <Cloud size={13} className="text-fg-subtle shrink-0" />}
         <span className="font-mono text-xs text-fg break-all flex-1">
-          {s.label ? <strong>{s.label}</strong> : null}
-          {s.label ? <span className="text-fg-faint"> — </span> : null}
+          {s.label && <><strong>{s.label}</strong><span className="text-fg-faint"> — </span></>}
           {summary}
         </span>
         <label className="text-[11px] text-fg-faint flex items-center gap-1 select-none">

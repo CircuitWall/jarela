@@ -1,12 +1,6 @@
 "use client";
 
-// Editor for the env-sync allowlist overrides. Users see the default
-// env-var aliases (read-only chips) and can add their own additional
-// aliases per (integration, field) — lets a dotfile that names tokens
-// `MY_ANT_KEY` still feed `anthropic.api_key`. Save calls
-// /api/v1/env-sync/allowlist (PUT). The integration + field side is
-// fixed by the schema in INTEGRATIONS; this UI never lets users invent
-// new targets.
+// Extra env-var aliases per fixed (integration, field) target for env-sync; defaults show as read-only chips.
 
 import { useEffect, useState } from "react";
 import { Loader2, Save, X } from "lucide-react";
@@ -25,20 +19,16 @@ export function EnvAliasEditor({ onClose, onSaved }: { onClose: () => void; onSa
   useEffect(() => {
     void api.envSync.allowlist.get().then((c) => {
       setConfig(c);
-      const initial: Record<string, string> = {};
-      for (const m of c.defaults) {
-        initial[ROW_KEY(m.integration, m.field)] = (c.overrides[ROW_KEY(m.integration, m.field)] ?? []).join(", ");
-      }
-      setDrafts(initial);
+      setDrafts(Object.fromEntries(c.defaults.map((m) => {
+        const key = ROW_KEY(m.integration, m.field);
+        return [key, (c.overrides[key] ?? []).join(", ")];
+      })));
     }).catch((e) => setError(errorMessage(e)));
   }, []);
 
   async function saveRow(m: EnvAllowlistMapping) {
     const key = ROW_KEY(m.integration, m.field);
-    const envVars = drafts[key]
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const envVars = drafts[key].split(",").map((s) => s.trim()).filter(Boolean);
     setSavingKey(key);
     setError(null);
     try {

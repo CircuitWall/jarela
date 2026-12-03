@@ -9,8 +9,7 @@ export type ExperienceMode = "essential" | "full";
 
 const EXPERIENCE_MODE_KEY = "jarela.experience.mode";
 
-// Back-compat: pre-rename builds stored "normal" / "advanced". Read those
-// values silently so an upgrade does not reset the user's choice.
+// Pre-rename builds stored "normal" / "advanced"; keep honoring them.
 function parseStoredMode(raw: string | null): ExperienceMode | null {
   if (raw === "essential" || raw === "normal") return "essential";
   if (raw === "full" || raw === "advanced") return "full";
@@ -59,9 +58,7 @@ interface AppState {
   activeTab: Tab;
   experienceMode: ExperienceMode;
   firstRunChatKickoff: FirstRunChatKickoff | null;
-  // Per-tab sub-selection (a sub-tab key under credentials, an mcp server name, an
-  // agent uuid, a profile subsection slug, …). Settings panels read their
-  // slot to scroll-to + highlight; the URL mirrors this via `?item=<id>`.
+  // Per-tab sub-selection (sub-tab key, server name, agent id, …), mirrored in `?item=<id>`.
   selectedItem: Partial<Record<Tab, string>>;
 }
 
@@ -114,9 +111,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (pendingKickoff) dispatch({ type: "SET_FIRST_RUN_CHAT_KICKOFF", kickoff: pendingKickoff });
     try {
       const stored = parseStoredMode(readBrowserValue(EXPERIENCE_MODE_KEY));
-      if (stored) {
-        dispatch({ type: "SET_EXPERIENCE_MODE", mode: stored });
-      }
+      if (stored) dispatch({ type: "SET_EXPERIENCE_MODE", mode: stored });
     } catch {
       // ignore storage failures
     }

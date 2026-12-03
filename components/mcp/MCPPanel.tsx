@@ -4,7 +4,7 @@ import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { Dialog } from "@/components/ui/Dialog";
 import { DialogError, DialogFooter } from "@/components/ui/DialogFooter";
 import { useDirty, useDismissGuard } from "@/hooks/useDismissGuard";
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { api } from "@/api/client";
 import type { McpRegistryEntry, McpServer } from "@/api/types";
 import { useDeepLinkScroll } from "@/hooks/useDeepLinkScroll";
@@ -18,8 +18,9 @@ import { PanelMessage } from "@/components/ui/PanelMessage";
 
 import { confirmAction } from "@/lib/ui/confirm";
 
-// `editing` value when the user clicked New: starts on the picker step;
-// once they pick a registry entry (or click "custom") it transitions to a form.
+type Transport = "stdio" | "http";
+
+// New starts on the registry picker, then transitions to the form.
 type EditState =
   | null
   | { mode: "picker" }
@@ -29,7 +30,35 @@ interface EnvironmentDraft extends McpEnvironmentEntry {
   id: string;
 }
 
-function useMcpSpecDraft(initialSpecJSON: string, transport: "stdio" | "http") {
+type McpEditorController = ReturnType<typeof useMcpEditor>;
+
+const SPEC_TEMPLATES = {
+  stdio: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] },
+  http: { url: "https://example.com/mcp", headers: {} },
+};
+
+const INPUT = "w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg";
+const MONO_INPUT = "px-2 py-1.5 text-xs font-mono rounded border border-border bg-surface-3 text-fg";
+const ICON_BUTTON = "p-1.5 rounded border border-border text-fg-faint hover:bg-surface-3 hover:text-fg";
+
+function toJSON(value: unknown) {
+  return JSON.stringify(value, null, 2);
+}
+
+function mcpToast(title: string, name: string) {
+  pushToast({
+    kind: "info",
+    source: "system",
+    sourceLabel: "MCP Servers",
+    title,
+    body: `"${name}"`,
+    agent_id: null,
+    thread_id: null,
+    ttl: 3000,
+  });
+}
+
+function useMcpSpecDraft(initialSpecJSON: string, transport: Transport) {
   const [specJSON, setSpecJSON] = useState(initialSpecJSON);
   const [environmentDrafts, setEnvironmentDrafts] = useState<EnvironmentDraft[]>(() => environmentDraftsFromSpec(initialSpecJSON));
   const [environmentEdited, setEnvironmentEdited] = useState(false);
@@ -56,33 +85,28 @@ function useMcpSpecDraft(initialSpecJSON: string, transport: "stdio" | "http") {
     try {
       const spec: unknown = JSON.parse(specJSON);
       if (!spec || typeof spec !== "object" || Array.isArray(spec)) return;
-      setSpecJSON(JSON.stringify(mergeMcpEnvironment(spec as Record<string, unknown>, next), null, 2));
+      setSpecJSON(toJSON(mergeMcpEnvironment(spec as Record<string, unknown>, next)));
     } catch {
       // Save reports invalid JSON from the advanced editor.
     }
   }
 
   function addEnvironmentVariable() {
-    updateEnvironmentDrafts([...environmentDrafts, {
-      id: `new-${nextEnvironmentId.current++}`,
-      name: "",
-      value: "",
-    }]);
+    updateEnvironmentDrafts([...environmentDrafts, { id: `new-${nextEnvironmentId.current++}`, name: "", value: "" }]);
+  }
+
+  function toggleRevealed(id: string) {
+    setRevealedEnvironmentValues((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
   return {
-    specJSON,
-    environmentDrafts,
-    environmentEdited,
-    addEnvironmentVariable,
-    revealedEnvironmentValues,
-    setRevealedEnvironmentValues,
-    showAdvancedSpec,
-    setShowAdvancedSpec,
-    environmentError,
-    updateEnvironmentDrafts,
-    seedSpec,
-    editSpec,
+    specJSON, environmentDrafts, environmentEdited, environmentError, revealedEnvironmentValues, setRevealedEnvironmentValues,
+    toggleRevealed, showAdvancedSpec, setShowAdvancedSpec, addEnvironmentVariable, updateEnvironmentDrafts, seedSpec, editSpec,
   };
 }
 
@@ -111,16 +135,7 @@ export function MCPPanel() {
   async function toggle(s: McpServer) {
     try {
       await api.mcp.update(s.name, { enabled: !s.enabled });
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "MCP Servers",
-        title: s.enabled ? "MCP server disabled" : "MCP server enabled",
-        body: `"${s.name}"`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      mcpToast(s.enabled ? "MCP server disabled" : "MCP server enabled", s.name);
     } catch (e) {
       pushErrorToast({ title: "Couldn't toggle MCP server", error: e, context: { panel: "mcp", action: "toggle", name: s.name } });
     } finally {
@@ -132,16 +147,7 @@ export function MCPPanel() {
     if (!(await confirmAction({ message: `Remove MCP server "${name}"?`, destructive: true, confirmLabel: "Remove" }))) return;
     try {
       await api.mcp.delete(name);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "MCP Servers",
-        title: "MCP server removed",
-        body: `"${name}"`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      mcpToast("MCP server removed", name);
     } catch (e) {
       pushErrorToast({ title: "Couldn't remove MCP server", error: e, context: { panel: "mcp", action: "delete", name } });
     } finally {
@@ -208,43 +214,14 @@ function MCPEditor({
   onClose: () => void;
   onBack?: () => void;
 }) {
-  const {
-    requestClose,
-    activeRegistryEntry,
-    dirty,
-    save,
-    saving,
-    manifestJSON,
-    setManifestJSON,
-    importManifest,
-    importing,
-    manifestImported,
-    varValues,
-    setVarValues,
-    name,
-    setName,
-    switchTransport,
-    transport,
-    updateEnvironmentDrafts,
-    environmentDrafts,
-    addEnvironmentVariable,
-    revealedEnvironmentValues,
-    setRevealedEnvironmentValues,
-    environmentError,
-    showAdvancedSpec,
-    setShowAdvancedSpec,
-    specJSON,
-    editSpec,
-    enabled,
-    setEnabled,
-    error,
-  } = useMcpEditor({ server, registryEntry, onClose });
+  const e = useMcpEditor({ server, registryEntry, onClose });
+  const entry = e.activeRegistryEntry;
 
   return (
     <Dialog
       open
-      onClose={requestClose}
-      title={server ? `Edit ${server.name}` : activeRegistryEntry ? `Install ${activeRegistryEntry.name}` : "New MCP server"}
+      onClose={e.requestClose}
+      title={server ? `Edit ${server.name}` : entry ? `Install ${entry.name}` : "New MCP server"}
       titlePrefix={onBack ? (
         <button onClick={onBack} className="p-1 text-fg-subtle hover:text-fg" title="Back to picker">
           <ChevronLeft size={14} />
@@ -253,94 +230,75 @@ function MCPEditor({
       size="md"
       align="top"
       footer={<DialogFooter
-        onCancel={requestClose}
+        onCancel={e.requestClose}
         onDiscard={onClose}
-        dirty={dirty}
-        canSave={!server || dirty}
-        onSave={() => void save()}
-        saving={saving}
+        dirty={e.dirty}
+        canSave={!server || e.dirty}
+        onSave={() => void e.save()}
+        saving={e.saving}
       />}
     >
       <div className="space-y-3">
-          {!server && !activeRegistryEntry && (
-            <McpManifestImport manifestJSON={manifestJSON} setManifestJSON={setManifestJSON} importManifest={importManifest} importing={importing} />
-          )}
-          {activeRegistryEntry && (
-            <div className="px-3 py-2 rounded bg-surface-3/40 border border-border text-[11px] text-fg-subtle">
-              {activeRegistryEntry.description}
-              {activeRegistryEntry.url && (
-                <a href={activeRegistryEntry.url} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center gap-0.5 text-sky-700 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300">
-                  docs <ExternalLink size={10} />
-                </a>
-              )}
-            </div>
-          )}
-
-          {manifestImported && (
-            <p role="note" className="text-xs text-amber-800 dark:text-amber-300">
-              Imported servers start disabled. Review the command or remote URL before enabling; enabling may run third-party code or connect to an external server.
-            </p>
-          )}
-
-          {activeRegistryEntry?.variables?.length ? (
-            <McpRegistryVariables variables={activeRegistryEntry.variables} varValues={varValues} setVarValues={setVarValues} />
-          ) : null}
-
-          <label className="block text-xs text-fg-subtle">
-            Name
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={!!server}
-              className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg disabled:opacity-50"
-              placeholder="filesystem"
-            />
-          </label>
-
-          <div>
-            <p className="text-xs text-fg-subtle mb-1">Transport</p>
-            <div className="flex gap-1">
-              {(["stdio", "http"] as const).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => switchTransport(t)}
-                  className={`px-3 py-1 text-xs rounded border ${
-                    transport === t
-                      ? "bg-accent/20 border-accent text-accent"
-                      : "bg-surface-3 border-border text-fg-subtle hover:text-fg"
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
+        {!server && !entry && <McpManifestImport e={e} />}
+        {entry && (
+          <div className="px-3 py-2 rounded bg-surface-3/40 border border-border text-[11px] text-fg-subtle">
+            {entry.description}
+            {entry.url && (
+              <a href={entry.url} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center gap-0.5 text-sky-700 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300">
+                docs <ExternalLink size={10} />
+              </a>
+            )}
           </div>
+        )}
 
-          {transport === "stdio" && (
-            <McpEnvironmentFields
-              updateEnvironmentDrafts={updateEnvironmentDrafts}
-              environmentDrafts={environmentDrafts}
-              onAdd={addEnvironmentVariable}
-              revealedEnvironmentValues={revealedEnvironmentValues}
-              setRevealedEnvironmentValues={setRevealedEnvironmentValues}
-              environmentError={environmentError}
-            />
-          )}
+        {e.manifestImported && (
+          <p role="note" className="text-xs text-amber-800 dark:text-amber-300">
+            Imported servers start disabled. Review the command or remote URL before enabling; enabling may run third-party code or connect to an external server.
+          </p>
+        )}
 
-          <McpAdvancedSpec
-            showAdvancedSpec={showAdvancedSpec}
-            setShowAdvancedSpec={setShowAdvancedSpec}
-            transport={transport}
-            specJSON={specJSON}
-            onChange={editSpec}
+        {entry?.variables?.length ? <McpRegistryVariables variables={entry.variables} e={e} /> : null}
+
+        <label className="block text-xs text-fg-subtle">
+          Name
+          <input
+            value={e.name}
+            onChange={(event) => e.setName(event.target.value)}
+            disabled={!!server}
+            className={`mt-1 ${INPUT} disabled:opacity-50`}
+            placeholder="filesystem"
           />
+        </label>
 
-          <label className="inline-flex items-center gap-2 text-xs text-fg-muted">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-            Enabled
-          </label>
+        <div>
+          <p className="text-xs text-fg-subtle mb-1">Transport</p>
+          <div className="flex gap-1">
+            {(["stdio", "http"] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => e.switchTransport(t)}
+                className={`px-3 py-1 text-xs rounded border ${
+                  e.transport === t
+                    ? "bg-accent/20 border-accent text-accent"
+                    : "bg-surface-3 border-border text-fg-subtle hover:text-fg"
+                }`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        </div>
 
-          <DialogError message={error} />
+        {e.transport === "stdio" && <McpEnvironmentFields e={e} />}
+
+        <McpAdvancedSpec e={e} />
+
+        <label className="inline-flex items-center gap-2 text-xs text-fg-muted">
+          <input type="checkbox" checked={e.enabled} onChange={(event) => e.setEnabled(event.target.checked)} />
+          Enabled
+        </label>
+
+        <DialogError message={e.error} />
       </div>
     </Dialog>
   );
@@ -361,19 +319,32 @@ function substituteVars(node: unknown, values: Record<string, string>): Record<s
   }
 }
 
-function McpServerRow({
-  server: s,
-  onSelect,
-  onToggle,
-  onRemove,
-}: {
+// Runs a row action once at a time without also selecting the row.
+function useRowAction(action: () => Promise<void>) {
+  const [busy, setBusy] = useState(false);
+  async function run(event: MouseEvent) {
+    event.stopPropagation();
+    if (busy) return;
+    setBusy(true);
+    try { await action(); }
+    finally { setBusy(false); }
+  }
+  return [busy, run] as const;
+}
+
+function serverSummary(s: McpServer) {
+  const spec = s.spec as { command?: string; args?: string[]; url?: string };
+  return s.transport === "stdio" ? `${spec.command ?? "?"} ${(spec.args ?? []).join(" ")}` : `${spec.url ?? "?"}`;
+}
+
+function McpServerRow({ server: s, onSelect, onToggle, onRemove }: {
   server: McpServer;
   onSelect: () => void;
   onToggle: (s: McpServer) => Promise<void>;
   onRemove: (name: string) => Promise<void>;
 }) {
-  const [toggling, setToggling] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [toggling, toggle] = useRowAction(() => onToggle(s));
+  const [deleting, remove] = useRowAction(() => onRemove(s.name));
 
   return (
     <div
@@ -384,16 +355,7 @@ function McpServerRow({
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 mb-0.5">
           <button
-            onClick={async (e) => {
-              e.stopPropagation();
-              if (toggling) return;
-              setToggling(true);
-              try {
-                await onToggle(s);
-              } finally {
-                setToggling(false);
-              }
-            }}
+            onClick={toggle}
             disabled={toggling}
             className={s.enabled ? "text-emerald-700 dark:text-emerald-400" : "text-fg-faint hover:text-fg-subtle"}
             title={toggling ? "Saving…" : s.enabled ? "Disable" : "Enable"}
@@ -405,11 +367,7 @@ function McpServerRow({
             {s.transport}
           </span>
         </div>
-        <p className="text-xs text-fg-faint truncate font-mono">
-          {s.transport === "stdio"
-            ? `${(s.spec as { command?: string }).command ?? "?"} ${((s.spec as { args?: string[] }).args ?? []).join(" ")}`
-            : `${(s.spec as { url?: string }).url ?? "?"}`}
-        </p>
+        <p className="text-xs text-fg-faint truncate font-mono">{serverSummary(s)}</p>
         {s.last_error && (
           <p className="text-xs text-rose-700 dark:text-rose-400 mt-0.5 truncate" title={s.last_error}>
             error: {s.last_error}
@@ -418,16 +376,7 @@ function McpServerRow({
       </div>
       <div className="flex gap-1 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
         <button
-          onClick={async (e) => {
-            e.stopPropagation();
-            if (deleting) return;
-            setDeleting(true);
-            try {
-              await onRemove(s.name);
-            } finally {
-              setDeleting(false);
-            }
-          }}
+          onClick={remove}
           disabled={deleting}
           className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50"
           title={deleting ? "Deleting…" : "Delete"}
@@ -439,9 +388,38 @@ function McpServerRow({
   );
 }
 
-// Browse-and-install picker backed by the official MCP registry. Search
-// queries hit registry.modelcontextprotocol.io via /api/v1/mcp-servers/registry;
-// results are paginated with a cursor.
+const SOURCE_TONES: Record<string, string> = {
+  Official: "border-emerald-700/60 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10",
+  Vendor: "border-sky-700/60 text-sky-600 dark:text-sky-400 bg-sky-500/10",
+};
+
+function RegistryEntryButton({ entry, installed, onPick }: { entry: McpRegistryEntry; installed: boolean; onPick: () => void }) {
+  return (
+    <button
+      onClick={onPick}
+      disabled={installed}
+      className={`w-full text-left px-3 py-2 rounded-lg border transition-colors group ${
+        installed
+          ? "bg-surface-3/30 border-border/40 cursor-not-allowed"
+          : "bg-surface-3/60 hover:bg-surface-3 border-border hover:border-border"
+      }`}
+    >
+      <div className="flex items-center gap-2 mb-0.5">
+        <span className={`text-sm font-medium ${installed ? "text-fg-faint" : "text-fg"}`}>{entry.name}</span>
+        <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded border border-border text-fg-faint">
+          {entry.transport}
+        </span>
+        <span className={`text-[9px] uppercase tracking-wider px-1 py-px rounded border ${SOURCE_TONES[entry.source] ?? "border-border text-fg-faint"}`}>
+          {entry.source}
+        </span>
+        {installed && <span className="text-[10px] text-emerald-500 ml-auto">installed</span>}
+      </div>
+      <p className={`text-xs ${installed ? "text-fg-faint" : "text-fg-subtle"}`}>{entry.description}</p>
+    </button>
+  );
+}
+
+// Browse-and-install picker backed by the official MCP registry (cursor-paginated).
 function RegistryPicker({
   existingNames, onPick, onCustom, onClose,
 }: {
@@ -450,20 +428,7 @@ function RegistryPicker({
   onCustom: () => void;
   onClose: () => void;
 }) {
-  const {
-    query,
-    setQuery,
-    curatedOnly,
-    setCuratedOnly,
-    loading,
-    entries,
-    error,
-    runSearch,
-    debouncedQuery,
-    nextCursor,
-    loadMore,
-    loadingMore,
-  } = useMcpRegistrySearch();
+  const r = useMcpRegistrySearch();
 
   return (
     <div className="absolute inset-0 bg-black/60 z-30 flex items-center justify-center p-4" onClick={onClose}>
@@ -481,17 +446,17 @@ function RegistryPicker({
 
         <div className="px-4 py-2 border-b border-border space-y-2">
           <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            value={r.query}
+            onChange={(e) => r.setQuery(e.target.value)}
             placeholder="Search the MCP registry…"
-            className="w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg"
+            className={INPUT}
             autoFocus
           />
           <label className="flex items-center gap-2 text-[11px] text-fg-subtle cursor-pointer select-none">
             <input
               type="checkbox"
-              checked={curatedOnly}
-              onChange={(e) => setCuratedOnly(e.target.checked)}
+              checked={r.curatedOnly}
+              onChange={(e) => r.setCuratedOnly(e.target.checked)}
               className="accent-emerald-600"
             />
             <span>
@@ -504,82 +469,42 @@ function RegistryPicker({
         </div>
 
         <div className="flex-1 overflow-y-auto no-scrollbar px-4 py-2">
-          {loading && entries.length === 0 && <PanelMessage>Loading…</PanelMessage>}
-          {error && (
+          {r.loading && r.entries.length === 0 && <PanelMessage>Loading…</PanelMessage>}
+          {r.error && (
             <div className="my-3 px-3 py-2 rounded border border-rose-800 bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
               <p className="mb-1">Couldn’t reach registry.modelcontextprotocol.io.</p>
-              <button
-                onClick={() => void runSearch(debouncedQuery, true)}
-                className="underline hover:text-rose-200"
-              >
+              <button onClick={() => void r.runSearch(r.debouncedQuery, true)} className="underline hover:text-rose-200">
                 Retry
               </button>
             </div>
           )}
-          {!loading && !error && entries.length === 0 && (
+          {!r.loading && !r.error && r.entries.length === 0 && (
             <PanelMessage>No matches.</PanelMessage>
           )}
           <div className="space-y-1">
-            {entries.map((e) => {
-              const installed = existingNames.has(e.id);
-              return (
-                <button
-                  key={`${e.id}-${e.name}`}
-                  onClick={() => onPick(e)}
-                  disabled={installed}
-                  className={`w-full text-left px-3 py-2 rounded-lg border transition-colors group ${
-                    installed
-                      ? "bg-surface-3/30 border-border/40 cursor-not-allowed"
-                      : "bg-surface-3/60 hover:bg-surface-3 border-border hover:border-border"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <span className={`text-sm font-medium ${installed ? "text-fg-faint" : "text-fg"}`}>{e.name}</span>
-                    <span className="text-[9px] uppercase tracking-wider px-1 py-px rounded border border-border text-fg-faint">
-                      {e.transport}
-                    </span>
-                    <span className={`text-[9px] uppercase tracking-wider px-1 py-px rounded border ${
-                      e.source === "Official"
-                        ? "border-emerald-700/60 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
-                        : e.source === "Vendor"
-                          ? "border-sky-700/60 text-sky-600 dark:text-sky-400 bg-sky-500/10"
-                          : "border-border text-fg-faint"
-                    }`}>
-                      {e.source}
-                    </span>
-                    {installed && (
-                      <span className="text-[10px] text-emerald-500 ml-auto">installed</span>
-                    )}
-                  </div>
-                  <p className={`text-xs ${installed ? "text-fg-faint" : "text-fg-subtle"}`}>{e.description}</p>
-                </button>
-              );
-            })}
+            {r.entries.map((entry) => (
+              <RegistryEntryButton
+                key={`${entry.id}-${entry.name}`}
+                entry={entry}
+                installed={existingNames.has(entry.id)}
+                onPick={() => onPick(entry)}
+              />
+            ))}
           </div>
-          {nextCursor && !error && (
+          {r.nextCursor && !r.error && (
             <div className="text-center my-3">
-              <button
-                onClick={loadMore}
-                disabled={loadingMore}
-                className="text-xs text-fg-subtle hover:text-fg disabled:opacity-50"
-              >
-                {loadingMore ? "Loading…" : "Load more"}
+              <button onClick={r.loadMore} disabled={r.loadingMore} className="text-xs text-fg-subtle hover:text-fg disabled:opacity-50">
+                {r.loadingMore ? "Loading…" : "Load more"}
               </button>
             </div>
           )}
         </div>
 
         <div className="px-4 py-3 border-t border-border flex items-center justify-between">
-          <button
-            onClick={onCustom}
-            className="text-xs text-fg-subtle hover:text-fg"
-          >
+          <button onClick={onCustom} className="text-xs text-fg-subtle hover:text-fg">
             …or set up a custom server
           </button>
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg"
-          >
+          <button onClick={onClose} className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg">
             Cancel
           </button>
         </div>
@@ -588,36 +513,30 @@ function RegistryPicker({
   );
 }
 
-function McpAdvancedSpec({ showAdvancedSpec, setShowAdvancedSpec, transport, specJSON, onChange }: {
-  showAdvancedSpec: boolean;
-  setShowAdvancedSpec: Dispatch<SetStateAction<boolean>>;
-  transport: "stdio" | "http";
-  specJSON: string;
-  onChange: (value: string) => void;
-}) {
+function McpAdvancedSpec({ e }: { e: McpEditorController }) {
   return (
     <div>
       <button
         type="button"
-        aria-expanded={showAdvancedSpec}
-        onClick={() => setShowAdvancedSpec((shown) => !shown)}
+        aria-expanded={e.showAdvancedSpec}
+        onClick={() => e.setShowAdvancedSpec((shown) => !shown)}
         className="inline-flex items-center gap-2 text-xs text-fg-subtle hover:text-fg"
       >
         <span>Advanced spec (JSON)</span>
-        <span className="text-[11px] text-fg-faint">{showAdvancedSpec ? "Hide" : "Show"}</span>
+        <span className="text-[11px] text-fg-faint">{e.showAdvancedSpec ? "Hide" : "Show"}</span>
       </button>
-      {showAdvancedSpec && (
+      {e.showAdvancedSpec && (
         <label className="block mt-1 text-xs text-fg-subtle">
           <p className="mb-1 text-[11px] text-fg-faint">
-            {transport === "stdio"
+            {e.transport === "stdio"
               ? <>Keys: <code>command</code>, <code>args[]</code>, <code>env{}</code>. Environment rows sync with <code>env</code>; values appear here in plain text.</>
               : <>Keys: <code>url</code>, <code>headers{}</code>.</>}
           </p>
           <textarea
-            value={specJSON}
-            onChange={(e) => onChange(e.target.value)}
+            value={e.specJSON}
+            onChange={(event) => e.editSpec(event.target.value)}
             rows={8}
-            className="w-full px-2 py-1.5 text-xs font-mono rounded border border-border bg-surface-3 text-fg"
+            className={`w-full ${MONO_INPUT}`}
           />
         </label>
       )}
@@ -625,82 +544,64 @@ function McpAdvancedSpec({ showAdvancedSpec, setShowAdvancedSpec, transport, spe
   );
 }
 
-function McpEnvironmentFields({
-  updateEnvironmentDrafts,
-  environmentDrafts,
-  onAdd,
-  revealedEnvironmentValues,
-  setRevealedEnvironmentValues,
-  environmentError,
-}: {
-  updateEnvironmentDrafts: (next: EnvironmentDraft[]) => void;
-  environmentDrafts: EnvironmentDraft[];
-  onAdd: () => void;
-  revealedEnvironmentValues: Set<string>;
-  setRevealedEnvironmentValues: Dispatch<SetStateAction<Set<string>>>;
-  environmentError: string | null;
-}) {
+function McpEnvironmentFields({ e }: { e: McpEditorController }) {
+  const drafts = e.environmentDrafts;
+  const patchRow = (id: string, patch: Partial<EnvironmentDraft>) => {
+    e.updateEnvironmentDrafts(drafts.map((row) => row.id === id ? { ...row, ...patch } : row));
+  };
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-fg-subtle font-medium">Environment variables</p>
         <button
           type="button"
-          onClick={onAdd}
+          onClick={e.addEnvironmentVariable}
           className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-muted hover:bg-surface-3"
         >
           <Plus size={11} /> Add variable
         </button>
       </div>
-      {environmentDrafts.map((entry) => (
-        <div key={entry.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto] gap-1.5 items-center">
-          <input
-            value={entry.name}
-            onChange={(event) => {
-              updateEnvironmentDrafts(environmentDrafts.map((row) => row.id === entry.id ? { ...row, name: event.target.value } : row));
-            }}
-            aria-label="Environment variable name"
-            placeholder="VARIABLE_NAME"
-            className="min-w-0 px-2 py-1.5 text-xs font-mono rounded border border-border bg-surface-3 text-fg"
-          />
-          <input
-            type={revealedEnvironmentValues.has(entry.id) ? "text" : "password"}
-            value={entry.value}
-            onChange={(event) => {
-              updateEnvironmentDrafts(environmentDrafts.map((row) => row.id === entry.id ? { ...row, value: event.target.value } : row));
-            }}
-            aria-label={`${entry.name || "Environment variable"} value`}
-            placeholder="Value"
-            className="min-w-0 px-2 py-1.5 text-xs font-mono rounded border border-border bg-surface-3 text-fg"
-          />
-          <button
-            type="button"
-            onClick={() => setRevealedEnvironmentValues((current) => {
-              const next = new Set(current);
-              if (next.has(entry.id)) next.delete(entry.id);
-              else next.add(entry.id);
-              return next;
-            })}
-            aria-label={`${revealedEnvironmentValues.has(entry.id) ? "Hide" : "Show"} ${entry.name || "environment variable"} value`}
-            title={revealedEnvironmentValues.has(entry.id) ? "Hide value" : "Show value"}
-            className="p-1.5 rounded border border-border text-fg-faint hover:bg-surface-3 hover:text-fg"
-          >
-            {revealedEnvironmentValues.has(entry.id) ? <EyeOff size={12} /> : <Eye size={12} />}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              updateEnvironmentDrafts(environmentDrafts.filter((row) => row.id !== entry.id));
-            }}
-            aria-label={`Remove ${entry.name || "environment variable"}`}
-            title="Remove variable"
-            className="p-1.5 rounded border border-border text-fg-faint hover:bg-surface-3 hover:text-fg"
-          >
-            <Trash2 size={12} />
-          </button>
-        </div>
-      ))}
-      {environmentError && <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-300">{environmentError}</p>}
+      {drafts.map((entry) => {
+        const revealed = e.revealedEnvironmentValues.has(entry.id);
+        return (
+          <div key={entry.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto] gap-1.5 items-center">
+            <input
+              value={entry.name}
+              onChange={(event) => patchRow(entry.id, { name: event.target.value })}
+              aria-label="Environment variable name"
+              placeholder="VARIABLE_NAME"
+              className={`min-w-0 ${MONO_INPUT}`}
+            />
+            <input
+              type={revealed ? "text" : "password"}
+              value={entry.value}
+              onChange={(event) => patchRow(entry.id, { value: event.target.value })}
+              aria-label={`${entry.name || "Environment variable"} value`}
+              placeholder="Value"
+              className={`min-w-0 ${MONO_INPUT}`}
+            />
+            <button
+              type="button"
+              onClick={() => e.toggleRevealed(entry.id)}
+              aria-label={`${revealed ? "Hide" : "Show"} ${entry.name || "environment variable"} value`}
+              title={revealed ? "Hide value" : "Show value"}
+              className={ICON_BUTTON}
+            >
+              {revealed ? <EyeOff size={12} /> : <Eye size={12} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => e.updateEnvironmentDrafts(drafts.filter((row) => row.id !== entry.id))}
+              aria-label={`Remove ${entry.name || "environment variable"}`}
+              title="Remove variable"
+              className={ICON_BUTTON}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        );
+      })}
+      {e.environmentError && <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-300">{e.environmentError}</p>}
     </div>
   );
 }
@@ -713,10 +614,7 @@ function useMcpRegistrySearch() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Default to the hand-picked allowlist of well-known vendor servers;
-  // toggle off to see the broader Official + Vendor list from the upstream
-  // registry. Hidden behind a small switch so the curated default is the
-  // obvious, recommended path.
+  // Default to the curated vendor allowlist; unchecking browses all Official + Vendor entries.
   const [curatedOnly, setCuratedOnly] = useState(true);
 
   useEffect(() => {
@@ -732,8 +630,7 @@ function useMcpRegistrySearch() {
       setNextCursor(res.nextCursor);
     } catch (e) {
       setEntries([]); setNextCursor(undefined);
-      // Inline error preserves the Retry button at the picker; the toast
-      // gives the user a one-click path to report the failure.
+      // Inline error keeps the Retry button; the toast offers a report path.
       setError(errorMessage(e));
       pushErrorToast({
         title: "Couldn't search MCP registry",
@@ -767,19 +664,13 @@ function useMcpRegistrySearch() {
   }
 
   return {
-    query,
-    setQuery,
-    curatedOnly,
-    setCuratedOnly,
-    loading,
-    entries,
-    error,
-    runSearch,
-    debouncedQuery,
-    nextCursor,
-    loadMore,
-    loadingMore,
+    query, setQuery, debouncedQuery, curatedOnly, setCuratedOnly, entries, nextCursor,
+    loading, loadingMore, error, runSearch, loadMore,
   };
+}
+
+function variableDefaults(entry: McpRegistryEntry | undefined) {
+  return Object.fromEntries((entry?.variables ?? []).map((variable) => [variable.key, variable.default ?? ""]));
 }
 
 function useMcpEditor({
@@ -793,48 +684,25 @@ function useMcpEditor({
   const [manifestJSON, setManifestJSON] = useState("");
   const [manifestImported, setManifestImported] = useState(false);
   const [importing, setImporting] = useState(false);
-  // If we came from the registry picker, pre-fill name + transport + spec.
-  // The user fills in `${VAR}` values via the variables form below; we render
-  // the spec with substitutions applied at save time.
+  // Registry entries pre-fill name, transport, and spec; `${VAR}` values are substituted at save time.
   const [name, setName] = useState(server?.name ?? activeRegistryEntry?.id ?? "");
-  const [transport, setTransport] = useState<"stdio" | "http">(server?.transport ?? activeRegistryEntry?.transport ?? "stdio");
-  const [varValues, setVarValues] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const v of activeRegistryEntry?.variables ?? []) init[v.key] = v.default ?? "";
-    return init;
-  });
+  const [transport, setTransport] = useState<Transport>(server?.transport ?? activeRegistryEntry?.transport ?? "stdio");
+  const [varValues, setVarValues] = useState<Record<string, string>>(() => variableDefaults(activeRegistryEntry));
 
-  const initialSpecJSON = useMemo(() => {
-    if (server) return JSON.stringify(server.spec, null, 2);
-    if (activeRegistryEntry) return JSON.stringify(activeRegistryEntry.spec, null, 2);
-    return JSON.stringify(
-      transport === "stdio"
-        ? { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
-        : { url: "https://example.com/mcp", headers: {} },
-      null, 2,
-    );
   // initialSpecJSON should only compute once per editor instance.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const {
-    specJSON, environmentDrafts, environmentEdited,
-    addEnvironmentVariable, revealedEnvironmentValues, setRevealedEnvironmentValues,
-    showAdvancedSpec, setShowAdvancedSpec, environmentError, updateEnvironmentDrafts, seedSpec, editSpec,
-  } = useMcpSpecDraft(initialSpecJSON, transport);
+  const initialSpecJSON = useMemo(() => toJSON((server ?? activeRegistryEntry)?.spec ?? SPEC_TEMPLATES[transport]), []);
+  const draft = useMcpSpecDraft(initialSpecJSON, transport);
+  const { specJSON, environmentDrafts, environmentError, seedSpec } = draft;
   const [enabled, setEnabled] = useState(server?.enabled ?? true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // When transport switches, suggest a fresh spec template if user hasn't customized.
-  function switchTransport(t: "stdio" | "http") {
+  function switchTransport(t: Transport) {
     setTransport(t);
-    const template = t === "stdio"
-      ? { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
-      : { url: "https://example.com/mcp", headers: {} };
-    const nextSpec = JSON.stringify(template, null, 2);
-    seedSpec(nextSpec);
-    setShowAdvancedSpec(t === "http");
-    setRevealedEnvironmentValues(new Set());
+    seedSpec(toJSON(SPEC_TEMPLATES[t]));
+    draft.setShowAdvancedSpec(t === "http");
+    draft.setRevealedEnvironmentValues(new Set());
   }
 
   async function save() {
@@ -843,11 +711,10 @@ function useMcpEditor({
     let spec: Record<string, unknown>;
     try { spec = JSON.parse(specJSON); }
     catch (e) { setError(`spec is not valid JSON: ${errorMessage(e)}`); return; }
-    if (transport === "stdio" && environmentEdited) {
+    if (transport === "stdio" && draft.environmentEdited) {
       if (environmentError) { setError(environmentError); return; }
       spec = mergeMcpEnvironment(spec, environmentDrafts);
     }
-    // Apply registry variable substitutions if any are declared.
     if (activeRegistryEntry?.variables?.length) {
       const missing = activeRegistryEntry.variables.filter((v) => v.required && !varValues[v.key]?.trim());
       if (missing.length > 0) {
@@ -882,10 +749,9 @@ function useMcpEditor({
       setName(entry.id);
       setTransport(entry.transport);
       setEnabled(false);
-      setVarValues(Object.fromEntries((entry.variables ?? []).map((variable) => [variable.key, variable.default ?? ""])));
-      const nextSpec = JSON.stringify(entry.spec, null, 2);
-      seedSpec(nextSpec);
-      setShowAdvancedSpec(entry.transport === "http");
+      setVarValues(variableDefaults(entry));
+      seedSpec(toJSON(entry.spec));
+      draft.setShowAdvancedSpec(entry.transport === "http");
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -897,99 +763,66 @@ function useMcpEditor({
   const requestClose = useDismissGuard({ dirty, busy: saving, onClose });
 
   return {
-    requestClose,
-    activeRegistryEntry,
-    dirty,
-    save,
-    saving,
-    manifestJSON,
-    setManifestJSON,
-    importManifest,
-    importing,
-    manifestImported,
-    varValues,
-    setVarValues,
-    name,
-    setName,
-    switchTransport,
-    transport,
-    updateEnvironmentDrafts,
-    environmentDrafts,
-    addEnvironmentVariable,
-    revealedEnvironmentValues,
-    setRevealedEnvironmentValues,
-    environmentError,
-    showAdvancedSpec,
-    setShowAdvancedSpec,
-    specJSON,
-    editSpec,
-    enabled,
-    setEnabled,
-    error,
+    ...draft, activeRegistryEntry, manifestJSON, setManifestJSON, manifestImported, importing, importManifest,
+    name, setName, transport, switchTransport, varValues, setVarValues, enabled, setEnabled,
+    error, saving, save, dirty, requestClose,
   };
 }
 
-function McpRegistryVariables({ variables, varValues, setVarValues }: {
+function McpRegistryVariables({ variables, e }: {
   variables: NonNullable<McpRegistryEntry["variables"]>;
-  varValues: Record<string, string>;
-  setVarValues: Dispatch<SetStateAction<Record<string, string>>>;
+  e: McpEditorController;
 }) {
   return (
     <div className="space-y-2">
       <p className="text-xs text-fg-subtle font-medium">Configure</p>
-      {variables.map((v) => (
-        <label key={v.key} className="block text-xs text-fg-subtle">
-          {v.label}
-          {v.choices?.length || v.format === "boolean" ? (
-            <select
-              value={varValues[v.key] ?? ""}
-              onChange={(e) => setVarValues((prev) => ({ ...prev, [v.key]: e.target.value }))}
-              className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg"
-            >
-              <option value="" disabled={v.required}>{v.required ? "Select a value" : "Optional"}</option>
-              {(v.choices ?? ["true", "false"]).map((choice) => <option key={choice} value={choice}>{choice}</option>)}
-            </select>
-          ) : (
-            <input
-              type={v.secret ? "password" : v.format === "number" ? "number" : "text"}
-              value={varValues[v.key] ?? ""}
-              onChange={(e) => setVarValues((prev) => ({ ...prev, [v.key]: e.target.value }))}
-              placeholder={v.placeholder}
-              required={v.required}
-              className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
-            />
-          )}
-        </label>
-      ))}
+      {variables.map((v) => {
+        const setValue = (value: string) => e.setVarValues((prev) => ({ ...prev, [v.key]: value }));
+        return (
+          <label key={v.key} className="block text-xs text-fg-subtle">
+            {v.label}
+            {v.choices?.length || v.format === "boolean" ? (
+              <select value={e.varValues[v.key] ?? ""} onChange={(event) => setValue(event.target.value)} className={`mt-1 ${INPUT}`}>
+                <option value="" disabled={v.required}>{v.required ? "Select a value" : "Optional"}</option>
+                {(v.choices ?? ["true", "false"]).map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+              </select>
+            ) : (
+              <input
+                type={v.secret ? "password" : v.format === "number" ? "number" : "text"}
+                value={e.varValues[v.key] ?? ""}
+                onChange={(event) => setValue(event.target.value)}
+                placeholder={v.placeholder}
+                required={v.required}
+                className={`mt-1 ${INPUT} font-mono`}
+              />
+            )}
+          </label>
+        );
+      })}
     </div>
   );
 }
 
-function McpManifestImport({ manifestJSON, setManifestJSON, importManifest, importing }: {
-  manifestJSON: string;
-  setManifestJSON: Dispatch<SetStateAction<string>>;
-  importManifest: () => Promise<void>;
-  importing: boolean;
-}) {
+function McpManifestImport({ e }: { e: McpEditorController }) {
   return (
     <div className="space-y-2">
       <label className="block text-xs text-fg-subtle">
         Paste an MCP Registry <code>server.json</code>
         <textarea
-          value={manifestJSON}
-          onChange={(event) => setManifestJSON(event.target.value)}
+          value={e.manifestJSON}
+          onChange={(event) => e.setManifestJSON(event.target.value)}
           rows={5}
           placeholder={'{\n  "name": "io.example/server",\n  "version": "1.0.0",\n  "packages": [...]\n}'}
-          className="mt-1 w-full px-2 py-1.5 text-xs font-mono rounded border border-border bg-surface-3 text-fg"
+          className={`mt-1 w-full ${MONO_INPUT}`}
         />
       </label>
       <button
         type="button"
-        onClick={() => void importManifest()}
-        disabled={importing || !manifestJSON.trim()}
+        onClick={() => void e.importManifest()}
+        disabled={e.importing || !e.manifestJSON.trim()}
         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-50"
       >
-        {importing ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+        {e.importing ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
         Import server.json
       </button>
     </div>

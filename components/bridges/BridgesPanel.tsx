@@ -15,96 +15,75 @@ import { StatusPill } from "./StatusPill";
 import { PanelMessage } from "@/components/ui/PanelMessage";
 import { confirmAction } from "@/lib/ui/confirm";
 
-/**
- * Bridges panel.
- *
- * Lists configured bridge modules. Each row shows status; selecting it opens
- * the shared BridgeEditor and the capabilities declared by its module.
- */
+/** Lists configured bridges; selecting one opens the shared BridgeEditor. */
 export function BridgesPanel() {
-  const {
-    selectedId,
-    bridges,
-    setSelectedId,
-    bridgeModules,
-    refresh,
-    update,
-    onToggleEnabled,
-    setCreating,
-    containerRef,
-    creating,
-    newKind,
-    setNewKind,
-    newName,
-    setNewName,
-    onCreate,
-    loading,
-    onDelete,
-  } = useBridgeManagement();
+  const c = useBridgeManagement();
+  const { bridges, bridgeModules, selectedId } = c;
 
   if (selectedId) {
     const b = bridges.find((x) => x.id === selectedId);
-    if (!b) { setSelectedId(null); return null; }
+    if (!b) { c.setSelectedId(null); return null; }
     const bridgeModule = bridgeModules.find((candidate) => candidate.kind === b.kind);
     if (!bridgeModule) return <PanelMessage>Loading bridge module…</PanelMessage>;
     return (
       <BridgeEditor
         bridge={b}
         module={bridgeModule}
-        onBack={() => { setSelectedId(null); void refresh(); }}
-        onRename={(name) => update(b.id, { name })}
-        onToggleEnabled={() => onToggleEnabled(b)}
-        onPatch={(patch) => update(b.id, patch)}
+        onBack={() => { c.setSelectedId(null); void c.refresh(); }}
+        onRename={(name) => c.update(b.id, { name })}
+        onToggleEnabled={() => c.onToggleEnabled(b)}
+        onPatch={(patch) => c.update(b.id, patch)}
       />
     );
   }
 
+  const newModule = bridgeModules.find((module) => module.kind === c.newKind);
   return (
     <div className="flex flex-col h-full">
       <PanelHeader icon={<Smartphone size={14} />} title="Bridges">
-        <HeaderAction icon={<Plus size={14} />} label="New" onClick={() => setCreating(true)} />
+        <HeaderAction icon={<Plus size={14} />} label="New" onClick={() => c.setCreating(true)} />
       </PanelHeader>
 
-      <div ref={containerRef} className="workspace-gutter flex-1 overflow-y-auto no-scrollbar py-3">
-        {creating && (
+      <div ref={c.containerRef} className="workspace-gutter flex-1 overflow-y-auto no-scrollbar py-3">
+        {c.creating && (
           <div className="mb-3 rounded-lg border border-accent/30 bg-surface-2 p-3 space-y-2">
             {bridgeModules.length > 1 && (
               <label className="block space-y-1 text-xs text-fg-subtle">
                 <span>Channel</span>
-                <select value={newKind} onChange={(event) => setNewKind(event.target.value)} className="w-full px-2 py-1.5 bg-surface-3 rounded border border-border">
+                <select value={c.newKind} onChange={(event) => c.setNewKind(event.target.value)} className="w-full px-2 py-1.5 bg-surface-3 rounded border border-border">
                   {bridgeModules.map((module) => <option key={module.kind} value={module.kind}>{module.label}</option>)}
                 </select>
               </label>
             )}
-            {bridgeModules.find((module) => module.kind === newKind) && (
+            {newModule && (
               <p className="text-xs text-fg-subtle">
-                {bridgeModules.find((module) => module.kind === newKind)?.description}{" "}
-                {bridgeModules.find((module) => module.kind === newKind)?.setupInstructions}
+                {newModule.description}{" "}
+                {newModule.setupInstructions}
               </p>
             )}
             <input
               autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
+              value={c.newName}
+              onChange={(e) => c.setNewName(e.target.value)}
               placeholder="Name (e.g. Personal, Support)"
               className="w-full px-2 py-1.5 text-sm bg-surface-3 rounded border border-border focus:border-accent outline-none"
-              onKeyDown={(e) => { if (e.key === "Enter") void onCreate(); if (e.key === "Escape") setCreating(false); }}
+              onKeyDown={(e) => { if (e.key === "Enter") void c.onCreate(); if (e.key === "Escape") c.setCreating(false); }}
             />
             <div className="flex gap-2">
-              <button onClick={onCreate} disabled={!newKind} className="px-3 py-1 text-xs rounded bg-accent hover:bg-accent/90 text-white disabled:opacity-50">
+              <button onClick={c.onCreate} disabled={!c.newKind} className="px-3 py-1 text-xs rounded bg-accent hover:bg-accent/90 text-white disabled:opacity-50">
                 Create
               </button>
-              <button onClick={() => { setCreating(false); setNewName(""); }} className="px-3 py-1 text-xs rounded text-fg-subtle hover:bg-surface-3">
+              <button onClick={() => { c.setCreating(false); c.setNewName(""); }} className="px-3 py-1 text-xs rounded text-fg-subtle hover:bg-surface-3">
                 Cancel
               </button>
             </div>
           </div>
         )}
 
-        {loading && bridges.length === 0 && (
+        {c.loading && bridges.length === 0 && (
           <PanelMessage>Loading…</PanelMessage>
         )}
-        {!loading && bridges.length === 0 && !creating && (
+        {!c.loading && bridges.length === 0 && !c.creating && (
           <div className="text-fg-faint text-sm py-8 text-center space-y-2">
             <p>No bridges yet.</p>
             <p className="text-xs text-fg-faint leading-relaxed">
@@ -117,9 +96,9 @@ export function BridgesPanel() {
           <BridgeRow
             key={b.id}
             bridge={b}
-            onSelect={() => setSelectedId(b.id)}
-            onToggleEnabled={() => onToggleEnabled(b)}
-            onDelete={() => onDelete(b)}
+            onSelect={() => c.setSelectedId(b.id)}
+            onToggleEnabled={() => c.onToggleEnabled(b)}
+            onDelete={() => c.onDelete(b)}
           />
         ))}
       </div>
@@ -190,6 +169,19 @@ function BridgeRow({
   );
 }
 
+function bridgeToast(title: string, b: Bridge) {
+  pushToast({
+    kind: "info",
+    source: "system",
+    sourceLabel: "Bridges",
+    title,
+    body: `"${b.name}"`,
+    agent_id: null,
+    thread_id: null,
+    ttl: 3000,
+  });
+}
+
 function useBridgeManagement() {
   const { bridges, loading, refresh, create, update, remove } = useBridges();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -230,16 +222,7 @@ function useBridgeManagement() {
     if (selectedId === b.id) setSelectedId(null);
     try {
       await remove(b.id);
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Bridges",
-        title: "Bridge deleted",
-        body: `"${b.name}"`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      bridgeToast("Bridge deleted", b);
     } catch (e) {
       pushErrorToast({ title: "Couldn't delete bridge", error: e, context: { panel: "bridges", action: "delete", bridge_id: b.id } });
     }
@@ -248,38 +231,14 @@ function useBridgeManagement() {
   async function onToggleEnabled(b: Bridge) {
     try {
       await update(b.id, { enabled: !b.enabled });
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Bridges",
-        title: b.enabled ? "Bridge paused" : "Bridge enabled",
-        body: `"${b.name}"`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3000,
-      });
+      bridgeToast(b.enabled ? "Bridge paused" : "Bridge enabled", b);
     } catch (e) {
       pushErrorToast({ title: "Couldn't toggle bridge", error: e, context: { panel: "bridges", action: "toggle", bridge_id: b.id } });
     }
   }
 
   return {
-    selectedId,
-    bridges,
-    setSelectedId,
-    bridgeModules,
-    refresh,
-    update,
-    onToggleEnabled,
-    setCreating,
-    containerRef,
-    creating,
-    newKind,
-    setNewKind,
-    newName,
-    setNewName,
-    onCreate,
-    loading,
-    onDelete,
+    selectedId, setSelectedId, bridges, bridgeModules, loading, refresh, update, containerRef,
+    creating, setCreating, newKind, setNewKind, newName, setNewName, onCreate, onDelete, onToggleEnabled,
   };
 }

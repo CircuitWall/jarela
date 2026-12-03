@@ -1,6 +1,6 @@
 "use client";
 import { FolderOpen, Plus } from "lucide-react";
-import type { Dispatch, SetStateAction } from "react";
+import type { Dispatch, InputHTMLAttributes, SetStateAction, TextareaHTMLAttributes } from "react";
 import type { DocumentSourceKind } from "@/api/types";
 import { isGithubKind, isMailKind } from "./helpers";
 
@@ -26,6 +26,19 @@ export interface FormState {
 
 export type SetField = <K extends keyof FormState>(k: K, v: FormState[K]) => void;
 
+type TextKey = Exclude<keyof FormState, "addKind" | "addMailScope" | "addGhState">;
+
+const BOX = "px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg";
+const MONO_FLEX = `flex-1 min-w-0 ${BOX} font-mono`;
+
+function Input({ name, state, set, ...input }: { name: TextKey; state: FormState; set: SetField } & InputHTMLAttributes<HTMLInputElement>) {
+  return <input type="text" {...input} value={state[name]} onChange={(e) => set(name, e.target.value)} />;
+}
+
+function TextArea({ name, state, set, ...area }: { name: TextKey; state: FormState; set: SetField } & TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea rows={2} {...area} value={state[name]} onChange={(e) => set(name, e.target.value)} className={`w-full ${BOX} font-mono resize-y`} />;
+}
+
 interface FieldsProps {
   state: FormState;
   set: SetField;
@@ -40,13 +53,7 @@ export function LocalFolderFields(props: FieldsProps) {
   return (
     <div className="flex flex-col gap-2 sm:flex-row">
       <div className="flex flex-1 min-w-0 gap-1">
-        <input
-          type="text"
-          value={state.addPath}
-          onChange={(e) => set("addPath", e.target.value)}
-          placeholder="Pick or paste an absolute path"
-          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
-        />
+        <Input name="addPath" state={state} set={set} placeholder="Pick or paste an absolute path" className={MONO_FLEX} />
         <button
           type="button"
           onClick={onOpenPicker}
@@ -56,13 +63,7 @@ export function LocalFolderFields(props: FieldsProps) {
           <FolderOpen size={13} /> Browse
         </button>
       </div>
-      <input
-        type="text"
-        value={state.addLabel}
-        onChange={(e) => set("addLabel", e.target.value)}
-        placeholder="Label (optional)"
-        className="sm:w-40 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
-      />
+      <Input name="addLabel" state={state} set={set} placeholder="Label (optional)" className={`sm:w-40 ${BOX}`} />
       <SubmitButton disabled={disabled || !canSubmit} onClick={onSubmit} />
     </div>
   );
@@ -78,42 +79,31 @@ export function RemoteSourceFields(props: FieldsProps) {
 }
 
 function RemoteKindInputs({ state, set, disabled }: { state: FormState; set: SetField; disabled: boolean }) {
+  const kind = state.addKind;
+  const field = { state, set };
   return (
     <>
-      {state.addKind === "jira_project" && (
-        <input
-          type="text"
-          value={state.addProjectKey}
-          onChange={(e) => set("addProjectKey", e.target.value)}
-          placeholder='Project key (e.g. "ACME")'
-          className="w-full px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
+      {kind === "jira_project" && (
+        <Input name="addProjectKey" {...field} placeholder='Project key (e.g. "ACME")' className={`w-full ${BOX} font-mono`} />
+      )}
+      {kind === "confluence_space" && (
+        <Input name="addSpaceKey" {...field} placeholder='Space key (e.g. "ENG")' className={`w-full ${BOX} font-mono`} />
+      )}
+      {(kind === "jira_jql" || kind === "confluence_cql") && (
+        <TextArea
+          name="addQuery"
+          {...field}
+          placeholder={kind === "jira_jql" ? 'JQL — e.g. assignee = currentUser() AND resolution = Unresolved' : 'CQL — e.g. label = onboarding'}
         />
       )}
-      {state.addKind === "confluence_space" && (
-        <input
-          type="text"
-          value={state.addSpaceKey}
-          onChange={(e) => set("addSpaceKey", e.target.value)}
-          placeholder='Space key (e.g. "ENG")'
-          className="w-full px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
-        />
+      {isMailKind(kind) && <MailScopeInputs state={state} set={set} disabled={disabled} />}
+      {isGithubKind(kind) && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input name="addGhOwner" {...field} placeholder='Owner (e.g. "octocat")' className={MONO_FLEX} />
+          <Input name="addGhRepo" {...field} placeholder='Repo (e.g. "hello-world")' className={MONO_FLEX} />
+        </div>
       )}
-      {(state.addKind === "jira_jql" || state.addKind === "confluence_cql") && (
-        <textarea
-          value={state.addQuery}
-          onChange={(e) => set("addQuery", e.target.value)}
-          placeholder={
-            state.addKind === "jira_jql"
-              ? 'JQL — e.g. assignee = currentUser() AND resolution = Unresolved'
-              : 'CQL — e.g. label = onboarding'
-          }
-          rows={2}
-          className="w-full px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono resize-y"
-        />
-      )}
-      {isMailKind(state.addKind) && <MailScopeInputs state={state} set={set} disabled={disabled} />}
-      {isGithubKind(state.addKind) && <GithubOwnerRepoInputs state={state} set={set} />}
-      {state.addKind === "github_pulls" && (
+      {kind === "github_pulls" && (
         <select
           value={state.addGhState}
           onChange={(e) => set("addGhState", e.target.value as FormState["addGhState"])}
@@ -125,9 +115,18 @@ function RemoteKindInputs({ state, set, disabled }: { state: FormState; set: Set
           <option value="closed">Closed PRs only</option>
         </select>
       )}
-      {state.addKind === "github_repo" && <GithubRepoExtras state={state} set={set} />}
+      {kind === "github_repo" && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input name="addGhRef" {...field} placeholder="Ref (optional, default branch)" className={MONO_FLEX} />
+          <Input name="addGhPathPrefix" {...field} placeholder="Path prefix (optional, e.g. docs)" className={MONO_FLEX} />
+        </div>
+      )}
     </>
   );
+}
+
+function mailPlaceholder(kind: DocumentSourceKind, gmail: string, outlook: string, other: string) {
+  return kind === "gmail_mail" ? gmail : kind === "outlook_mail" ? outlook : other;
 }
 
 function MailScopeInputs({ state, set, disabled }: { state: FormState; set: SetField; disabled: boolean }) {
@@ -146,21 +145,15 @@ function MailScopeInputs({ state, set, disabled }: { state: FormState; set: SetF
       {state.addMailScope === "folder" && (
         <label className="block text-xs text-fg-muted">
           Folder or label
-          <input aria-label="Folder or label" value={state.addMailFolder}
-            onChange={(e) => set("addMailFolder", e.target.value)}
-            placeholder={state.addKind === "gmail_mail" ? "Gmail label name or ID"
-              : state.addKind === "outlook_mail" ? "Outlook folder ID or well-known name (e.g. sentitems)"
-                : "iCloud folder path"}
-            className="block w-full px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg" />
+          <Input name="addMailFolder" state={state} set={set} aria-label="Folder or label"
+            placeholder={mailPlaceholder(state.addKind, "Gmail label name or ID",
+              "Outlook folder ID or well-known name (e.g. sentitems)", "iCloud folder path")}
+            className={`block w-full ${BOX}`} />
         </label>
       )}
-      <textarea aria-label="Optional mail search" value={state.addMailQuery}
-        onChange={(e) => set("addMailQuery", e.target.value)}
-        placeholder={state.addKind === "gmail_mail" ? "Optional Gmail query (e.g. newer_than:30d)"
-          : state.addKind === "outlook_mail" ? "Optional Outlook search (e.g. subject:budget)"
-            : "Optional text search in subject or body"}
-        rows={2}
-        className="w-full px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono resize-y" />
+      <TextArea name="addMailQuery" state={state} set={set} aria-label="Optional mail search"
+        placeholder={mailPlaceholder(state.addKind, "Optional Gmail query (e.g. newer_than:30d)",
+          "Optional Outlook search (e.g. subject:budget)", "Optional text search in subject or body")} />
       <p className="text-xs text-fg-faint">
         No search is required. Leave Max results blank to index all messages in this scope.
         Refreshes automatically about every 10 minutes while Jarela is running and unlocked.
@@ -177,86 +170,18 @@ function MailScopeInputs({ state, set, disabled }: { state: FormState; set: SetF
   );
 }
 
-function GithubOwnerRepoInputs({ state, set }: { state: FormState; set: SetField }) {
-  return (
-    <div className="flex flex-col gap-2 sm:flex-row">
-      <input
-        type="text"
-        value={state.addGhOwner}
-        onChange={(e) => set("addGhOwner", e.target.value)}
-        placeholder='Owner (e.g. "octocat")'
-        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
-      />
-      <input
-        type="text"
-        value={state.addGhRepo}
-        onChange={(e) => set("addGhRepo", e.target.value)}
-        placeholder='Repo (e.g. "hello-world")'
-        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
-      />
-    </div>
-  );
-}
-
-function GithubRepoExtras({ state, set }: { state: FormState; set: SetField }) {
-  return (
-    <div className="flex flex-col gap-2 sm:flex-row">
-      <input
-        type="text"
-        value={state.addGhRef}
-        onChange={(e) => set("addGhRef", e.target.value)}
-        placeholder="Ref (optional, default branch)"
-        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
-      />
-      <input
-        type="text"
-        value={state.addGhPathPrefix}
-        onChange={(e) => set("addGhPathPrefix", e.target.value)}
-        placeholder="Path prefix (optional, e.g. docs)"
-        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
-      />
-    </div>
-  );
-}
-
 function RemoteLabelRow({ state, set, disabled, canSubmit, onSubmit }: FieldsProps) {
+  const field = { state, set, type: "number", min: 1 };
   return (
     <div className="flex flex-col gap-2 sm:flex-row">
-      <input
-        type="text"
-        value={state.addLabel}
-        onChange={(e) => set("addLabel", e.target.value)}
-        placeholder="Label (required)"
-        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
-      />
+      <Input name="addLabel" state={state} set={set} placeholder="Label (required)" className={`flex-1 min-w-0 ${BOX}`} />
       {isMailKind(state.addKind) ? (
         <>
-          <input
-            type="number"
-            min={1}
-            value={state.addMailMaxResults}
-            onChange={(e) => set("addMailMaxResults", e.target.value)}
-            placeholder="Max results (optional)"
-            className="sm:w-44 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
-          />
-          <input
-            type="number"
-            min={1}
-            value={state.addMailPageSize}
-            onChange={(e) => set("addMailPageSize", e.target.value)}
-            placeholder="Page size (optional)"
-            className="sm:w-40 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
-          />
+          <Input name="addMailMaxResults" {...field} placeholder="Max results (optional)" className={`sm:w-44 ${BOX}`} />
+          <Input name="addMailPageSize" {...field} placeholder="Page size (optional)" className={`sm:w-40 ${BOX}`} />
         </>
       ) : (
-        <input
-          type="number"
-          min={1}
-          value={state.addRecencyDays}
-          onChange={(e) => set("addRecencyDays", e.target.value)}
-          placeholder="Recency days (optional)"
-          className="sm:w-44 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
-        />
+        <Input name="addRecencyDays" {...field} placeholder="Recency days (optional)" className={`sm:w-44 ${BOX}`} />
       )}
       <SubmitButton disabled={disabled || !canSubmit} onClick={onSubmit} />
     </div>
@@ -275,7 +200,6 @@ function SubmitButton({ disabled, onClick }: { disabled: boolean; onClick: () =>
   );
 }
 
-// Hook helper so the form parent doesn't need to remember the SetState shape.
 export function makeSetField(setState: Dispatch<SetStateAction<FormState>>): SetField {
   return (k, v) => setState((prev) => ({ ...prev, [k]: v }));
 }

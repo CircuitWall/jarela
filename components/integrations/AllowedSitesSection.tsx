@@ -8,31 +8,10 @@ import { errorMessage } from "@/lib/utils/error";
 
 import { confirmAction } from "@/lib/ui/confirm";
 
-// Settings card for the allowed-sites list. A host on this list grants
-// the agent two paired capabilities: (1) the browser extension may drive
-// a tab on this host on the agent's behalf (browser RPC), and (2) cookies
-// the extension scrapes for this host get attached to web_fetch requests.
-// The two capabilities live on a single user approval — there is no way
-// to enable one without the other.
-//
-// SSRF bypass is per-host opt-in: required to let web_fetch reach
-// intranet/private-IP allow-listed hosts (e.g. an internal Confluence
-// behind the corp VPN). Without it, the SSRF guard refuses the fetch
-// even for an allow-listed host.
+// One approval grants both browser RPC on the host and cookie-bearing web_fetch; they cannot be split.
+// SSRF bypass is a separate per-host opt-in; without it the SSRF guard still refuses private addresses.
 export function AllowedSitesSection() {
-  const {
-    loading,
-    error,
-    sites,
-    toggleBypass,
-    remove,
-    newHost,
-    setNewHost,
-    add,
-    newBypass,
-    setNewBypass,
-    adding,
-  } = useAllowedSites();
+  const { loading, error, sites, toggleBypass, remove, newHost, setNewHost, add, newBypass, setNewBypass, adding } = useAllowedSites();
 
   return (
     <div className="mb-3 rounded-lg border border-border bg-surface-2 overflow-hidden">
@@ -72,18 +51,7 @@ export function AllowedSitesSection() {
                     ? `cookies updated ${formatRelative(s.cookies_updated_at)}`
                     : "no cookies yet"}
                 </span>
-                <label
-                  className="text-[10px] inline-flex items-center gap-1 text-fg-muted cursor-pointer shrink-0"
-                  title="Allow web_fetch to reach private/loopback addresses for this host (intranet)"
-                >
-                  <input
-                    type="checkbox"
-                    checked={s.ssrf_bypass}
-                    onChange={() => toggleBypass(s)}
-                    className="accent-amber-500"
-                  />
-                  intranet
-                </label>
+                <IntranetToggle className="text-[10px] shrink-0" checked={s.ssrf_bypass} onChange={() => toggleBypass(s)} />
                 <button
                   onClick={() => remove(s)}
                   className="text-fg-faint hover:text-rose-700 dark:hover:text-rose-400 shrink-0"
@@ -108,18 +76,7 @@ export function AllowedSitesSection() {
             autoCorrect="off"
             className="flex-1 px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
           />
-          <label
-            className="text-[11px] inline-flex items-center gap-1 text-fg-muted cursor-pointer"
-            title="Allow web_fetch to reach private/loopback addresses for this host (intranet)"
-          >
-            <input
-              type="checkbox"
-              checked={newBypass}
-              onChange={(e) => setNewBypass(e.target.checked)}
-              className="accent-amber-500"
-            />
-            intranet
-          </label>
+          <IntranetToggle className="text-[11px]" checked={newBypass} onChange={(e) => setNewBypass(e.target.checked)} />
           <button
             onClick={() => { void add(); }}
             disabled={adding || !newHost.trim()}
@@ -144,6 +101,22 @@ export function AllowedSitesSection() {
   );
 }
 
+function IntranetToggle({ className, checked, onChange }: {
+  className: string;
+  checked: boolean;
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
+}) {
+  return (
+    <label
+      className={`${className} inline-flex items-center gap-1 text-fg-muted cursor-pointer`}
+      title="Allow web_fetch to reach private/loopback addresses for this host (intranet)"
+    >
+      <input type="checkbox" checked={checked} onChange={onChange} className="accent-amber-500" />
+      intranet
+    </label>
+  );
+}
+
 function formatRelative(iso: string | null): string {
   if (!iso) return "never";
   const t = new Date(iso).getTime();
@@ -159,8 +132,7 @@ function useAllowedSites() {
   const { items: sites, loading, error: loadError, refresh } = useListState<AllowedSiteStatus>({
     loader: async () => (await api.allowedSites.list()).sites,
   });
-  // Action errors (add/toggle/remove) are surfaced separately from list-load
-  // errors, but rendered in the same spot below.
+  // Action errors are tracked apart from load errors but rendered in the same spot.
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? loadError;
   const [adding, setAdding] = useState(false);
@@ -184,38 +156,22 @@ function useAllowedSites() {
     }
   }
 
-  async function toggleBypass(s: AllowedSiteStatus) {
+  async function mutate(action: () => Promise<unknown>) {
     setActionError(null);
     try {
-      await api.allowedSites.setSsrfBypass(s.hostname, !s.ssrf_bypass);
+      await action();
       await refresh();
     } catch (e) {
       setActionError(errorMessage(e));
     }
   }
+
+  const toggleBypass = (s: AllowedSiteStatus) => mutate(() => api.allowedSites.setSsrfBypass(s.hostname, !s.ssrf_bypass));
 
   async function remove(s: AllowedSiteStatus) {
     if (!(await confirmAction({ message: `Remove ${s.hostname}? The agent will lose browser-RPC and cookie access for this host.`, destructive: true, confirmLabel: "Remove" }))) return;
-    setActionError(null);
-    try {
-      await api.allowedSites.remove(s.hostname);
-      await refresh();
-    } catch (e) {
-      setActionError(errorMessage(e));
-    }
+    await mutate(() => api.allowedSites.remove(s.hostname));
   }
 
-  return {
-    loading,
-    error,
-    sites,
-    toggleBypass,
-    remove,
-    newHost,
-    setNewHost,
-    add,
-    newBypass,
-    setNewBypass,
-    adding,
-  };
+  return { loading, error, sites, toggleBypass, remove, newHost, setNewHost, add, newBypass, setNewBypass, adding };
 }

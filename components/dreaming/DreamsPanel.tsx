@@ -54,103 +54,118 @@ function reviewText(run: DreamRun): string | null {
   return null;
 }
 
+const STATUS_TONES: Partial<Record<DreamRun["status"], string>> = {
+  completed: "bg-emerald-500",
+  partial: "bg-amber-500",
+  failed: "bg-red-500",
+  running: "bg-accent animate-pulse",
+};
+
 function StatusDot({ status }: { status: DreamRun["status"] }) {
-  const tone = status === "completed"
-    ? "bg-emerald-500"
-    : status === "partial"
-      ? "bg-amber-500"
-      : status === "failed"
-        ? "bg-red-500"
-        : status === "running"
-          ? "bg-accent animate-pulse"
-          : "bg-fg-faint";
-  return <span className={`inline-block w-1.5 h-1.5 rounded-full ${tone}`} aria-hidden="true" />;
+  return <span className={`inline-block w-1.5 h-1.5 rounded-full ${STATUS_TONES[status] ?? "bg-fg-faint"}`} aria-hidden="true" />;
 }
 
-function NumberField({
-  label, value, min, max, step, suffix, disabled, onChange,
-}: {
+type NumericSettingKey = { [K in keyof DreamingSettings]-?: DreamingSettings[K] extends number ? K : never }[keyof DreamingSettings];
+
+interface NumberSetting {
+  key: NumericSettingKey;
   label: string;
-  value: number;
   min: number;
   max: number;
-  step?: number;
   suffix: string;
-  disabled: boolean;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="flex items-center justify-between gap-2">
-      <span className="text-fg-muted">{label}</span>
-      <span className="flex items-center gap-1">
-        <input
-          type="number"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          disabled={disabled}
-          onChange={(event) => onChange(Number(event.target.value))}
-          className="w-20 px-2 py-1 rounded border border-border bg-surface-3 text-fg text-right"
-        />
-        <span className="text-fg-faint">{suffix}</span>
-      </span>
-    </label>
-  );
+  step?: number;
+  /** Stored in milliseconds, edited in whole minutes. */
+  minutes?: boolean;
 }
+
+const BASIC_FIELDS: NumberSetting[] = [
+  { key: "light_idle_minutes", label: "Idle threshold", min: 15, max: 1440, suffix: "min" },
+  { key: "light_daily_token_budget", label: "Light budget", min: 0, max: 20_000_000, step: 10_000, suffix: "tok/day" },
+  { key: "deep_weekly_token_budget", label: "Weekly budget", min: 0, max: 20_000_000, step: 10_000, suffix: "tok/wk" },
+];
+
+const ADVANCED_FIELDS: NumberSetting[] = [
+  { key: "light_min_user_turns", label: "Min new turns", min: 1, max: 20, suffix: "turns" },
+  { key: "light_max_per_day", label: "Max light runs", min: 1, max: 48, suffix: "/day" },
+  { key: "deep_idle_minutes", label: "Deep idle", min: 15, max: 1440, suffix: "min" },
+  { key: "deep_budget_ms", label: "Deep run budget", min: 1, max: 60, suffix: "min", minutes: true },
+  { key: "deep_document_budget_ms", label: "Document budget", min: 1, max: 60, suffix: "min", minutes: true },
+  { key: "deep_reclaim_budget_ms", label: "Reclaim budget", min: 1, max: 60, suffix: "min", minutes: true },
+  { key: "deep_merge_max_groups", label: "Merge groups", min: 1, max: 20, suffix: "/run" },
+];
+
+type Draft = Record<string, number | string>;
 
 function advancedMinutes(ms: number): number {
   return Math.max(1, Math.round(ms / 60_000));
 }
 
-function DreamAdvancedSettings({
-  settings,
-  models,
-  busy,
-  onSave,
-}: {
+function draftFrom(settings: DreamingSettings, fields: NumberSetting[]): Draft {
+  return Object.fromEntries(fields.map((f) => [f.key, f.minutes ? advancedMinutes(settings[f.key]) : settings[f.key]]));
+}
+
+function patchFrom(draft: Draft, fields: NumberSetting[]): DreamingSettingsPatch {
+  return Object.fromEntries(fields.map((f) => [f.key, f.minutes ? Number(draft[f.key]) * 60_000 : draft[f.key]]));
+}
+
+// Keyed on the values, not the settings object: the running-dream poll returns a
+// fresh object every two seconds and must not clobber an in-progress edit.
+function useSettingsDraft(saved: Draft) {
+  const key = JSON.stringify(saved);
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => { setDraft(JSON.parse(key) as Draft); }, [key]);
+  const changed = Object.keys(saved).some((k) => draft[k] !== saved[k]);
+  const set = (k: string) => (value: number | string) => setDraft((d) => ({ ...d, [k]: value }));
+  return { draft, set, changed };
+}
+
+function NumberField({ field, draft, set, disabled }: {
+  field: NumberSetting;
+  draft: Draft;
+  set: (k: string) => (value: number) => void;
+  disabled: boolean;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-2">
+      <span className="text-fg-muted">{field.label}</span>
+      <span className="flex items-center gap-1">
+        <input
+          type="number"
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          value={draft[field.key]}
+          disabled={disabled}
+          onChange={(event) => set(field.key)(Number(event.target.value))}
+          className="w-20 px-2 py-1 rounded border border-border bg-surface-3 text-fg text-right"
+        />
+        <span className="text-fg-faint">{field.suffix}</span>
+      </span>
+    </label>
+  );
+}
+
+function Toggle({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex items-center gap-1.5 text-fg-muted">
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      {label}
+    </label>
+  );
+}
+
+interface SettingsProps {
   settings: DreamingSettings;
   models: ModelConfig[];
   busy: boolean;
   onSave: (patch: DreamingSettingsPatch) => Promise<void>;
-}) {
-  const [minTurns, setMinTurns] = useState(settings.light_min_user_turns);
-  const [maxPerDay, setMaxPerDay] = useState(settings.light_max_per_day);
-  const [deepIdle, setDeepIdle] = useState(settings.deep_idle_minutes);
-  const [deepBudget, setDeepBudget] = useState(advancedMinutes(settings.deep_budget_ms));
-  const [docBudget, setDocBudget] = useState(advancedMinutes(settings.deep_document_budget_ms));
-  const [reclaimBudget, setReclaimBudget] = useState(advancedMinutes(settings.deep_reclaim_budget_ms));
-  const [mergeGroups, setMergeGroups] = useState(settings.deep_merge_max_groups);
-  const [modelName, setModelName] = useState(settings.deep_model_config_name ?? "");
+}
 
-  useEffect(() => {
-    setMinTurns(settings.light_min_user_turns);
-    setMaxPerDay(settings.light_max_per_day);
-    setDeepIdle(settings.deep_idle_minutes);
-    setDeepBudget(advancedMinutes(settings.deep_budget_ms));
-    setDocBudget(advancedMinutes(settings.deep_document_budget_ms));
-    setReclaimBudget(advancedMinutes(settings.deep_reclaim_budget_ms));
-    setMergeGroups(settings.deep_merge_max_groups);
-    setModelName(settings.deep_model_config_name ?? "");
-  }, [
-    settings.light_min_user_turns,
-    settings.light_max_per_day,
-    settings.deep_idle_minutes,
-    settings.deep_budget_ms,
-    settings.deep_document_budget_ms,
-    settings.deep_reclaim_budget_ms,
-    settings.deep_merge_max_groups,
-    settings.deep_model_config_name,
-  ]);
-
-  const changed = minTurns !== settings.light_min_user_turns
-    || maxPerDay !== settings.light_max_per_day
-    || deepIdle !== settings.deep_idle_minutes
-    || deepBudget !== advancedMinutes(settings.deep_budget_ms)
-    || docBudget !== advancedMinutes(settings.deep_document_budget_ms)
-    || reclaimBudget !== advancedMinutes(settings.deep_reclaim_budget_ms)
-    || mergeGroups !== settings.deep_merge_max_groups
-    || modelName !== (settings.deep_model_config_name ?? "");
+function DreamAdvancedSettings({ settings, models, busy, onSave }: SettingsProps) {
+  const { draft, set, changed } = useSettingsDraft({
+    ...draftFrom(settings, ADVANCED_FIELDS),
+    deep_model_config_name: settings.deep_model_config_name ?? "",
+  });
 
   return (
     <details className="rounded-lg border border-border/60 bg-surface-3 px-2 py-1.5">
@@ -158,40 +173,13 @@ function DreamAdvancedSettings({
         Advanced settings
       </summary>
       <div className="grid grid-cols-2 gap-2 text-xs pt-2">
-        <NumberField
-          label="Min new turns" value={minTurns} min={1} max={20} suffix="turns"
-          disabled={busy} onChange={setMinTurns}
-        />
-        <NumberField
-          label="Max light runs" value={maxPerDay} min={1} max={48} suffix="/day"
-          disabled={busy} onChange={setMaxPerDay}
-        />
-        <NumberField
-          label="Deep idle" value={deepIdle} min={15} max={1440} suffix="min"
-          disabled={busy} onChange={setDeepIdle}
-        />
-        <NumberField
-          label="Deep run budget" value={deepBudget} min={1} max={60} suffix="min"
-          disabled={busy} onChange={setDeepBudget}
-        />
-        <NumberField
-          label="Document budget" value={docBudget} min={1} max={60} suffix="min"
-          disabled={busy} onChange={setDocBudget}
-        />
-        <NumberField
-          label="Reclaim budget" value={reclaimBudget} min={1} max={60} suffix="min"
-          disabled={busy} onChange={setReclaimBudget}
-        />
-        <NumberField
-          label="Merge groups" value={mergeGroups} min={1} max={20} suffix="/run"
-          disabled={busy} onChange={setMergeGroups}
-        />
+        {ADVANCED_FIELDS.map((field) => <NumberField key={field.key} field={field} draft={draft} set={set} disabled={busy} />)}
         <label className="col-span-2 flex items-center justify-between gap-2">
           <span className="text-fg-muted">Dream model</span>
           <select
-            value={modelName}
+            value={draft.deep_model_config_name}
             disabled={busy}
-            onChange={(event) => setModelName(event.target.value)}
+            onChange={(event) => set("deep_model_config_name")(event.target.value)}
             className="max-w-56 px-1.5 py-1 rounded border border-border bg-surface-2 text-fg"
             aria-label="Dream model"
           >
@@ -205,14 +193,8 @@ function DreamAdvancedSettings({
       <button
         type="button"
         onClick={() => void onSave({
-          light_min_user_turns: minTurns,
-          light_max_per_day: maxPerDay,
-          deep_idle_minutes: deepIdle,
-          deep_budget_ms: deepBudget * 60_000,
-          deep_document_budget_ms: docBudget * 60_000,
-          deep_reclaim_budget_ms: reclaimBudget * 60_000,
-          deep_merge_max_groups: mergeGroups,
-          deep_model_config_name: modelName || null,
+          ...patchFrom(draft, ADVANCED_FIELDS),
+          deep_model_config_name: String(draft.deep_model_config_name) || null,
         })}
         disabled={!changed || busy}
         className="mt-2 text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-2 hover:bg-surface-3 text-fg disabled:opacity-50"
@@ -223,42 +205,13 @@ function DreamAdvancedSettings({
   );
 }
 
-function DreamSettingsEditor({
-  settings,
-  models,
-  busy,
-  onSave,
-}: {
-  settings: DreamingSettings;
-  models: ModelConfig[];
-  busy: boolean;
-  onSave: (patch: DreamingSettingsPatch) => Promise<void>;
-}) {
-  const [idle, setIdle] = useState(settings.light_idle_minutes);
-  const [dailyTokens, setDailyTokens] = useState(settings.light_daily_token_budget);
-  const [weeklyTokens, setWeeklyTokens] = useState(settings.deep_weekly_token_budget);
-  const [weekday, setWeekday] = useState(settings.deep_weekday);
-  const [hour, setHour] = useState(settings.deep_hour);
-  // Key on the values, not the settings object: the running-dream poll returns
-  // a fresh object every two seconds and must not clobber an in-progress edit.
-  useEffect(() => {
-    setIdle(settings.light_idle_minutes);
-    setDailyTokens(settings.light_daily_token_budget);
-    setWeeklyTokens(settings.deep_weekly_token_budget);
-    setWeekday(settings.deep_weekday);
-    setHour(settings.deep_hour);
-  }, [
-    settings.light_idle_minutes,
-    settings.light_daily_token_budget,
-    settings.deep_weekly_token_budget,
-    settings.deep_weekday,
-    settings.deep_hour,
-  ]);
-  const changed = idle !== settings.light_idle_minutes
-    || dailyTokens !== settings.light_daily_token_budget
-    || weeklyTokens !== settings.deep_weekly_token_budget
-    || weekday !== settings.deep_weekday
-    || hour !== settings.deep_hour;
+function DreamSettingsEditor({ settings, models, busy, onSave }: SettingsProps) {
+  const { draft, set, changed } = useSettingsDraft({
+    ...draftFrom(settings, BASIC_FIELDS),
+    deep_weekday: settings.deep_weekday,
+    deep_hour: settings.deep_hour,
+  });
+  const [idleField, lightField, weeklyField] = BASIC_FIELDS;
 
   return (
     <section className="space-y-2 rounded-lg border border-border bg-surface-2 px-3 py-2.5">
@@ -284,37 +237,20 @@ function DreamSettingsEditor({
       </p>
 
       <div className="grid grid-cols-2 gap-2 text-xs">
-        <NumberField
-          label="Idle threshold" value={idle} min={15} max={1440} suffix="min"
-          disabled={busy} onChange={setIdle}
-        />
-        <NumberField
-          label="Light budget" value={dailyTokens} min={0} max={20_000_000} step={10_000}
-          suffix="tok/day" disabled={busy} onChange={setDailyTokens}
-        />
+        <NumberField field={idleField} draft={draft} set={set} disabled={busy} />
+        <NumberField field={lightField} draft={draft} set={set} disabled={busy} />
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs border-t border-border/60 pt-2">
-        <label className="flex items-center gap-1.5 text-fg-muted">
-          <input
-            type="checkbox"
-            checked={settings.deep_enabled}
-            disabled={busy}
-            onChange={(event) => void onSave({ deep_enabled: event.target.checked })}
-          />
-          Weekly deep dream
-        </label>
-        <NumberField
-          label="Weekly budget" value={weeklyTokens} min={0} max={20_000_000} step={10_000}
-          suffix="tok/wk" disabled={busy} onChange={setWeeklyTokens}
-        />
+        <Toggle label="Weekly deep dream" checked={settings.deep_enabled} disabled={busy} onChange={(deep_enabled) => void onSave({ deep_enabled })} />
+        <NumberField field={weeklyField} draft={draft} set={set} disabled={busy} />
         <label className="flex items-center justify-between gap-2">
           <span className="text-fg-muted">Deep slot</span>
           <span className="flex items-center gap-1">
             <select
-              value={weekday}
+              value={draft.deep_weekday}
               disabled={busy}
-              onChange={(event) => setWeekday(Number(event.target.value))}
+              onChange={(event) => set("deep_weekday")(Number(event.target.value))}
               className="px-1.5 py-1 rounded border border-border bg-surface-3 text-fg"
             >
               {["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((day, index) => (
@@ -325,40 +261,28 @@ function DreamSettingsEditor({
               type="number"
               min={0}
               max={23}
-              value={hour}
+              value={draft.deep_hour}
               disabled={busy}
-              onChange={(event) => setHour(Number(event.target.value))}
+              onChange={(event) => set("deep_hour")(Number(event.target.value))}
               className="w-14 px-2 py-1 rounded border border-border bg-surface-3 text-fg text-right"
               aria-label="Deep dream hour"
             />
             <span className="text-fg-faint">h</span>
           </span>
         </label>
-        <label className="flex items-center gap-1.5 text-fg-muted">
-          <input
-            type="checkbox"
-            checked={settings.deep_merge_enabled}
-            disabled={busy}
-            onChange={(event) => void onSave({ deep_merge_enabled: event.target.checked })}
-          />
-          Merge near-duplicates
-        </label>
-        <label className="flex items-center gap-1.5 text-fg-muted">
-          <input
-            type="checkbox"
-            checked={settings.deep_review_enabled}
-            disabled={busy}
-            onChange={(event) => void onSave({ deep_review_enabled: event.target.checked })}
-          />
-          Weekly note
-        </label>
+        <Toggle label="Merge near-duplicates" checked={settings.deep_merge_enabled} disabled={busy} onChange={(deep_merge_enabled) => void onSave({ deep_merge_enabled })} />
+        <Toggle label="Weekly note" checked={settings.deep_review_enabled} disabled={busy} onChange={(deep_review_enabled) => void onSave({ deep_review_enabled })} />
       </div>
 
       <DreamAdvancedSettings settings={settings} models={models} busy={busy} onSave={onSave} />
 
       <button
         type="button"
-        onClick={() => void onSave({ light_idle_minutes: idle, light_daily_token_budget: dailyTokens, deep_weekly_token_budget: weeklyTokens, deep_weekday: weekday, deep_hour: hour })}
+        onClick={() => void onSave({
+          ...patchFrom(draft, BASIC_FIELDS),
+          deep_weekday: Number(draft.deep_weekday),
+          deep_hour: Number(draft.deep_hour),
+        })}
         disabled={!changed || busy}
         className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
       >

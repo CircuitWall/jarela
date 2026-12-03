@@ -26,6 +26,22 @@ function plural(value: number, unit: string): string {
   return `${value} ${unit}${value === 1 ? "" : "s"}`;
 }
 
+function artifactToast(title: string, body: string, ttl: number) {
+  pushToast({ kind: "info", source: "system", sourceLabel: "Artifacts", title, body, agent_id: null, thread_id: null, ttl });
+}
+
+const NUMBER_FIELDS = [
+  { key: "retention_days", label: "Retention", min: 1, max: 3650, unit: "days" },
+  { key: "max_total_mb", label: "Storage cap", min: 16, max: 102400, unit: "MB" },
+] as const;
+
+const TOGGLE_FIELDS = [
+  { key: "include_browser_artifacts", label: "Include browser extracts and screenshots" },
+  { key: "include_generated_media", label: "Include generated media" },
+] as const;
+
+const BUTTON = "text-xs px-3 py-1.5 rounded-lg border disabled:opacity-50";
+
 function useArtifactLifecycle() {
   const [state, setState] = useState<ArtifactLifecycleResponse | null>(null);
   const [draft, setDraft] = useState<ArtifactLifecycleSettings | null>(null);
@@ -56,7 +72,7 @@ function useArtifactLifecycle() {
       setState(next);
       setDraft(next.settings);
       setPreview(null);
-      pushToast({ kind: "info", source: "system", sourceLabel: "Artifacts", title: "Lifecycle saved", body: `${next.settings.retention_days} days · ${next.settings.max_total_mb} MB`, agent_id: null, thread_id: null, ttl: 2500 });
+      artifactToast("Lifecycle saved", `${next.settings.retention_days} days · ${next.settings.max_total_mb} MB`, 2500);
     } catch (err) {
       pushErrorToast({ title: "Couldn't save artifact lifecycle", error: err, context: { panel: "artifact-lifecycle", action: "save" } });
     } finally {
@@ -82,16 +98,7 @@ function useArtifactLifecycle() {
     try {
       const next = await api.artifacts.cleanup({ dryRun: false });
       await refresh();
-      pushToast({
-        kind: "info",
-        source: "system",
-        sourceLabel: "Artifacts",
-        title: "Artifacts cleaned",
-        body: `${plural(next.result.deleted_count, "file")} · ${formatBytes(next.result.deleted_bytes)}`,
-        agent_id: null,
-        thread_id: null,
-        ttl: 3500,
-      });
+      artifactToast("Artifacts cleaned", `${plural(next.result.deleted_count, "file")} · ${formatBytes(next.result.deleted_bytes)}`, 3500);
     } catch (err) {
       pushErrorToast({ title: "Couldn't clean artifacts", error: err, context: { panel: "artifact-lifecycle", action: "cleanup" } });
     } finally {
@@ -135,63 +142,40 @@ export function ArtifactLifecyclePanel() {
     >
 
       <div className="grid grid-cols-3 gap-2 text-xs mb-3">
-        <div className="rounded-lg border border-border/60 bg-surface-3 px-2 py-1.5">
-          <div className="text-[10px] uppercase tracking-wide text-fg-faint">Files</div>
-          <div className="mt-1 font-medium text-fg">{inv.total_files}</div>
-        </div>
-        <div className="rounded-lg border border-border/60 bg-surface-3 px-2 py-1.5">
-          <div className="text-[10px] uppercase tracking-wide text-fg-faint">Total</div>
-          <div className="mt-1 font-medium text-fg">{formatBytes(inv.total_bytes)}</div>
-        </div>
-        <div className="rounded-lg border border-border/60 bg-surface-3 px-2 py-1.5">
-          <div className="text-[10px] uppercase tracking-wide text-fg-faint">Browser</div>
-          <div className="mt-1 font-medium text-fg">{formatBytes(inv.browser_bytes)}</div>
-        </div>
+        {[["Files", inv.total_files], ["Total", formatBytes(inv.total_bytes)], ["Browser", formatBytes(inv.browser_bytes)]].map(([label, value]) => (
+          <div key={label} className="rounded-lg border border-border/60 bg-surface-3 px-2 py-1.5">
+            <div className="text-[10px] uppercase tracking-wide text-fg-faint">{label}</div>
+            <div className="mt-1 font-medium text-fg">{value}</div>
+          </div>
+        ))}
       </div>
 
       <div className="space-y-2">
-        <label className="flex items-center justify-between gap-3 text-xs">
-          <span className="text-fg-muted">Retention</span>
-          <input
-            type="number"
-            min={1}
-            max={3650}
-            value={draft.retention_days}
-            onChange={(event) => setDraft({ ...draft, retention_days: Number(event.target.value) })}
-            className="w-24 px-2 py-1 rounded border border-border bg-surface-3 text-fg text-right"
-          />
-          <span className="text-fg-faint w-10">days</span>
-        </label>
-        <label className="flex items-center justify-between gap-3 text-xs">
-          <span className="text-fg-muted">Storage cap</span>
-          <input
-            type="number"
-            min={16}
-            max={102400}
-            value={draft.max_total_mb}
-            onChange={(event) => setDraft({ ...draft, max_total_mb: Number(event.target.value) })}
-            className="w-24 px-2 py-1 rounded border border-border bg-surface-3 text-fg text-right"
-          />
-          <span className="text-fg-faint w-10">MB</span>
-        </label>
-        <label className="flex items-center justify-between gap-3 text-xs py-1">
-          <span className="text-fg-muted">Include browser extracts and screenshots</span>
-          <input
-            type="checkbox"
-            checked={draft.include_browser_artifacts}
-            onChange={(event) => setDraft({ ...draft, include_browser_artifacts: event.target.checked })}
-            className="h-4 w-4 accent-accent"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-3 text-xs py-1">
-          <span className="text-fg-muted">Include generated media</span>
-          <input
-            type="checkbox"
-            checked={draft.include_generated_media}
-            onChange={(event) => setDraft({ ...draft, include_generated_media: event.target.checked })}
-            className="h-4 w-4 accent-accent"
-          />
-        </label>
+        {NUMBER_FIELDS.map(({ key, label, min, max, unit }) => (
+          <label key={key} className="flex items-center justify-between gap-3 text-xs">
+            <span className="text-fg-muted">{label}</span>
+            <input
+              type="number"
+              min={min}
+              max={max}
+              value={draft[key]}
+              onChange={(event) => setDraft({ ...draft, [key]: Number(event.target.value) })}
+              className="w-24 px-2 py-1 rounded border border-border bg-surface-3 text-fg text-right"
+            />
+            <span className="text-fg-faint w-10">{unit}</span>
+          </label>
+        ))}
+        {TOGGLE_FIELDS.map(({ key, label }) => (
+          <label key={key} className="flex items-center justify-between gap-3 text-xs py-1">
+            <span className="text-fg-muted">{label}</span>
+            <input
+              type="checkbox"
+              checked={draft[key]}
+              onChange={(event) => setDraft({ ...draft, [key]: event.target.checked })}
+              className="h-4 w-4 accent-accent"
+            />
+          </label>
+        ))}
       </div>
 
       <div className="mt-3 flex flex-wrap gap-2">
@@ -199,7 +183,7 @@ export function ArtifactLifecyclePanel() {
           type="button"
           onClick={() => void save()}
           disabled={!changed || busy !== null}
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
+          className={`${BUTTON} border-border bg-surface-3 hover:bg-surface-2 text-fg`}
         >
           {busy === "save" ? "Saving…" : "Save policy"}
         </button>
@@ -207,7 +191,7 @@ export function ArtifactLifecyclePanel() {
           type="button"
           onClick={() => void dryRun()}
           disabled={busy !== null}
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
+          className={`${BUTTON} border-border bg-surface-3 hover:bg-surface-2 text-fg`}
         >
           {busy === "preview" ? "Checking…" : "Preview cleanup"}
         </button>
@@ -215,7 +199,7 @@ export function ArtifactLifecyclePanel() {
           type="button"
           onClick={() => void cleanup()}
           disabled={busy !== null}
-          className="text-xs px-3 py-1.5 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-400 disabled:opacity-50 inline-flex items-center gap-1"
+          className={`${BUTTON} border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-400 inline-flex items-center gap-1`}
         >
           <Trash2 size={11} />
           {busy === "cleanup" ? "Cleaning…" : "Clean now"}
