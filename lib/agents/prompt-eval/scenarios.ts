@@ -453,7 +453,7 @@ const scenarios: PromptScenarioInput[] = [
       },
     },
     promptAnchors: [
-      "Use `schedule_task` for clock/time requests and `schedule_watcher` for change-detection requests.",
+      "Use `schedule_task` for clock/time requests, `schedule_watcher` for changes in built-in-served state, and `schedule_mcp_watcher` for changes in MCP-served state.",
     ],
     judge: {
       criteria: [

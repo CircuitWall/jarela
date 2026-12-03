@@ -23,6 +23,7 @@ import "../web/generate_voice";
 import "../general/schedule";
 import "../general/automation-activity";
 import "../general/watcher";
+import "../general/mcp-watcher";
 import "../system/propose";
 import "../system/agent-instruction";
 import "../system/integrations";

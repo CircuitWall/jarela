@@ -49,7 +49,8 @@ export const scheduleWatcherTool = tool(
     const target = registeredTools().find((t) => t.name === toolName);
     if (!target) {
       return JSON.stringify({
-        error: `Tool "${toolName}" is not a built-in tool. Watchers can only poll built-in tools.`,
+        error: `Tool "${toolName}" is not a built-in tool. Watchers poll built-in read-only tools; ` +
+          "for MCP tools use schedule_mcp_watcher (the MCP tool must be enabled for this agent).",
       });
     }
     const capability = registeredCapability(toolName);
@@ -106,7 +107,8 @@ export const scheduleWatcherTool = tool(
       "Jarela does not have. Don't tell the user 'no webhook support' — propose a " +
       "watcher instead.\n\n" +
       "LIMITS (be honest with the user about these):\n" +
-      "  • Built-in tools only (no MCP / external tools — scheduler runs without per-request context).\n" +
+      "  • Built-in read-only tools only. For MCP tools use schedule_mcp_watcher — the MCP tool must be enabled " +
+      "for this agent, and the grant is re-checked on every poll.\n" +
       "  • Read-only tools only: every poll repeats the call, so write/execute tools are refused.\n" +
       "  • Minimum interval 60 seconds.\n" +
       "  • Diff is byte-exact SHA-256 of the tool's stringified result. If the tool " +
@@ -169,10 +171,11 @@ export const listReactionScriptsTool = tool(
   {
     name: "list_reaction_scripts",
     description:
-      "List the names of built-in reaction scripts available to schedule_watcher AND " +
-      "schedule_task when reaction_kind='script'. Reaction scripts run with NO LLM round-trip " +
-      "on a firing. Watchers auto-merge {watcher, previous, current} into the script args; " +
-      "scheduled tasks auto-merge a `task` descriptor (no diff context). Names are always " +
+      "List the names of built-in reaction scripts available to schedule_watcher, " +
+      "schedule_mcp_watcher AND schedule_task when reaction_kind='script'. Reaction scripts run " +
+      "with NO LLM round-trip on a firing. Watchers (built-in and MCP) auto-merge " +
+      "{watcher, previous, current} into the script args; scheduled tasks auto-merge a `task` " +
+      "descriptor (no diff context). Names are always " +
       "prefixed with `reaction.` (e.g. `reaction.notify`). Internal built-in scripts outside " +
       "the `reaction.` namespace (for example documents.reindex_local_file) are intentionally " +
       "excluded from this list.",

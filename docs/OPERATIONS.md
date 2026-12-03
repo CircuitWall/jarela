@@ -472,7 +472,7 @@ The Tools view groups the catalog, installed packages, and internal runtime cont
 
 ## Review scheduled work
 
-The Tasks view separates scheduled tasks from event-driven tasks so each kind of background work can be reviewed in its own section.
+The Tasks view separates scheduled tasks from event-driven tasks so each kind of background work can be reviewed in its own section. Event-driven tasks include MCP-backed watchers: they poll an MCP tool that is enabled for the owning agent, and polling stops invoking the tool if that grant is removed (the row records `last_error`; see [ADR-0144](adr/0144-mcp-backed-watchers.md)).
 
 If a scheduler tick fails before or during trigger dispatch, the server logs
 `[scheduler] tick failed` and releases the in-flight guard so the next tick can

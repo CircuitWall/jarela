@@ -8,7 +8,30 @@ import { z } from "zod";
 const tmpRoot = mkdtempSync(join(tmpdir(), "jarela-test-watcher-handler-"));
 process.env.JARELA_DB_DIR = tmpRoot;
 
+// MCP transport mock for the watch-target branch. Mirrors the frozen helper's
+// test (lib/tools/runtime/mcp-watch-target.test.ts): fake JSON-schema MCP
+// tools, server metadata, and an invocation recorder. No real MCP server runs.
+interface FakeMcpTool {
+  name: string;
+  description: string;
+  schema: unknown;
+  invoke: (args: unknown, config?: unknown) => Promise<unknown>;
+}
+
+const mcpState = vi.hoisted(() => ({
+  tools: [] as FakeMcpTool[],
+  meta: new Map<string, { server_name?: string }>(),
+  result: "mcp-v1" as unknown,
+  invocations: [] as Array<{ args: unknown; config?: unknown }>,
+}));
+
+vi.mock("@/lib/mcp/client", () => ({
+  getMcpTools: vi.fn(async () => mcpState.tools),
+  getMcpToolMeta: vi.fn((name: string) => mcpState.meta.get(name)),
+}));
+
 const { registerTools, _resetRegistry } = await import("@/lib/tools/runtime/registry");
+const { upsertAgentConfig } = await import("@/lib/stores/agent-configs");
 const { createWatcher, listWatchers, deleteWatcher, getWatcher } = await import("@/lib/stores/watchers");
 const { watcherHandler } = await import("./watcher");
 const { registerScript } = await import("@/lib/triggers/scripts");
@@ -38,6 +61,26 @@ const fakeTool = tool(
   },
 );
 
+function makeMcpTool(name = "mcp_echo"): FakeMcpTool {
+  return {
+    name,
+    description: "Echo via MCP",
+    schema: {
+      type: "object",
+      properties: { value: { type: "string" } },
+      required: ["value"],
+    },
+    invoke: async (args, config) => {
+      mcpState.invocations.push({ args, config });
+      return mcpState.result;
+    },
+  };
+}
+
+function agentWithTools(id: string, tools: string[]) {
+  upsertAgentConfig({ id, name: id, identity: "test", instructions: "", tools });
+}
+
 describe("watcherHandler (ADR-0027)", () => {
   beforeEach(() => {
     _resetRegistry();
@@ -45,6 +88,13 @@ describe("watcherHandler (ADR-0027)", () => {
     for (const w of listWatchers()) deleteWatcher(w.id);
     fakeResult = "v1";
     fakeThrows = null;
+    mcpState.tools = [makeMcpTool()];
+    mcpState.meta = new Map([["mcp_echo", { server_name: "test-server" }]]);
+    mcpState.result = "mcp-v1";
+    mcpState.invocations = [];
+    // Existing cases use agent_id "a"; the MCP branch resolves the owning
+    // agent's enabled toolset, so the row must exist with mcp_echo granted.
+    agentWithTools("a", ["mcp_echo"]);
   });
 
   it("first poll seeds the fingerprint and does NOT fire", async () => {
@@ -185,8 +235,75 @@ describe("watcherHandler (ADR-0027)", () => {
     const firings = await watcherHandler.getDueFirings(new Date(Date.parse(w.next_run_at) + 1));
     expect(firings).toHaveLength(0);
     const after = getWatcher(w.id)!;
-    expect(after.last_error).toMatch(/not registered/);
+    expect(after.last_error).toMatch(/not currently loaded/);
     errSpy.mockRestore();
+  });
+
+  // The poller treats names the built-in registry does not know as MCP watch
+  // targets, resolved through the frozen seam which re-checks the owning
+  // agent's enabled toolset on every poll.
+  describe("MCP watch targets", () => {
+    it("seeds the first MCP poll silently, then fires one prompt on change", async () => {
+      const w = createWatcher({
+        agent_id: "a",
+        label: "mcp change",
+        tool_name: "mcp_echo",
+        tool_args: { value: "unread" },
+        interval_seconds: 60,
+      });
+
+      // First poll establishes the baseline without firing.
+      const first = await watcherHandler.getDueFirings(new Date(Date.parse(w.next_run_at) + 1));
+      expect(first).toHaveLength(0);
+      expect(getWatcher(w.id)!.last_error).toBeNull();
+      expect(mcpState.invocations).toHaveLength(1);
+      expect(mcpState.invocations[0]?.args).toEqual({ value: "unread" });
+
+      // The MCP result changes -> exactly one prompt firing with the diff.
+      mcpState.result = "mcp-v2";
+      const w2 = getWatcher(w.id)!;
+      const firings = await watcherHandler.getDueFirings(new Date(Date.parse(w2.next_run_at) + 1));
+      expect(firings).toHaveLength(1);
+      const fired = firings[0];
+      if (fired.mode !== "prompt") throw new Error("expected prompt firing");
+      expect(fired.prompt).toContain("Tool: mcp_echo");
+      expect(fired.prompt).toContain("- mcp-v1");
+      expect(fired.prompt).toContain("+ mcp-v2");
+      // Each poll re-invokes the MCP tool with the saved args.
+      expect(mcpState.invocations).toHaveLength(2);
+      expect(mcpState.invocations[1]?.args).toEqual({ value: "unread" });
+    });
+
+    it("records last_error and skips the call when the agent no longer enables the tool", async () => {
+      const w = createWatcher({
+        agent_id: "a",
+        label: "mcp revoked",
+        tool_name: "mcp_echo",
+        tool_args: { value: "unread" },
+        interval_seconds: 60,
+      });
+      // Seed the baseline while the grant is still in place.
+      await watcherHandler.getDueFirings(new Date(Date.parse(w.next_run_at) + 1));
+      const invocationsBefore = mcpState.invocations.length;
+      expect(invocationsBefore).toBe(1);
+
+      agentWithTools("a", []); // revoke mcp_echo from the owning agent
+      mcpState.result = "mcp-v2";
+
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const before = getWatcher(w.id)!;
+        const firings = await watcherHandler.getDueFirings(new Date(Date.parse(before.next_run_at) + 1));
+        expect(firings).toHaveLength(0);
+      } finally {
+        errSpy.mockRestore();
+      }
+
+      const after = getWatcher(w.id)!;
+      expect(after.last_error).toMatch(/not callable/);
+      expect(after.enabled).toBe(1);
+      expect(mcpState.invocations).toHaveLength(invocationsBefore);
+    });
   });
 
   // ADR-0031 — a watcher with reaction_kind='script' emits a ScriptFiring

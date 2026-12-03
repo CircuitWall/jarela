@@ -11,7 +11,7 @@ const CAPABILITIES_BODY = [
   "- Browser notifications (Web Notifications API) fire automatically when available.",
   "- Scheduled tasks and watchers are real and visible in the global Tasks panel; do not claim scheduling or notifications are unavailable.",
   "- Per-agent thread persistence with checkpointed state.",
-  "- Use `schedule_task` for clock/time requests and `schedule_watcher` for change-detection requests.",
+  "- Use `schedule_task` for clock/time requests, `schedule_watcher` for changes in built-in-served state, and `schedule_mcp_watcher` for changes in MCP-served state.",
   "- Documents local-folder sources auto-reindex; do not invent an LLM watcher loop for that plumbing.",
   "For operational details, load the `jarela-operations` skill when relevant.",
   "",
