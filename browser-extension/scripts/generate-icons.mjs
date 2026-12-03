@@ -1,19 +1,7 @@
-// Generate browser-extension toolbar icons from a logo mark.
-//
-// Output families:
-// - icon-*: brand-colored logo for light toolbars
-// - icon-white-*: white-tinted logo for dark toolbars
-// Each family also gets -disabled variants by reducing opacity.
-//
-// Run (upstream Jarela icons, written in place):
-//   node browser-extension/scripts/generate-icons.mjs
-//
-// Run (rebranded build — see scripts/build-extension.mjs):
-//   node browser-extension/scripts/generate-icons.mjs \
-//     --logo path/to/mark.png --out dist/browser-extension/icons
-//
-// `generateIcons()` is exported so build-extension.mjs can call it directly
-// rather than shelling out.
+// Generate toolbar icons from a logo mark: `icon-*` (brand colour, light
+// toolbars) and `icon-white-*` (dark toolbars), each with `-disabled` variants.
+//   node browser-extension/scripts/generate-icons.mjs [--logo mark.png --out dir]
+// `generateIcons()` is exported for scripts/build-extension.mjs.
 
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -31,13 +19,8 @@ const PADDING = 0.06;
 
 async function buildLogoBuffer(logoSrc, { white }) {
   const base = sharp(logoSrc);
-  if (!white) return base.png({ compressionLevel: 9 }).toBuffer();
-  // White variant keeps alpha silhouette while recoloring the mark.
-  return base
-    .grayscale()
-    .tint({ r: 248, g: 250, b: 252 })
-    .png({ compressionLevel: 9 })
-    .toBuffer();
+  // The white variant keeps the alpha silhouette while recolouring the mark.
+  return (white ? base.grayscale().tint({ r: 248, g: 250, b: 252 }) : base).png({ compressionLevel: 9 }).toBuffer();
 }
 
 async function writeIcon({ iconsDir, stem, size, suffix, input, opacity, quiet }) {
@@ -68,14 +51,15 @@ export async function generateIcons({
   quiet = false,
 } = {}) {
   mkdirSync(iconsDir, { recursive: true });
-  const colored = await buildLogoBuffer(logo, { white: false });
-  const white = await buildLogoBuffer(logo, { white: true });
-
+  const families = [
+    ["icon", await buildLogoBuffer(logo, { white: false })],
+    ["icon-white", await buildLogoBuffer(logo, { white: true })],
+  ];
   for (const size of SIZES) {
-    await writeIcon({ iconsDir, stem: "icon", size, suffix: "", input: colored, opacity: 1, quiet });
-    await writeIcon({ iconsDir, stem: "icon", size, suffix: "-disabled", input: colored, opacity: 0.52, quiet });
-    await writeIcon({ iconsDir, stem: "icon-white", size, suffix: "", input: white, opacity: 1, quiet });
-    await writeIcon({ iconsDir, stem: "icon-white", size, suffix: "-disabled", input: white, opacity: 0.52, quiet });
+    for (const [stem, input] of families) {
+      await writeIcon({ iconsDir, stem, size, suffix: "", input, opacity: 1, quiet });
+      await writeIcon({ iconsDir, stem, size, suffix: "-disabled", input, opacity: 0.52, quiet });
+    }
   }
 }
 
@@ -88,7 +72,7 @@ function parseArgs(argv) {
   return out;
 }
 
-// Only run when invoked directly, so importing this module is side-effect free.
+// Only run when invoked directly, so importing stays side-effect free.
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   generateIcons(parseArgs(process.argv.slice(2))).catch((err) => {
     console.error(err);

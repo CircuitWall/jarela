@@ -1,28 +1,12 @@
-// Foreground-tab tracker. Keeps a persistent record of the last
-// content tab the user actually interacted with, so the agent can
-// target it even after the browser focus moves to the popup, side
-// panel, devtools, or another window.
-//
-// Why this exists: chrome.tabs.query({ active: true, currentWindow:
-// true }) and even { lastFocusedWindow: true } are point-in-time
-// reads that flip the moment the user clicks the toolbar icon, opens
-// the side panel, alt-tabs to Jarela's window, or pops out an OAuth
-// dialog. The live query then resolves to the wrong tab and the
-// agent fails or — worse — drives the wrong page. We watch the
-// chrome.tabs / chrome.windows event stream and remember the most
-// recent usable http(s) tab the user actively focused; the resolver
-// reads that record back instead of trusting a live query.
-//
-// All chrome.* surface is injected as deps so the tracker is pure
-// and unit-testable from Node/vitest.
+// Remembers the last usable content tab the user focused, so the agent can
+// target it after focus moves to the popup, side panel or another window.
 
-import { isUsableUrl } from "./tab-target.mjs";
+import { hostOf, isUsableUrl } from "./tab-target.mjs";
 
 export const FOREGROUND_STORAGE_KEY = "jarelaForegroundTab";
 
-// --------------------------------------------------------------------- //
-// Persistence                                                           //
-// --------------------------------------------------------------------- //
+const str = (v) => (typeof v === "string" ? v : "");
+const num = (v) => (typeof v === "number" ? v : 0);
 
 export async function getForegroundTab(storage) {
   const raw = await storage.get(FOREGROUND_STORAGE_KEY);
@@ -31,11 +15,11 @@ export async function getForegroundTab(storage) {
   if (typeof v.tabId !== "number" || v.tabId <= 0) return null;
   return {
     tabId: v.tabId,
-    windowId: typeof v.windowId === "number" ? v.windowId : 0,
-    url: typeof v.url === "string" ? v.url : "",
-    title: typeof v.title === "string" ? v.title : "",
-    host: typeof v.host === "string" ? v.host : "",
-    recordedAt: typeof v.recordedAt === "number" ? v.recordedAt : 0,
+    windowId: num(v.windowId),
+    url: str(v.url),
+    title: str(v.title),
+    host: str(v.host),
+    recordedAt: num(v.recordedAt),
   };
 }
 
@@ -43,115 +27,85 @@ export async function clearForegroundTab(storage) {
   await storage.set({ [FOREGROUND_STORAGE_KEY]: null });
 }
 
-function deriveHost(url) {
-  if (typeof url !== "string") return "";
-  try { return new URL(url).hostname; } catch { return ""; }
-}
-
-// Record a tab as the current foreground, but only if it's a real
-// content page. Skips chrome://, the extension's own pages, blank
-// tabs, and the Jarela app itself — recording the app would make the
-// resolver (and the ambient-surroundings push) point at the surface the
-// user is already talking to us in.
+// Only real content pages are recorded — never chrome://, extension pages,
+// blank tabs, or the app itself (the surface the user is talking to us in).
 export async function recordForegroundTab(storage, tab, isAppTabUrl) {
   if (!tab || typeof tab.id !== "number") return false;
   if (!isUsableUrl(tab.url)) return false;
   if (typeof isAppTabUrl === "function" && isAppTabUrl(tab.url)) return false;
-  const value = {
-    tabId: tab.id,
-    windowId: typeof tab.windowId === "number" ? tab.windowId : 0,
-    url: tab.url,
-    title: typeof tab.title === "string" ? tab.title : "",
-    host: deriveHost(tab.url),
-    recordedAt: Date.now(),
-  };
-  await storage.set({ [FOREGROUND_STORAGE_KEY]: value });
+  await storage.set({
+    [FOREGROUND_STORAGE_KEY]: {
+      tabId: tab.id,
+      windowId: num(tab.windowId),
+      url: tab.url,
+      title: str(tab.title),
+      host: hostOf(tab.url),
+      recordedAt: Date.now(),
+    },
+  });
   return true;
 }
 
-/**
- * Shape the ambient-surroundings push body (ADR-0082). Metadata only —
- * never page content. Returns null when there is nothing worth reporting,
- * so the caller can skip the request entirely.
- */
+// Ambient-surroundings push body (ADR-0082): metadata only, never page content.
 export function buildForegroundPushPayload(fg) {
   if (!fg || typeof fg.url !== "string" || !isUsableUrl(fg.url)) return null;
   return {
     url: fg.url,
-    title: typeof fg.title === "string" ? fg.title : "",
-    host: typeof fg.host === "string" ? fg.host : deriveHost(fg.url),
+    title: str(fg.title),
+    host: typeof fg.host === "string" ? fg.host : hostOf(fg.url),
     ...(typeof fg.tabId === "number" && fg.tabId > 0 ? { tab_id: fg.tabId } : {}),
     ...(typeof fg.recordedAt === "number" && fg.recordedAt > 0 ? { recorded_at: fg.recordedAt } : {}),
   };
 }
 
-// --------------------------------------------------------------------- //
-// Event handlers — pure functions returning storage writes              //
-// --------------------------------------------------------------------- //
+const record = (deps, tab) => recordForegroundTab(deps.storage, tab, deps.isAppTabUrl);
 
-/**
- * Called from chrome.tabs.onActivated. Look up the activated tab and
- * record it if it's a usable content page.
- */
+async function recordFirst(deps, queries) {
+  for (const query of queries) {
+    for (const tab of (await deps.queryTabs(query)) || []) {
+      if (await record(deps, tab)) return tab;
+    }
+  }
+  return null;
+}
+
+/** chrome.tabs.onActivated: record the activated tab. */
 export async function handleTabActivated(deps, { tabId }) {
   if (typeof tabId !== "number") return false;
   try {
-    const tab = await deps.getTab(tabId);
-    return await recordForegroundTab(deps.storage, tab, deps.isAppTabUrl);
+    return await record(deps, await deps.getTab(tabId));
   } catch {
     return false;
   }
 }
 
-/**
- * Called from chrome.tabs.onUpdated. We only care when an *active*
- * tab finishes loading a new URL — that's the moment the user has
- * navigated the foreground.
- */
+/** chrome.tabs.onUpdated: an *active* tab finishing a load or changing URL. */
 export async function handleTabUpdated(deps, tabId, changeInfo, tab) {
   if (!tab || !tab.active) return false;
   if (changeInfo?.status !== "complete" && typeof changeInfo?.url !== "string") return false;
-  return await recordForegroundTab(deps.storage, tab, deps.isAppTabUrl);
+  return await record(deps, tab);
 }
 
-/**
- * Called from chrome.windows.onFocusChanged. When the user switches
- * browser windows we want to capture the active tab in the newly
- * focused window — that's the new foreground.
- */
+/** chrome.windows.onFocusChanged: record the newly focused window's active tab. */
 export async function handleWindowFocused(deps, windowId) {
   if (typeof windowId !== "number") return false;
   if (windowId < 0) return false; // WINDOW_ID_NONE = -1
   try {
-    const tabs = await deps.queryTabs({ active: true, windowId });
-    const tab = tabs?.[0];
+    const tab = (await deps.queryTabs({ active: true, windowId }))?.[0];
     if (!tab) return false;
-    return await recordForegroundTab(deps.storage, tab, deps.isAppTabUrl);
+    return await record(deps, tab);
   } catch {
     return false;
   }
 }
 
-/**
- * Called at SW startup / install to seed the record from the
- * currently active tab in the last-focused window. Without this, the
- * tracker would only learn about tabs *after* the user next switches.
- */
+/** SW startup / install: seed from the active tab so the tracker isn't empty. */
 export async function seedForegroundTab(deps) {
   try {
-    const tabs = await deps.queryTabs({ active: true, lastFocusedWindow: true });
-    for (const tab of tabs || []) {
-      if (await recordForegroundTab(deps.storage, tab, deps.isAppTabUrl)) return true;
-    }
-    // Fallback: any active tab across windows.
-    const all = await deps.queryTabs({ active: true });
-    for (const tab of all || []) {
-      if (await recordForegroundTab(deps.storage, tab, deps.isAppTabUrl)) return true;
-    }
+    return Boolean(await recordFirst(deps, [{ active: true, lastFocusedWindow: true }, { active: true }]));
   } catch {
-    /* swallow — we'll learn on the next event */
+    return false;
   }
-  return false;
 }
 
 export async function recordSidePanelCurrentTab(deps) {
@@ -160,29 +114,18 @@ export async function recordSidePanelCurrentTab(deps) {
       const pin = await deps.getPinnedTab();
       if (pin?.tabId) return { recorded: false, reason: "pinned" };
     }
-    const queries = [
+    const tab = await recordFirst(deps, [
       { active: true, currentWindow: true },
       { active: true, lastFocusedWindow: true },
-    ];
-    for (const query of queries) {
-      const tabs = await deps.queryTabs(query);
-      for (const tab of tabs || []) {
-        if (await recordForegroundTab(deps.storage, tab, deps.isAppTabUrl)) {
-          return { recorded: true, tabId: tab.id };
-        }
-      }
-    }
+    ]);
+    if (tab) return { recorded: true, tabId: tab.id };
   } catch {
-    // The side panel is best-effort context. Normal tab activation/window
-    // focus events will still keep the foreground tracker fresh.
+    // Best-effort: tab/window events still keep the tracker fresh.
   }
   return { recorded: false, reason: "no usable current tab" };
 }
 
-/**
- * Called from chrome.tabs.onRemoved. If the tracked foreground tab
- * went away, clear the record so the resolver knows to look fresh.
- */
+/** chrome.tabs.onRemoved: forget the tracked tab if it went away. */
 export async function handleTabRemoved(deps, tabId) {
   const fg = await getForegroundTab(deps.storage);
   if (fg && fg.tabId === tabId) {

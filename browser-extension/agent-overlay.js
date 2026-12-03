@@ -1,59 +1,29 @@
-// Agent overlay — injected on demand by background.js into any
-// tab the agent wants to drive. Renders two pieces of UI inside a closed
-// Shadow DOM so page CSS can't restyle us:
-//
-//   1) Approval modal: blocking prompt with three choices —
-//      "Approve once" / "Always allow on <host>" / "Deny".
-//   2) Status banner: a non-blocking top-of-viewport strip that stays
-//      visible while one or more commands are in flight. Includes a
-//      "Stop" button that posts a deny-and-remember decision back to the
-//      service worker.
-//
-// Coordination with the service worker is via `chrome.runtime.sendMessage`
-// (modal choice) and `chrome.runtime.onMessage` (show/hide commands and
-// approval requests). All messages carry `__jarela: true` so we can
-// quickly filter out unrelated runtime messages.
-//
-// This file is loaded as a normal (classic) content script — it must not
-// use `import` syntax, must guard against double-injection, and must
-// avoid touching the page's globals.
+// Agent overlay, injected by background.js into a tab the agent drives.
+// Renders inside a closed Shadow DOM so page CSS can't restyle it:
+//   1) an approval modal — "Approve once" / "Always allow" / "Deny";
+//   2) a status banner while commands are in flight, with a Stop button
+//      that posts a deny-and-remember decision to the service worker.
+// Messages carry `__jarela: true`. This is a CLASSIC content script: no
+// `import` syntax, guard against double injection, leave page globals alone.
 
 (function () {
   if (window.__jarelaAgentOverlayInstalled) return;
   window.__jarelaAgentOverlayInstalled = true;
 
   const HOST_ID = "__jarela-agent-overlay-host";
-  // A host left over from a prior extension context (e.g. after the
-  // extension was reloaded or updated) still carries its old `mode:
-  // "closed"` shadow root, which the new isolated-world context cannot
-  // read back via `hostEl.shadowRoot`. attachShadow() would then throw
-  // NotSupportedError. The safe move is to tear the orphan down and
-  // rebuild from scratch — its event listeners belonged to the dead
-  // context anyway.
-  const stale = document.getElementById(HOST_ID);
-  if (stale) stale.remove();
+  // A host from a previous extension context (reload/update) keeps a closed
+  // shadow root this context can't reach, and attachShadow() would throw —
+  // so tear the orphan down and rebuild.
+  document.getElementById(HOST_ID)?.remove();
   const hostEl = document.createElement("div");
   hostEl.id = HOST_ID;
-  // The host is positioned via fixed coordinates so it floats above
-  // every page chrome. The contents live in a closed shadow root so
-  // page rules can't restyle us.
-  hostEl.style.cssText = [
-    "all: initial",
-    "position: fixed",
-    "inset: 0",
-    "pointer-events: none",
-    "z-index: 2147483647",
-  ].join(";");
+  hostEl.style.cssText = "all: initial;position: fixed;inset: 0;pointer-events: none;z-index: 2147483647";
   document.documentElement.appendChild(hostEl);
   const shadow = hostEl.attachShadow({ mode: "closed" });
 
-  // Brand strings live in lib/brand.mjs so a rebranded build only has to
-  // regenerate that one module. This file is a CLASSIC content script, so
-  // the module arrives asynchronously — markup below paints
-  // `data-brand-template` placeholders synchronously (keeping the message
-  // listeners registered without delay) and `brandRoot` fills them in as
-  // soon as the import resolves. Late-created UI (the approval modal) calls
-  // brandRoot() again after it mounts.
+  // lib/brand.mjs arrives asynchronously, so markup paints
+  // `data-brand-template` placeholders first (keeping the listeners
+  // synchronous) and brandRoot() fills them once the import resolves.
   let applyBrand = null;
   const brandReady = import(chrome.runtime.getURL("lib/brand.mjs"))
     .then((m) => {
@@ -70,21 +40,16 @@
   const STYLE = `
     .banner {
       position: fixed; top: 0; left: 0; right: 0;
-      display: flex; align-items: center; gap: 12px;
-      padding: 10px 14px;
-      background: rgba(13, 71, 161, 0.96);
-      color: #fff;
+      display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+      background: rgba(13, 71, 161, 0.96); color: #fff;
       font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
-      pointer-events: auto;
-      transform: translateY(-100%);
-      transition: transform 220ms ease;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25); pointer-events: auto;
+      transform: translateY(-100%); transition: transform 220ms ease;
     }
     .banner.show { transform: translateY(0); }
     .banner .dot {
       width: 10px; height: 10px; border-radius: 50%;
-      background: #ffeb3b;
-      box-shadow: 0 0 8px #ffeb3bcc;
+      background: #ffeb3b; box-shadow: 0 0 8px #ffeb3bcc;
       animation: pulse 1.2s ease-in-out infinite;
     }
     @keyframes pulse {
@@ -94,72 +59,46 @@
     .banner .label { flex: 0 0 auto; font-weight: 600; }
     .banner .action { flex: 1 1 auto; opacity: 0.92; }
     .banner button {
-      all: unset;
-      cursor: pointer;
-      padding: 4px 10px;
-      border-radius: 4px;
-      background: rgba(255, 255, 255, 0.15);
-      color: #fff;
-      font: inherit;
+      all: unset; cursor: pointer; padding: 4px 10px; border-radius: 4px;
+      background: rgba(255, 255, 255, 0.15); color: #fff; font: inherit;
     }
     .banner button:hover { background: rgba(255, 255, 255, 0.28); }
 
     .frame {
-      position: fixed; inset: 0;
-      pointer-events: none;
-      border: 3px solid rgba(13, 71, 161, 0.55);
-      box-sizing: border-box;
-      opacity: 0;
-      transition: opacity 220ms ease;
+      position: fixed; inset: 0; pointer-events: none;
+      border: 3px solid rgba(13, 71, 161, 0.55); box-sizing: border-box;
+      opacity: 0; transition: opacity 220ms ease;
     }
     .frame.show { opacity: 1; }
 
     .modal-backdrop {
-      position: fixed; inset: 0;
-      background: rgba(0, 0, 0, 0.45);
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
       display: flex; align-items: center; justify-content: center;
-      pointer-events: auto;
-      opacity: 0;
-      transition: opacity 180ms ease;
+      pointer-events: auto; opacity: 0; transition: opacity 180ms ease;
     }
     .modal-backdrop.show { opacity: 1; }
     .modal {
-      background: #fff;
-      color: #111;
-      width: min(420px, 90vw);
-      padding: 22px 22px 18px;
-      border-radius: 10px;
+      background: #fff; color: #111; width: min(420px, 90vw);
+      padding: 22px 22px 18px; border-radius: 10px;
       box-shadow: 0 14px 60px rgba(0, 0, 0, 0.35);
       font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
     }
     .modal h2 { margin: 0 0 8px; font-size: 17px; }
     .modal p { margin: 0 0 14px; }
     .modal .host {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: #f0f4ff;
-      color: #1a3a8a;
+      display: inline-block; padding: 1px 6px; border-radius: 4px;
+      background: #f0f4ff; color: #1a3a8a;
       font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     }
     .modal .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
     .modal .risk {
-      display: none;
-      margin: 0 0 14px;
-      padding: 9px 10px;
-      border-radius: 8px;
-      background: #fff4e5;
-      color: #7a4100;
-      border: 1px solid #ffd591;
+      display: none; margin: 0 0 14px; padding: 9px 10px; border-radius: 8px;
+      background: #fff4e5; color: #7a4100; border: 1px solid #ffd591;
     }
     .modal.sensitive .risk { display: block; }
     .modal button {
-      all: unset;
-      cursor: pointer;
-      padding: 8px 14px;
-      border-radius: 6px;
-      font: inherit;
-      font-weight: 500;
+      all: unset; cursor: pointer; padding: 8px 14px; border-radius: 6px;
+      font: inherit; font-weight: 500;
     }
     .modal .btn-once    { background: #e6efff; color: #0d47a1; }
     .modal .btn-always  { background: #0d47a1; color: #fff; }
@@ -174,11 +113,11 @@
     }
   `;
 
+
   const styleEl = document.createElement("style");
   styleEl.textContent = STYLE;
   shadow.appendChild(styleEl);
 
-  // Status banner + viewport frame
   const frame = document.createElement("div");
   frame.className = "frame";
   shadow.appendChild(frame);
@@ -197,26 +136,14 @@
   const actionLabel = banner.querySelector(".action");
   const stopBtn = banner.querySelector(".stop");
   stopBtn.addEventListener("click", () => {
-    try {
-      chrome.runtime.sendMessage({
-        __jarela: true,
-        type: "agent-overlay:stop-requested",
-      });
-    } catch {
-      // SW gone; nothing more we can do.
-    }
+    sendToWorker({ type: "agent-overlay:stop-requested" });
     hideBanner();
   });
 
   let activeCount = 0;
   let pendingHideTimer = null;
-  // How long the banner lingers after the last action's `hide` arrives.
-  // Agent runs are usually a chain of commands (navigate → click → fill
-  // → extract …) and we briefly drop to 0 between each one. Without a
-  // linger the banner flickers in/out the whole run, even though the
-  // agent is still actively controlling the tab. Five seconds is enough
-  // to bridge typical inter-command gaps without keeping the chrome
-  // around long after the agent has actually stopped.
+  // Linger after the last `hide` so a chain of commands doesn't flicker the
+  // banner between steps.
   const HIDE_LINGER_MS = 5000;
 
   function cancelPendingHide() {
@@ -248,31 +175,20 @@
     }, HIDE_LINGER_MS);
   }
 
-  function humanizeAction(action) {
-    switch (action) {
-      case "navigate":  return "is navigating this tab";
-      case "click":     return "is clicking on this page";
-      case "fill":      return "is typing into a field";
-      case "fill_many": return "is filling multiple fields";
-      case "scroll":    return "is scrolling this page";
-      case "screenshot":return "is taking a screenshot";
-      case "extract":   return "is reading from this page";
-      default:          return "is controlling this tab";
-    }
-  }
-
-  function approvalActionText(action) {
-    switch (action) {
-      case "navigate":   return "navigate this tab";
-      case "click":      return "click on this page";
-      case "fill":       return "type into a field";
-      case "fill_many":  return "fill multiple fields";
-      case "scroll":     return "scroll this page";
-      case "screenshot": return "take a screenshot";
-      case "extract":    return "read from this page";
-      default:            return "control this tab";
-    }
-  }
+  // action → [banner text, approval prompt text]
+  const ACTION_TEXT = {
+    navigate: ["is navigating this tab", "navigate this tab"],
+    click: ["is clicking on this page", "click on this page"],
+    fill: ["is typing into a field", "type into a field"],
+    fill_many: ["is filling multiple fields", "fill multiple fields"],
+    scroll: ["is scrolling this page", "scroll this page"],
+    screenshot: ["is taking a screenshot", "take a screenshot"],
+    extract: ["is reading from this page", "read from this page"],
+  };
+  const actionText = (action) =>
+    (Object.hasOwn(ACTION_TEXT, action) ? ACTION_TEXT[action] : ["is controlling this tab", "control this tab"]);
+  const humanizeAction = (action) => actionText(action)[0];
+  const approvalActionText = (action) => actionText(action)[1];
 
   // Approval modal
   let modalEl = null;
@@ -328,17 +244,16 @@
     pendingModal = null;
   }
 
-  function respondTo(requestId, choice) {
+  function sendToWorker(msg) {
     try {
-      chrome.runtime.sendMessage({
-        __jarela: true,
-        type: "agent-overlay:approval-response",
-        requestId,
-        choice,
-      });
+      chrome.runtime.sendMessage({ __jarela: true, ...msg });
     } catch {
       // Service worker may have been killed mid-prompt.
     }
+  }
+
+  function respondTo(requestId, choice) {
+    sendToWorker({ type: "agent-overlay:approval-response", requestId, choice });
   }
 
   chrome.runtime.onMessage.addListener((msg) => {

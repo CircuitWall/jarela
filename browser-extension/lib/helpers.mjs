@@ -1,49 +1,28 @@
-// Pure helpers shared between the content script and unit tests.
-//
-// The content script imports this module at runtime via
-// `chrome.runtime.getURL("lib/helpers.mjs")`, so it is a single source of
-// truth. Vitest also imports it directly for the test suite. Keep it free
-// of `chrome.*` API calls and DOM-shape assumptions beyond the duck-typed
-// element interface buildCssSelector accepts.
+// Pure helpers shared by the content script, the service worker and the unit
+// tests (content.js imports this via `chrome.runtime.getURL`). No chrome.* here.
 
-// Build a CSS selector path from an element up to either an ancestor with
-// an id or the document root. Heuristics:
-//   - If the element has an id, just use `#id` and stop.
-//   - Walk up via parentElement, accumulating `tag` segments.
-//   - Disambiguate same-tag siblings with :nth-of-type.
-//   - Add a single class disambiguator if it's the *only* non-tag info we
-//     have for this segment (helps server-side display, not required for
-//     correctness — the path is for the agent's reading, not for re-finding
-//     the element later).
-//
-// The element shape: { tagName, id, classList (array-like), parentElement,
-// _prev (array of prior-sibling tag names), _next (array of later-sibling
-// tag names) }. Production DOM Elements satisfy this shape via standard
-// properties; tests pass plain objects.
+// CSS selector path from an element up to an ancestor with an id or the root:
+// same-tag siblings get :nth-of-type, a lone leaf class is kept for
+// legibility. The path is for the agent to read, not to re-find the element.
+// Tests pass plain objects with `_prev` / `_next` sibling tag-name arrays.
 export function buildCssSelector(el) {
   if (!el) return "";
   if (el.id) return `#${el.id}`;
   const segments = [];
-  let cur = el;
-  let stoppedAtId = false;
-  while (cur && !stoppedAtId) {
+  for (let cur = el; cur; cur = cur.parentElement) {
     if (cur.id) {
       segments.unshift(`#${cur.id}`);
-      stoppedAtId = true;
       break;
     }
     let segment = (cur.tagName ?? "").toLowerCase();
-    const sameTagBefore = countSameTag(cur._prev ?? prevSiblingsOf(cur), cur.tagName);
-    const sameTagAfter = countSameTag(cur._next ?? nextSiblingsOf(cur), cur.tagName);
+    const sameTagBefore = countSameTag(cur._prev ?? siblingTags(cur, "previousElementSibling"), cur.tagName);
+    const sameTagAfter = countSameTag(cur._next ?? siblingTags(cur, "nextElementSibling"), cur.tagName);
     if (sameTagBefore + sameTagAfter > 0) {
       segment += `:nth-of-type(${sameTagBefore + 1})`;
     } else if (cur.classList && cur.classList.length === 1 && segments.length === 0) {
-      // Anchor the leaf with its single class for legibility. Skip when
-      // there are multiple classes — picking the "right" one is guesswork.
       segment += `.${cur.classList[0]}`;
     }
     segments.unshift(segment);
-    cur = cur.parentElement;
   }
   return segments.join(" > ");
 }
@@ -51,31 +30,16 @@ export function buildCssSelector(el) {
 function countSameTag(siblings, tagName) {
   if (!siblings || !tagName) return 0;
   const target = tagName.toUpperCase();
-  let n = 0;
-  for (const t of siblings) {
-    if ((t ?? "").toUpperCase() === target) n++;
-  }
-  return n;
+  return siblings.filter((t) => (t ?? "").toUpperCase() === target).length;
 }
 
-// DOM-flavoured fallbacks: when running in the content script against a
-// real Element, `_prev` / `_next` aren't defined; we walk the live sibling
-// chain instead. Tests inject `_prev` / `_next` directly to bypass this.
-function prevSiblingsOf(el) {
+function siblingTags(el, direction) {
   const out = [];
-  let s = el?.previousElementSibling;
-  while (s) { out.unshift(s.tagName); s = s.previousElementSibling; }
-  return out;
-}
-function nextSiblingsOf(el) {
-  const out = [];
-  let s = el?.nextElementSibling;
-  while (s) { out.push(s.tagName); s = s.nextElementSibling; }
+  for (let s = el?.[direction]; s; s = s[direction]) out.push(s.tagName);
   return out;
 }
 
-// Build the request payload, omitting absent optional fields so the
-// server's zod `optional()` validators don't reject explicit nulls.
+// Omit absent optional fields so the server's zod `optional()` accepts them.
 export function composePayload({ url, title, selector, tagName, text, capturedAt, screenshot, screenshotMediaType }) {
   const p = { url, text, capturedAt };
   const t = typeof title === "string" ? title.trim() : "";
@@ -89,4 +53,19 @@ export function composePayload({ url, title, selector, tagName, text, capturedAt
     }
   }
   return p;
+}
+
+// Crop a region of a decoded image to base64 (null when no 2d context).
+// Encodes in chunks so large images don't exhaust the call stack.
+export async function cropBitmapToBase64(bitmap, x, y, w, h, type) {
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
+  const bytes = new Uint8Array(await (await canvas.convertToBlob({ type })).arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
 }

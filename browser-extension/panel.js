@@ -43,10 +43,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   void render();
 });
 
-// A port whose lifetime IS the panel's lifetime. The service worker uses it
-// to decide whether ambient surroundings may be pushed to the app; when the
-// panel closes the port disconnects and the push stops. Nothing is ever sent
-// over it — only connect/disconnect matter.
+// Its lifetime is the panel's: the SW pushes ambient surroundings only while
+// it is connected. Nothing is sent over it.
 chrome.runtime.connect({ name: "jarela-sidepanel" });
 
 void render();
