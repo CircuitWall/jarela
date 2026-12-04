@@ -17,6 +17,66 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.14.0
+
+From 3.13.1 · 2026-12-04
+
+### Tools
+
+- `claude_delegate_status` — changed; description changed
+- `get_integration_setup` — changed; description changed
+- `list_integrations` — changed; description changed
+- `list_reaction_scripts` — changed; description changed
+- `schedule_mcp_watcher` — added; params added: `args`, `async_run`, `deadline_ms`, `every_seconds`, `label`, `reaction_kind`, `reaction_prompt`, `reaction_script`, `reaction_script_args`, `silent`, `stream`, `tool`; now required: `every_seconds`, `label`, `tool`
+- `schedule_watcher` — changed; description changed
+
+### Prompts
+
+- `static.harness.builtin:default.capabilities` — changed (`lib/agents/harness/presets.ts`)
+
+    ```diff
+    + - Use `schedule_task` for clock/time requests, `schedule_watcher` for changes in built-in-served state, and `schedule_mcp_watcher` for changes in MCP-served state.
+    - - Use `schedule_task` for clock/time requests and `schedule_watcher` for change-detection requests.
+    ```
+
+- `static.skill.jarela-operations` — changed (`lib/skills/builtins/jarela-operations/SKILL.md`)
+
+    ```diff
+    + time from `schedule_watcher` for changes detected by polling a built-in
+    + read-only tool, and `schedule_mcp_watcher` for changes in an MCP tool that
+    + is enabled for this agent. MCP polling repeats the call every interval, so
+    + only watch repeat-safe MCP tools.
+    - time from `schedule_watcher` for changes detected by polling a built-in tool.
+    ```
+
+- `system.Enabled tools` — changed (`lib/agents/prepare/system-prompt.ts`)
+
+    ```diff
+    + You can execute the 120 tool(s) listed below directly, plus 0 further permitted tool(s) through invoke_tool. 169 known tool(s) are not enabled for this agent; 0 known tool(s) are globally unavailable.
+    + - Basic > Schedule > schedule_mcp_watcher: write/builtin/enabled reason=basic_default
+    - You can execute the 119 tool(s) listed below directly, plus 0 further permitted tool(s) through invoke_tool. 169 known tool(s) are not enabled for this agent; 0 known tool(s) are globally unavailable.
+    ```
+
+- `system.Host UI capabilities (Jarela)` — changed (`lib/agents/prepare/system-prompt.ts`)
+
+    ```diff
+    + - Use `schedule_task` for clock/time requests, `schedule_watcher` for changes in built-in-served state, and `schedule_mcp_watcher` for changes in MCP-served state.
+    - - Use `schedule_task` for clock/time requests and `schedule_watcher` for change-detection requests.
+    ```
+
+### Commits
+
+- feat(watchers): add mcp-backed diff watchers
+- test(tools): fix flaky async wallclock progress test
+- chore(cleanup): remove dead code and fix stale comments
+- fix(installer): prevent silent install loss and record outcomes
+- fix(db): run database compaction out-of-process on node:sqlite
+- test(stores): avoid a real-looking token in the secret scanner
+- feat(integrations): expose credential health in status
+- feat(delegation): expose live delegate progress and a bounded step tail
+- feat(health): add build identity to health and a stale-build banner
+- fix(security): prevent screen lock deadlock on pin-less installs
+
 ## 3.13.1
 
 From 3.13.0 · 2026-12-02

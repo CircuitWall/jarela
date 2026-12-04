@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-04
+
+### Added
+
+- health: Add build identity to health and a stale-build banner
+- delegation: Expose live delegate progress and a bounded step tail
+- integrations: Expose credential health in status
+- watchers: Add mcp-backed diff watchers
+
+### Fixed
+
+- security: Prevent screen lock deadlock on pin-less installs
+- db: Run database compaction out-of-process on node:sqlite
+- installer: Prevent silent install loss and record outcomes
+
+### Changed
+
+- stores: Avoid a real-looking token in the secret scanner
+- cleanup: Remove dead code and fix stale comments
+- tools: Fix flaky async wallclock progress test
+
 ## [3.13.1] - 2026-12-02
 
 ### Fixed
