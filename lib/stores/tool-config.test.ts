@@ -11,6 +11,7 @@ const {
   setToolConfig,
   deleteToolConfig,
   describeToolConfig,
+  applyToolConfig,
 } = await import("./tool-config");
 
 afterAll(() => {
@@ -113,6 +114,22 @@ describe("tool-config store", () => {
       expect(desc.find((d) => d.key === "timeout_ms")!.value).toBe("3000");
       expect(desc.find((d) => d.key === "base_url")!.value).toBeNull();
       deleteToolConfig("emptytool", "timeout_ms");
+    });
+  });
+
+  describe("applyToolConfig", () => {
+    it("sets, updates and clears several slots together", () => {
+      setToolConfig("mytool", "timeout_ms", "100");
+      applyToolConfig("mytool", { base_url: "https://api.example.com", timeout_ms: "" });
+      expect(getToolConfig("mytool", "base_url")).toBe("https://api.example.com");
+      expect(getToolConfig("mytool", "timeout_ms")).toBeNull();
+    });
+
+    it("applies nothing when one entry is invalid", () => {
+      setToolConfig("mytool", "timeout_ms", "100");
+      expect(() => applyToolConfig("mytool", { base_url: "https://api.example.com", timeout_ms: "", "bad key!": "x" })).toThrow(/invalid config key/);
+      expect(getToolConfig("mytool", "base_url")).toBeNull();
+      expect(getToolConfig("mytool", "timeout_ms")).toBe("100");
     });
   });
 });
