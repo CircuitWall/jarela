@@ -23,6 +23,7 @@ import {
   type IntegrationCategory,
 } from "@/lib/stores/integrations";
 import { getStoredOAuthToken as getStoredCopilotOAuthToken } from "@/lib/providers/github-copilot-auth";
+import { listModelConfigs } from "@/lib/stores/model-config";
 import { getClaudeCodeConfig } from "@/lib/tools/delegation/claude-code-config";
 import { getCodexConfig, resolveCodexLaunch } from "@/lib/tools/delegation/codex-delegate";
 import { readJsonResponse } from "@/lib/utils/http-json";
@@ -266,6 +267,11 @@ export async function probeICloud(): Promise<HealthResult> {
 
 export async function probeGithubCopilot(): Promise<HealthResult> {
   const oauth = getStoredCopilotOAuthToken();
+  // The sign-in can only be managed from a Copilot model's editor, so a token with no Copilot model is
+  // unreachable in the UI. Checking it would raise alerts nobody can act on.
+  if (oauth && !listModelConfigs().some((cfg) => cfg.provider === "github-copilot")) {
+    return unconfigured("A GitHub Copilot sign-in is stored but no Copilot model uses it. Add a Copilot model, or sign out from its editor.");
+  }
   if (oauth) {
     try {
       const res = await probeFetch("https://api.github.com/copilot_internal/v2/token", {

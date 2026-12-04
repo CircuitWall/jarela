@@ -11,6 +11,7 @@ process.on("exit", () => {
 
 const { saveIntegration, deleteIntegration, clearDynamicIntegrations } = await import("@/lib/stores/integrations");
 const { createCredential } = await import("@/lib/stores/credentials");
+const { upsertModelConfig, listModelConfigs, deleteModelConfig } = await import("@/lib/stores/model-config");
 const { storeOAuthToken, clearStoredOAuthToken } = await import("@/lib/providers/github-copilot-auth");
 const {
   probeAtlassian, probeJiraAlign, probeGmail,
@@ -45,6 +46,7 @@ function wipe(): void {
     deleteIntegration(k);
   }
   clearStoredOAuthToken();
+  for (const cfg of listModelConfigs()) if (cfg.provider === "github-copilot") deleteModelConfig(cfg.name);
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.ANTHROPIC_AUTH_TOKEN;
   delete process.env.ANTHROPIC_BASE_URL;
@@ -756,10 +758,31 @@ describe("health probes", () => {
   });
 
   describe("github-copilot", () => {
+    // The sign-in is only managed from a Copilot model's editor, so it counts as configured only while a Copilot model exists.
+    const addCopilotModel = () => upsertModelConfig("copilot-test", "github-copilot", "gpt-4o", {}, false);
+
     it("unconfigured when no oauth token and no PAT", async () => {
       expect((await probeGithubCopilot()).status).toBe("unconfigured");
     });
+    it("ignores a stored sign-in that no Copilot model uses, without calling GitHub", async () => {
+      storeOAuthToken("gho_orphaned");
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const r = await probeGithubCopilot();
+      expect(r.status).toBe("unconfigured");
+      expect(String(r.error)).toMatch(/no Copilot model/i);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+    it("stops failing once the last Copilot model is deleted", async () => {
+      addCopilotModel();
+      storeOAuthToken("gho_bad");
+      mockFetch(() => new Response("", { status: 401 }));
+      expect((await probeGithubCopilot()).status).toBe("auth_failed");
+      deleteModelConfig("copilot-test");
+      expect((await probeGithubCopilot()).status).toBe("unconfigured");
+    });
     it("oauth token: ok exchanges for session token", async () => {
+      addCopilotModel();
       storeOAuthToken("gho_xxx");
       mockFetch(() => jsonResponse({ token: "tok-abc", expires_at: "2030-01-01T00:00:00Z" }));
       const r = await probeGithubCopilot();
@@ -767,11 +790,13 @@ describe("health probes", () => {
       expect(r.detail?.auth).toBe("oauth");
     });
     it("oauth token: 401 auth_failed", async () => {
+      addCopilotModel();
       storeOAuthToken("gho_bad");
       mockFetch(() => new Response("", { status: 401 }));
       expect((await probeGithubCopilot()).status).toBe("auth_failed");
     });
     it("oauth token: 404 surfaces missing subscription", async () => {
+      addCopilotModel();
       storeOAuthToken("gho_xxx");
       mockFetch(() => new Response("", { status: 404 }));
       const r = await probeGithubCopilot();
@@ -788,6 +813,7 @@ describe("health probes", () => {
       expect(fetch).not.toHaveBeenCalled();
     });
     it("prefers OAuth token over PAT when both are present", async () => {
+      addCopilotModel();
       storeOAuthToken("gho_xxx");
       saveIntegration("github-copilot", { api_key: "ghp_xxx" });
       let firstUrl: string | null = null;
@@ -799,6 +825,7 @@ describe("health probes", () => {
       expect(firstUrl).toContain("/copilot_internal/v2/token");
     });
     it("network throw transient", async () => {
+      addCopilotModel();
       storeOAuthToken("gho_xxx");
       mockFetch(() => { throw new Error("ECONNRESET"); });
       expect((await probeGithubCopilot()).status).toBe("transient");
