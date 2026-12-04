@@ -17,6 +17,96 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.14.0
+
+From 3.13.1 · 2026-12-04
+
+### Tools
+
+- `claude_delegate_status` — changed; description changed
+- `get_integration_setup` — changed; description changed
+- `list_integrations` — changed; description changed
+- `list_reaction_scripts` — changed; description changed
+- `schedule_mcp_watcher` — added; params added: `args`, `async_run`, `deadline_ms`, `every_seconds`, `label`, `reaction_kind`, `reaction_prompt`, `reaction_script`, `reaction_script_args`, `silent`, `stream`, `tool`; now required: `every_seconds`, `label`, `tool`
+- `schedule_watcher` — changed; description changed
+
+### Prompts
+
+- `static.harness.builtin:default.capabilities` — changed (`lib/agents/harness/presets.ts`)
+
+    ```diff
+    + - Use `schedule_task` for clock/time requests, `schedule_watcher` for changes in built-in-served state, and `schedule_mcp_watcher` for changes in MCP-served state.
+    - - Use `schedule_task` for clock/time requests and `schedule_watcher` for change-detection requests.
+    ```
+
+- `static.skill.jarela-operations` — changed (`lib/skills/builtins/jarela-operations/SKILL.md`)
+
+    ```diff
+    + time from `schedule_watcher` for changes detected by polling a built-in
+    + read-only tool, and `schedule_mcp_watcher` for changes in an MCP tool that
+    + is enabled for this agent. MCP polling repeats the call every interval, so
+    + only watch repeat-safe MCP tools.
+    - time from `schedule_watcher` for changes detected by polling a built-in tool.
+    ```
+
+- `system.Enabled tools` — changed (`lib/agents/prepare/system-prompt.ts`)
+
+    ```diff
+    + You can execute the 120 tool(s) listed below directly, plus 0 further permitted tool(s) through invoke_tool. 169 known tool(s) are not enabled for this agent; 0 known tool(s) are globally unavailable.
+    + - Basic > Schedule > schedule_mcp_watcher: write/builtin/enabled reason=basic_default
+    - You can execute the 119 tool(s) listed below directly, plus 0 further permitted tool(s) through invoke_tool. 169 known tool(s) are not enabled for this agent; 0 known tool(s) are globally unavailable.
+    ```
+
+- `system.Host UI capabilities (Jarela)` — changed (`lib/agents/prepare/system-prompt.ts`)
+
+    ```diff
+    + - Use `schedule_task` for clock/time requests, `schedule_watcher` for changes in built-in-served state, and `schedule_mcp_watcher` for changes in MCP-served state.
+    - - Use `schedule_task` for clock/time requests and `schedule_watcher` for change-detection requests.
+    ```
+
+### Commits
+
+- fix(embeddings): avoid bundled url in worker path detection
+- build(deps): Bump @whiskeysockets/baileys from 7.0.0-rc14 to 7.0.0
+- build(deps): Bump the npm group across 1 directory with 14 updates
+- build(deps): Bump the docs group across 1 directory with 2 updates
+- fix(deps): bump cross-spawn to 8 and use its named spawn export
+- fix(ci): check dependabot titles against their own format
+- fix(deps): bump dompurify to 3.5.1 for the template bypass advisory
+- fix(stores): keep a custom harness delete all or nothing
+- fix(stores): keep integration saves and deletes all or nothing
+- fix(stores): keep the writable skill repo when a handoff fails
+- docs(adr): add a draft decision record for claiming trigger occurrences
+- fix(documents): keep old chunks when replacing a document fails
+- fix(extensions): keep tool config updates all-or-nothing
+- fix(memory): hide secret namespaces from general reads and embedding
+- fix(health): skip the copilot probe when no copilot model is configured
+- fix(agents): keep core tools bound under the provider tool cap
+- docs(cos): add retrospective rules from the structural experiment
+- docs(ui): require reuse of shared primitives before new markup
+- refactor(ui): add an inline message primitive and use it in 30 places
+- refactor(ui): add a field primitive and move 52 labelled controls
+- refactor(ui): keep the credential and secret screens untouched
+- refactor(ui): merge five avatar copies into one shared avatar
+- refactor(ui): add a checkbox primitive and use it in 27 places
+- refactor(ui): move outlined and text-only buttons onto variants
+- refactor(ui): add button variants and migrate matching raw buttons
+- refactor(core): merge thin wrapper modules into shared helpers
+- docs(adr): move the reduction decision record to number 0145
+- fix(bridges): keep the require helper a class member for webpack
+- fix(api): keep probe route catch text downstream patches match
+- fix(packages): restore error on non-json graph replies
+- docs(architecture): add reduction contract and retrospective
+- docs(architecture): document per-module shared helpers
+- refactor(platform): add shared oauth helpers and an env var builder
+- refactor(runtime): add shared wav and trigger outcome helpers
+- refactor(tools): add tool factories and drop redundant comments
+- refactor(stores): reuse sql helpers across more stores
+- refactor(agents): merge duplicated agent runtime helpers
+- refactor(client): reuse shared base interfaces in api types
+- refactor(components): reuse shared panel parts in settings and bridges
+- refactor(mcp): split upstream registry translation into helpers
+
 ## 3.13.1
 
 From 3.13.0 · 2026-12-02
