@@ -70,7 +70,10 @@ Brief → dispatch → supervise → verify → adapt → record → retrospect.
 
 - **Brief:** objective, context, expected output, scope, forbidden actions,
   and acceptance criteria a command can prove; `delegation_brief` preflights
-  it.
+  it. Start by listing the open improvements from earlier retrospectives
+  (`git grep -n 'Retrospective (framework improvement)' docs`) and say whether
+  this brief honors them. A brief for a coding-agent delegate also
+  meets [the requirements below](#brief-requirements-for-worktree-delegates).
 - **Dispatch:** call the host's delegate tool with the rendered prompt; record
   the id in the host's ledger.
 - **Supervise:** poll status; never re-dispatch a running delegate; stop a
@@ -116,6 +119,48 @@ The operations are portable; the dispatch mechanism is not.
 
 Never report a repository script as a `delegation_review` verdict, or a
 delegate's prose as a gate result.
+
+### Brief requirements for worktree delegates
+
+A brief for a delegate that edits code in its own worktree carries these. The
+evidence behind each is in the
+[2026-12-04 retrospective](./journal/2026-12-04-structural-experiment-retro.md).
+
+- **Base.** Name the base ref. The delegate's first evidence line is the
+  output of `git merge-base --is-ancestor <base> HEAD && echo contained`; the
+  base must be contained in the branch. `git rev-list --count <base>..HEAD`
+  counts commits ahead of the base and returns 0 for a stale branch, so it
+  proves nothing; the behind-count is `git rev-list --count HEAD..<base>` and
+  must be 0. The lead re-checks the merge base when the branch returns.
+- **Branch name.** Give a name the repo hooks accept. The harness default
+  (`worktree-agent-<id>`) fails the pre-commit hook, so delegates rename it by
+  hand.
+- **Blocked paths.** No scripted or bulk edit (sed, codemod, formatter) over a
+  path the coding agent's host permission rules block, such as credential or
+  secret files. The file walker excludes them up front, and before the first
+  commit the author checks changed file names against the same patterns
+  (`git diff --name-only | grep -iE 'credential|secret'`). A blocked path that
+  changed is restored from the base without reading it, in its own commit, and
+  recorded. Per-command deny rules do not stop a script, and the rule binds the
+  lead too.
+- **Counter-metric.** When the brief scores structure (ports opened,
+  base-class share), it also carries the user's intent as a counter-metric a
+  command can compute, such as net source lines or duplicated windows. Each
+  delegate reports both numbers, and so does the run.
+
+## Checks and concurrency
+
+- Delegates run scoped checks: typecheck, lint, and the tests of their module
+  and its importers. A change that crosses the client and server bundle
+  boundary also needs a build, and the lead schedules builds so only one runs
+  at a time.
+- The lead runs the full suite, the build, and the check that a downstream
+  product's source patches still match, once, on the integrated result.
+  Per-delegate evidence never substitutes for that gate.
+- A count that justifies a decision needs a positive control (a known change it
+  must detect) or a known-answer check before "empty" or "zero" is trusted.
+- A check that reads an installed copy checks that copy, not the candidate;
+  run it against an archive of the branch.
 
 ## Self-adaptation
 
@@ -209,6 +254,14 @@ End with exactly one outcome:
 3. **A recorded no-finding.** `retrospective: no_finding` plus what was
    checked. A clean run is a valid result, not an empty step.
 
+An improvement names an owner and the tracked artifact it lives in: an issue,
+a PR, or a doc change. A line in a run's decision log is not an artifact. A
+proposal recorded in `docs/feature-contracts/codebase-reduction.json` with an
+owner but no artifact was never made, and the gap it described recurred in a
+later run. The
+next run's brief step starts from the open improvements (see
+[The loop](#the-loop)).
+
 A finding without evidence is a hypothesis. A retrospective that expands the
 current task's scope is a scope change, not an improvement. The retrospective
 does not replace the task's verdict or the deterministic gate.
@@ -262,4 +315,5 @@ lesson — use a writable skill repo or the agent's instruction.
   port is accepted only when the same cases produce the same verdicts.
 - A retrospective ends in a scoped framework improvement, a doctrine change,
   or a recorded no-finding; a no-finding names what was checked. An
-  improvement cites the run evidence and the check that now covers it.
+  improvement cites the run evidence, the check that now covers it, and its
+  owner and tracked artifact.

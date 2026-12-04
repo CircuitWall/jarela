@@ -31,7 +31,10 @@ scope → contract → critique → freeze → interface-first landing
    owned files and must report evidence.
 6. **Review.** Run the module review protocol on the combined diff, plus one
    integration review for the seams.
-7. **Gates.** Run the deterministic gates on the final tree.
+7. **Gates.** Run the deterministic gates on the final tree. The lead runs the
+   full suite, the build, and any check that a downstream product's source
+   patches still match, once, on the integrated result; per-module evidence
+   does not substitute for them.
 
 ## Contract format
 
@@ -157,6 +160,11 @@ implementer must:
 The packet format matches the `delegate_to_agent` handoff shape used by the
 runtime: task, context, expected output, and validation criteria.
 
+When a packet goes to a delegate in its own worktree, the dispatching brief
+adds the base ref, a branch name the hooks accept, the blocked-path rule, and a
+counter-metric for any structural score. See
+[CHIEF_OF_STAFF.md](./CHIEF_OF_STAFF.md#brief-requirements-for-worktree-delegates).
+
 ## Ownership and sequencing
 
 - **One interface owner.** The lead owns `shared` and cross-module interfaces.
@@ -197,8 +205,10 @@ The contract, gate, packets, and dispatch are part of the reviewed system:
   evidence and a check that would catch the gap next time, (2) a doctrine
   change to this document, the loop, the skill, or the gates, or (3) a
   recorded no-finding naming what was checked. A clean run is a valid result.
-- **Validation:** an improvement cites the run evidence and names the command
-  or review check that now covers it; a no-finding names the checks performed.
+- **Validation:** an improvement cites the run evidence, names the command or
+  review check that now covers it, and names its owner and the tracked artifact
+  (issue, PR, or doc change) it lives in; a no-finding names the checks
+  performed.
 
 Do not fold a framework finding into the feature's scope. A finding without
 evidence is a hypothesis; route it to a follow-up change.

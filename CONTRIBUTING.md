@@ -130,6 +130,16 @@ These rules are executable, not advisory: `.githooks/pre-commit` checks the
 topic branch, `.githooks/commit-msg` checks the commit message, and CI checks
 pull request titles plus post-merge commit subjects on `main`.
 
+Do not bypass the hooks (`core.hooksPath`, `--no-verify`) to get past an
+unrelated failure: bypassed commits skip the subject check, and invalid
+subjects then surface only after the fact. If you must bypass, run
+`node scripts/check-git-conventions.mjs --range origin/main..HEAD` before
+pushing. Run `node scripts/check-git-conventions.mjs --subject "<pr title>"
+--label pr-title` before `gh pr create`. If the "Commit and PR conventions"
+check fails on a title, fixing the title and re-running the failed job did not
+help, because the re-run kept the old title (see "Re-run jobs" below); closing
+and reopening the PR produced a fresh run that passed.
+
 CI exempts Dependabot-authored PR titles and commits from the 72-character cap;
 Dependabot does not truncate grouped titles and generated dependencies can
 exceed any fixed limit. Every format rule still applies to Dependabot subjects.
