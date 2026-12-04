@@ -47,17 +47,26 @@ source per tick so a newly added source cannot block the scheduler for minutes.
 Deleted files are removed only when the walk was **not** truncated by
 `docMaxFilesPerSource`; a truncated walk must never delete rows it did not see.
 
-### 3. Chunk, then embed best-effort
+### 3. Replace atomically, then embed best-effort
 
-[chunkAndEmbedDocument](./indexer.ts) chunks text, inserts all chunks with a NULL
-embedding in one transaction, then calls `embedBestEffort` from the embeddings
-module. Vectors and the producing `embedding_model_signature` are persisted
-together; terminal per-input failures are recorded with `embed_failed_at` and
+Replacing a document's content is one `withDbTransaction`: the row update
+(hash, mtime, size), the old-chunk delete, and the new-chunk insert commit
+together, so a failure keeps the previous row, hash, and chunks and the next
+scan retries. [upsertLocalDocument](./indexer.ts) and
+[upsertRemoteDocument](./remote/upsert.ts) chunk first (`chunkText`, CPU only),
+open the transaction around the row write plus `replaceDocumentChunks`
+(synchronous, no IO), and call `embedInsertedChunks` after it commits. Never
+write the hash before the chunks are in, and never put embedding or file reads
+inside the transaction. Chunks are inserted with a NULL embedding; vectors and
+the producing `embedding_model_signature` are persisted together afterwards;
+terminal per-input failures are recorded with `embed_failed_at` and
 `embed_error` so later sweeps stop resubmitting them. Unembedded chunks remain
 searchable by substring until a later backfill or an explicit reindex.
 `backfillDocumentEmbeddings` reads unembedded chunks through the read pool,
 excluding terminal failures. The source row gets a composite error when any
 chunk failed, so the Documents panel can surface degraded semantic search.
+Remote items whose content is unchanged are not re-visited for missing vectors
+by the scheduled sync; only the manual reindex route backfills them.
 
 ### 4. Search, scoring, and the exclusion policy
 
@@ -112,6 +121,8 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
   expensive to embed; add the pattern to `isSkippedFileName` instead.
 - **Deleting during a truncated walk.** The walk did not see the whole source;
   absence from the list is not evidence of deletion.
+- **Writing the new hash before the new chunks.** A crash between the two left a
+  document the next scan skipped as unchanged, with no chunks.
 - **Re-embedding unchanged content.** Compare mtime/size and the content hash
   first; touching a OneDrive file must not re-embed it.
 - **Reading corpus tables on the writer in a request path.** A 43k-document
@@ -127,7 +138,7 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
 
 | Concern | Files |
 | --- | --- |
-| Walk, change detection, chunk+embed, sweep | [indexer.ts](./indexer.ts), [indexer.test.ts](./indexer.test.ts) |
+| Walk, change detection, chunk+embed, sweep | [indexer.ts](./indexer.ts), [indexer.test.ts](./indexer.test.ts), [atomic-replace.test.ts](./atomic-replace.test.ts) |
 | Single-file watcher path | [reindex-local-file.ts](./reindex-local-file.ts), [reindex-local-file.test.ts](./reindex-local-file.test.ts) |
 | Chunking and vector codec | [chunker.ts](./chunker.ts), [embedding-codec.ts](./embedding-codec.ts), [embedding-codec.test.ts](./embedding-codec.test.ts) |
 | Search and exclusion policy | [search.ts](./search.ts), [search.test.ts](./search.test.ts), [recall-policy.ts](./recall-policy.ts) |
@@ -144,6 +155,9 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
 - Cover truncated sweeps (no deletion), unchanged content (no re-embed), changed
   content (chunk replacement), and the 50-file per-tick cap
   ([indexer.test.ts](./indexer.test.ts)).
+- Cover atomic replacement: inject a chunk-insert failure with a SQLite trigger and
+  assert the old row, hash, and chunks survive and the next scan retries, for local
+  and remote documents ([atomic-replace.test.ts](./atomic-replace.test.ts)).
 - Cover terminal versus retryable embed failures, backfill of unembedded chunks,
   and the source-level composite error.
 - Cover topic exclusion with a matching signature, a mismatched dimension, and a
@@ -164,6 +178,8 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
 - [ ] Truncated sweeps never delete; deleted files are removed only after a
       complete walk.
 - [ ] Unchanged content is touched, not re-chunked or re-embedded.
+- [ ] Row update, chunk delete, and chunk insert share one `withDbTransaction`;
+      chunking runs before it and embedding after it.
 - [ ] Chunk vectors store their model signature; topic exclusion fails closed on
       an unprovable vector.
 - [ ] Per-tick file caps and size caps bound new-source work; embed failures are

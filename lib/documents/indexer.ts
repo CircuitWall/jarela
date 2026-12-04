@@ -17,7 +17,7 @@ import {
   markSourceScanned,
   type DocumentSourceRow,
 } from "@/lib/stores/document-sources";
-import { chunkText } from "./chunker";
+import { chunkText, type Chunk } from "./chunker";
 import { encodeEmbedding } from "./embedding-codec";
 import { refreshDocumentSourceStats } from "./source-stats-cache";
 import { isRemoteKind, runRemoteSource, sourceRunError, type RemoteIndexStats } from "./remote";
@@ -339,7 +339,13 @@ export async function indexSource(
   return stats;
 }
 
-/** Upsert one local document row and its chunks; shared with the watcher path. */
+/**
+ * Upsert one local document row and replace its chunks; shared with the
+ * watcher path. The row update, old-chunk delete, and new-chunk insert commit
+ * as one transaction, so a failure leaves the previous row, hash, and chunks
+ * intact and the next scan retries. Chunking runs before the transaction and
+ * embedding after it.
+ */
 export async function upsertLocalDocument(
   sourceId: string,
   f: FileEntry,
@@ -349,56 +355,53 @@ export async function upsertLocalDocument(
 ): Promise<{ chunks: number; embedded: number; embedError: string | null }> {
   const db = getDb();
   const t = new Date().toISOString();
-  const docId = existingId ?? randomUUID();
+  const chunks = chunkText(text);
 
-  // The sweep and a mid-sweep watcher firing can both see "no existing row"
-  // and race to INSERT the same (source_id, path). REPLACE INTO is unsafe
-  // (ON DELETE CASCADE would drop every chunk on each call), so insert with
-  // ON CONFLICT DO NOTHING; on a lost race adopt the winner's id and
-  // overwrite it so the latest content still wins.
-  let replaceId = existingId;
-  if (!replaceId) {
-    const info = db.prepare(
-      `INSERT INTO documents
-       (id, source_id, path, rel_path, mtime_ms, size_bytes, content_hash, last_indexed_at, chunk_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-       ON CONFLICT(source_id, path) DO NOTHING`,
-    ).run(docId, sourceId, f.abs, f.rel, f.mtime_ms, f.size, hash, t);
-    if (info.changes === 0) {
-      replaceId = (db.prepare("SELECT id FROM documents WHERE source_id=? AND path=?")
-        .get(sourceId, f.abs) as { id: string } | undefined)?.id;
+  const chunkIds = withDbTransaction(() => {
+    const docId = existingId ?? randomUUID();
+    // The sweep and a mid-sweep watcher firing can both see "no existing row"
+    // and race to INSERT the same (source_id, path). REPLACE INTO is unsafe
+    // (ON DELETE CASCADE would drop every chunk on each call), so insert with
+    // ON CONFLICT DO NOTHING; on a lost race adopt the winner's id and
+    // overwrite it so the latest content still wins.
+    let replaceId = existingId;
+    if (!replaceId) {
+      const info = db.prepare(
+        `INSERT INTO documents
+         (id, source_id, path, rel_path, mtime_ms, size_bytes, content_hash, last_indexed_at, chunk_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT(source_id, path) DO NOTHING`,
+      ).run(docId, sourceId, f.abs, f.rel, f.mtime_ms, f.size, hash, t);
+      if (info.changes === 0) {
+        replaceId = (db.prepare("SELECT id FROM documents WHERE source_id=? AND path=?")
+          .get(sourceId, f.abs) as { id: string } | undefined)?.id;
+      }
     }
-  }
-  if (replaceId) {
-    // The race winner's row already has this path, so setting it is a no-op there.
-    db.prepare(
-      `UPDATE documents
-       SET path=?, rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
-       WHERE id=?`,
-    ).run(f.abs, f.rel, f.mtime_ms, f.size, hash, t, replaceId);
-    db.prepare("DELETE FROM document_chunks WHERE document_id=?").run(replaceId);
-  }
+    if (replaceId) {
+      // The race winner's row already has this path, so setting it is a no-op there.
+      db.prepare(
+        `UPDATE documents
+         SET path=?, rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
+         WHERE id=?`,
+      ).run(f.abs, f.rel, f.mtime_ms, f.size, hash, t, replaceId);
+    }
+    return replaceDocumentChunks(replaceId ?? docId, chunks);
+  });
 
-  return chunkAndEmbedDocument(replaceId ?? docId, text, f.rel);
+  return embedInsertedChunks(chunkIds, chunks);
 }
 
 /**
- * Chunk a document's text, persist the chunks, and best-effort embed them.
- * Shared by the local sweep, watcher firings, and remote upserts. Returns
- * counts so callers can aggregate embed failures up to the source row.
+ * Replace a document's chunks with `chunks` (embedding NULL) and set
+ * `chunk_count`. Synchronous and free of IO so callers run it inside the same
+ * `withDbTransaction` as their row write; a per-row commit of a few thousand
+ * inserts blocked the loop for ~1s per document. Embed afterwards with
+ * `embedInsertedChunks`. Shared by the local sweep, watcher firings, and
+ * remote upserts.
  */
-export async function chunkAndEmbedDocument(
-  documentId: string,
-  text: string,
-  _label: string,
-): Promise<{ chunks: number; embedded: number; embedError: string | null }> {
+export function replaceDocumentChunks(documentId: string, chunks: Chunk[]): string[] {
   const db = getDb();
-  const chunks = chunkText(text);
-  if (chunks.length === 0) {
-    db.prepare("UPDATE documents SET chunk_count=0 WHERE id=?").run(documentId);
-    return { chunks: 0, embedded: 0, embedError: null };
-  }
-
+  db.prepare("DELETE FROM document_chunks WHERE document_id=?").run(documentId);
   // Insert chunks without embeddings first: substring recall makes them
   // useful immediately, before the embed batch returns.
   const insertChunk = db.prepare(
@@ -407,17 +410,24 @@ export async function chunkAndEmbedDocument(
      VALUES (?, ?, ?, ?, ?, ?, NULL)`,
   );
   const chunkIds: string[] = [];
-  // One transaction for the whole chunk set: a per-row commit of a few
-  // thousand inserts blocked the loop for ~1s per document.
-  withDbTransaction(() => {
-    for (let i = 0; i < chunks.length; i++) {
-      const id = randomUUID();
-      chunkIds.push(id);
-      insertChunk.run(id, documentId, i, chunks[i].text, chunks[i].start_offset, chunks[i].end_offset);
-    }
-    db.prepare("UPDATE documents SET chunk_count=? WHERE id=?").run(chunks.length, documentId);
-  });
+  for (let i = 0; i < chunks.length; i++) {
+    const id = randomUUID();
+    chunkIds.push(id);
+    insertChunk.run(id, documentId, i, chunks[i].text, chunks[i].start_offset, chunks[i].end_offset);
+  }
+  db.prepare("UPDATE documents SET chunk_count=? WHERE id=?").run(chunks.length, documentId);
+  return chunkIds;
+}
 
+/**
+ * Best-effort embed of chunks written by `replaceDocumentChunks`. Returns
+ * counts so callers can aggregate embed failures up to the source row.
+ */
+export async function embedInsertedChunks(
+  chunkIds: string[],
+  chunks: Chunk[],
+): Promise<{ chunks: number; embedded: number; embedError: string | null }> {
+  if (chunks.length === 0) return { chunks: 0, embedded: 0, embedError: null };
   const { embedded, error } = await embedChunks(chunkIds, chunks.map((c) => c.text));
   return { chunks: chunks.length, embedded, embedError: error };
 }
