@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { Search } from "lucide-react";
 import { useState } from "react";
@@ -70,14 +71,13 @@ export function SearchProbe({ onSearch, onExclude }: Props) {
         Search a topic, then exclude matching documents from assistant retrieval across all indexed sources.
         Results are ranked and limited, not an exhaustive topic audit.
       </p>
-      <label className="flex gap-2 items-start text-xs text-fg-muted">
-        <input type="checkbox" checked={includeExcluded} disabled={searching} onChange={(e) => {
+      <Checkbox align="start" checked={includeExcluded} disabled={searching} onChange={(e) => {
           setIncludeExcluded(e.target.checked);
           setHits([]);
           setSearched(false);
-        }} />
+        }}>
         Include excluded content for this preview only. This does not authorize the assistant to retrieve it.
-      </label>
+      </Checkbox>
       <p className="text-xs text-fg-faint">The search query uses your embedding provider; preview excerpts are displayed here, not sent to the chat model.</p>
       <div className="flex gap-2">
         <input

@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useState } from "react";
 import type { AgentConfig, AgentConfigIn, ModelConfig } from "@/api/types";
 import { useAppContext } from "@/contexts/AppContext";
@@ -47,15 +48,9 @@ export function AgentEditor({ agent, models, onSave, onClose }: Props) {
           saving={saving}
           canSave={!agent || dirty || !settled}
           start={(
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                className="rounded border-border"
-                checked={form.isDefault}
-                onChange={(e) => form.setIsDefault(e.target.checked)}
-              />
+            <Checkbox checked={form.isDefault} onChange={(e) => form.setIsDefault(e.target.checked)}>
               <span className="text-xs text-fg-subtle">Set as default agent</span>
-            </label>
+            </Checkbox>
           )}
         />
       )}

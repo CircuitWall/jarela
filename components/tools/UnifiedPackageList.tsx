@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CollapseChevron } from "@/components/ui/CollapseChevron";
@@ -556,15 +557,9 @@ function PackageListRow({
         </div>
         <div className="flex items-center gap-2 shrink-0 pt-0.5">
           {onToggleEnabled ? (
-            <label className="text-[11px] text-fg-faint flex items-center gap-1 select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(row.enabled)}
-                disabled={busy}
-                onChange={() => void onToggleEnabled()}
-              />
+            <Checkbox checked={Boolean(row.enabled)} disabled={busy} onChange={() => void onToggleEnabled()}>
               enabled
-            </label>
+            </Checkbox>
           ) : isAlwaysOn(row) ? (
             <span
               className="text-[11px] text-fg-faint flex items-center gap-1"

@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useRef, useState } from "react";
 import type { AgentConfig, AgentConfigIn, ModelConfig } from "@/api/types";
 import { api } from "@/api/client";
@@ -112,10 +113,9 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
           </Select>
         </label>
       )}
-      <label className="control-tap flex min-h-11 cursor-pointer items-center gap-2 text-xs text-fg-muted">
-        <input type="checkbox" className="rounded border-border" checked={displayedAgent.voice_enabled} onChange={(event) => void save({ voice_enabled: event.target.checked })} />
+      <Checkbox className="control-tap min-h-11" checked={displayedAgent.voice_enabled} onChange={(event) => void save({ voice_enabled: event.target.checked })}>
         Enable voice
-      </label>
+      </Checkbox>
       <p className="text-[11px] leading-relaxed text-fg-faint">Voice requires a configured Google AI integration for Gemini speech services.</p>
       <p className="text-[11px] leading-relaxed text-fg-faint">Saves for this agent across conversations. Model and strategy changes apply to new runs; they do not restart a running reply.</p>
       {saving && <p role="status" className="text-xs text-fg-muted">Saving agent settings...</p>}

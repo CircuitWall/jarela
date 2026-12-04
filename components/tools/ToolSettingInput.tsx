@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 export interface ToolSettingInputProps {
   label: string;
   hint?: string;
@@ -26,10 +27,9 @@ export function ToolSettingInput({ label, hint, required = false, type, value, o
 
   if (type === "boolean") {
     return (
-      <label className="flex items-center gap-2 cursor-pointer">
-        <input type="checkbox" checked={value === "true"} onChange={(e) => onChange(e.target.checked ? "true" : "false")} className="rounded" />
+      <Checkbox checked={value === "true"} onChange={(e) => onChange(e.target.checked ? "true" : "false")}>
         <span>{text}</span>
-      </label>
+      </Checkbox>
     );
   }
 

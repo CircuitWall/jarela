@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import { Shield } from "lucide-react";
@@ -167,10 +168,9 @@ export function SkillExecutionSettings() {
             <Button variant="secondary" size="sm" onClick={addTrust}>Add trust scope to draft</Button>
           </div>
           {policy.mode === "trusted_revisions" && policy.trusted_revisions.length > 0 && (
-            <label className="flex items-start gap-2 text-xs">
-              <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+            <Checkbox align="start" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)}>
               I trust these exact revisions to run without repeated prompts, with different valid inputs in the listed scopes.
-            </label>
+            </Checkbox>
           )}
           <button type="button" onClick={save}
             disabled={policy.mode === "trusted_revisions" && policy.trusted_revisions.length > 0 && !acknowledged}

@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -179,11 +180,9 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
       {message && <p role="status" className="mt-2 text-xs text-fg-muted">{message}</p>}
       <fieldset disabled={savedPolicy === null || busy} className="mt-3 space-y-3 disabled:opacity-50">
         <legend className="sr-only">Global advertisement generation settings</legend>
-        <label className="flex items-center gap-2 text-xs text-fg-muted">
-          <input type="checkbox" checked={policy.enabled}
-            onChange={(event) => editDraft({ enabled: event.target.checked })} />
+        <Checkbox checked={policy.enabled} onChange={(event) => editDraft({ enabled: event.target.checked })}>
           Enable advertisement generation globally
-        </label>
+        </Checkbox>
         <label className="block text-xs text-fg-muted">
           Generation model (explicit named selection)
           <select className={inputClass} value={selectedModelAvailable ? policy.model_config_name! : ""}
@@ -268,16 +267,9 @@ function AgentAdvertisementControls({ agentId, models }: { agentId: string; mode
       {busy && <p role="status" className="text-xs text-fg-muted">
         {busy === "refresh" ? "Loading advertisement status..." : busy === "regenerate" ? "Requesting regeneration..." : `Requesting ${busy}...`}
       </p>}
-      <label className="flex items-center gap-2 text-xs text-fg-muted">
-        <input
-          type="checkbox"
-          aria-label="Enable advertisement for this agent"
-          checked={enabled}
-          disabled={!snapshot || busy !== null}
-          onChange={(event) => { void run(event.target.checked ? "enable" : "disable"); }}
-        />
+      <Checkbox aria-label="Enable advertisement for this agent" checked={enabled} disabled={!snapshot || busy !== null} onChange={(event) => { void run(event.target.checked ? "enable" : "disable"); }}>
         Enable advertisement for this agent
-      </label>
+      </Checkbox>
       <p className="text-xs text-fg-muted">
         Enabling this agent&apos;s advertisement does not override the global generation setting.
       </p>

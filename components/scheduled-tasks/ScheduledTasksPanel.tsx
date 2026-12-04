@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { Calendar, Clock, Loader2, Play, Power, Repeat, Save, Trash2, X } from "lucide-react";
 import { PanelHeader } from "@/components/ui/PanelHeader";
@@ -330,15 +331,9 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
         )}
       </Row>
       <Row label="Enabled">
-        <label className="inline-flex items-center gap-1 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
-            className="accent-emerald-600"
-          />
+        <Checkbox checked={enabled} onChange={(e) => setEnabled(e.target.checked)}>
           <span className="text-[11px]">{enabled ? "active" : "paused"}</span>
-        </label>
+        </Checkbox>
       </Row>
       <Row label="Silent">
         <label className="inline-flex items-center gap-1 cursor-pointer" title="When silent: suppresses the task_completed notification AND tells the agent to reply only when something material surfaces (NO_REPLY answers are dropped). Errors still notify so failures aren't hidden. Firings remain visible in chat tagged 'scheduled' — use the filter toolbar to hide them.">

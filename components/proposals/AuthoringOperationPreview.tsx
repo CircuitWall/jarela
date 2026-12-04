@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useState } from "react";
 import { errorMessage } from "@/lib/utils/error";
 
@@ -25,9 +26,8 @@ export function AuthoringOperationPreview({ id, type, onReviewed }: {
   return <div className="space-y-2">
     <p className="text-amber-500">Approve this stage only. Tests and imports have full host access, NOT a sandbox. Local execution never grants installation or publication rights. Changes invalidate review.</p>
     <pre aria-label="Exact authoring operation" className="max-h-80 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(detail, null, 2)}</pre>
-    <label className="flex items-start gap-2">
-      <input type="checkbox" onChange={(event) => onReviewed(event.target.checked)} />
+    <Checkbox align="start" onChange={(event) => onReviewed(event.target.checked)}>
       I reviewed the exact source/diff, destination, evidence and effects and authorize only this operation.
-    </label>
+    </Checkbox>
   </div>;
 }

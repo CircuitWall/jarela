@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { ENV_CATEGORIES, type EnvCategory } from "@/lib/env/schema";
@@ -49,15 +50,9 @@ export function EnvVarsPanel() {
         <h2 className="text-sm font-medium text-fg">Runtime settings</h2>
         <span className="text-[10px] text-fg-faint">{rows.length} settings</span>
         <div className="flex-1" />
-        <label className="inline-flex items-center gap-1 text-[11px] text-fg-faint cursor-pointer">
-          <input
-            type="checkbox"
-            className="rounded border-border"
-            checked={showAdvanced}
-            onChange={(e) => setShowAdvanced(e.target.checked)}
-          />
+        <Checkbox checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)}>
           Show advanced (B/C tier)
-        </label>
+        </Checkbox>
         <div className="flex items-center gap-1 text-[11px]">
           <Search size={12} className="text-fg-faint" aria-hidden />
           <input
