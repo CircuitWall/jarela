@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Upload, Plus, Trash2, Shield, MapPin, Globe, Check, Copy } from "lucide-react";
@@ -128,7 +129,7 @@ export function ProfileEditor() {
         onDiscard={discardChanges}
         saveLabel="Save profile"
       />
-      {saved && !isDirty && <p role="status" className="text-xs text-emerald-500">Profile saved</p>}
+      {saved && !isDirty && <InlineMessage tone="success">Profile saved</InlineMessage>}
 
       <LocationSharing profile={profile} onChange={setProfile} />
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { useRef, useState } from "react";
@@ -85,7 +86,7 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
           ))}
         </Select>
       </Field>
-      {loading ? <p role="status" className="text-[11px] text-fg-faint">Loading models...</p> : modelsError ? (
+      {loading ? <InlineMessage>Loading models...</InlineMessage> : modelsError ? (
         <div className="space-y-1 text-xs text-fg-muted">
           <p role="alert">Could not load models: {modelsError}</p>
           <button type="button" onClick={() => void refresh()} className="control-tap min-h-11 underline">Retry loading models</button>
@@ -117,9 +118,9 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
       </Checkbox>
       <p className="text-[11px] leading-relaxed text-fg-faint">Voice requires a configured Google AI integration for Gemini speech services.</p>
       <p className="text-[11px] leading-relaxed text-fg-faint">Saves for this agent across conversations. Model and strategy changes apply to new runs; they do not restart a running reply.</p>
-      {saving && <p role="status" className="text-xs text-fg-muted">Saving agent settings...</p>}
+      {saving && <InlineMessage>Saving agent settings...</InlineMessage>}
       {error && <p role="alert" className="break-words text-xs text-fg-muted">Could not save settings: {error}</p>}
-      {!saving && saved && <p role="status" className="text-xs text-fg-muted">Agent settings saved.</p>}
+      {!saving && saved && <InlineMessage>Agent settings saved.</InlineMessage>}
     </fieldset>
   );
 }

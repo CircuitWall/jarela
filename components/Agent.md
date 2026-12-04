@@ -182,7 +182,7 @@ Common mappings:
 | Collapsible settings group | [SettingsCard.tsx](./ui/SettingsCard.tsx) `SettingsGroup`/`SettingsCard` | one-off bordered boxes |
 | Tabs | [SubTabBar.tsx](./ui/SubTabBar.tsx) | a custom tab list |
 | Status | [Badge.tsx](./ui/Badge.tsx), [StatusDot.tsx](./ui/StatusDot.tsx) | colored text |
-| Inline or panel feedback | [Notice.tsx](./ui/Notice.tsx), [PanelMessage.tsx](./ui/PanelMessage.tsx) | ad-hoc alert divs |
+| Inline or panel feedback | [InlineMessage.tsx](./ui/InlineMessage.tsx) for one line under a control, [Notice.tsx](./ui/Notice.tsx) for a boxed banner, [PanelMessage.tsx](./ui/PanelMessage.tsx) for a loading or empty line | a hand-colored `<p role="alert">` or ad-hoc alert divs |
 | Confirmation | `confirmAction()` + [ConfirmHost.tsx](./ui/ConfirmHost.tsx) | `window.confirm` |
 | Dialog or editor overlay | [Dialog.tsx](./ui/Dialog.tsx) + [DialogFooter.tsx](./ui/DialogFooter.tsx) | a new portal |
 | Sticky footer actions | [StickyActionBar.tsx](./ui/StickyActionBar.tsx) | a fixed-position bar |
@@ -291,7 +291,7 @@ post-success notification.
 - [ ] No persistence/server imports and no new direct `fetch`.
 - [ ] Controller owns async work; view stays presentational.
 - [ ] All four states render, including failed requests.
-- [ ] Shared Dialog/panel/header/Button/Checkbox primitives reused; no forked primitives or per-file button class constants.
+- [ ] Shared Dialog/panel/header/Button/Checkbox/Field/InlineMessage primitives reused; no forked primitives or per-file button class constants.
 - [ ] Colors, radius, spacing, focus, and motion come from tokens.
 - [ ] Destructive flows use `confirmAction()` and name the consequence.
 - [ ] Accessibility roles and labels are present for new controls.

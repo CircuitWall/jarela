@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
@@ -73,7 +74,7 @@ export function SkillRunner({ skills }: { skills: Skill[] }) {
           execution</Button
         >
       </div>
-      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
       {result !== null && <div role="status" className="text-xs">
         <p>Pending requests require approval in the selected agent&apos;s shared review banner. Pending is not success.</p>
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(result, null, 2)}</pre>

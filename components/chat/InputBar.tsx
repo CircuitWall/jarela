@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Mic, Paperclip, Send, Square, X, Check } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { uploadBinaryFile, uploadImageFile } from "@/api/client";
@@ -192,7 +193,7 @@ export function InputBar({ attachments, onAttachmentsChange, onSubmit, onQueue, 
           <Send size={16} />
         </button>
       </div>
-      {voiceError && <p className="mt-1 text-[11px] text-rose-500" role="alert">{voiceError}</p>}
+      {voiceError && <InlineMessage tone="error" className="mt-1">{voiceError}</InlineMessage>}
       {voiceSpeaking && !recording && !transcribing && <VoiceHint>Reading the reply — press Stop to interrupt and speak.</VoiceHint>}
       {recording && !voiceError && <VoiceHint>{paused ? "Paused — keep talking to continue, or tap cancel." : partial || "Listening…"}</VoiceHint>}
       {transcribing && !voiceError && <VoiceHint>Transcribing…</VoiceHint>}

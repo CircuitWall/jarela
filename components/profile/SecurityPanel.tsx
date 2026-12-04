@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useState } from "react";
@@ -49,7 +50,7 @@ export function SecurityPanel() {
         : "Your data is encrypted at rest with a key from the OS keychain or a local keyfile. Add a 6-digit PIN to require unlock on every launch."}
     >
       {okMsg && (
-        <p className="text-xs text-emerald-500 mb-2" role="status">{okMsg}</p>
+        <InlineMessage tone="success" className="mb-2">{okMsg}</InlineMessage>
       )}
 
       {mode === "idle" && (

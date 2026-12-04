@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { BarChart3, Bot, Brain, Calendar, ChevronDown, Settings, User, Wrench, type LucideIcon } from "lucide-react";
 import { useAppContext, type Tab } from "@/contexts/AppContext";
 import { useSettingsAttention } from "@/hooks/useSettingsAttention";
@@ -127,9 +128,9 @@ export function MenuPanel({ activeTab, open = true, onClose, onSetTab, activeAge
         <section key={activeAgent?.id} aria-labelledby="menu-selected-agent" className="hidden rounded-2xl border border-border/60 bg-surface-2/50 p-3 xl:block">
           <h2 id="menu-selected-agent" className="pb-3 text-[11px] font-semibold uppercase tracking-wide text-fg-faint">Selected agent</h2>
           {agentsError ? (
-            <p className="text-xs text-fg-muted" role="status">Could not load agent details: {agentsError}</p>
+            <InlineMessage>Could not load agent details: {agentsError}</InlineMessage>
           ) : agentsLoading && !activeAgent ? (
-            <p className="text-xs text-fg-faint" role="status">Loading agent details...</p>
+            <InlineMessage>Loading agent details...</InlineMessage>
           ) : activeAgent ? (
             <div className="min-w-0 space-y-3">
               <div className="flex min-w-0 items-center gap-3">
