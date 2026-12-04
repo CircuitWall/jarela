@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.14.1] - 2026-12-04
+
+### Fixed
+
+- ci: Allow the new node-tar advisories in the release audit
+
 ## [3.14.0] - 2026-12-04
 
 ### Added
