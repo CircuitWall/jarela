@@ -95,6 +95,14 @@ helpers; sensitive namespaces are centralized in
 `tool-config.ts` is intentionally plaintext and non-sensitive; do not copy that
 exception for values that carry secrets.
 
+Encryption at rest is not the whole rule: a decrypted secret must not leave
+through a general reader. In [memory.ts](./memory.ts), `listMemory` and
+`searchMemoryRows` never return a sensitive namespace, `assertMemoryExposable`
+is the guard any API route or model tool calls before `getMemory`, and
+`putMemory` never embeds a sensitive value. Only the typed store that owns a
+sensitive namespace calls `getMemory` on it. A new sensitive namespace goes in
+`SENSITIVE_MEMORY_NAMESPACES` and inherits all of this.
+
 ### 4. Decode tolerant JSON only where a fallback is sanctioned
 
 Use [app-settings-json.ts](./app-settings-json.ts) /
@@ -176,7 +184,7 @@ and review of the owning store's schema.
 - [ ] Row interfaces mirror SQL columns; domain conversion lives in named helpers.
 - [ ] Multi-statement writes use `withDbTransaction`; no network or filesystem IO inside.
 - [ ] Every value is bound; new filters and sorts are indexed.
-- [ ] Secrets are encrypted before binding and never logged.
+- [ ] Secrets are encrypted before binding and never logged, and no general list, search, or embed path returns or sends a sensitive namespace.
 - [ ] Growth is bounded and invalidation hooks fire on derived-data writes.
 - [ ] Deleting a row clears references to it stored in other rows' JSON columns
       (`tools`, `tool_credentials`, `delegate_targets`) inside the same transaction.

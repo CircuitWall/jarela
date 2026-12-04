@@ -25,13 +25,50 @@ function legacy(namespace: string, key: string, value: string) {
     VALUES (?,?,?,'2026-10-30T00:00:00.000Z','2026-10-30T00:00:00.000Z')`).run(namespace, key, value);
 }
 
-it("decrypts sensitive values for reads and lists without exposing ciphertext to callers", () => {
+it("decrypts sensitive values for the typed stores that own them, but never lists them", () => {
   const row = putMemory("tool-secrets", "synthetic", { value: "synthetic-only" });
   const stored = getDb().prepare("SELECT value FROM memory_store WHERE key='synthetic'").get();
   expect(stored?.value).toMatch(/^enc:v1:/);
   expect(getMemory(row.namespace, row.key)).toEqual(row);
-  expect(listMemory("tool-secrets")).toEqual([row]);
-  expect(listMemory()).toEqual([row]);
+  expect(listMemory()).toEqual([]);
+});
+
+it.each(["integrations", "github-copilot-auth", "tool-secrets", "agent-advertisements"])(
+  "refuses to list or search the %s namespace and hides its rows from unfiltered reads", async (namespace) => {
+    getDb().prepare(`INSERT INTO memory_store(namespace,key,value,created_at,updated_at)
+      VALUES (?,?,?,'2026-10-30T00:00:00.000Z','2026-10-30T00:00:00.000Z')`).run(namespace, "synthetic", encrypt('"synthetic-secret"'));
+    putMemory("facts", "visible", "synthetic visible");
+    expect(() => listMemory(namespace)).toThrow();
+    await expect(searchMemoryRows(namespace, "synthetic", 5)).rejects.toThrow();
+    expect(listMemory().map((r) => r.namespace)).toEqual(["facts"]);
+    expect(listMemory(undefined, "synthetic").map((r) => r.namespace)).toEqual(["facts"]);
+    expect((await searchMemoryRows(undefined, "synthetic", 5)).map((r) => r.namespace)).toEqual(["facts"]);
+  });
+
+it("never sends sensitive values to the embedding provider", async () => {
+  vi.mocked(embedOne).mockResolvedValue([0.5]);
+  putMemory("tool-secrets", "synthetic", "synthetic-secret-value");
+  putMemory("integrations", "synthetic", { token: "synthetic-secret-value" });
+  putMemory("facts", "synthetic", "synthetic ordinary value");
+  await vi.waitFor(() => expect(embedOne).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(embedOne).mock.calls[0][0]).toContain("synthetic ordinary value");
+  expect(upsertMemoryEmbedCache).not.toHaveBeenCalledWith("tool-secrets", expect.anything(), expect.anything(), expect.anything(), expect.anything());
+  expect(getDb().prepare("SELECT COUNT(*) AS n FROM memory_store WHERE embedding IS NOT NULL AND namespace<>'facts'").get()?.n).toBe(0);
+});
+
+it("drops a late embedding that belongs to an overwritten value", async () => {
+  let resolveFirst!: (vec: number[]) => void;
+  vi.mocked(embedOne)
+    .mockImplementationOnce(() => new Promise<number[]>((resolve) => { resolveFirst = resolve; }))
+    .mockResolvedValueOnce([0.9]);
+  putMemory("facts", "synthetic-race", "synthetic first");
+  const second = putMemory("facts", "synthetic-race", "synthetic second");
+  await vi.waitFor(() => expect(getDb().prepare("SELECT embedding FROM memory_store WHERE key='synthetic-race'").get()?.embedding).toBe("[0.9]"));
+  resolveFirst([0.1]);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(getDb().prepare("SELECT embedding FROM memory_store WHERE key='synthetic-race'").get()?.embedding).toBe("[0.9]");
+  expect(upsertMemoryEmbedCache).not.toHaveBeenCalledWith("facts", "synthetic-race", expect.anything(), [0.1], expect.anything());
+  expect(second.updated_at).toBeTruthy();
 });
 
 it("blocks derived advertisements and security-policy mutation through general memory", () => {

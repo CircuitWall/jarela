@@ -1,7 +1,7 @@
 import { queryAll, queryOne, runSql } from "./sql";
 import { embedOne, searchMemory, upsertMemoryEmbedCache, evictMemoryEmbedCache } from "@/lib/embeddings";
 import { encrypt, decryptIfNeeded } from "@/lib/crypto/envelope";
-import { isSensitiveMemoryNamespace } from "@/lib/crypto/sensitive";
+import { isSensitiveMemoryNamespace, SENSITIVE_MEMORY_NAMESPACES } from "@/lib/crypto/sensitive";
 import { isLegacyStructuredMemoryRaw, memorySearchText, parseStructuredMemory, type StructuredMemoryRecord } from "@/lib/memory/record";
 import { isSkillExecutionPolicySetting } from "@/lib/skills/execution-policy";
 import { isAdvertisementMemory } from "@/lib/agents/advertisement-contract";
@@ -74,20 +74,28 @@ export function getStoredMemoryValue(namespace: string, key: string): { value: s
   );
 }
 
-export function listMemory(namespace?: string, search?: string, limit = 50): MemoryRow[] {
+// General memory reads (API, agent tools, LangGraph store) never expose secrets. Sensitive
+// namespaces are read only through the typed store that owns them, which calls getMemory.
+export function assertMemoryExposable(namespace: string): void {
   if (namespace === "agent-advertisements") throw new Error("Use agent advertisement settings to inspect derived metadata");
-  let sql = MEM_COLS_SQL + " WHERE namespace<>? AND NOT(namespace=? AND (key=? OR key LIKE ?))";
-  const params: (string | number)[] = ["agent-advertisements", "app-settings", "agent-advertisement-policy", "agent-advertisement-usage%"];
+  if (isSensitiveMemoryNamespace(namespace)) throw new Error(`The ${namespace} namespace holds secrets and is not readable through general memory`);
+}
+
+export function listMemory(namespace?: string, search?: string, limit = 50): MemoryRow[] {
+  if (namespace) assertMemoryExposable(namespace);
+  const hidden = [...SENSITIVE_MEMORY_NAMESPACES];
+  let sql = `${MEM_COLS_SQL} WHERE namespace NOT IN (${hidden.map(() => "?").join(",")}) AND NOT(namespace=? AND (key=? OR key LIKE ?))`;
+  const params: (string | number)[] = [...hidden, "app-settings", "agent-advertisement-policy", "agent-advertisement-usage%"];
   if (namespace) { sql += " AND namespace=?"; params.push(namespace); }
   if (search) { sql += " AND (key LIKE ? OR value LIKE ?)"; params.push(`%${search}%`, `%${search}%`); }
   sql += " ORDER BY updated_at DESC LIMIT ?";
   params.push(limit);
   const rows = queryAll<MemoryRow>(sql, ...params);
-  const decrypted = namespace && !isSensitiveMemoryNamespace(namespace) ? rows : rows.map(decryptRow);
-  return decrypted.map(migrateRowIfNeeded);
+  return rows.map(migrateRowIfNeeded);
 }
 
 export async function searchMemoryRows(namespace: string | undefined, search: string, limit = 20): Promise<MemoryRow[]> {
+  if (namespace) assertMemoryExposable(namespace);
   const out = new Map<string, MemoryRow>();
   const add = (r: MemoryRow | null) => {
     if (r && out.size < limit) out.set(`${r.namespace}\0${r.key}`, r);
@@ -156,11 +164,17 @@ export function putMemory(namespace: string, key: string, value: unknown): Memor
   const stored = isSensitiveMemoryNamespace(namespace) ? encrypt(json) : json;
   runSql("INSERT OR REPLACE INTO memory_store (namespace,key,value,created_at,updated_at,embedding) VALUES (?,?,?,?,?,NULL)",
     namespace, key, stored, created_at, t);
-  const text = memorySearchText(namespace, key, normalizedValue);
-  asyncEmbed(`${namespace}/${key}: ${text}`, (vec) => {
-    runSql("UPDATE memory_store SET embedding=? WHERE namespace=? AND key=?", JSON.stringify(vec), namespace, key);
-    upsertMemoryEmbedCache(namespace, key, json, vec, t);
-  });
+  // Secrets are never sent to an embedding provider or cached in plaintext.
+  if (!isSensitiveMemoryNamespace(namespace)) {
+    const text = memorySearchText(namespace, key, normalizedValue);
+    asyncEmbed(`${namespace}/${key}: ${text}`, (vec) => {
+      // A newer write replaced this row while the vector was computing; its own embed will land.
+      // Match on the value, not the timestamp: two writes in one millisecond share updated_at.
+      const attached = runSql("UPDATE memory_store SET embedding=? WHERE namespace=? AND key=? AND value=?",
+        JSON.stringify(vec), namespace, key, stored) > 0;
+      if (attached) upsertMemoryEmbedCache(namespace, key, json, vec, t);
+    });
+  }
   return { namespace, key, value: json, created_at, updated_at: t };
 }
 

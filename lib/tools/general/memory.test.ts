@@ -228,6 +228,18 @@ describe("memory_search and memory_list share one search", () => {
   });
 });
 
+describe("memory_list and secrets", () => {
+  it("never lists a secrets namespace, with or without a search term", async () => {
+    putMemory("tool-secrets", "k", "synthetic-secret-value");
+    putMemory("facts", "visible", "synthetic ordinary value");
+    const unfiltered = JSON.parse(await memoryListTool.invoke({}) as string);
+    expect(unfiltered.map((r: { namespace: string }) => r.namespace)).toEqual(["facts"]);
+    const searched = await memoryListTool.invoke({ search: "synthetic-secret-value" }) as string;
+    expect(searched).not.toContain("synthetic-secret-value");
+    await expect(memoryListTool.invoke({ namespace: "tool-secrets" })).rejects.toThrow(/secrets/);
+  });
+});
+
 describe("memoryReadTool revision metadata", () => {
   function readRecord(content: string) {
     return {
@@ -268,17 +280,10 @@ describe("memoryReadTool revision metadata", () => {
     expect(read.value).not.toHaveProperty("history");
   });
 
-  it("fingerprints ciphertext while returning the decrypted value", async () => {
-    putMemory("tool-secrets", "secret-revision", readRecord("secret content"));
-
-    const read = JSON.parse(await memoryReadTool.invoke({
-      namespace: "tool-secrets", key: "secret-revision", include_revision: true,
-    }) as string);
-    const stored = getStoredMemoryValue("tool-secrets", "secret-revision")!;
-
-    expect(stored.value).toMatch(/^enc:v1:/);
-    expect(read.value.content).toBe("secret content");
-    expect(read.fingerprint).toBe(memoryFingerprint(stored.updated_at, stored.value));
+  it("refuses to read a secrets namespace through the model tool", async () => {
+    putMemory("tool-secrets", "secret-revision", readRecord("synthetic secret content"));
+    await expect(memoryReadTool.invoke({ namespace: "tool-secrets", key: "secret-revision" })).rejects.toThrow(/secrets/);
+    await expect(memoryReadTool.invoke({ namespace: "integrations", key: "x", include_revision: true })).rejects.toThrow(/secrets/);
   });
 
   it("keeps the value-only default for missing and plain values", async () => {
