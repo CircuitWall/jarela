@@ -174,6 +174,9 @@ Common mappings:
 | --- | --- | --- |
 | Action/button | [Button.tsx](./ui/Button.tsx) variants | a locally styled `<button>` |
 | Single-line or multiline text | [TextField.tsx](./ui/TextField.tsx) `TextInput`/`TextArea`; [MarkdownTextarea.tsx](./ui/MarkdownTextarea.tsx) for markdown | raw inputs with custom classes |
+| Action | [Button.tsx](./ui/Button.tsx) (variant + size) | a hand-styled `<button>` or a `*_BUTTON` class constant |
+| Checkbox | [Checkbox.tsx](./ui/Checkbox.tsx) | `<label><input type="checkbox">` |
+| Agent or user picture | [Avatar.tsx](./ui/Avatar.tsx) `AgentAvatar`/`UserAvatar` | a per-panel initials circle |
 | Dropdown | [Select.tsx](./ui/Select.tsx) | a restyled native select |
 | Panel title and actions | [PanelHeader.tsx](./ui/PanelHeader.tsx) `PanelHeader`/`HeaderAction` | local header markup |
 | Collapsible settings group | [SettingsCard.tsx](./ui/SettingsCard.tsx) `SettingsGroup`/`SettingsCard` | one-off bordered boxes |

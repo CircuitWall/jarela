@@ -1,4 +1,5 @@
 "use client";
+import { AgentAvatar } from "./Avatar";
 
 import { Button } from "./Button";
 import { Plus } from "lucide-react";
@@ -431,19 +432,6 @@ function bootPickerState(focusAgent: AgentConfig | null, defaultAgent: AgentConf
 
 type AdoptionView = ReturnType<typeof useBootAdoption> & ReturnType<typeof bootPickerState>;
 
-function AgentAvatar({ agent, className }: { agent: AgentConfig; className: string }) {
-  return (
-    <div className={`bg-gradient-to-br ${gradientFor(agent.id)} flex items-center justify-center font-bold text-white select-none ${className}`}>
-      {agent.icon ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={agent.icon} alt="" className="w-full h-full object-cover" />
-      ) : (
-        agent.name.charAt(0).toUpperCase()
-      )}
-    </div>
-  );
-}
-
 function BootAgentTile({ phase, adoption, handlePick }: {
   phase: Phase;
   adoption: AdoptionView;
@@ -473,7 +461,7 @@ function BootAgentTile({ phase, adoption, handlePick }: {
               : "cursor-default",
           ].join(" ")}
         >
-          <AgentAvatar agent={tileAgent} className="absolute inset-0 text-5xl" />
+          <AgentAvatar agent={tileAgent} size="fill" alt="" className="absolute inset-0 w-full h-full text-5xl" />
           {/* "default" pill fades rather than unmounts so the tile never flashes. */}
           <span
             className={[
@@ -538,7 +526,7 @@ function BootAgentChoices({ phase, recentAgents, defaultAgent, adoption, handleP
               disabled={phase !== "pick"}
               className="flex items-center gap-3 px-3 py-2 rounded-xl border border-border/60 bg-surface-2/60 hover:bg-surface-3 hover:border-border transition-colors text-left"
             >
-              <AgentAvatar agent={a} className="w-9 h-9 shrink-0 rounded-lg text-sm overflow-hidden" />
+              <AgentAvatar agent={a} size="lg" alt="" className="shrink-0 overflow-hidden" />
               <p className="text-sm text-fg-muted truncate flex-1">
                 {a.name}
               </p>
