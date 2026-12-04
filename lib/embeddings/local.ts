@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { LOCAL_EMBEDDING_DIMENSIONS, LOCAL_EMBEDDING_MODEL_ID } from "./constants";
@@ -165,17 +165,29 @@ function workerEnabled(): boolean {
   return process.env[WORKER_ENABLED_ENV] !== "0";
 }
 
+function moduleRelativeWorkerPath(): string | null {
+  // Do not construct `new URL(...)` here: a Next.js server bundle can shadow
+  // the global URL with a class from another realm, and Node's fileURLToPath
+  // rejects it with "Received an instance of URL". import.meta.url is
+  // already a file URL string in the bundle.
+  try {
+    return join(dirname(fileURLToPath(import.meta.url)), "local-inference-worker.mjs");
+  } catch {
+    return null;
+  }
+}
+
 function resolveWorkerPath(): string | null {
   const candidates = [
     process.env[WORKER_PATH_ENV],
     join(process.cwd(), "lib", "embeddings", "local-inference-worker.mjs"),
     join(process.cwd(), ".next", "standalone", "lib", "embeddings", "local-inference-worker.mjs"),
-    fileURLToPath(new URL("./local-inference-worker.mjs", import.meta.url)),
   ];
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) return candidate;
   }
-  return null;
+  const modulePath = moduleRelativeWorkerPath();
+  return modulePath && existsSync(modulePath) ? modulePath : null;
 }
 
 function spawnWorker(modelRoot: string): Worker {
