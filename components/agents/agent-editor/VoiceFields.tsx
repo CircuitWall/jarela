@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { Select } from "@/components/ui/Select";
@@ -32,15 +33,9 @@ export function VoiceFields({ form, models, integrations, selectedModel, onClose
   const ttsEngine = resolveReplyTtsEngine(form.voiceSttEngine);
   return (
     <>
-      <label className="flex items-center gap-2 cursor-pointer select-none">
-        <input
-          type="checkbox"
-          className="rounded border-border"
-          checked={form.voiceEnabled}
-          onChange={(e) => form.setVoiceEnabled(e.target.checked)}
-        />
+      <Checkbox checked={form.voiceEnabled} onChange={(e) => form.setVoiceEnabled(e.target.checked)}>
         <span className="text-xs text-fg-subtle">Enable voice</span>
-      </label>
+      </Checkbox>
       <p className="text-[11px] text-fg-faint">
         When on, the chat input shows a microphone and assistant replies show a play button.
         Spoken replies follow the speech engine: Gemini uses Gemini TTS (Google key), while
@@ -119,16 +114,9 @@ function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: R
           </p>
         </>
       )}
-      <label className="flex items-center gap-2 cursor-pointer select-none">
-        <input
-          type="checkbox"
-          className="rounded border-border"
-          checked={form.voiceAutoSpeak}
-          onChange={(e) => form.setVoiceAutoSpeak(e.target.checked)}
-          disabled={disabled}
-        />
+      <Checkbox checked={form.voiceAutoSpeak} onChange={(e) => form.setVoiceAutoSpeak(e.target.checked)} disabled={disabled}>
         <span className="text-xs text-fg-subtle">Auto-speak reply when I send a voice message</span>
-      </label>
+      </Checkbox>
     </>
   );
 }

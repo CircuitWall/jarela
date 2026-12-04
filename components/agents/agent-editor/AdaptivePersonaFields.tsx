@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/Checkbox";
 import type { AgentEditorForm } from "./useAgentEditorForm";
 
 export function AdaptivePersonaFields({ form }: { form: AgentEditorForm }) {
@@ -9,15 +10,9 @@ export function AdaptivePersonaFields({ form }: { form: AgentEditorForm }) {
   ];
   return (
     <div className="space-y-3">
-      <label className="flex items-center gap-2 cursor-pointer select-none">
-        <input
-          type="checkbox"
-          className="rounded border-border"
-          checked={form.adaptivePersonaEnabled}
-          onChange={(e) => form.setAdaptivePersonaEnabled(e.target.checked)}
-        />
+      <Checkbox checked={form.adaptivePersonaEnabled} onChange={(e) => form.setAdaptivePersonaEnabled(e.target.checked)}>
         <span className="text-xs text-fg-subtle">Customize response style</span>
-      </label>
+      </Checkbox>
       <p className="text-[11px] text-fg-faint">
         These controls refine the selected persona. Explicit requests and required evidence take priority.
         Turning customization off keeps the selected response organization and saves your tuned values.

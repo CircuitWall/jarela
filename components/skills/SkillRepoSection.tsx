@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { FolderOpen, Loader2, Pin, PinOff, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -150,15 +151,9 @@ function SkillRepoRow({ repo: r, busy, onWritable, onToggle, onRemove }: {
       >
         {r.writable ? <Pin size={13} /> : <PinOff size={13} />}
       </button>
-      <label className="text-[11px] text-fg-faint flex items-center gap-1 select-none">
-        <input
-          type="checkbox"
-          checked={r.enabled}
-          disabled={busy}
-          onChange={onToggle}
-        />
+      <Checkbox checked={r.enabled} disabled={busy} onChange={onToggle}>
             enabled
-      </label>
+      </Checkbox>
       <Button
         variant="dangerGhost"
         size="icon"

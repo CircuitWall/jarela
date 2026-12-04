@@ -90,6 +90,16 @@ maps common needs to primitives. Conditional classes are template literals over
 semantic tokens from [app/globals.css](../app/globals.css); there is no
 `clsx`/`cn` helper.
 
+Actions and checkboxes go through [Button.tsx](./ui/Button.tsx) and
+[Checkbox.tsx](./ui/Checkbox.tsx), not a hand-styled `<button>` or
+`<label><input type="checkbox">`. Pick a `variant` (`primary`, `secondary`,
+`ghost`, `muted`, `link`, `danger`, `dangerGhost`, `success`) and a `size`
+(`xs`, `sm`, `md`, `lg`, `icon`, `bare`); pass only layout classes (`ml-auto`,
+`shrink-0`) in `className`. Do not define a per-file `*_BUTTON` class constant.
+A control that is really a list row, card, pill or status tint may stay a plain
+element; a new look that several call sites need becomes a variant, with a test
+in [Button.test.tsx](./ui/Button.test.tsx).
+
 ### 7. Client boundary and accessibility
 
 Client components start with `"use client"` on line 1; presentational leaves may
@@ -278,7 +288,7 @@ post-success notification.
 - [ ] No persistence/server imports and no new direct `fetch`.
 - [ ] Controller owns async work; view stays presentational.
 - [ ] All four states render, including failed requests.
-- [ ] Shared Dialog/panel/header primitives reused; no forked primitives.
+- [ ] Shared Dialog/panel/header/Button/Checkbox primitives reused; no forked primitives or per-file button class constants.
 - [ ] Colors, radius, spacing, focus, and motion come from tokens.
 - [ ] Destructive flows use `confirmAction()` and name the consequence.
 - [ ] Accessibility roles and labels are present for new controls.

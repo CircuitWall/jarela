@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { ArrowLeft, Camera, Check, Plus, QrCode, RefreshCw, Search, Trash2, Users, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -543,15 +544,9 @@ function BridgeConnection({ live, bridge, module, onToggleEnabled }: {
       )}
 
       <div className="flex items-center gap-2 flex-wrap">
-        <label className="flex items-center gap-1.5 text-xs text-fg-muted cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={bridge.enabled}
-            onChange={() => void onToggleEnabled()}
-            className="accent-accent"
-          />
+        <Checkbox checked={bridge.enabled} onChange={() => void onToggleEnabled()}>
           Enabled
-        </label>
+        </Checkbox>
         {pairing && <Button variant="secondary" size="sm" className="ml-auto" onClick={rePair} disabled={repairing}>
           {repairing ? <RefreshCw size={11} className="animate-spin" /> : <QrCode size={11} />}
           {pairing.actionLabel}
@@ -998,11 +993,7 @@ function CatchAllRouteToggle({ c }: { c: RouteDraftController }) {
   const blocked = c.hasCatchAll && !c.creatingCatchAll;
   return (
     <div className="flex items-center justify-between">
-      <label className="text-[11px] text-fg-subtle flex items-center gap-2 cursor-pointer select-none">
-        <input
-          type="checkbox"
-          checked={c.creatingCatchAll}
-          onChange={(e) => {
+      <Checkbox checked={c.creatingCatchAll} onChange={(e) => {
             const on = e.target.checked;
             c.setDraft((d) => ({
               ...d,
@@ -1013,11 +1004,9 @@ function CatchAllRouteToggle({ c }: { c: RouteDraftController }) {
               c.setManualMode(false);
               c.setError(null);
             }
-          }}
-          disabled={blocked}
-        />
+          }} disabled={blocked}>
         Catch everything else (fallback route)
-      </label>
+      </Checkbox>
       {blocked && <span className="text-[10px] text-fg-faint">Catch-all already exists</span>}
     </div>
   );

@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { AlertCircle, Brain, Loader2, Moon, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -148,10 +149,9 @@ function NumberField({ field, draft, set, disabled }: {
 
 function Toggle({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label className="flex items-center gap-1.5 text-fg-muted">
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+    <Checkbox checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)}>
       {label}
-    </label>
+    </Checkbox>
   );
 }
 
@@ -214,15 +214,9 @@ function DreamSettingsEditor({ settings, models, busy, onSave }: SettingsProps) 
       <div className="flex items-center gap-2">
         <Moon size={13} className="text-fg-subtle shrink-0" aria-hidden="true" />
         <span className="text-xs font-semibold text-fg-muted uppercase tracking-wide flex-1">Dreaming</span>
-        <label className="flex items-center gap-1.5 text-[11px] text-fg-muted">
-          <input
-            type="checkbox"
-            checked={settings.enabled}
-            disabled={busy}
-            onChange={(event) => void onSave({ enabled: event.target.checked })}
-          />
+        <Checkbox checked={settings.enabled} disabled={busy} onChange={(event) => void onSave({ enabled: event.target.checked })}>
           Enabled
-        </label>
+        </Checkbox>
       </div>
 
       <p className="text-[11px] text-fg-faint leading-relaxed">

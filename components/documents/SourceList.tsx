@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { Cloud, Eraser, FolderOpen, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import type { DocumentSource, DocumentSourceKind } from "@/api/types";
@@ -53,14 +54,9 @@ function SourceRow({ source: s, busy, onReindex, onRemove, onToggle, onClearInde
           {s.label && <><strong>{s.label}</strong><span className="text-fg-faint"> — </span></>}
           {summary}
         </span>
-        <label className="text-[11px] text-fg-faint flex items-center gap-1 select-none">
-          <input
-            type="checkbox"
-            checked={s.enabled}
-            onChange={() => onToggle(s)}
-          />
+        <Checkbox checked={s.enabled} onChange={() => onToggle(s)}>
           enabled
-        </label>
+        </Checkbox>
         <Button
           variant="ghost"
           size="icon"

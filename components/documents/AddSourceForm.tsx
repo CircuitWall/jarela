@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useState } from "react";
 import type { api } from "@/api/client";
 import type { DocumentSourceKind } from "@/api/types";
@@ -163,12 +164,10 @@ export function AddSourceForm({ disabled, onSubmit, configuredIntegrations, loca
         <span className="text-[11px] text-fg-faint">{kindHint(state.addKind)}</span>
       </div>
 
-      <label className="flex items-start gap-2 text-xs text-fg-muted">
-        <input type="checkbox" checked={consent} disabled={disabled || submitting || localEmbeddings === null}
-          onChange={(e) => setConsent(e.target.checked)} />
+      <Checkbox align="start" checked={consent} disabled={disabled || submitting || localEmbeddings === null} onChange={(e) => setConsent(e.target.checked)}>
         Index this source and make its content available to assistant document search, subject to global exclusions.
         Retrieved excerpts may be sent to the configured chat provider.
-      </label>
+      </Checkbox>
       {localEmbeddings === false && (
         <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">
           The embedding provider is not Jarela Local. Content may leave this device during indexing.

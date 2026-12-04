@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/Checkbox";
 import { TextInput, TextArea } from "@/components/ui/TextField";
 import { getKnownModelLimits } from "@/lib/providers/known-context-windows";
 import type { ModelEditorForm } from "./useModelEditorForm";
@@ -118,13 +119,7 @@ export function ToolLimitsFields({ form }: { form: ModelEditorForm }) {
 export function HostedWebSearchField({ form }: { form: ModelEditorForm }) {
   if (form.provider !== "openai") return null;
   return (
-    <label className="flex items-start gap-2 cursor-pointer">
-      <input
-        type="checkbox"
-        className="mt-0.5 rounded border-border"
-        checked={form.openaiWebSearch}
-        onChange={(e) => form.setOpenaiWebSearch(e.target.checked)}
-      />
+    <Checkbox align="start" checked={form.openaiWebSearch} onChange={(e) => form.setOpenaiWebSearch(e.target.checked)}>
       <span className="min-w-0">
         <span className="text-xs text-fg-subtle block">Provider-hosted web search</span>
         <span className="text-[10px] text-fg-faint block">
@@ -132,7 +127,7 @@ export function HostedWebSearchField({ form }: { form: ModelEditorForm }) {
           separately; Jarela&apos;s per-turn estimate excludes it. Applies to agent turns only.
         </span>
       </span>
-    </label>
+    </Checkbox>
   );
 }
 

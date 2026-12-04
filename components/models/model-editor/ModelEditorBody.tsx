@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { AddCredentialDialog } from "@/components/credentials/AddCredentialDialog";
@@ -69,14 +70,9 @@ export function ModelEditorBody({ form, onLoadCatalog }: BodyProps) {
         capabilities={form.catalog?.find((model) => model.id === form.modelId.trim())?.capabilities}
       />
       <AdvancedFieldsSection form={form} />
-      <label className="flex items-center gap-2 cursor-pointer">
-        <input
-          type="checkbox" className="rounded border-border"
-          checked={form.isDefault}
-          onChange={(e) => form.setIsDefault(e.target.checked)}
-        />
+      <Checkbox checked={form.isDefault} onChange={(e) => form.setIsDefault(e.target.checked)}>
         <span className="text-xs text-fg-muted">Set as default model</span>
-      </label>
+      </Checkbox>
       {form.error && <p className="text-red-700 dark:text-red-400 text-xs">{form.error}</p>}
       <ProbeBanner result={form.probeResult} />
     </>

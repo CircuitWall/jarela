@@ -1,5 +1,6 @@
 "use client";
 
+import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { errorMessage } from "@/lib/utils/error";
@@ -46,9 +47,8 @@ export function SkillExecutionPreview({ requestId, onReviewed, workflow = false 
         new TextDecoder().decode(Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0)))
       }</pre>
     </details>)}
-    <label className="flex items-start gap-2">
-      <input type="checkbox" onChange={(event) => onReviewed(event.target.checked)} />
+    <Checkbox align="start" onChange={(event) => onReviewed(event.target.checked)}>
       I reviewed the exact arguments, code, workspace and limits and authorize this full-trust execution.
-    </label>
+    </Checkbox>
   </div>;
 }

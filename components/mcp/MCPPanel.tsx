@@ -1,4 +1,5 @@
 "use client";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { AlertCircle, CheckCircle2, ChevronLeft, ExternalLink, Eye, EyeOff, Loader2, Plug, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
@@ -293,10 +294,9 @@ function MCPEditor({
 
         <McpAdvancedSpec e={e} />
 
-        <label className="inline-flex items-center gap-2 text-xs text-fg-muted">
-          <input type="checkbox" checked={e.enabled} onChange={(event) => e.setEnabled(event.target.checked)} />
+        <Checkbox checked={e.enabled} onChange={(event) => e.setEnabled(event.target.checked)}>
           Enabled
-        </label>
+        </Checkbox>
 
         <DialogError message={e.error} />
       </div>
@@ -453,20 +453,14 @@ function RegistryPicker({
             className={INPUT}
             autoFocus
           />
-          <label className="flex items-center gap-2 text-[11px] text-fg-subtle cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={r.curatedOnly}
-              onChange={(e) => r.setCuratedOnly(e.target.checked)}
-              className="accent-emerald-600"
-            />
+          <Checkbox checked={r.curatedOnly} onChange={(e) => r.setCuratedOnly(e.target.checked)}>
             <span>
               Curated only{" "}
               <span className="text-fg-faint">
                 (vetted vendor servers; uncheck to browse all Official + Vendor entries)
               </span>
             </span>
-          </label>
+          </Checkbox>
         </div>
 
         <div className="flex-1 overflow-y-auto no-scrollbar px-4 py-2">

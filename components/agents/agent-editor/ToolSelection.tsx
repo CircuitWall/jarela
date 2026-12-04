@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, KeyRound, Lock } from "lucide-react";
@@ -222,16 +223,9 @@ function ToolSelectionSection({ label, state, onToggleAll, bodyClassName, childr
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </Button>
-        <label className="flex items-center gap-1.5 cursor-pointer flex-1 min-w-0">
-          <input
-            ref={headerRef}
-            type="checkbox"
-            className="rounded border-border"
-            checked={allOn}
-            onChange={(e) => onToggleAll(e.target.checked)}
-          />
+        <Checkbox className="flex-1 min-w-0" ref={headerRef} checked={allOn} onChange={(e) => onToggleAll(e.target.checked)}>
           <span className="text-[12px] font-semibold text-fg truncate">{label}</span>
-        </label>
+        </Checkbox>
         <span className="text-[10px] text-fg-faint shrink-0">{selectedCount}/{selectable.length}</span>
       </div>
       {open && <div className={bodyClassName}>{children}</div>}
