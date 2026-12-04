@@ -1,4 +1,5 @@
 import type { IntegrationAuthMode } from "@/api/types";
+import { withDbTransaction } from "@/lib/db/transaction";
 import { isAtlassianCloudId, invalidCloudIdMessage } from "@/lib/integrations/atlassian-cloud-id";
 import { deleteMemory } from "@/lib/stores/memory";
 import {
@@ -543,26 +544,30 @@ export function saveIntegration(
   }
   if (Object.keys(merged).length === 0) return { error: `add at least one field for "${def.label}" or clear the integration instead` };
   const auth_method = mode ? mode.id : deriveAuthMethod(name, merged);
-  if (existingCred) {
-    updateCredential(existingCred.id, { auth_method, params: merged });
-  } else {
-    createCredential({ id: `integration-${name}`, type: "integration", provider: name, auth_method, params: merged });
-  }
-  deleteMemory(LEGACY_NAMESPACE, name);
-  if (touched.length > 0) markFieldsAsUserTouched(name, touched);
-  clearCredentialHealth(name);
-  return getIntegrationStatus(name)!;
+  return withDbTransaction(() => {
+    if (existingCred) {
+      updateCredential(existingCred.id, { auth_method, params: merged });
+    } else {
+      createCredential({ id: `integration-${name}`, type: "integration", provider: name, auth_method, params: merged });
+    }
+    deleteMemory(LEGACY_NAMESPACE, name);
+    if (touched.length > 0) markFieldsAsUserTouched(name, touched);
+    clearCredentialHealth(name);
+    return getIntegrationStatus(name)!;
+  });
 }
 
 export function deleteIntegration(name: string): boolean {
   if (!isAnyKnownIntegration(name)) return false;
-  let removed = false;
-  for (const c of listCredentials({ type: "integration", provider: name })) {
-    if (deleteCredential(c.id)) removed = true;
-  }
-  if (deleteMemory(LEGACY_NAMESPACE, name)) removed = true;
-  clearCredentialHealth(name);
-  return removed;
+  return withDbTransaction(() => {
+    let removed = false;
+    for (const c of listCredentials({ type: "integration", provider: name })) {
+      if (deleteCredential(c.id)) removed = true;
+    }
+    if (deleteMemory(LEGACY_NAMESPACE, name)) removed = true;
+    clearCredentialHealth(name);
+    return removed;
+  });
 }
 
 function deriveAuthMethod(name: string, params: Record<string, string>): "api_key" | "oauth" {
