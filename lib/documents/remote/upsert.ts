@@ -6,7 +6,9 @@
 
 import { randomUUID, createHash } from "node:crypto";
 import { getDb } from "@/lib/db";
-import { chunkAndEmbedDocument, hashContent } from "../indexer";
+import { withDbTransaction } from "@/lib/db/transaction";
+import { chunkText } from "../chunker";
+import { embedInsertedChunks, hashContent, replaceDocumentChunks } from "../indexer";
 
 export interface RemoteDocInput {
   /** Stable synthetic path, e.g. "jira://ABC-123" or "confluence://12345". */
@@ -64,22 +66,28 @@ export async function upsertRemoteDocument(
   const docId = existing?.id ?? randomUUID();
   const size = Buffer.byteLength(input.text, "utf8");
 
-  if (existing) {
-    db.prepare(
-      `UPDATE documents
-       SET path=?, rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
-       WHERE id=?`,
-    ).run(input.path, input.title, mtime, size, hash, t, existing.id);
-    db.prepare("DELETE FROM document_chunks WHERE document_id=?").run(existing.id);
-  } else {
-    db.prepare(
-      `INSERT INTO documents
-       (id, source_id, path, rel_path, mtime_ms, size_bytes, content_hash, last_indexed_at, chunk_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-    ).run(docId, sourceId, input.path, input.title, mtime, size, hash, t);
-  }
+  const chunks = chunkText(input.text);
 
-  const r = await chunkAndEmbedDocument(docId, input.text, input.path);
+  // Row write, old-chunk delete, and new-chunk insert commit together; a
+  // failure keeps the previous row and hash so the next sync retries.
+  const chunkIds = withDbTransaction(() => {
+    if (existing) {
+      db.prepare(
+        `UPDATE documents
+         SET path=?, rel_path=?, mtime_ms=?, size_bytes=?, content_hash=?, last_indexed_at=?
+         WHERE id=?`,
+      ).run(input.path, input.title, mtime, size, hash, t, existing.id);
+    } else {
+      db.prepare(
+        `INSERT INTO documents
+         (id, source_id, path, rel_path, mtime_ms, size_bytes, content_hash, last_indexed_at, chunk_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      ).run(docId, sourceId, input.path, input.title, mtime, size, hash, t);
+    }
+    return replaceDocumentChunks(docId, chunks);
+  });
+
+  const r = await embedInsertedChunks(chunkIds, chunks);
   return { status: existing ? "updated" : "added", ...r };
 }
 
