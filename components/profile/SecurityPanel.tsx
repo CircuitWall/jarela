@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import { Lock, Shield } from "lucide-react";
@@ -115,8 +116,7 @@ function PinInput({ label, value, onChange, disabled }: {
   disabled: boolean;
 }) {
   return (
-    <label className="block">
-      <span className="block text-xs text-fg-muted mb-1">{label}</span>
+    <Field label={<>{label}</>}>
       <input
         type="password"
         inputMode="numeric"
@@ -127,7 +127,7 @@ function PinInput({ label, value, onChange, disabled }: {
         disabled={disabled}
         className="w-32 px-2 py-1.5 rounded-lg border border-border bg-surface-3 text-fg text-sm tracking-[0.4em] font-mono"
       />
-    </label>
+    </Field>
   );
 }
 

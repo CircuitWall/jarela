@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { Globe, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -42,9 +43,7 @@ export function NetworkSection() {
 
         {!p.loading && (
           <>
-            <label className="block text-xs text-fg-subtle">
-              Mode
-              <select
+            <Field label="Mode"><select
                 value={mode}
                 onChange={(e) => p.setMode(e.target.value as ProxyMode)}
                 className={FIELD}
@@ -53,7 +52,7 @@ export function NetworkSection() {
                 <option value="manual">Manual — host / port below</option>
                 <option value="system">System (macOS) — import from scutil --proxy</option>
               </select>
-            </label>
+            </Field>
 
             {mode === "manual" && (
               <ManualProxyFields p={p} />
@@ -302,13 +301,11 @@ function ManualProxyFields({ p }: { p: ProxySettings }) {
           placeholder="proxy.corp.example"
         />
         <ProxyInput label="Port" type="number" value={p.port} onChange={(e) => p.setPort(e.target.value)} placeholder="8080" />
-        <label className="block text-xs text-fg-subtle">
-          Scheme
-          <select value={p.scheme} onChange={(e) => p.setScheme(e.target.value as ProxyScheme)} className={FIELD}>
+        <Field label="Scheme"><select value={p.scheme} onChange={(e) => p.setScheme(e.target.value as ProxyScheme)} className={FIELD}>
             <option value="http">http</option>
             <option value="https">https</option>
           </select>
-        </label>
+        </Field>
       </div>
 
       <div className="grid grid-cols-2 gap-2">

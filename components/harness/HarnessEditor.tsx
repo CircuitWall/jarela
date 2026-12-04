@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -83,14 +84,12 @@ export function HarnessEditor({ harness, builtins, onSave, onClose }: Props) {
       footer={<DialogFooter onCancel={requestClose} onDiscard={onClose} dirty={dirty} canSave={!isEdit || dirty} onSave={handleSave} saving={saving} />}
     >
       <div className="grid grid-cols-1 gap-3">
-        <label className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">Name</span>
+        <Field label="Name">
           <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. strict-citation" maxLength={120} />
-        </label>
-        <label className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">Description</span>
+        </Field>
+        <Field label="Description">
           <TextInput value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Shown in the picker" maxLength={500} />
-        </label>
+        </Field>
       </div>
 
       <div className="space-y-2">

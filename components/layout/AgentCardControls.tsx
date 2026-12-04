@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { useRef, useState } from "react";
 import type { AgentConfig, AgentConfigIn, ModelConfig } from "@/api/types";
@@ -67,8 +68,7 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
 
   return (
     <fieldset aria-label="Quick agent settings" disabled={saving} className="min-w-0 space-y-3 border-t border-border/60 pt-3">
-      <label className="block space-y-1 text-xs text-fg-muted">
-        <span>Model</span>
+      <Field label="Model">
         <Select
           size="sm"
           className="min-h-11 min-w-0"
@@ -84,7 +84,7 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
             <option key={model.name} value={model.name}>{model.name} - {model.provider} / {model.model_id}</option>
           ))}
         </Select>
-      </label>
+      </Field>
       {loading ? <p role="status" className="text-[11px] text-fg-faint">Loading models...</p> : modelsError ? (
         <div className="space-y-1 text-xs text-fg-muted">
           <p role="alert">Could not load models: {modelsError}</p>
@@ -97,8 +97,7 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
         </>
       )}
       {isFullMode && (
-        <label className="block space-y-1 text-xs text-fg-muted">
-          <span>Usage strategy</span>
+        <Field label="Usage strategy">
           <Select
             size="sm"
             className="min-h-11 min-w-0"
@@ -111,7 +110,7 @@ export function AgentCardControls({ agent, isFullMode, onUpdate }: {
             <option value="">Inherit global strategy</option>
             {STRATEGIES.map((strategy) => <option key={strategy.value} value={strategy.value}>{strategy.label}</option>)}
           </Select>
-        </label>
+        </Field>
       )}
       <Checkbox className="control-tap min-h-11" checked={displayedAgent.voice_enabled} onChange={(event) => void save({ voice_enabled: event.target.checked })}>
         Enable voice

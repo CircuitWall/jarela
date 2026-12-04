@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Upload, Plus, Trash2, Shield, MapPin, Globe, Check, Copy } from "lucide-react";
 import { api } from "@/api/client";
@@ -88,19 +89,17 @@ export function ProfileEditor() {
           )}
         </div>
         <DialogError message={iconError} />
-        <label className="flex-1 block">
-          <span className="text-xs text-fg-subtle mb-1 block">Name</span>
+        <Field label="Name" className="flex-1">
           <TextInput
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Your name"
           />
-        </label>
+        </Field>
       </div>
 
       {/* About */}
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">About me</span>
+      <Field label="About me">
         <MarkdownTextarea
           className={`${FIELD_CLASS} min-h-[7rem] resize-y`}
           value={about}
@@ -108,7 +107,7 @@ export function ProfileEditor() {
           rows={5}
           placeholder="Senior engineer at Acme Corp. Prefers concise answers. Working on a payments platformâ€¦"
         />
-      </label>
+      </Field>
 
       <p className="text-[11px] text-fg-faint">
         This information is appended to every agent&apos;s context so they know who they&apos;re talking to.

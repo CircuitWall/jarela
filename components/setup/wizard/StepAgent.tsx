@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Bot, ImagePlus, Star, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import type { AgentConfig, AgentConfigIn, ModelConfig } from "@/api/types";
@@ -134,8 +135,7 @@ function StarterAgent({ agents, starter, error }: {
             </button>
             <input ref={iconInputRef} type="file" accept="image/*" className="hidden" onChange={handleIconFile} />
           </div>
-          <label className="block min-w-0 flex-1">
-            <span className="mb-1 block text-xs font-medium text-fg-subtle">What should I call myself? <span className="font-normal text-fg-faint">Required</span></span>
+          <Field label={<>What should I call myself? <span className="font-normal text-fg-faint">Required</span></>} className="min-w-0 flex-1">
             <input
               value={starter.name}
               onChange={(event) => starter.onNameChange(event.target.value)}
@@ -143,10 +143,9 @@ function StarterAgent({ agents, starter, error }: {
               className="w-full rounded-xl border border-border bg-surface-3 px-3 py-2.5 text-sm focus:border-accent focus:outline-none"
               placeholder="For example, Nova"
             />
-          </label>
+          </Field>
         </div>}
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-fg-subtle">What would you like me to help with first? <span className="font-normal text-fg-faint">Optional</span></span>
+        <Field label={<>What would you like me to help with first? <span className="font-normal text-fg-faint">Optional</span></>}>
           <textarea
             value={starter.goal}
             onChange={(event) => starter.onGoalChange(event.target.value)}
@@ -155,7 +154,7 @@ function StarterAgent({ agents, starter, error }: {
             placeholder="For example: help me plan projects and turn meeting notes into next steps."
             className="w-full resize-y rounded-xl border border-border bg-surface-3 px-3 py-2.5 text-sm focus:border-accent focus:outline-none"
           />
-        </label>
+        </Field>
         <p className="text-xs leading-relaxed text-fg-faint">
           I&apos;ll use this and your profile to start our first chat, ask what I&apos;m still missing, and then suggest instructions that fit you.
         </p>

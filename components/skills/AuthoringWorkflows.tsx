@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { z } from "zod";
@@ -51,25 +52,21 @@ export function AuthoringWorkflows() {
     <summary className="cursor-pointer text-sm font-medium">Extension and contribution workflows</summary>
     <div className="mt-3 space-y-2 text-xs">
       <p>Single-stage, exact review only. Loading examples never executes code. Tests/imports have full host access, NOT a sandbox. No automatic installation, publication or rollback. Pending requests expire on restart.</p>
-      <label className="block">Authoring agent
-        <select className={fieldClass} value={agentId} disabled={busy || !!pending} onChange={(event) => setAgentId(event.target.value)}>
+      <Field label="Authoring agent"><select className={fieldClass} value={agentId} disabled={busy || !!pending} onChange={(event) => setAgentId(event.target.value)}>
           {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
-      </label>
-      <label className="block">Authoring canonical absolute workspace
-        <input className={fieldClass} value={workspace} disabled={busy || !!pending} onChange={(event) => setWorkspace(event.target.value)} />
-      </label>
-      <label className="block">Authoring workflow type
-        <select className={fieldClass} value={type} disabled={busy || !!pending} onChange={(event) => { setType(event.target.value === "extension" ? "extension" : "contribution"); setResult(null); }}>
+      </Field>
+      <Field label="Authoring canonical absolute workspace"><input className={fieldClass} value={workspace} disabled={busy || !!pending} onChange={(event) => setWorkspace(event.target.value)} />
+      </Field>
+      <Field label="Authoring workflow type"><select className={fieldClass} value={type} disabled={busy || !!pending} onChange={(event) => { setType(event.target.value === "extension" ? "extension" : "contribution"); setResult(null); }}>
           <option value="extension">Extension</option><option value="contribution">Contribution</option>
         </select>
-      </label>
+      </Field>
       <button className="underline" disabled={busy || !!pending} onClick={example}>Load inert authoring example</button>
       <p>After creating an extension session, submit {`{"action":"request","input":{"id":"SESSION_ID","stage":"stage"}}`}, then request test, install, configure (with fixture_origin), enable and verify separately. Disable/remove, restore and discarding inert source are separate stages. Consult the built-in skills for contribution contracts.</p>
       <p>Contribution examples require actual base and selected text, a clean Git workspace and its existing Vitest installation. Create requests tests only. After observed passing tests, use {`{"action":"commit","operation_id":"OPERATION_ID"}`}, then push and draft_pr with the same operation ID; each requests a new independent review.</p>
-      <label className="block">Authoring request JSON
-        <textarea className={`${fieldClass} min-h-32 font-mono`} maxLength={65536} value={body} disabled={busy || !!pending} onChange={(event) => setBody(event.target.value)} />
-      </label>
+      <Field label="Authoring request JSON"><textarea className={`${fieldClass} min-h-32 font-mono`} maxLength={65536} value={body} disabled={busy || !!pending} onChange={(event) => setBody(event.target.value)} />
+      </Field>
       <Button
         variant="secondary"
         size="sm"

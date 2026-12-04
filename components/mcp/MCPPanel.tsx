@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { AlertCircle, CheckCircle2, ChevronLeft, ExternalLink, Eye, EyeOff, Loader2, Plug, Plus, Sparkles, Trash2, X } from "lucide-react";
@@ -260,16 +261,14 @@ function MCPEditor({
 
         {entry?.variables?.length ? <McpRegistryVariables variables={entry.variables} e={e} /> : null}
 
-        <label className="block text-xs text-fg-subtle">
-          Name
-          <input
+        <Field label="Name"><input
             value={e.name}
             onChange={(event) => e.setName(event.target.value)}
             disabled={!!server}
             className={`mt-1 ${INPUT} disabled:opacity-50`}
             placeholder="filesystem"
           />
-        </label>
+        </Field>
 
         <div>
           <p className="text-xs text-fg-subtle mb-1">Transport</p>
@@ -797,8 +796,7 @@ function McpRegistryVariables({ variables, e }: {
 function McpManifestImport({ e }: { e: McpEditorController }) {
   return (
     <div className="space-y-2">
-      <label className="block text-xs text-fg-subtle">
-        Paste an MCP Registry <code>server.json</code>
+      <Field label="Paste an MCP Registry"><code>server.json</code>
         <textarea
           value={e.manifestJSON}
           onChange={(event) => e.setManifestJSON(event.target.value)}
@@ -806,7 +804,7 @@ function McpManifestImport({ e }: { e: McpEditorController }) {
           placeholder={'{\n  "name": "io.example/server",\n  "version": "1.0.0",\n  "packages": [...]\n}'}
           className={`mt-1 w-full ${MONO_INPUT}`}
         />
-      </label>
+      </Field>
       <Button
         variant="secondary"
         size="sm"

@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -728,11 +729,8 @@ function DropInSecretsEditor({ tool, onSaved }: { tool: ExternalToolInfo; onSave
           hint="Leave a field empty to clear it. Stored encrypted at rest."
         >
           {tool.secrets.map((s) => (
-            <label key={s.key} className="block">
-              <span className="text-xs text-fg-subtle">
-                {s.label ?? s.key}
-                {s.required && <span className="text-rose-600 dark:text-rose-400 ml-0.5">*</span>}
-              </span>
+            <Field key={s.key} label={<>{s.label ?? s.key}
+                {s.required && <span className="text-rose-600 dark:text-rose-400 ml-0.5">*</span>}</>}>
               {s.description && (
                 <span className="block text-[11px] text-fg-faint">{s.description}</span>
               )}
@@ -747,7 +745,7 @@ function DropInSecretsEditor({ tool, onSaved }: { tool: ExternalToolInfo; onSave
                 placeholder={s.is_set ? "" : "not configured"}
                 className="mt-0.5 w-full px-2 py-1 text-sm bg-surface border border-border rounded font-mono"
               />
-            </label>
+            </Field>
           ))}
         </FieldBlock>
       )}

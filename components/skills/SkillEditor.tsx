@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { useEffect, useState } from "react";
 import { api } from "@/api/client";
 import { Dialog } from "@/components/ui/Dialog";
@@ -107,8 +108,7 @@ export function SkillEditor({ state, onClose, onSaved }: Props) {
       }
     >
       <div className="grid grid-cols-1 gap-3">
-        <label className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">Skill ID (directory name)</span>
+        <Field label="Skill ID (directory name)">
           <TextInput
             value={id}
             onChange={(e) => setId(e.target.value)}
@@ -125,7 +125,7 @@ export function SkillEditor({ state, onClose, onSaved }: Props) {
               Same id overrides the built-in in your writable repo; change it to keep both.
             </span>
           )}
-        </label>
+        </Field>
         <label className="block">
           <span className="text-xs text-fg-subtle mb-1 block">Content</span>
           {loading ? (

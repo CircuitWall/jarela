@@ -1,3 +1,4 @@
+import { Field } from "@/components/ui/Field";
 import { Upload } from "lucide-react";
 import { MarkdownTextarea } from "@/components/ui/MarkdownTextarea";
 import { TextInput, FIELD_CLASS } from "@/components/ui/TextField";
@@ -12,10 +13,9 @@ export function IdentitySection({ form }: { form: AgentEditorForm }) {
     <Section step={1} title="Identity">
       <div className="flex items-end gap-3">
         <IconPicker form={form} />
-        <label className="flex-1 block">
-          <span className="text-xs text-fg-subtle mb-1 block">Name</span>
+        <Field label="Name" className="flex-1">
           <TextInput value={form.name} onChange={(e) => form.setName(e.target.value)} placeholder="e.g. Code Reviewer" autoFocus />
-        </label>
+        </Field>
       </div>
       <DialogError message={form.iconError} />
       <fieldset className="space-y-2">
@@ -52,10 +52,9 @@ export function IdentitySection({ form }: { form: AgentEditorForm }) {
         ["Role and identity", form.identity, form.setIdentity, "You are a senior TypeScript engineer with deep expertise in React and Next.js…"],
         ["Instructions", form.instructions, form.setInstructions, "Focus on code review, suggest best practices, and explain your reasoning…"],
       ] as const).map(([label, value, onChange, placeholder]) => (
-        <label key={label} className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
+        <Field key={label} label={<>{label}</>}>
           <MarkdownTextarea className={`${FIELD_CLASS} min-h-[4rem] resize-y`} value={value} onChange={onChange} rows={3} placeholder={placeholder} />
-        </label>
+        </Field>
       ))}
     </Section>
   );

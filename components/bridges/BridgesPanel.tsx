@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { Loader2, Plus, Smartphone, Trash2 } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
@@ -49,12 +50,11 @@ export function BridgesPanel() {
         {c.creating && (
           <div className="mb-3 rounded-lg border border-accent/30 bg-surface-2 p-3 space-y-2">
             {bridgeModules.length > 1 && (
-              <label className="block space-y-1 text-xs text-fg-subtle">
-                <span>Channel</span>
+              <Field label="Channel">
                 <select value={c.newKind} onChange={(event) => c.setNewKind(event.target.value)} className="w-full px-2 py-1.5 bg-surface-3 rounded border border-border">
                   {bridgeModules.map((module) => <option key={module.kind} value={module.kind}>{module.label}</option>)}
                 </select>
-              </label>
+              </Field>
             )}
             {newModule && (
               <p className="text-xs text-fg-subtle">

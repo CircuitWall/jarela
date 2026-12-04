@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { useState } from "react";
 import type { MemoryItem } from "@/api/types";
 import { memoryWriteSchema } from "@/api/memory";
@@ -46,25 +47,23 @@ export function MemoryEditor({ item, onSave, onClose }: Props) {
       footer={<DialogFooter onCancel={requestClose} onDiscard={onClose} dirty={dirty} canSave={!isEdit || dirty} onSave={handleSave} saving={saving} />}
     >
       {(["Namespace", "Key"] as const).map((label) => (
-        <label key={label} className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
+        <Field key={label} label={<>{label}</>}>
           <TextInput
             value={label === "Namespace" ? namespace : key}
             onChange={(e) => label === "Namespace" ? setNamespace(e.target.value) : setKey(e.target.value)}
             placeholder={label === "Namespace" ? "e.g. user/preferences" : "e.g. theme"}
             disabled={isEdit}
           />
-        </label>
+        </Field>
       ))}
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Value (JSON)</span>
+      <Field label="Value (JSON)">
         <TextArea
           className="font-mono h-[50vh] min-h-64 resize-y"
           value={valueStr}
           onChange={(e) => setValueStr(e.target.value)}
           placeholder='{"key": "value"}'
         />
-      </label>
+      </Field>
       <DialogError message={error} />
     </Dialog>
   );

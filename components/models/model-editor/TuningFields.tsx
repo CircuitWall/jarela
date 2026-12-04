@@ -1,3 +1,4 @@
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { TextInput, TextArea } from "@/components/ui/TextField";
 import { getKnownModelLimits } from "@/lib/providers/known-context-windows";
@@ -26,15 +27,14 @@ function LimitHint({ suggested, current, unit }: { suggested: number | null; cur
 export function TemperatureMaxTokensRow({ form }: { form: ModelEditorForm }) {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Temperature</span>
+      <Field label="Temperature">
         <TextInput
           type="number" min="0" max="2" step="0.1"
           value={form.temperature}
           onChange={(e) => form.setTemperature(e.target.value)}
           placeholder="0.7"
         />
-      </label>
+      </Field>
       <MaxTokensField form={form} />
     </div>
   );
@@ -51,8 +51,7 @@ function LimitField({ label, value, onChange, auto, known, unit, min }: {
 }) {
   const suggested = suggestedLimit(auto, known);
   return (
-    <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
+    <Field label={<>{label}</>}>
       <TextInput
         type="number" min={min}
         value={value}
@@ -60,7 +59,7 @@ function LimitField({ label, value, onChange, auto, known, unit, min }: {
         placeholder={suggested ? `Automatic (${suggested})` : "Automatic"}
       />
       <LimitHint suggested={suggested} current={value} unit={unit} />
-    </label>
+    </Field>
   );
 }
 
@@ -106,11 +105,10 @@ export function ToolLimitsFields({ form }: { form: ModelEditorForm }) {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
       {fields.map((f) => (
-        <label key={f.label} className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">{f.label}</span>
+        <Field key={f.label} label={<>{f.label}</>}>
           <TextInput type="number" min={f.min} step="1" value={f.value} onChange={(e) => f.onChange(e.target.value)} placeholder={f.placeholder} />
           <span className="text-[10px] text-fg-faint mt-0.5 block">{f.hint}</span>
-        </label>
+        </Field>
       ))}
     </div>
   );
@@ -133,14 +131,13 @@ export function HostedWebSearchField({ form }: { form: ModelEditorForm }) {
 
 export function ExtraHeadersField({ form }: { form: ModelEditorForm }) {
   return (
-    <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">Extra headers (JSON, optional)</span>
+    <Field label="Extra headers (JSON, optional)">
       <TextArea
         className="font-mono h-20 resize-none"
         value={form.extraHeaders}
         onChange={(e) => form.setExtraHeaders(e.target.value)}
         placeholder='{"X-Custom": "value"}'
       />
-    </label>
+    </Field>
   );
 }

@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { UserRound } from "lucide-react";
 import type { UserProfile } from "@/api/types";
 import { MarkdownTextarea } from "@/components/ui/MarkdownTextarea";
@@ -22,8 +23,7 @@ export function StepProfile({ name, onNameChange, about, onAboutChange, preset, 
       title="Tell me who you are"
       description="A little about you helps me show up in ways that work for you. Share as much or as little as you like."
     >
-      <label className="block">
-        <span className="mb-1 block text-xs font-medium text-fg-subtle">What should I call you?</span>
+      <Field label="What should I call you?">
         <input
           className="w-full rounded-xl border border-border bg-surface-3 px-3 py-2.5 text-sm focus:border-accent focus:outline-none"
           value={name}
@@ -31,10 +31,9 @@ export function StepProfile({ name, onNameChange, about, onAboutChange, preset, 
           placeholder="Your name"
           autoFocus
         />
-      </label>
+      </Field>
 
-      <label className="block">
-        <span className="mb-1 block text-xs font-medium text-fg-subtle">A little about you <span className="font-normal text-fg-faint">Optional</span></span>
+      <Field label={<>A little about you <span className="font-normal text-fg-faint">Optional</span></>}>
         <MarkdownTextarea
           className="min-h-[7rem] w-full resize-y rounded-xl border border-border bg-surface-3 px-3 py-2.5 text-sm"
           value={about}
@@ -42,7 +41,7 @@ export function StepProfile({ name, onNameChange, about, onAboutChange, preset, 
           rows={5}
           placeholder="How do you like to work? What matters to you, or what should I keep in mind?"
         />
-      </label>
+      </Field>
 
       <div>
         <span className="mb-2 block text-xs font-medium text-fg-subtle">What would you like us to focus on?</span>

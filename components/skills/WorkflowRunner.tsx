@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { api } from "@/api/client";
@@ -39,21 +40,17 @@ export function WorkflowRunner() {
     <summary className="cursor-pointer text-sm font-medium">Durable workflows</summary>
     <div className="mt-3 space-y-2">
       <p className="text-xs text-fg-muted">Definitions and checked results are encrypted locally. Script-plan approvals are separate from typed choice answers. Interrupted writes are never replayed automatically. Do not enter secrets.</p>
-      <label className="block text-xs">Workflow agent
-        <select className={fieldClass} value={agentId} onChange={(event) => { setAgentId(event.target.value); setRuns([]); }}>
+      <Field label="Workflow agent"><select className={fieldClass} value={agentId} onChange={(event) => { setAgentId(event.target.value); setRuns([]); }}>
           {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
-      </label>
-      <label className="block text-xs">Workflow canonical absolute workspace
-        <input className={fieldClass} value={workspace} onChange={(event) => setWorkspace(event.target.value)} />
-      </label>
+      </Field>
+      <Field label="Workflow canonical absolute workspace"><input className={fieldClass} value={workspace} onChange={(event) => setWorkspace(event.target.value)} />
+      </Field>
       <button className="text-xs underline" disabled={busy || !agentId} onClick={() => void perform(loadTemplate)}>Load read-only Memory Organization example</button>
-      <label className="block text-xs">Versioned definition JSON
-        <textarea className={`${fieldClass} min-h-32 font-mono`} value={definition} onChange={(event) => setDefinition(event.target.value)} maxLength={65536} />
-      </label>
-      <label className="block text-xs">Workflow invocation JSON
-        <textarea className={`${fieldClass} min-h-24 font-mono`} value={invocation} onChange={(event) => setInvocation(event.target.value)} maxLength={65536} />
-      </label>
+      <Field label="Versioned definition JSON"><textarea className={`${fieldClass} min-h-32 font-mono`} value={definition} onChange={(event) => setDefinition(event.target.value)} maxLength={65536} />
+      </Field>
+      <Field label="Workflow invocation JSON"><textarea className={`${fieldClass} min-h-24 font-mono`} value={invocation} onChange={(event) => setInvocation(event.target.value)} maxLength={65536} />
+      </Field>
       <div className="flex flex-wrap gap-2 text-xs">
         <Button
           variant="secondary"
@@ -97,10 +94,9 @@ export function WorkflowRunner() {
           <p>Human response for {run.question.stepId}. This response does NOT authorize script execution.</p>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(run.question.input, null, 2)}</pre>
           <details><summary>Required response schema</summary><pre className="overflow-auto">{JSON.stringify(run.question.outputSchema, null, 2)}</pre></details>
-          <label className="block">Response JSON
-            <textarea className={`${fieldClass} font-mono`} value={answer[run.id] ?? "{}"}
+          <Field label="Response JSON"><textarea className={`${fieldClass} font-mono`} value={answer[run.id] ?? "{}"}
               onChange={(event) => setAnswer((prior) => ({ ...prior, [run.id]: event.target.value }))} maxLength={65536} />
-          </label>
+          </Field>
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "answer", agentId,
               version: run.version, revision: run.revision, stepId: run.question!.stepId, answerJson: answer[run.id] ?? "{}" }))}>Submit typed response</Button>
         </div>}

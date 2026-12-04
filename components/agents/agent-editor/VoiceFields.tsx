@@ -1,3 +1,4 @@
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
@@ -62,12 +63,11 @@ function VoiceSelect({ label, value, onChange, disabled, children }: {
   children: React.ReactNode;
 }) {
   return (
-    <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">{label}</span>
+    <Field label={<>{label}</>}>
       <Select value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}>
         {children}
       </Select>
-    </label>
+    </Field>
   );
 }
 
@@ -141,8 +141,7 @@ function BrowserVoicePicker({ form }: { form: AgentEditorForm }) {
   const voices = useDeviceVoices();
   const missing = isBrowserVoiceMissing(form.voiceBrowserVoice);
   return (
-    <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">Device voice</span>
+    <Field label="Device voice">
       <Select value={form.voiceBrowserVoice} onChange={(e) => form.setVoiceBrowserVoice(e.target.value)} disabled={!form.voiceEnabled}>
         <option value="">Device default</option>
         {voices.map((voice) => <option key={voice.key} value={voice.key}>{voice.label}</option>)}
@@ -158,7 +157,7 @@ function BrowserVoicePicker({ form }: { form: AgentEditorForm }) {
           No device voices are loaded yet; they appear here once the browser reports them.
         </span>
       )}
-    </label>
+    </Field>
   );
 }
 

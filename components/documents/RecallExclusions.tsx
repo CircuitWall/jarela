@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import type { DocumentRecallPolicy } from "@/lib/documents/recall-policy";
@@ -32,13 +33,11 @@ export function RecallExclusions({ policy, onSave }: Props) {
         Topic matching is best-effort; exclude individual documents below for exact control.
         This does not delete content, prevent external embedding, remove prior chat excerpts, or block live tools.
       </p>
-      <label className="block text-xs text-fg-muted">
-        Excluded topics (one per line, up to 25)
-        <textarea aria-label="Excluded topics" value={topics} disabled={saving}
+      <Field label="Excluded topics (one per line, up to 25)"><textarea aria-label="Excluded topics" value={topics} disabled={saving}
           onChange={(e) => setTopics(e.target.value)}
           placeholder={"Personal medical treatment\nProject Atlas"}
           rows={3} className="mt-1 w-full rounded-md bg-surface-2 border border-border p-2 text-sm text-fg" />
-      </label>
+      </Field>
       <label className="flex items-center gap-2 text-xs text-fg-muted">
         Topic similarity threshold
         <input aria-label="Topic similarity threshold" type="number" min={0.1} max={1} step={0.05}
