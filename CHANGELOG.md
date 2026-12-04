@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-04
+
+### Added
+
+- health: Add build identity to health and a stale-build banner
+- delegation: Expose live delegate progress and a bounded step tail
+- integrations: Expose credential health in status
+- watchers: Add mcp-backed diff watchers
+
+### Fixed
+
+- security: Prevent screen lock deadlock on pin-less installs
+- db: Run database compaction out-of-process on node:sqlite
+- installer: Prevent silent install loss and record outcomes
+- packages: Restore error on non-json graph replies
+- api: Keep probe route catch text downstream patches match
+- bridges: Keep the require helper a class member for webpack
+- agents: Keep core tools bound under the provider tool cap
+- health: Skip the copilot probe when no copilot model is configured
+- memory: Hide secret namespaces from general reads and embedding
+- extensions: Keep tool config updates all-or-nothing
+- documents: Keep old chunks when replacing a document fails
+- stores: Keep the writable skill repo when a handoff fails
+- stores: Keep integration saves and deletes all or nothing
+- stores: Keep a custom harness delete all or nothing
+- deps: Bump dompurify to 3.5.1 for the template bypass advisory
+- ci: Check dependabot titles against their own format
+- deps: Bump cross-spawn to 8 and use its named spawn export
+- embeddings: Avoid bundled url in worker path detection
+
+### Changed
+
+- stores: Avoid a real-looking token in the secret scanner
+- cleanup: Remove dead code and fix stale comments
+- tools: Fix flaky async wallclock progress test
+- agents: Merge duplicated run-thread, llm and summary helpers
+- tools: Reuse shared delegate, filesystem and messaging helpers
+- documents: Reuse shared remote indexer helpers
+- embeddings: Reuse worker inference code in the local fallback
+- providers: Reuse shared openai, anthropic and gemini helpers
+- stores: Add shared sql helpers and a delegate session factory
+- runtime: Merge duplicated workflow, trigger and voice code
+- platform: Merge duplicated env, api, pricing and crypto code
+- chat: Split chat transcript views into shared parts
+- ui: Reuse shared ui, tools, agents and setup parts
+- api: Add shared route helpers for body parsing and timing
+- scripts: Merge duplicated gate and live-test helpers
+- packages: Add per-package tool wrappers
+- extension: Route background messages through a handler table
+- hooks: Add shared window-event and refresh hook helpers
+- bridges: Add a shared bridge adapter base
+- mcp: Split upstream registry translation into helpers
+- components: Reuse shared panel parts in settings and bridges
+- client: Reuse shared base interfaces in api types
+- agents: Merge duplicated agent runtime helpers
+- stores: Reuse sql helpers across more stores
+- tools: Add tool factories and drop redundant comments
+- runtime: Add shared wav and trigger outcome helpers
+- platform: Add shared oauth helpers and an env var builder
+- architecture: Document per-module shared helpers
+- architecture: Add reduction contract and retrospective
+- adr: Move the reduction decision record to number 0145
+- core: Merge thin wrapper modules into shared helpers
+- ui: Add button variants and migrate matching raw buttons
+- ui: Move outlined and text-only buttons onto variants
+- ui: Add a checkbox primitive and use it in 27 places
+- ui: Merge five avatar copies into one shared avatar
+- ui: Keep the credential and secret screens untouched
+- ui: Add a field primitive and move 52 labelled controls
+- ui: Add an inline message primitive and use it in 30 places
+- ui: Require reuse of shared primitives before new markup
+- cos: Add retrospective rules from the structural experiment
+- adr: Add a draft decision record for claiming trigger occurrences
+- deps: Bump the docs group across 1 directory with 2 updates
+- deps: Bump the npm group across 1 directory with 14 updates
+- deps: Bump @whiskeysockets/baileys from 7.0.0-rc14 to 7.0.0
+
 ## [3.13.1] - 2026-12-02
 
 ### Fixed
