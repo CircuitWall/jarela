@@ -26,7 +26,7 @@ const spawnCalls: SpawnCall[] = [];
 let nextSpawnFailure: string | null = null;
 vi.mock("cross-spawn", () => {
   return {
-    default: (cmd: string, args: string[], opts: { cwd: string }) => {
+    spawn: (cmd: string, args: string[], opts: { cwd: string }) => {
       spawnCalls.push({ args: [cmd, ...args], cwd: opts.cwd });
       const child = new EventEmitter() as EventEmitter & {
         stderr: EventEmitter;
