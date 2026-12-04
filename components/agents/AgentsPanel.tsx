@@ -1,4 +1,5 @@
 "use client";
+import { AgentAvatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import { Bot, Copy, Plus, Trash2 } from "lucide-react";
@@ -15,26 +16,6 @@ import { useAppContext } from "@/contexts/AppContext";
 import { confirmAction } from "@/lib/ui/confirm";
 import { errorMessage } from "@/lib/utils/error";
 import { agentGradient } from "@/components/ui/agentGradient";
-
-function AgentAvatar({ icon, name, id }: { icon: string | null; name: string; id: string }) {
-  if (icon) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={icon}
-        alt={name}
-        className="w-8 h-8 rounded-lg object-cover shrink-0"
-      />
-    );
-  }
-  return (
-    <div
-      className={`w-8 h-8 rounded-lg bg-gradient-to-br ${agentGradient(id)} flex items-center justify-center text-white text-sm font-bold shrink-0 select-none shadow-sm`}
-    >
-      {name.charAt(0).toUpperCase()}
-    </div>
-  );
-}
 
 export function AgentsPanel() {
   const { agents, loading, error, refresh, create, update, remove, duplicate } = useAgents();
@@ -167,7 +148,7 @@ function AgentRow({ agent, deleting, duplicating, onEdit, onDuplicate, onDelete 
         aria-label={`Edit ${agent.name}`}
         className="flex items-center gap-2.5 flex-1 min-w-0 text-left rounded focus-visible:outline-2 focus-visible:outline-accent"
       >
-        <AgentAvatar icon={agent.icon} name={agent.name} id={agent.id} />
+        <AgentAvatar agent={agent} size="md" className="shrink-0" />
         <span className="flex-1 min-w-0">
           <span className="block text-xs text-fg font-medium truncate">{agent.name}</span>
           {agent.identity && <span className="block text-[11px] text-fg-faint truncate">{agent.identity}</span>}

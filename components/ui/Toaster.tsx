@@ -1,4 +1,5 @@
 "use client";
+import { Avatar } from "./Avatar";
 import { Button } from "./Button";
 import { AlertCircle, Bot, ChevronDown, ChevronRight, Copy, ExternalLink, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -227,9 +228,7 @@ function ToastCard({ toast }: { toast: Toast }) {
 
 function ToastAvatar({ toast }: { toast: Toast }) {
   return toast.agent_id ? (
-    <span className={`w-9 h-9 rounded-lg bg-gradient-to-br ${agentGradient(toast.agent_id)} flex items-center justify-center text-sm font-bold text-white shrink-0`}>
-      {toast.title.charAt(0).toUpperCase()}
-    </span>
+    <Avatar initial={toast.title} colorClass={`bg-gradient-to-br ${agentGradient(toast.agent_id)}`} size="lg" className="shrink-0" />
   ) : (
     <span className="w-9 h-9 rounded-lg bg-surface-3 flex items-center justify-center shrink-0">
       {toast.kind === "error" ? <AlertCircle size={16} className="text-rose-700 dark:text-rose-400" /> : <Bot size={16} className="text-fg-muted" />}

@@ -1,5 +1,6 @@
 "use client";
 import { Button } from "@/components/ui/Button";
+import { AgentAvatar, UserAvatar } from "@/components/ui/Avatar";
 import { agentGradient } from "@/components/ui/agentGradient";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ElementType, ReactNode } from "react";
@@ -401,47 +402,6 @@ type Props = {
 
 type BubbleMessage = Props["message"];
 
-function Avatar({ src, alt, initial, initialCls, Fallback }: {
-  src?: string | null;
-  alt: string;
-  initial?: string;
-  initialCls: string;
-  Fallback: ElementType;
-}) {
-  if (src) {
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img src={src} alt={alt} className="w-7 h-7 rounded-lg object-cover" />;
-  }
-  if (initial !== undefined) {
-    return (
-      <div className={`w-7 h-7 rounded-lg ${initialCls} flex items-center justify-center text-xs font-bold text-white select-none`}>
-        {initial.charAt(0).toUpperCase()}
-      </div>
-    );
-  }
-  return (
-    <div className="w-7 h-7 rounded-lg bg-surface-3 flex items-center justify-center">
-      <Fallback size={13} className="text-fg-faint" />
-    </div>
-  );
-}
-
-function AgentAvatar({ config }: { config?: AgentConfig | null }) {
-  return (
-    <Avatar
-      src={config?.icon}
-      alt={config?.name ?? ""}
-      initial={config ? config.name : undefined}
-      initialCls={config ? `bg-gradient-to-br ${agentGradient(config.id)}` : ""}
-      Fallback={Bot}
-    />
-  );
-}
-
-function UserAvatar({ profile }: { profile?: UserProfile | null }) {
-  return <Avatar src={profile?.icon} alt={profile?.name || "You"} initial={profile?.name || undefined} initialCls="bg-accent" Fallback={User} />;
-}
-
 const SILENT_TRIGGER_RE = /\n+\[SILENT_TRIGGER\][^\n]*(?:\n(?!\n).*)*$/;
 const WATCHER_HEADER_RE = /^Watcher\s+"([^"]*)"\s+detected a change\.\s*\n+Tool:\s*([^\n]+)\s*\nArgs:\s*([\s\S]*?)\n+---\s*Diff[^\n]*---\s*\n([\s\S]*?)\n\n([\s\S]*)$/;
 
@@ -842,7 +802,7 @@ export const MessageBubble = memo(function MessageBubble({ message, attachedActi
   return (
     <div className={`group flex ${isUser ? "flex-row-reverse" : "flex-row"} gap-2 mb-1.5 items-end`}>
       <div className="shrink-0 w-7">
-        {showAvatar && (isUser ? <UserAvatar profile={userProfile} /> : <AgentAvatar config={agentConfig} />)}
+        {showAvatar && (isUser ? <UserAvatar profile={userProfile} /> : <AgentAvatar agent={agentConfig} />)}
       </div>
 
       <div className={`flex flex-col min-w-0 ${BUBBLE_WIDTH[!isUser ? "assistant" : containsImageAttachment ? "image" : "user"]}`}>
