@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
@@ -116,8 +117,8 @@ export function SkillExecutionSettings() {
           ? "Checked script execution is available through explicit requests in Skills or run_skill. Workflow approval covers only the exact bounded plan."
           : `Script execution is unavailable on this host. ${unavailableReason}`}</p>
         {safetyMode === "safe" && <p className="text-xs text-amber-500">Safe mode blocks all skill scripts regardless of this policy.</p>}
-        {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
-        {message && <p role="status" className="text-xs text-emerald-500">{message}</p>}
+        {error && <InlineMessage tone="error">{error}</InlineMessage>}
+        {message && <InlineMessage tone="success">{message}</InlineMessage>}
         {!loaded && !error && <p className="text-xs text-fg-muted">Loading skill execution policy...</p>}
         <fieldset disabled={!loaded || saving} className="space-y-3 disabled:opacity-50">
           <Field label="Consent policy"><select className={inputClass} value={policy.mode}

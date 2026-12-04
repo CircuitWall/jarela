@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { Brain, ChevronRight, FolderSearch, Loader2, Moon, Search } from "lucide-react";
@@ -182,7 +183,7 @@ export function UnifiedMemoryPanel() {
             Search
           </Button>
         </div>
-        {error && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+        {error && <InlineMessage tone="error">{error}</InlineMessage>}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar">

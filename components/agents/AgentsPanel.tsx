@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { AgentAvatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
@@ -97,7 +98,7 @@ export function AgentsPanel() {
             </Button>
           </div>
         )}
-        {actionError && <p role="alert" className="text-xs text-red-700 dark:text-red-400 py-2">{actionError}</p>}
+        {actionError && <InlineMessage tone="error" className="py-2">{actionError}</InlineMessage>}
         {loading && <p className="text-fg-faint text-xs text-center py-4">Loading…</p>}
         {!loading && !error && agents.length === 0 && (
           <p className="text-fg-faint text-xs text-center py-4 select-none">

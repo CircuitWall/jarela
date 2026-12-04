@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Button } from "@/components/ui/Button";
 import { Check, ChevronDown, ChevronUp, ShieldAlert, X } from "lucide-react";
 import { useMemo, useState, useEffect, useRef, useId } from "react";
@@ -417,7 +418,7 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
       {visibleOutcomes.map((action) => (
         <div key={action.id} className="mx-4 mb-2 rounded-lg border border-border bg-surface-2 p-3 text-xs text-fg">
           <p role="status">{outcomeLabel(action)}</p>
-          {errors[action.id] && <p role="alert" className="my-1 text-red-500">{errors[action.id]}</p>}
+          {errors[action.id] && <InlineMessage tone="error" className="my-1">{errors[action.id]}</InlineMessage>}
           {errors[action.id] && action.status !== "failed" && onResolved && (
             <button disabled={busyIds.has(action.id)} onClick={() => void continueConversation(action)} className="mr-3 underline">
               Retry chat continuation
@@ -479,7 +480,7 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
                           onReviewed={(value) => setReviewedExecutions((previous) => ({ ...previous, [a.id]: value }))}
                         />
                         {choice && !choice.success && <p role="alert">Invalid choice proposal. Dismiss it and request a new question.</p>}
-                        {errors[a.id] && <p role="alert" className="text-red-500">{errors[a.id]}</p>}
+                        {errors[a.id] && <InlineMessage tone="error">{errors[a.id]}</InlineMessage>}
                         <div className="flex gap-1.5 justify-end">
                           <Button variant="secondary" size="xs" onClick={() => deny(a)} disabled={busy}>
                             <X size={11} /> {a.kind === "ask_choice" ? "Dismiss" : "Deny"}

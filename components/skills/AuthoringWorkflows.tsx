@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
@@ -94,7 +95,7 @@ export function AuthoringWorkflows() {
           }}>Cancel active authoring stage</Button>}
         </div>
       </section>}
-      {error && <p role="alert" className="text-red-500">{error}</p>}
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
       {result !== null && <pre aria-label="Authoring result" className="max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(result, null, 2)}</pre>}
     </div>
   </details>;

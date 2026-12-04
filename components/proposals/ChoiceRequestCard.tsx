@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Button } from "@/components/ui/Button";
 import { Check, X } from "lucide-react";
 import { choiceResponseSchema, type ChoiceProposal } from "@/lib/proposals/choice";
@@ -37,7 +38,7 @@ export function ChoiceRequestCard({
         onChange={onChange}
         disabled={busy}
       />
-      {error && <p role="alert" className="text-red-500">{error}</p>}
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
       <div className="flex gap-1.5 justify-end">
         <Button variant="secondary" size="xs" onClick={onDismiss} disabled={busy}>
           <X size={11} /> {dismissLabel}

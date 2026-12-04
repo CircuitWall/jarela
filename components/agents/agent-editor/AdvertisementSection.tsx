@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
@@ -177,8 +178,8 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
         These settings apply to all agents. Each agent can be individually enabled or disabled in its editor.
         Enabling generation authorizes sending committed agent source to the selected provider and may incur costs.
       </p>
-      {error && <p role="alert" className="mt-2 text-xs text-red-400">{error}</p>}
-      {message && <p role="status" className="mt-2 text-xs text-fg-muted">{message}</p>}
+      {error && <InlineMessage tone="error" className="mt-2">{error}</InlineMessage>}
+      {message && <InlineMessage className="mt-2">{message}</InlineMessage>}
       <fieldset disabled={savedPolicy === null || busy} className="mt-3 space-y-3 disabled:opacity-50">
         <legend className="sr-only">Global advertisement generation settings</legend>
         <Checkbox checked={policy.enabled} onChange={(event) => editDraft({ enabled: event.target.checked })}>
@@ -261,11 +262,11 @@ function AgentAdvertisementControls({ agentId, models }: { agentId: string; mode
 
   return (
     <div className="space-y-3">
-      {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
-      {message && <p role="status" className="text-xs text-fg-muted">{message}</p>}
-      {busy && <p role="status" className="text-xs text-fg-muted">
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
+      {message && <InlineMessage>{message}</InlineMessage>}
+      {busy && <InlineMessage>
         {busy === "refresh" ? "Loading advertisement status..." : busy === "regenerate" ? "Requesting regeneration..." : `Requesting ${busy}...`}
-      </p>}
+      </InlineMessage>}
       <Checkbox aria-label="Enable advertisement for this agent" checked={enabled} disabled={!snapshot || busy !== null} onChange={(event) => { void run(event.target.checked ? "enable" : "disable"); }}>
         Enable advertisement for this agent
       </Checkbox>
@@ -296,7 +297,7 @@ function AgentAdvertisementControls({ agentId, models }: { agentId: string; mode
           {advertisement.status === "stale" && <p>Stale: committed source or generation settings changed. Regenerate to refresh these claims.</p>}
           {advertisement.status === "ready" && <p>Ready means generated, not verified.</p>}
           {advertisement.error && (
-            <p role="alert" className="text-red-400">Generation error: {displayGenerationError(advertisement.error)}</p>
+            <InlineMessage tone="error">Generation error: {displayGenerationError(advertisement.error)}</InlineMessage>
           )}
           {advertisement.status === "failed" && advertisement.next_retry_at && (
             <p>

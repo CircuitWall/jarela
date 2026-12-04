@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Bot, ImagePlus, Star, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
@@ -162,8 +163,8 @@ function StarterAgent({ agents, starter, error }: {
           <p className="text-xs text-fg-faint">Give me a name so we can get started.</p>
         )}
       </>
-      {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
-      {iconError && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{iconError}</p>}
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
+      {iconError && <InlineMessage tone="error">{iconError}</InlineMessage>}
     </StepShell>
   );
 }

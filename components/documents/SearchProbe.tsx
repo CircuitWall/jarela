@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { Search } from "lucide-react";
@@ -98,10 +99,10 @@ export function SearchProbe({ onSearch, onExclude }: Props) {
         </Button>
       </div>
       {coverage?.truncated && (
-        <p className="text-[11px] text-amber-600 dark:text-amber-400" role="status">
+        <InlineMessage tone="warn">
           Scored {coverage.scanned_chunks.toLocaleString()} of {coverage.total_chunks.toLocaleString()} candidate chunks;
           these results are partial. Narrow the search with a source scope or a more specific query.
-        </p>
+        </InlineMessage>
       )}
       {hits.length > 0 && (
         <div className="space-y-2">

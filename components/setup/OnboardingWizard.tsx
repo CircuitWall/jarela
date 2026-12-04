@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Button } from "@/components/ui/Button";
 import { ArrowLeft, ArrowRight, CheckCircle2, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -289,9 +290,9 @@ export function OnboardingWizard(props: Props) {
       <div className="flex-1 overflow-y-auto px-4 py-8 sm:px-6 sm:py-10">
         {loadError && (
           <div className="mx-auto mb-6 flex w-full max-w-2xl items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/5 px-3 py-2.5 text-xs">
-            <p role="alert" className="text-rose-700 dark:text-rose-300">
+            <InlineMessage tone="error">
               I couldn&apos;t load a few setup details. Check your connection and try again.
-            </p>
+            </InlineMessage>
             <Button
               variant="secondary"
               size="sm"

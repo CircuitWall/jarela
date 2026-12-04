@@ -1,4 +1,5 @@
 "use client";
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
@@ -591,7 +592,7 @@ function McpEnvironmentFields({ e }: { e: McpEditorController }) {
           </div>
         );
       })}
-      {e.environmentError && <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-300">{e.environmentError}</p>}
+      {e.environmentError && <InlineMessage tone="error">{e.environmentError}</InlineMessage>}
     </div>
   );
 }

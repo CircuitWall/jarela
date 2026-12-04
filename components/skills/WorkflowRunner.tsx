@@ -1,5 +1,6 @@
 "use client";
 
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
@@ -67,7 +68,7 @@ export function WorkflowRunner() {
           workflows</Button
         >
       </div>
-      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
       {runs.map((run) => <section key={run.id} className="space-y-2 rounded border border-border p-2 text-xs">
         <p className="break-all font-mono">{run.id} — {run.phase} — version {run.version}</p>
         {run.error && <p role="alert">{run.error}</p>}

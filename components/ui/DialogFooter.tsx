@@ -1,3 +1,4 @@
+import { InlineMessage } from "@/components/ui/InlineMessage";
 import type { ReactNode } from "react";
 import { Button } from "./Button";
 
@@ -43,5 +44,5 @@ export function DialogFooter({
 // Inline save error, shown at the bottom of the dialog body.
 export function DialogError({ message }: { message: string | null }) {
   if (!message) return null;
-  return <p role="alert" className="text-red-700 dark:text-red-400 text-xs">{message}</p>;
+  return <InlineMessage tone="error">{message}</InlineMessage>;
 }
