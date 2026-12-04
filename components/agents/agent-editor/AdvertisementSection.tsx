@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { ModelConfig } from "@/api/types";
@@ -43,7 +44,6 @@ const limits = [
   { key: "timeout_ms", label: "Generation timeout (ms)", min: 1_000, max: 60_000 },
 ] as const;
 const inputClass = "w-full rounded-lg border border-border bg-surface-3 px-2 py-1.5 text-xs text-fg";
-const buttonClass = "rounded-lg border border-border px-3 py-1.5 text-xs disabled:opacity-50";
 
 async function requestJson(url: string, signal: AbortSignal, body?: unknown, method = "GET"): Promise<unknown> {
   const response = await fetch(url, {
@@ -209,13 +209,18 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
           ))}
         </div>
         {policyError && <p className="text-xs text-amber-500">{policyError}</p>}
-        <button type="button" className={buttonClass} disabled={busy || !!policyError || !dirty} onClick={() => { void save(); }}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !!policyError || !dirty}
+          onClick={() => { void save(); }}
+        >
           Save generation settings
-        </button>
+        </Button>
       </fieldset>
-      <button type="button" className={`${buttonClass} mt-2`} disabled={busy} onClick={() => { void refresh(); }}>
+      <Button variant="secondary" size="sm" className="mt-2" disabled={busy} onClick={() => { void refresh(); }}>
         Refresh global settings
-      </button>
+      </Button>
     </Section>
   );
 }
@@ -277,13 +282,17 @@ function AgentAdvertisementControls({ agentId, models }: { agentId: string; mode
         Enabling this agent&apos;s advertisement does not override the global generation setting.
       </p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={buttonClass} disabled={busy !== null} onClick={() => { void run("refresh"); }}>
+        <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => { void run("refresh"); }}>
           Refresh advertisement
-        </button>
-        <button type="button" className={buttonClass} disabled={!snapshot || busy !== null || !canRegenerate}
-          onClick={() => { void run("regenerate"); }}>
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!snapshot || busy !== null || !canRegenerate}
+          onClick={() => { void run("regenerate"); }}
+        >
           Regenerate advertisement
-        </button>
+        </Button>
       </div>
       {snapshot && !snapshot.policy.enabled && <p className="text-xs text-fg-muted">Global generation is disabled. Manage it in the Agents panel.</p>}
       {snapshot && !advertisement && <p className="text-xs text-fg-muted">No advertisement generated for this agent.</p>}

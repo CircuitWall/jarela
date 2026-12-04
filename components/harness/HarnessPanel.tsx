@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Lock, Plus, Star, Trash2, Wrench } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { useCallback, useEffect, useState } from "react";
@@ -80,21 +81,23 @@ export function HarnessPanel() {
                   </button>
                 )}
                 {isBuiltin ? (
-                  <button
+                  <Button
+                    variant="link"
+                    size="xs"
                     onClick={(e) => { e.stopPropagation(); handleClone(h); }}
-                    className="px-2 py-0.5 text-[11px] text-accent hover:text-accent-hover transition-colors"
                     title="Clone to edit"
                   >
                     Clone
-                  </button>
+                  </Button>
                 ) : (
-                  <button
+                  <Button
+                    variant="dangerGhost"
+                    size="icon"
                     onClick={(e) => { e.stopPropagation(); handleDelete(h.id); }}
-                    className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors"
                     title="Delete"
                   >
                     <Trash2 size={13} />
-                  </button>
+                  </Button>
                 )}
               </div>
             </div>

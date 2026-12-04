@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CollapseChevron } from "@/components/ui/CollapseChevron";
 import {
@@ -391,16 +392,12 @@ export function UnifiedPackageList() {
               </li>
             ))}
           </ul>
-          <button
-            type="button"
-            onClick={() => {
+          <Button variant="link" size="bare" onClick={() => {
               void refresh();
               void loadExtras();
-            }}
-            className="text-[11px] text-accent hover:text-accent-hover"
-          >
+            }}>
             Re-scan
-          </button>
+          </Button>
         </div>
       )}
     </section>
@@ -460,13 +457,14 @@ function PackageGroups({ groups, searching, view, actions, loadExtras }: {
               </ul>
             )}
             {isOpen && g.rows.length > limit && (
-              <button
-                type="button"
+              <Button
+                variant="link"
+                size="bare"
+                className="control-tap touch-manipulation mt-1"
                 onClick={() => setShowAll((m) => ({ ...m, [g.kind]: true }))}
-                className="control-tap touch-manipulation mt-1 text-[11px] text-accent hover:text-accent-hover"
               >
                 Show all {g.rows.length}
-              </button>
+              </Button>
             )}
           </div>
         );

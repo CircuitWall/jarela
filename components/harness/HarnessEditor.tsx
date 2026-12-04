@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { MarkdownTextarea } from "@/components/ui/MarkdownTextarea";
@@ -120,14 +121,15 @@ export function HarnessEditor({ harness, builtins, onSave, onClose }: Props) {
                   </div>
                 </button>
                 {builtinDefault && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="shrink-0"
                     onClick={() => resetSection(key)}
                     title="Reset to built-in default"
-                    className="p-1 text-fg-subtle hover:text-fg transition-colors shrink-0"
                   >
                     <RotateCcw size={11} />
-                  </button>
+                  </Button>
                 )}
               </div>
               {isOpen && (

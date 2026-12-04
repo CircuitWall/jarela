@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { Check, X } from "lucide-react";
 import { choiceResponseSchema, type ChoiceProposal } from "@/lib/proposals/choice";
 import { ChoiceFields, type ChoiceResponse } from "./ChoiceFields";
@@ -45,13 +46,9 @@ export function ChoiceRequestCard({
         >
           <X size={11} /> {dismissLabel}
         </button>
-        <button
-          onClick={onSubmit}
-          disabled={busy || !valid}
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-emerald-700 hover:bg-emerald-600 text-white disabled:opacity-50"
-        >
+        <Button variant="success" size="xs" onClick={onSubmit} disabled={busy || !valid}>
           <Check size={11} /> {busy ? "Submitting…" : submitLabel}
-        </button>
+        </Button>
       </div>
     </>
   );

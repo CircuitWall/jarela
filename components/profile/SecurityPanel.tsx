@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import { Lock, Shield } from "lucide-react";
 import { SettingsCard } from "@/components/ui/SettingsCard";
@@ -63,13 +64,9 @@ export function SecurityPanel() {
           )}
           {state.pin_enabled && (
             <>
-              <button
-                type="button"
-                onClick={() => start("change")}
-                className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg"
-              >
+              <Button variant="secondary" size="sm" onClick={() => start("change")}>
                 Change PIN
-              </button>
+              </Button>
               <button
                 type="button"
                 onClick={() => start("disable")}
@@ -103,14 +100,9 @@ export function SecurityPanel() {
             >
               {submitting ? "Saving…" : "Confirm"}
             </button>
-            <button
-              type="button"
-              onClick={reset}
-              disabled={submitting}
-              className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg-muted"
-            >
+            <Button variant="secondary" size="sm" onClick={reset} disabled={submitting}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}

@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { Select } from "@/components/ui/Select";
 import { GEMINI_STT_MODELS, GEMINI_TTS_MODELS, GEMINI_VOICES } from "@/lib/voice/constants";
@@ -236,14 +237,15 @@ function WhisperModelPanel() {
             {status.model.state === "failed" ? "Whisper model download failed" : "Whisper model is not installed"}
             {status.model.error ? `: ${status.model.error}` : "."}
           </p>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
+            className="mt-2"
             onClick={startDownload}
             disabled={starting || status.download_disabled || runtimeMissing}
-            className="mt-2 rounded-md border border-border/60 bg-surface px-2 py-1 text-[11px] font-medium text-fg-subtle disabled:opacity-50"
           >
             {starting ? "Starting…" : `Download ${size}`}
-          </button>
+          </Button>
         </>
       )}
       {!error && runtimeMissing && (

@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, JSX, MouseEvent, PointerEvent, RefObject, SetStateAction, UIEvent } from "react";
 import { Brain, Hourglass, X, ArrowDown, Eye, EyeOff } from "lucide-react";
@@ -1203,9 +1204,9 @@ function FocusMoveDialog({ confirmOpen, setConfirmOpen, setPendingHotSinceSeq, n
         </p>
       )}
       <div className="flex justify-end gap-2 pt-1">
-        <button type="button" onClick={close} className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg transition-colors">
+        <Button variant="ghost" size="sm" onClick={close}>
           Cancel
-        </button>
+        </Button>
         <button
           type="button"
           onClick={() => {
@@ -1244,13 +1245,9 @@ function TranscriptEmptyState({ loadingMessages, displayMessages, streamingConte
       ) : (
         <div className="flex flex-col items-center gap-2 text-center px-4">
           <span>{hiddenCount} message{hiddenCount === 1 ? " is" : "s are"} hidden by filters</span>
-          <button
-            type="button"
-            onClick={reset}
-            className="control-tap text-xs px-2.5 py-1 rounded-md border border-border bg-surface-2 text-fg-muted hover:text-fg hover:bg-surface-3 transition-colors"
-          >
+          <Button variant="secondary" size="sm" className="control-tap" onClick={reset}>
             Show all messages
-          </button>
+          </Button>
         </div>
       )}
     </div>

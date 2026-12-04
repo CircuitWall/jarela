@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { Download, HardDrive, PackageCheck } from "lucide-react";
 import { api } from "@/api/client";
@@ -104,14 +105,15 @@ export function OptionalPackages() {
                   {installed ? (
                     <span className="text-[11px] text-success-fg">Installed</span>
                   ) : (
-                    <button
+                    <Button
+                      variant="primary"
+                      size="sm"
                       onClick={() => void install(pkg)}
                       disabled={busy[pkg.id]}
-                      className="text-xs px-2 py-1 rounded bg-accent text-white hover:bg-accent-hover disabled:opacity-50 inline-flex items-center gap-1"
                     >
                       <Download size={12} />
                       {busy[pkg.id] ? "Installing..." : "Install"}
-                    </button>
+                    </Button>
                   )}
                   {pkg.docsUrl && (
                     <a href={pkg.docsUrl} target="_blank" rel="noreferrer" className="text-[11px] text-fg-faint underline">

@@ -335,14 +335,15 @@ function AccessWhitelist() {
                 {e.last_seen_at ? ` · last seen ${new Date(e.last_seen_at).toLocaleString()}` : " · never seen"}
               </div>
             </div>
-            <button
+            <Button
+              variant="dangerGhost"
+              size="icon"
               onClick={() => remove(e.identity)}
               disabled={busy}
-              className="p-1 text-fg-faint hover:text-red-700 dark:hover:text-red-400 disabled:opacity-40"
               title="Remove"
             >
               <Trash2 size={12} />
-            </button>
+            </Button>
           </li>
         ))}
       </ul>

@@ -31,9 +31,9 @@ function AuthHeader({ status, polling, onSignIn, onSignOut }: HeaderProps) {
         </p>
       </div>
       {status?.signed_in ? (
-        <button onClick={onSignOut} className="px-2 py-1 text-[11px] bg-surface text-fg-muted hover:text-red-700 dark:hover:text-red-300 rounded border border-border whitespace-nowrap">
+        <Button variant="secondary" size="xs" className="whitespace-nowrap" onClick={onSignOut}>
           Sign out
-        </button>
+        </Button>
       ) : (
         <Button
           onClick={onSignIn}

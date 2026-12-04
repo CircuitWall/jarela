@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Search } from "lucide-react";
 import { useState } from "react";
 import type { DocumentHit, DocumentSearchCoverage, DocumentSearchResponse } from "@/api/types";
@@ -112,8 +113,7 @@ export function SearchProbe({ onSearch, onExclude }: Props) {
                 {group.hits[0]?.excluded ? (
                   <span className="text-fg-faint ml-2">Document excluded</span>
                 ) : (
-                  <button type="button" disabled={searching} className="text-accent ml-2 shrink-0"
-                    onClick={async () => {
+                  <Button variant="link" size="bare" className="ml-2 shrink-0" disabled={searching} onClick={async () => {
                       setSearching(true);
                       try {
                         await onExclude(group.hits[0]);
@@ -123,7 +123,7 @@ export function SearchProbe({ onSearch, onExclude }: Props) {
                       } finally {
                         setSearching(false);
                       }
-                    }}>Exclude document</button>
+                    }}>Exclude document</Button>
                 )}
               </div>
               <div className="space-y-2">

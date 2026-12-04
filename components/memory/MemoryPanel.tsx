@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Brain, Loader2, Plus, Search, Trash2 } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -126,20 +127,15 @@ function MemoryRow({ item, onEdit, onRemove }: {
         <MemoryValuePreview value={item.value} />
       </div>
       <div className="flex gap-1 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
-        <button
-          onClick={async (e) => {
+        <Button variant="dangerGhost" size="icon" onClick={async (e) => {
             e.stopPropagation();
             if (deleting) return;
             setDeleting(true);
             try { await onRemove(); }
             finally { setDeleting(false); }
-          }}
-          disabled={deleting}
-          className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50"
-          title={deleting ? "Deleting…" : "Delete"}
-        >
+          }} disabled={deleting} title={deleting ? "Deleting…" : "Delete"}>
           {deleting ? <Loader2 size={13} className="animate-spin text-red-600 dark:text-red-400" /> : <Trash2 size={13} />}
-        </button>
+        </Button>
       </div>
     </div>
   );

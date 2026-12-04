@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import { Bot, Copy, Plus, Trash2 } from "lucide-react";
 import type { AgentConfig, AgentConfigIn } from "@/api/types";
@@ -177,26 +178,26 @@ function AgentRow({ agent, deleting, duplicating, onEdit, onDuplicate, onDelete 
         </span>
       </button>
       <div className="flex items-center gap-0.5 opacity-40 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={onDuplicate}
           disabled={duplicating}
-          className="p-1 text-fg-muted hover:text-fg transition-colors disabled:opacity-50"
           title="Duplicate"
           aria-label={`Duplicate ${agent.name}`}
         >
           <Copy size={12} />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="dangerGhost"
+          size="icon"
           onClick={onDelete}
           disabled={deleting}
-          className="p-1 text-fg-muted hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50"
           title="Delete"
           aria-label={`Delete ${agent.name}`}
         >
           <Trash2 size={12} />
-        </button>
+        </Button>
       </div>
     </div>
   );

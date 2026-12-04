@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Globe, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
@@ -82,13 +83,15 @@ export function NetworkSection() {
                 </button>
               )}
               {p.configured && (
-                <button
+                <Button
+                  variant="dangerGhost"
+                  size="sm"
+                  className="ml-auto"
                   onClick={p.clear}
-                  className="ml-auto inline-flex items-center gap-1 px-2 py-1.5 text-xs text-fg-faint hover:text-rose-700 dark:hover:text-rose-400"
                   title="Clear saved proxy configuration"
                 >
                   <Trash2 size={11} /> Clear
-                </button>
+                </Button>
               )}
             </div>
             <StickyActionBar

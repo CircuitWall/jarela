@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Globe, Loader2, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/api/client";
@@ -77,14 +78,15 @@ export function AllowedSitesSection() {
             className="flex-1 px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg font-mono"
           />
           <IntranetToggle className="text-[11px]" checked={newBypass} onChange={(e) => setNewBypass(e.target.checked)} />
-          <button
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => { void add(); }}
             disabled={adding || !newHost.trim()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded bg-accent text-white hover:bg-accent-hover disabled:opacity-50"
           >
             {adding ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
             Approve
-          </button>
+          </Button>
         </div>
 
         {newBypass && (

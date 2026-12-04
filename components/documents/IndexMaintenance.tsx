@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Database, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { DocumentIndexLifecycleResponse } from "@/api/types";
@@ -73,16 +74,16 @@ export function IndexMaintenance({
       <div className="flex items-center gap-2">
         <Database size={13} className="text-fg-subtle shrink-0" aria-hidden="true" />
         <span className="text-xs font-semibold text-fg-muted uppercase tracking-wide flex-1">Index maintenance</span>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={onRefresh}
           disabled={busy}
           title="Refresh index inventory"
           aria-label="Refresh index inventory"
-          className="p-1 text-fg-subtle hover:text-fg disabled:opacity-40"
         >
           <RefreshCw size={13} className={busy ? "animate-spin" : ""} />
-        </button>
+        </Button>
       </div>
 
       <div className="grid grid-cols-4 gap-2 text-xs">
@@ -114,16 +115,16 @@ export function IndexMaintenance({
 
       <div className="flex flex-wrap gap-2">
         {buttons.map(({ label, onClick, disabled, title }) => (
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
             key={label}
-            type="button"
             onClick={() => void onClick()}
             disabled={disabled}
             title={title}
-            className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
           >
             {label}
-          </button>
+          </Button>
         ))}
         <button
           type="button"

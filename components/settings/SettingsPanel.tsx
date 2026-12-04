@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/api/client";
@@ -147,14 +148,9 @@ function SystemControlCard() {
       description="Escape hatches when something is stuck. Aborting cancels every ongoing agent run and tool call without restarting the server. Restarting exits the process; a supervisor (Task Scheduler / systemd / launchd) will relaunch it."
     >
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => { void onAbort(); }}
-          disabled={busy !== null}
-          className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
-        >
+        <Button variant="secondary" size="sm" onClick={() => { void onAbort(); }} disabled={busy !== null}>
           {busy === "abort" ? "Aborting…" : "Abort ongoing work"}
-        </button>
+        </Button>
         <button
           type="button"
           onClick={() => { void onRestart(); }}

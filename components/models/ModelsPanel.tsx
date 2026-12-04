@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { ArrowUpRight, Cpu, Plus, Power, PowerOff, Star, Trash2 } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -359,22 +360,24 @@ function ModelRow({ m, setEditing, handleSetDefault, handleToggleEnabled, handle
             <Star size={13} />
           </button>
         )}
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={(e) => { e.stopPropagation(); void handleToggleEnabled(m); }}
-          className="p-1 text-fg-subtle hover:text-fg transition-colors"
           title={m.enabled ? "Disable; hide from model selection" : "Enable; show in model selection"}
           aria-label={m.enabled ? `Disable ${m.name}` : `Enable ${m.name}`}
           aria-pressed={!m.enabled}
         >
           {m.enabled ? <Power size={13} /> : <PowerOff size={13} />}
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="dangerGhost"
+          size="icon"
           onClick={(e) => { e.stopPropagation(); handleRemove(m.name); }}
-          className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors"
           title={inUse ? "Delete; assigned agents will use automatic model selection" : "Delete"}
         >
           <Trash2 size={13} />
-        </button>
+        </Button>
       </div>
     </div>
   );

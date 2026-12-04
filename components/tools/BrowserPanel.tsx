@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { AlertCircle, CheckCircle2, ExternalLink, Globe2, Loader2, MousePointer2, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 import { PanelHeader } from "@/components/ui/PanelHeader";
 import { useCallback, useEffect, useState } from "react";
@@ -150,14 +151,15 @@ export function BrowserPanel() {
     <div className="flex flex-col h-full">
       <PanelHeader icon={<Globe2 size={14} />} title="Browser">
         <BrowserStatusPill status={status} />
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={() => void load(true)}
           disabled={refreshing}
-          className="p-1.5 rounded text-fg-faint hover:text-fg hover:bg-surface-3 disabled:opacity-50"
           title="Refresh browser status"
         >
           {refreshing ? <Loader2 size={13} className="animate-spin text-accent" /> : <RefreshCw size={13} />}
-        </button>
+        </Button>
       </PanelHeader>
 
       <div className="workspace-gutter flex-1 overflow-y-auto no-scrollbar py-3 space-y-3">
