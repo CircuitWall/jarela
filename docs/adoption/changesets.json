@@ -10562,6 +10562,17 @@
           "required_removed": []
         }
       ]
+    },
+    {
+      "version": "3.14.1",
+      "previous_version": "3.14.0",
+      "date": "2026-12-04",
+      "hints": [],
+      "commits": [
+        "fix(ci): allow the new node-tar advisories in the release audit"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }

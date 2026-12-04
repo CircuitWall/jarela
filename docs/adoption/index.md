@@ -17,6 +17,22 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.14.1
+
+From 3.14.0 · 2026-12-04
+
+### Tools
+
+No tool description or schema changes.
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- fix(ci): allow the new node-tar advisories in the release audit
+
 ## 3.14.0
 
 From 3.13.1 · 2026-12-04
