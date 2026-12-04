@@ -117,3 +117,33 @@ describe("deleteSkillRepo", () => {
     expect(deleteSkillRepo("nope")).toBe(false);
   });
 });
+
+describe("writable-repo handoff is atomic", () => {
+  it("keeps the current writable repo when the insert of a new writable repo fails", () => {
+    const first = createSkillRepo({ path: "/repo-one" });
+    expect(first.writable).toBe(1);
+    // Duplicate path violates UNIQUE(path) after the demote step has run.
+    expect(() => createSkillRepo({ path: "/repo-one", writable: true })).toThrow();
+    expect(getWritableSkillRepo()?.id).toBe(first.id);
+    expect(listSkillRepos()).toHaveLength(1);
+  });
+
+  it("keeps the current writable repo when promoting another repo fails midway", () => {
+    const first = createSkillRepo({ path: "/repo-one" });
+    const second = createSkillRepo({ path: "/repo-two" });
+    const db = getDb();
+    // Simulates a failure of the promote statement itself (I/O error, busy).
+    db.exec(
+      `CREATE TRIGGER fail_promote BEFORE UPDATE ON skill_repos
+       WHEN NEW.id='${second.id}' AND NEW.writable=1
+       BEGIN SELECT RAISE(ABORT, 'promote failed'); END`,
+    );
+    try {
+      expect(() => updateSkillRepo(second.id, { writable: true })).toThrow(/promote failed/);
+    } finally {
+      db.exec("DROP TRIGGER fail_promote");
+    }
+    expect(getWritableSkillRepo()?.id).toBe(first.id);
+    expect(getSkillRepo(second.id)?.writable).toBe(0);
+  });
+});
