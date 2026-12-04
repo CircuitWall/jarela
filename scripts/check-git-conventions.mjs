@@ -22,8 +22,9 @@ function usage() {
   node scripts/check-git-conventions.mjs --subject-env <env-name> [--label <label>]
   node scripts/check-git-conventions.mjs --range <git-range> [--label <label>]
 
-  --exempt-dependabot  allow Dependabot-authored subjects over 72 characters;
-                       the Conventional Commit format rules still apply
+  --exempt-dependabot  check Dependabot-authored subjects against Dependabot's own
+                       "build(deps): bump ..." format (any length, capital Bump
+                       and scoped package names allowed) instead of the human rules
   --author-env <name>  author variable for subject checks (default: PR_AUTHOR)
 `;
 }
@@ -45,7 +46,16 @@ function isDependabot(author) {
   return /dependabot/i.test(String(author ?? ""));
 }
 
-function subjectErrors(subject, { allowLong = false } = {}) {
+// Dependabot writes its own titles ("build(deps): Bump @scope/pkg from 1 to 2"): a capital
+// "Bump", scoped package names and long group descriptions that no human subject may use.
+const DEPENDABOT_SUBJECT_RE = /^(build|ci|chore)\(deps(-dev)?\): [Bb]ump \S/;
+
+function subjectErrors(subject, { allowLong = false, dependabot = false } = {}) {
+  if (dependabot) {
+    return DEPENDABOT_SUBJECT_RE.test(subject)
+      ? []
+      : ['dependabot subjects must look like "build(deps): bump <package or group> ..."'];
+  }
   const errors = [];
   if (!allowLong && subject.length > 72) errors.push(`must be 72 characters or less (got ${subject.length})`);
   if (!SUBJECT_RE.test(subject)) errors.push(`must match: type(scope)[!]: lowercase imperative description`);
@@ -122,13 +132,13 @@ function validateRange(range, label = "commit subject", { exemptDependabot = fal
   for (const row of rows.split(/\r?\n/)) {
     const [hash, authorName, authorEmail, ...subjectParts] = row.split("\t");
     const subject = subjectParts.join("\t");
-    const allowLong = exemptDependabot && (isDependabot(authorName) || isDependabot(authorEmail));
-    if (!validateSubject(subject, `${label} ${hash.slice(0, 12)}`, { allowLong })) ok = false;
+    const dependabot = exemptDependabot && (isDependabot(authorName) || isDependabot(authorEmail));
+    if (!validateSubject(subject, `${label} ${hash.slice(0, 12)}`, { dependabot })) ok = false;
   }
   return ok;
 }
 
-function authorAllowsLong(args) {
+function authorIsDependabot(args) {
   const authorEnvIndex = args.indexOf("--author-env");
   const envName = authorEnvIndex >= 0 ? args[authorEnvIndex + 1] : "PR_AUTHOR";
   return isDependabot(envName ? process.env[envName] : "");
@@ -164,8 +174,8 @@ function main(args) {
       }
       const labelIndex = args.indexOf("--label");
       const label = labelIndex >= 0 ? args[labelIndex + 1] : "subject";
-      const allowLong = exemptDependabot && authorAllowsLong(args);
-      ok = validateSubject(subject, label, { allowLong }) && ok;
+      const dependabot = exemptDependabot && authorIsDependabot(args);
+      ok = validateSubject(subject, label, { dependabot }) && ok;
     } else if (arg === "--range") {
       const range = args[++i];
       if (!range) {
