@@ -941,3 +941,59 @@ describe("dynamic integrations (drop-in providers)", () => {
     expect(isAnyKnownIntegration("provider-b")).toBe(true);
   });
 });
+
+describe("integrations store: multi-step writes are atomic", () => {
+  beforeEach(() => wipeAll());
+
+  function insertLegacyRow(name: string, token: string): void {
+    const t = new Date().toISOString();
+    getDb().prepare(
+      "INSERT INTO memory_store (namespace, key, value, created_at, updated_at) VALUES ('integrations', ?, ?, ?, ?)",
+    ).run(name, JSON.stringify({ token }), t, t);
+  }
+
+  function legacyRowExists(name: string): boolean {
+    return getDb().prepare("SELECT 1 FROM memory_store WHERE namespace='integrations' AND key=?").get(name) !== undefined;
+  }
+
+  it("rolls back the credential update and legacy sweep when a later save step fails", () => {
+    saveIntegration("github", { token: "ghp_old_synthetic" });
+    insertLegacyRow("github", "ghp_legacy_synthetic");
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+    const db = getDb();
+    // The field-source bookkeeping write is the last step; make it fail.
+    db.exec(
+      `CREATE TRIGGER fail_meta_write BEFORE INSERT ON memory_store
+       WHEN NEW.namespace='integration_meta'
+       BEGIN SELECT RAISE(ABORT, 'meta write failed'); END`,
+    );
+    try {
+      expect(() => saveIntegration("github", { token: "ghp_new_synthetic" })).toThrow(/meta write failed/);
+    } finally {
+      db.exec("DROP TRIGGER fail_meta_write");
+    }
+    expect(getIntegrationRaw("github")?.token).toBe("ghp_old_synthetic");
+    expect(legacyRowExists("github")).toBe(true);
+    expect(getIntegrationStatus("github")?.credential_status).toBe("invalid");
+  });
+
+  it("rolls back the credential delete when removing the health record fails", () => {
+    saveIntegration("github", { token: "ghp_old_synthetic" });
+    insertLegacyRow("github", "ghp_legacy_synthetic");
+    recordCredentialFailure("github", { source: "tool", statusCode: 401, message: "Bad credentials" });
+    const db = getDb();
+    db.exec(
+      `CREATE TRIGGER fail_health_delete BEFORE DELETE ON memory_store
+       WHEN OLD.namespace='integration_health'
+       BEGIN SELECT RAISE(ABORT, 'health delete failed'); END`,
+    );
+    try {
+      expect(() => deleteIntegration("github")).toThrow(/health delete failed/);
+    } finally {
+      db.exec("DROP TRIGGER fail_health_delete");
+    }
+    expect(getIntegrationRaw("github")?.token).toBe("ghp_old_synthetic");
+    expect(legacyRowExists("github")).toBe(true);
+    expect(listCredentials({ type: "integration", provider: "github" })).toHaveLength(1);
+  });
+});
