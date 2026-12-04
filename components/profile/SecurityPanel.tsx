@@ -54,13 +54,9 @@ export function SecurityPanel() {
       {mode === "idle" && (
         <div className="flex flex-wrap gap-2">
           {!state.pin_enabled && (
-            <button
-              type="button"
-              onClick={() => start("enable")}
-              className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg flex items-center gap-1.5"
-            >
+            <Button variant="secondary" size="sm" onClick={() => start("enable")}>
               <Lock size={12} /> Enable PIN
-            </button>
+            </Button>
           )}
           {state.pin_enabled && (
             <>

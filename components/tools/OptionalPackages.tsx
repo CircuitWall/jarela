@@ -62,12 +62,9 @@ export function OptionalPackages() {
         <p className="text-[11px] text-fg-faint pt-1">
           If this instance was just upgraded, restart it so the new API routes load.
         </p>
-        <button
-          onClick={() => void load()}
-          className="text-xs px-2 py-1 rounded border border-border text-fg-muted hover:bg-surface-3 mt-2"
-        >
+        <Button variant="secondary" size="sm" className="mt-2" onClick={() => void load()}>
           Retry
-        </button>
+        </Button>
       </SettingsCard>
     );
   }

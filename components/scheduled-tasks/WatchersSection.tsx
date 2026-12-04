@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { AlertCircle, Bell, CheckCircle2, Loader2, Play, Power, Trash2, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/api/client";
@@ -415,14 +416,15 @@ function ReactionPromptEditor({ watcher, onSaved }: { watcher: Watcher; onSaved:
         </span>
         <span className="ml-auto flex gap-2">
           {watcher.reaction_prompt !== null && (
-            <button
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => { setValue(""); void save(null); }}
               disabled={saving}
-              className="px-2 py-0.5 rounded border border-border hover:text-fg hover:border-fg-muted disabled:opacity-50"
               title="Clear the custom instruction; fall back to the default directive."
             >
               Reset to default
-            </button>
+            </Button>
           )}
           <button
             onClick={() => void save(value.trim() ? value : null)}

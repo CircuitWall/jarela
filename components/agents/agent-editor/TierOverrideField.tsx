@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/Button";
 import type { ModelConfig } from "@/api/types";
 import { TierProportionBar } from "../TierProportionBar";
 import type { AgentEditorForm } from "./useAgentEditorForm";
@@ -21,13 +22,9 @@ export function TierOverrideField({ form, selectedModel }: Props) {
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-fg-subtle">Context tier split</span>
         {isOverriding ? (
-          <button
-            type="button"
-            onClick={() => form.setTierOverride(null)}
-            className="text-[11px] text-fg-faint hover:text-accent transition-colors"
-          >
+          <Button variant="muted" size="bare" onClick={() => form.setTierOverride(null)}>
             Inherit from model
-          </button>
+          </Button>
         ) : (
           <span className="text-[11px] text-fg-faint italic">
             {selectedModel ? `inheriting from ${selectedModel.name}` : "using built-in defaults"}

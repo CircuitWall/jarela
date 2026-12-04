@@ -39,13 +39,9 @@ export function ChoiceRequestCard({
       />
       {error && <p role="alert" className="text-red-500">{error}</p>}
       <div className="flex gap-1.5 justify-end">
-        <button
-          onClick={onDismiss}
-          disabled={busy}
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-subtle hover:text-fg hover:border-fg-faint disabled:opacity-50"
-        >
+        <Button variant="secondary" size="xs" onClick={onDismiss} disabled={busy}>
           <X size={11} /> {dismissLabel}
-        </button>
+        </Button>
         <Button variant="success" size="xs" onClick={onSubmit} disabled={busy || !valid}>
           <Check size={11} /> {busy ? "Submitting…" : submitLabel}
         </Button>

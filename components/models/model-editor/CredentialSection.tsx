@@ -50,13 +50,9 @@ export function CredentialSection({ form }: { form: ModelEditorForm }) {
         <CredentialDropdown form={form} />
       )}
       {form.credentialId && (
-        <button
-          type="button"
-          onClick={() => form.setCredentialDialogOpen(true)}
-          className="text-[11px] text-fg-faint hover:text-fg-muted transition-colors"
-        >
+        <Button variant="muted" size="bare" onClick={() => form.setCredentialDialogOpen(true)}>
           Edit selected credential
-        </button>
+        </Button>
       )}
     </div>
   );

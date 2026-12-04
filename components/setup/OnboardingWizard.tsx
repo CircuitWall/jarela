@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { ArrowLeft, ArrowRight, CheckCircle2, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -291,13 +292,14 @@ export function OnboardingWizard(props: Props) {
             <p role="alert" className="text-rose-700 dark:text-rose-300">
               I couldn&apos;t load a few setup details. Check your connection and try again.
             </p>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
               onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-              className="shrink-0 rounded-lg border border-border px-3 py-1.5 font-medium text-fg hover:bg-surface-3"
             >
               Try again
-            </button>
+            </Button>
           </div>
         )}
         <WizardStep wizard={wizard} />
@@ -389,14 +391,14 @@ function WizardFooter({ wizard }: { wizard: WizardController }) {
   return (
     <footer className="sticky bottom-0 z-20 border-t border-border bg-surface/85 px-4 py-3 backdrop-blur-xl sm:px-8">
       <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
           onClick={() => setStep((s) => Math.max(0, s - 1))}
           disabled={step === 0 || saving}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-border px-4 py-2.5 text-sm hover:border-fg-faint disabled:cursor-not-allowed disabled:opacity-40"
         >
           <ArrowLeft size={14} /> Back
-        </button>
+        </Button>
 
         <div className="flex-1" />
 

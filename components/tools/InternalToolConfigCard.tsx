@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useMemo, useState } from "react";
 import { RotateCcw, Settings2 } from "lucide-react";
 import { useEnvSettings, type EnvSettingRow } from "@/hooks/useEnvSettings";
@@ -115,13 +116,9 @@ export function InternalToolConfigCard() {
       description="These are built-in tool controls with schema defaults from Jarela. Changes apply immediately unless marked restart."
       icon={<Settings2 size={14} className="text-accent" />}
       actions={(
-        <button
-          type="button"
-          onClick={() => { void resetAll(); }}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border text-fg-muted hover:bg-surface-3 text-[11px]"
-        >
+        <Button variant="secondary" size="xs" onClick={() => { void resetAll(); }}>
           <RotateCcw size={11} /> Reset all to defaults
-        </button>
+        </Button>
       )}
     >
       {loading && <p className="text-xs text-fg-muted">Loading tool settings…</p>}

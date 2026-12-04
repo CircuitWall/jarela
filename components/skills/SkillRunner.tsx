@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { api } from "@/api/client";
 import type { Skill } from "@/api/types";
@@ -53,9 +54,27 @@ export function SkillRunner({ skills }: { skills: Skill[] }) {
         <textarea className={`${fieldClass} min-h-24 font-mono`} value={input} onChange={(event) => setInput(event.target.value)} maxLength={65536} />
       </label>
       <div className="flex flex-wrap gap-2 text-xs">
-        <button className="rounded border border-border px-2 py-1" disabled={busy || !agentId || !workspace} onClick={() => void send("POST")}>Request execution</button>
-        <button className="rounded border border-border px-2 py-1" disabled={busy || !requestId} onClick={() => void send("GET")}>Refresh result</button>
-        <button className="rounded border border-border px-2 py-1" disabled={busy || !requestId} onClick={() => void send("DELETE")}>Cancel execution</button>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !agentId || !workspace}
+          onClick={() => void send("POST")}>Request
+          execution</Button
+        >
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !requestId}
+          onClick={() => void send("GET")}>Refresh
+          result</Button
+        >
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !requestId}
+          onClick={() => void send("DELETE")}>Cancel
+          execution</Button
+        >
       </div>
       {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
       {result !== null && <div role="status" className="text-xs">

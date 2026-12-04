@@ -71,9 +71,9 @@ export function BridgesPanel() {
               onKeyDown={(e) => { if (e.key === "Enter") void c.onCreate(); if (e.key === "Escape") c.setCreating(false); }}
             />
             <div className="flex gap-2">
-              <button onClick={c.onCreate} disabled={!c.newKind} className="px-3 py-1 text-xs rounded bg-accent hover:bg-accent/90 text-white disabled:opacity-50">
+              <Button variant="primary" size="sm" onClick={c.onCreate} disabled={!c.newKind}>
                 Create
-              </button>
+              </Button>
               <Button variant="ghost" size="sm" onClick={() => { c.setCreating(false); c.setNewName(""); }}>
                 Cancel
               </Button>

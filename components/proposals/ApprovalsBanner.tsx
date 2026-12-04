@@ -481,13 +481,9 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
                         {choice && !choice.success && <p role="alert">Invalid choice proposal. Dismiss it and request a new question.</p>}
                         {errors[a.id] && <p role="alert" className="text-red-500">{errors[a.id]}</p>}
                         <div className="flex gap-1.5 justify-end">
-                          <button
-                            onClick={() => deny(a)}
-                            disabled={busy}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-subtle hover:text-fg hover:border-fg-faint disabled:opacity-50"
-                          >
+                          <Button variant="secondary" size="xs" onClick={() => deny(a)} disabled={busy}>
                             <X size={11} /> {a.kind === "ask_choice" ? "Dismiss" : "Deny"}
-                          </button>
+                          </Button>
                           <Button
                             variant="success"
                             size="xs"
@@ -592,14 +588,9 @@ function SecretFormModal({ state, onChangeValue, onCancel, onSubmit }: {
           </p>
         </div>
         <div className="px-4 py-3 border-t border-border flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={state.submitting}
-            className="px-3 py-1.5 text-xs rounded border border-border text-fg-subtle hover:text-fg hover:border-fg-faint disabled:opacity-50"
-          >
+          <Button variant="secondary" size="sm" onClick={onCancel} disabled={state.submitting}>
             Cancel
-          </button>
+          </Button>
           <Button variant="success" size="sm" onClick={onSubmit} disabled={state.submitting}>
             {state.submitting ? "Saving…" : "Approve and save"}
           </Button>

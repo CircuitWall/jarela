@@ -94,9 +94,9 @@ export function AddCredentialDialog({
       padded={false}
       titlePrefix={
         showBack ? (
-          <button onClick={backToPicker} className="text-fg-subtle hover:text-fg" title="Back to picker">
+          <Button variant="muted" size="bare" onClick={backToPicker} title="Back to picker">
             <ChevronLeft size={16} />
-          </button>
+          </Button>
         ) : undefined
       }
     >
@@ -105,13 +105,9 @@ export function AddCredentialDialog({
           <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">
             Couldn&apos;t load credential providers. Check that Jarela is running and try again.
           </p>
-          <button
-            type="button"
-            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-            className="rounded-lg border border-border px-3 py-1.5 text-sm text-fg hover:bg-surface-3"
-          >
+          <Button variant="secondary" size="md" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
             Try again
-          </button>
+          </Button>
         </div>
       )}
       {step === "pick" && (

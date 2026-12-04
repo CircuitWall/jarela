@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Globe, Settings2 } from "lucide-react";
 import { PanelHeader } from "@/components/ui/PanelHeader";
 import { EnvSyncButton, EnvSyncNotice, useEnvSync } from "./EnvSync";
@@ -20,14 +21,15 @@ export function NetworkPanel() {
   return (
     <div className="flex flex-col h-full">
       <PanelHeader icon={<Globe size={14} />} title="Network &amp; environment">
-        <button
+        <Button
+          variant="secondary"
+          size="xs"
           onClick={() => setAliasEditorOpen((v) => !v)}
           title="Add additional env-var name aliases that env-sync should look for, per integration field."
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-muted hover:bg-surface-3"
         >
           <Settings2 size={11} />
           Aliases
-        </button>
+        </Button>
         <EnvSyncButton env={envSync} />
       </PanelHeader>
 

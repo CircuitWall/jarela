@@ -75,21 +75,12 @@ export function EnvSettingRow({ row, settings, className, detailed = false, inpu
                 ariaLabel={row.name}
                 className="px-2 py-1 rounded border border-border bg-surface text-fg text-[11px] font-mono w-48"
               />
-              <button
-                type="button"
-                onClick={onSave}
-                disabled={saving}
-                className="px-2 py-1 rounded bg-accent text-white hover:bg-accent/90 disabled:opacity-50 text-[11px] inline-flex items-center gap-1"
-              >
+              <Button variant="primary" size="xs" onClick={onSave} disabled={saving}>
                 <Save size={11} /> Save
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="px-2 py-1 rounded border border-border text-fg-faint hover:bg-surface-2 text-[11px]"
-              >
+              </Button>
+              <Button variant="secondary" size="xs" onClick={() => setEditing(null)}>
                 Cancel
-              </button>
+              </Button>
             </div>
           ) : (
             <div className="mt-0.5 flex items-center gap-2 flex-wrap">

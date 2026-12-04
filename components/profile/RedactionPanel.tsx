@@ -99,10 +99,10 @@ export function RedactionPanel() {
       {msg && <div className="mt-2 text-[11px] text-fg-muted">{msg}</div>}
 
       <div className="mt-3 pt-2 border-t border-border/50">
-        <button
-          type="button"
+        <Button
+          variant="muted"
+          size="bare"
           onClick={() => setShowPatterns((v) => !v)}
-          className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg"
           aria-expanded={showPatterns}
         >
           <CollapseChevron open={showPatterns} size={11} />
@@ -113,7 +113,7 @@ export function RedactionPanel() {
               ≥ {state.active.heuristics.high_entropy.min_entropy} bits/char)
             </span>
           )}
-        </button>
+        </Button>
         {showPatterns && (
           <ul className="mt-1 pl-4 space-y-0.5">
             {enabledPatterns.map((p) => (
@@ -131,15 +131,15 @@ export function RedactionPanel() {
       </div>
 
       <div className="mt-2">
-        <button
-          type="button"
+        <Button
+          variant="muted"
+          size="bare"
           onClick={() => setShowAllowlist((v) => !v)}
-          className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg"
           aria-expanded={showAllowlist}
         >
           <CollapseChevron open={showAllowlist} size={11} />
           <span>{state.active.field_name_allowlist.length} allowlisted JSON field names</span>
-        </button>
+        </Button>
         {showAllowlist && (
           <div className="mt-1 pl-4 flex flex-wrap gap-1">
             {state.active.field_name_allowlist.map((f) => (

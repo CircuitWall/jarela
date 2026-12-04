@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Copy, Lock, Plus } from "lucide-react";
 import type { Skill } from "@/api/types";
 
@@ -16,14 +17,15 @@ export function SkillList({ skills, loading, canWrite, onNew, onEdit, onClone }:
     <section className="space-y-2">
       <div className="flex items-center justify-between">
         <label className="text-xs font-semibold text-fg-muted uppercase tracking-wide">Skills</label>
-        <button
+        <Button
+          variant="link"
+          size="bare"
           onClick={onNew}
           disabled={!canWrite}
           title={canWrite ? "Write a new skill" : "Add a skill repo first"}
-          className="flex items-center gap-1 text-xs text-accent hover:text-accent-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Plus size={13} /> New
-        </button>
+        </Button>
       </div>
 
       {loading && skills.length === 0 && (
@@ -50,14 +52,15 @@ export function SkillList({ skills, loading, canWrite, onNew, onEdit, onClone }:
             </div>
             <div className="flex gap-1 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
               {isBuiltin ? (
-                <button
+                <Button
+                  variant="link"
+                  size="xs"
                   onClick={(e) => { e.stopPropagation(); onClone(s.id); }}
                   disabled={!canWrite}
                   title={canWrite ? "Clone to customize — same id overrides the built-in" : "Add a skill repo first"}
-                  className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-accent hover:text-accent-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Copy size={12} /> Clone
-                </button>
+                </Button>
               ) : null}
             </div>
           </div>

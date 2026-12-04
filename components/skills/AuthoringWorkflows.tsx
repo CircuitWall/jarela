@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { z } from "zod";
 import { api } from "@/api/client";
@@ -69,24 +70,31 @@ export function AuthoringWorkflows() {
       <label className="block">Authoring request JSON
         <textarea className={`${fieldClass} min-h-32 font-mono`} maxLength={65536} value={body} disabled={busy || !!pending} onChange={(event) => setBody(event.target.value)} />
       </label>
-      <button className="rounded border border-border px-2 py-1" disabled={busy || !!pending || !agentId || body === "{}"} onClick={() => void perform(submit)}>Submit authoring request</button>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={busy || !!pending || !agentId || body === "{}"}
+        onClick={() => void perform(submit)}>Submit
+        authoring
+        request</Button
+      >
       {pending && <section className="space-y-2 rounded border border-border p-2">
         <AuthoringOperationPreview key={pending.operation_id} id={pending.operation_id} type={type} onReviewed={setReviewed} />
         <div className="flex gap-2">
-          <button disabled={busy || !reviewed} className="rounded border border-border px-2 py-1" onClick={() => void perform(async () => {
+          <Button variant="secondary" size="sm" disabled={busy || !reviewed} onClick={() => void perform(async () => {
             const outcome = await api.pending.approve(pending.proposal_id);
             setPending(null); setReviewed(false);
             return outcome;
-          })}>Approve this authoring stage</button>
-          <button disabled={busy} className="rounded border border-border px-2 py-1" onClick={() => void perform(async () => {
+          })}>Approve this authoring stage</Button>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void perform(async () => {
             const outcome = await api.pending.deny(pending.proposal_id);
             setPending(null); setReviewed(false); return outcome;
-          })}>Deny this authoring stage</button>
-          {busy && <button className="rounded border border-border px-2 py-1" onClick={() => {
+          })}>Deny this authoring stage</Button>
+          {busy && <Button variant="secondary" size="sm" onClick={() => {
             void fetch(`/api/v1/authoring-operations/${pending.operation_id}?type=${type}`, { method: "DELETE" })
               .then((response) => { if (!response.ok) throw new Error("Cancellation refused; inspect actual operation"); })
               .catch((failure: unknown) => setError(errorMessage(failure)));
-          }}>Cancel active authoring stage</button>}
+          }}>Cancel active authoring stage</Button>}
         </div>
       </section>}
       {error && <p role="alert" className="text-red-500">{error}</p>}

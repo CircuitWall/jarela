@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/Button";
 import { BookOpen } from "lucide-react";
 import type { CatalogModel } from "@/api/types";
 import { TextInput } from "@/components/ui/TextField";
@@ -35,14 +36,15 @@ function ModelIdHeader({ form, onLoadCatalog }: Props) {
   return (
     <div className="flex items-center justify-between">
       <span className="text-xs text-fg-subtle">Model ID</span>
-      <button
+      <Button
+        variant="link"
+        size="bare"
         onClick={() => form.showCatalog ? form.setShowCatalog(false) : onLoadCatalog()}
         disabled={form.catalogLoading}
-        className="flex items-center gap-1 text-[11px] text-accent hover:text-accent/80 transition-colors disabled:opacity-50"
       >
         <BookOpen size={11} />
         {form.catalogLoading ? "Loading…" : form.showCatalog ? "Hide catalog" : "Browse catalog"}
-      </button>
+      </Button>
     </div>
   );
 }
