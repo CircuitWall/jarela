@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -183,16 +184,14 @@ function GlobalAdvertisementSettings({ models }: { models: ModelConfig[] }) {
         <Checkbox checked={policy.enabled} onChange={(event) => editDraft({ enabled: event.target.checked })}>
           Enable advertisement generation globally
         </Checkbox>
-        <label className="block text-xs text-fg-muted">
-          Generation model (explicit named selection)
-          <select className={inputClass} value={selectedModelAvailable ? policy.model_config_name! : ""}
+        <Field label="Generation model (explicit named selection)"><select className={inputClass} value={selectedModelAvailable ? policy.model_config_name! : ""}
             onChange={(event) => editDraft({ model_config_name: event.target.value || null })}>
             <option value="">Select a configured model (no fallback)</option>
             {enabledModels.map((model) => <option key={model.name} value={model.name}>
               {model.name} ({model.provider} / {model.model_id})
             </option>)}
           </select>
-        </label>
+        </Field>
         {enabledModels.length === 0 && <p className="text-xs text-amber-500">No enabled models configured. Add a model before enabling generation.</p>}
         {policy.model_config_name && !selectedModelAvailable && (
           <p className="text-xs text-amber-500">Saved model unavailable: {policy.model_config_name}. No fallback will be used.</p>

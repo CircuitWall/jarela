@@ -1,3 +1,4 @@
+import { Field } from "@/components/ui/Field";
 import { TextInput } from "@/components/ui/TextField";
 import type { ModelEditorForm } from "./useModelEditorForm";
 
@@ -12,14 +13,13 @@ export function ConnectionFields({ form }: { form: ModelEditorForm }) {
           placeholder="leave blank — credential value used"
         />
       )}
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Base URL (optional override)</span>
+      <Field label="Base URL (optional override)">
         <TextInput
           value={form.baseUrl}
           onChange={(e) => form.setBaseUrl(e.target.value)}
           placeholder="https://custom-endpoint"
         />
-      </label>
+      </Field>
     </>
   );
 }
@@ -28,16 +28,13 @@ function InlineApiKeyField({
   form, label, placeholder,
 }: { form: ModelEditorForm; label?: string; placeholder: string }) {
   return (
-    <label className="block">
-      <span className="text-xs text-fg-subtle mb-1 block">
-        {label ?? <>API Key<span className="ml-1 text-fg-faint">(optional — env fallback used if blank)</span></>}
-      </span>
+    <Field label={<>{label ?? <>API Key<span className="ml-1 text-fg-faint">(optional — env fallback used if blank)</span></>}</>}>
       <TextInput
         type="password"
         value={form.apiKey}
         onChange={(e) => form.setApiKey(e.target.value)}
         placeholder={placeholder}
       />
-    </label>
+    </Field>
   );
 }

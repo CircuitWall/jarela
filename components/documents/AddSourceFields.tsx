@@ -1,4 +1,5 @@
 "use client";
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { FolderOpen, Plus } from "lucide-react";
 import type { Dispatch, InputHTMLAttributes, SetStateAction, TextareaHTMLAttributes } from "react";
@@ -128,16 +129,14 @@ function mailPlaceholder(kind: DocumentSourceKind, gmail: string, outlook: strin
 function MailScopeInputs({ state, set, disabled }: { state: FormState; set: SetField; disabled: boolean }) {
   return (
     <fieldset disabled={disabled} className="space-y-2">
-      <label className="block text-xs text-fg-muted">
-        Mailbox scope
-        <select aria-label="Mailbox scope" value={state.addMailScope}
+      <Field label="Mailbox scope"><select aria-label="Mailbox scope" value={state.addMailScope}
           onChange={(e) => set("addMailScope", e.target.value as FormState["addMailScope"])}
           className="block w-full px-2 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg">
           <option value="inbox">Inbox</option>
           <option value="folder">Chosen folder or label</option>
           <option value="all">Whole mailbox (including spam and trash)</option>
         </select>
-      </label>
+      </Field>
       {state.addMailScope === "folder" && (
         <label className="block text-xs text-fg-muted">
           Folder or label

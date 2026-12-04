@@ -1,3 +1,4 @@
+import { Field } from "@/components/ui/Field";
 import type { ModelConfig } from "@/api/types";
 import { Select } from "@/components/ui/Select";
 import type { AgentEditorForm } from "./useAgentEditorForm";
@@ -5,8 +6,7 @@ import type { AgentEditorForm } from "./useAgentEditorForm";
 export function AntiHallucinationFields({ form, models }: { form: AgentEditorForm; models: ModelConfig[] }) {
   return (
     <>
-      <label className="block">
-        <span className="text-xs text-fg-subtle mb-1 block">Action-claim check</span>
+      <Field label="Action-claim check">
         <Select
           value={form.antiHallucMode}
           onChange={(e) => form.setAntiHallucMode(e.target.value as typeof form.antiHallucMode)}
@@ -16,15 +16,12 @@ export function AntiHallucinationFields({ form, models }: { form: AgentEditorFor
           <option value="regex">Regex — fast, free; catches common unfinished-action wording</option>
           <option value="model">Model — checks action claims and citations in one call</option>
         </Select>
-      </label>
+      </Field>
       {(form.antiHallucMode === "model" || form.citationStrictness !== "off") && (
-        <label className="block">
-          <span className="text-xs text-fg-subtle mb-1 block">
-            Action-check / citation model
+        <Field label={<>Action-check / citation model
             {form.antiHallucModel === "" && (
               <span className="ml-1 text-fg-faint">(inherits global)</span>
-            )}
-          </span>
+            )}</>}>
           <Select value={form.antiHallucModel} onChange={(e) => form.setAntiHallucModel(e.target.value)}>
             <option value="">Inherit global model</option>
             {models.map((m) => (
@@ -33,7 +30,7 @@ export function AntiHallucinationFields({ form, models }: { form: AgentEditorFor
               </option>
             ))}
           </Select>
-        </label>
+        </Field>
       )}
       <p className="text-[11px] text-fg-faint">
         Model mode sends bounded excerpts of the answer, tool arguments and results, recent turns and citation sources to the configured provider in one audit call per answer; a correction can add another call. These may contain sensitive data. Findings are heuristic, not proof of an action or factual accuracy. Use a fast/cheap model. If unavailable, the action check falls back to regex and the citation audit is unavailable. Automatic retries are suppressed after a possibly state-changing tool call. Separate deterministic output validation may still run when this check is Off.

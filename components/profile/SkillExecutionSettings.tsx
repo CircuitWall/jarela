@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useEffect, useState } from "react";
@@ -119,9 +120,7 @@ export function SkillExecutionSettings() {
         {message && <p role="status" className="text-xs text-emerald-500">{message}</p>}
         {!loaded && !error && <p className="text-xs text-fg-muted">Loading skill execution policy...</p>}
         <fieldset disabled={!loaded || saving} className="space-y-3 disabled:opacity-50">
-          <label className="block text-xs text-fg-muted">
-            Consent policy
-            <select className={inputClass} value={policy.mode}
+          <Field label="Consent policy"><select className={inputClass} value={policy.mode}
               onChange={(event) => {
                 const mode = SkillExecutionPolicySchema.shape.mode.parse(event.target.value);
                 changePolicy({ ...policy, mode });
@@ -131,7 +130,7 @@ export function SkillExecutionSettings() {
               <option value="approve_workflow">Approve a workflow run</option>
               <option value="trusted_revisions">Trust selected revisions</option>
             </select>
-          </label>
+          </Field>
           {policy.mode === "approve_workflow" && <p className="text-xs text-fg-muted">
             One approval will cover only the declared workflow steps and bounded repetitions. Missing workflow consent must block execution.
           </p>}

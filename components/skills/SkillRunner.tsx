@@ -1,5 +1,6 @@
 "use client";
 
+import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { api } from "@/api/client";
@@ -37,22 +38,18 @@ export function SkillRunner({ skills }: { skills: Skill[] }) {
     <summary className="cursor-pointer text-sm font-medium">Run a checked skill</summary>
     <div className="mt-3 space-y-2">
       <p className="text-xs text-fg-muted">Explicit full-trust execution, not a sandbox. Enable run_skill for the selected agent and use Security settings to choose consent policy. Reading a skill never runs it. Do not enter secrets.</p>
-      <label className="block text-xs">Agent
-        <select className={fieldClass} value={agentId} onChange={(event) => setAgentId(event.target.value)}>
+      <Field label="Agent"><select className={fieldClass} value={agentId} onChange={(event) => setAgentId(event.target.value)}>
           {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
-      </label>
-      <label className="block text-xs">Skill
-        <select className={fieldClass} value={skillId} onChange={(event) => setSkillId(event.target.value)}>
+      </Field>
+      <Field label="Skill"><select className={fieldClass} value={skillId} onChange={(event) => setSkillId(event.target.value)}>
           {skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
         </select>
-      </label>
-      <label className="block text-xs">Canonical absolute workspace
-        <input className={fieldClass} value={workspace} onChange={(event) => setWorkspace(event.target.value)} />
-      </label>
-      <label className="block text-xs">Exact invocation JSON
-        <textarea className={`${fieldClass} min-h-24 font-mono`} value={input} onChange={(event) => setInput(event.target.value)} maxLength={65536} />
-      </label>
+      </Field>
+      <Field label="Canonical absolute workspace"><input className={fieldClass} value={workspace} onChange={(event) => setWorkspace(event.target.value)} />
+      </Field>
+      <Field label="Exact invocation JSON"><textarea className={`${fieldClass} min-h-24 font-mono`} value={input} onChange={(event) => setInput(event.target.value)} maxLength={65536} />
+      </Field>
       <div className="flex flex-wrap gap-2 text-xs">
         <Button
           variant="secondary"
