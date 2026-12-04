@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withDbTransaction } from "@/lib/db/transaction";
 import { deleteSetting, readJsonSetting, writeJsonSetting } from "./app-settings-json";
 import { runSql } from "./sql";
 import {
@@ -108,11 +109,13 @@ export function updateCustomHarness(id: string, input: UpdateHarnessInput): Harn
 
 export function deleteCustomHarness(id: string): boolean {
   if (isBuiltinHarnessId(id)) return false;
-  const list = listCustomHarnesses();
-  const next = list.filter((h) => h.id !== id);
-  if (next.length === list.length) return false;
-  writeCustomHarnesses(next);
-  runSql("UPDATE agent_configs SET harness_id=NULL, updated_at=? WHERE harness_id=?", now(), id);
-  if (getDefaultHarnessId() === id) deleteSetting(DEFAULT_KEY);
-  return true;
+  return withDbTransaction(() => {
+    const list = listCustomHarnesses();
+    const next = list.filter((h) => h.id !== id);
+    if (next.length === list.length) return false;
+    writeCustomHarnesses(next);
+    runSql("UPDATE agent_configs SET harness_id=NULL, updated_at=? WHERE harness_id=?", now(), id);
+    if (getDefaultHarnessId() === id) deleteSetting(DEFAULT_KEY);
+    return true;
+  });
 }
