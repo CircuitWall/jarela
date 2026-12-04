@@ -132,13 +132,21 @@ from `lib/tools/runtime/catalog.ts`, then `isHotLoadTool()` and
 `applyToolBindBudget()`. Resolve the routed model's tool limits once per turn
 with `resolveTurnToolLimits()` in [tool-limits.ts](./tool-limits.ts) before
 binding, and pass its `bindBudget` and `maxToolDefinitions` to
+`bindTurnTools()` in [turn-tools.ts](./turn-tools.ts), which applies
 `applyToolBindBudget()` and `applyProviderToolLimitToCatalog()`. Do not
 recompute the provider cap or bind budget from global config elsewhere in the
 turn, so `list_tools` cannot disagree with the bound set. Hot-load tools are
-bound directly every turn; lazy tools need an explicit invocation hop and are
-for rare or heavy capabilities. Per-tool credentials arrive as
+bound directly unless the bind budget or the provider cap displaces them;
+displaced tools stay reachable through `invoke_tool`. Under the cap, the
+self-config tools and `CORE_BOUND_TOOLS` (memory, documents, web, and read-only
+file tools) are kept before relevance ranking, so a large pinned or MCP toolset
+cannot push them behind the proxy hop. Keep the core list short: with the
+self-config and result tools it must stay under the default bind budget, which
+`turn-tools.catalog.test.ts` checks. A pinned tool gets one flat ranking bonus,
+so pinning hundreds of tools does not prioritize any of them. Per-tool credentials arrive as
 `AgentRunConfig.tool_credentials` and are resolved only by the wrapper. Tests:
 `lib/tools/runtime/tool-bind-budget.test.ts`, [tool-limits.test.ts](./tool-limits.test.ts),
+[turn-tools.test.ts](./turn-tools.test.ts), [turn-tools.catalog.test.ts](./turn-tools.catalog.test.ts),
 and catalog tests.
 
 ### 4. Stream and retry safely
@@ -201,7 +209,7 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
 
 | Concern | Files |
 | --- | --- |
-| Turn orchestration | [base.ts](./base.ts), [run-thread.ts](./run-thread.ts), [llm.ts](./llm.ts), [run-queue.ts](./run-queue.ts), [run-registry.ts](./run-registry.ts), [abort-reason.ts](./abort-reason.ts), [run-retry.ts](./run-retry.ts) |
+| Turn orchestration | [base.ts](./base.ts), [run-thread.ts](./run-thread.ts), [turn-tools.ts](./turn-tools.ts), [llm.ts](./llm.ts), [run-queue.ts](./run-queue.ts), [run-registry.ts](./run-registry.ts), [abort-reason.ts](./abort-reason.ts), [run-retry.ts](./run-retry.ts) |
 | Prepare and context | [prepare/](./prepare/), [context-budget.ts](./context-budget.ts), [compaction-pipeline.ts](./compaction-pipeline.ts), [conversation-summary.ts](./conversation-summary.ts), [thread-compaction.ts](./thread-compaction.ts), [warm-summary-background.ts](./warm-summary-background.ts) |
 | Models and budgets | [model-router.ts](./model-router.ts), [effective-model.ts](./effective-model.ts), [usage-strategy.ts](./usage-strategy.ts), [usage-profile.ts](./usage-profile.ts), [delegation-budget.ts](./delegation-budget.ts), [tool-limits.ts](./tool-limits.ts) |
 | Prompts and validation | [prompt-registry.ts](./prompt-registry.ts), [prompt-variants.ts](./prompt-variants.ts), [prompt-eval/](./prompt-eval/), [output-validator/](./output-validator/), [citation-checker.ts](./citation-checker.ts), [hallucination-classifier.ts](./hallucination-classifier.ts) |

@@ -37,19 +37,13 @@ import { routeTurnModel, type RouteDecisionMetadata } from "@/lib/agents/model-r
 import { resolveTurnToolLimits } from "@/lib/agents/tool-limits";
 import { buildCombinedManifest, extractDeclaredReferences, mergeDeclaredReferences, type CitationVerdict, type SourceManifestEntry } from "@/lib/agents/citation-checker";
 import { withDbTransaction } from "@/lib/db/transaction";
-import { allowedToolNamesFromPermissionMap, applyAgentPermissionsToCatalog, applyProviderToolLimitToCatalog, applyToolBindBudget, getAllToolCatalogAsync, getDefaultAgentToolNames, isHotLoadTool, markProxyOnlyTools, type ToolCatalogEntry } from "@/lib/tools";
+import { allowedToolNamesFromPermissionMap, applyAgentPermissionsToCatalog, getAllToolCatalogAsync, getDefaultAgentToolNames, type ToolCatalogEntry } from "@/lib/tools";
 import { transientRetryStream, stallRetryStream, isWriteLikeToolName, unwrapInvokedToolName, looksLikeStall } from "@/lib/agents/run-retry";
 import { resolveDetector } from "@/lib/agents/hallucination-classifier";
+import { SELF_CONFIG_TOOLS, bindTurnTools } from "@/lib/agents/turn-tools";
 export { transientRetryDelayMs, MAX_RATE_LIMIT_RETRY_AFTER_MS, rateLimitRetryDelayMs, shouldRetryTransientError, isWriteLikeToolName, unwrapInvokedToolName, toolCallSignature, buildRetryContextSummary, buildActionEvidenceRetryNudge, buildFabricationNudge, retryTextOverlapRatio, looksLikeStall } from "@/lib/agents/run-retry";
 
 export type { ThreadRunRequest } from "@/lib/agents/prepare";
-
-const SELF_CONFIG_TOOLS = [
-  "list_tools", "invoke_tool", "propose_config_change", "check_proposal", "read_agent_instruction",
-  "read_agent_config", "update_agent_instruction", "list_harnesses", "read_harness", "list_skills",
-  "read_skill", "write_skill", "workflow_progress", "set_env_var", "restart_server",
-] as const;
-const SELF_CONFIG_TOOL_SET: ReadonlySet<string> = new Set(SELF_CONFIG_TOOLS);
 
 const CONVERSATION_GAP_HINT_MS = 3 * 60 * 60 * 1000;
 const HOT_CONTEXT_MESSAGE_LIMIT = 50;
@@ -60,17 +54,6 @@ type HistoryScope = "foreground" | "bridge" | "all" | "none";
 
 function withDefaultTools(tools: string[], defaults: readonly string[]): string[] {
   return Array.from(new Set([...tools, ...defaults, ...SELF_CONFIG_TOOLS]));
-}
-
-// Bind only basic, self-config, and pinned tools; the rest stay one `invoke_tool` hop away.
-function hotLoadToolNames(catalog: readonly ToolCatalogEntry[], permitted: readonly string[], pinned: readonly string[]): string[] {
-  const byName = new Map(catalog.map((entry) => [entry.name, entry]));
-  const pinnedSet = new Set(pinned);
-  return permitted.filter((name) => {
-    if (SELF_CONFIG_TOOL_SET.has(name) || pinnedSet.has(name)) return true;
-    const entry = byName.get(name);
-    return entry ? isHotLoadTool(entry) : false;
-  });
 }
 
 function isAutoBoundaryEligibleCategory(category: string | null | undefined): boolean {
@@ -557,19 +540,15 @@ function resolveTurnTools(req: ThreadRunRequest, admission: TurnAdmission, model
   // The single per-turn source of the bind budget and provider tool cap.
   const toolLimits = resolveTurnToolLimits(model.modelCfg, modelParams);
   const pinned = getAgentTools(agentCfg);
-  const limitedTools = applyProviderToolLimitToCatalog(
-    baseToolPermissionMap,
-    applyToolBindBudget(hotLoadToolNames(baseToolPermissionMap, requestedAllowedTools, pinned), {
-      budget: toolLimits.bindBudget,
-      alwaysKeep: [...SELF_CONFIG_TOOLS, "tool_result_get", "tool_result_list", "compact_context"],
-      recentlyUsed: getRecentlyUsedToolNames(req.thread_id),
-      pinned,
-    }),
-    toolLimits.maxToolDefinitions,
-    SELF_CONFIG_TOOLS,
-    { candidateQuery: trimmed, preferredToolNames: pinned },
-  );
-  let toolPermissionMap = markProxyOnlyTools(limitedTools.toolPermissionMap, limitedTools.allowedToolNames, requestedAllowedTools);
+  const limitedTools = bindTurnTools({
+    catalog: baseToolPermissionMap,
+    requestedAllowedTools,
+    pinned,
+    limits: toolLimits,
+    recentlyUsed: getRecentlyUsedToolNames(req.thread_id),
+    query: trimmed,
+  });
+  let toolPermissionMap = limitedTools.toolPermissionMap;
   let allowedTools = limitedTools.allowedToolNames;
   if (req._system_signal_continuation) {
     toolPermissionMap = toolPermissionMap.map((entry) => entry.capability === "read" || entry.name === "invoke_tool"
