@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { loadExternalTools } from "@/lib/tools/runtime/external";
 import { getBuiltinToolNames } from "@/lib/tools";
-import { describeToolConfig, setToolConfig, deleteToolConfig } from "@/lib/stores/tool-config";
+import { describeToolConfig, applyToolConfig } from "@/lib/stores/tool-config";
 import { errorResponse, errorJson } from "@/lib/api/responses";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
@@ -35,10 +35,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!slots) return errorResponse(NOT_FOUND_ERRORS.TOOL, 404);
   const declaredKeys = new Set(slots.map((s) => s.key));
 
-  for (const [key, value] of Object.entries(body.values)) {
+  for (const key of Object.keys(body.values)) {
     if (!declaredKeys.has(key)) return errorResponse(`tool "${name}" did not declare config slot "${key}"`, 400);
-    if (value === "") deleteToolConfig(name, key);
-    else setToolConfig(name, key, value);
+  }
+  try {
+    applyToolConfig(name, body.values);
+  } catch (err) {
+    return errorResponse(err instanceof Error ? err.message : "invalid config", 400);
   }
   return NextResponse.json({ name, config: describeToolConfig(name, slots) });
 }

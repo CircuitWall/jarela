@@ -1,3 +1,4 @@
+import { withDbTransaction } from "@/lib/db/transaction";
 import { getMemory, putMemory, deleteMemory } from "@/lib/stores/memory";
 import { parseJsonSafe } from "@/lib/utils/json";
 
@@ -39,6 +40,22 @@ export function setToolConfig(toolName: string, key: string, value: string): voi
 export function deleteToolConfig(toolName: string, key: string): boolean {
   if (!validName(toolName) || !validName(key)) return false;
   return deleteMemory(NAMESPACE, compoundKey(toolName, key));
+}
+
+// Apply several slots as one change: every name is checked first, then the writes commit
+// together. An empty string clears a slot, restoring its default.
+export function applyToolConfig(toolName: string, values: Record<string, string>): void {
+  if (!validName(toolName)) throw new Error(`invalid tool name: ${toolName}`);
+  for (const [key, value] of Object.entries(values)) {
+    if (!validName(key)) throw new Error(`invalid config key: ${key}`);
+    if (typeof value !== "string") throw new Error("config value must be a string");
+  }
+  withDbTransaction(() => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === "") deleteToolConfig(toolName, key);
+      else setToolConfig(toolName, key, value);
+    }
+  });
 }
 
 export function describeToolConfig(toolName: string, slots: ToolConfigSlot[]): Array<ToolConfigSlot & { value: string | null }> {
