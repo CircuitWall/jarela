@@ -1,4 +1,4 @@
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 
 export type CommandRunner = (command: string[], cwd: string | null, timeoutMs: number) => Promise<void>;
 

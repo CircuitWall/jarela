@@ -179,7 +179,7 @@
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "autoprefixer": "^10.6.1",
     "cron-parser": "^5.10.1",
-    "cross-spawn": "^7.1.2",
+    "cross-spawn": "^8.0.0",
     "dompurify": "^3.5.1",
     "highlight.js": "^11.12.0",
     "lucide-react": "^1.47.0",
