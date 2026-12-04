@@ -237,4 +237,21 @@ describe("local inference worker", () => {
     expect(markerText()).toMatch(/extract thread=0/);
     expect(markerText()).not.toMatch(/extract thread=[1-9]\d*/);
   });
+
+  it("resolves the worker when the bundle provides a foreign URL class", async () => {
+    process.env.JARELA_LOCAL_EMBEDDING_WORKER = "1";
+    process.env.JARELA_LOCAL_EMBEDDING_WORKER_PATH = workerFile;
+    // A Next.js server bundle can shadow the global URL with a class from
+    // another realm. Worker-path resolution must not throw while building its
+    // candidate list before trying the explicit or cwd paths.
+    vi.stubGlobal("URL", class URL { constructor() {} });
+    try {
+      const vectors = await embedLocally(["bundled url"], "passage");
+
+      expectUnitVectors(vectors, 1);
+      expect(markerText()).toMatch(/extract thread=[1-9]\d*/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
