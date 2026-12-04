@@ -140,16 +140,32 @@ it; never restyle around it.
 
 ### 9. Reuse ladder and promotion
 
-Before writing markup, walk this ladder and stop at the first match:
+Reuse is the default. A new `<button>`, `<input>`, checkbox, `<label>` with a
+title, avatar, badge, alert paragraph, or overlay in a domain folder needs a
+stated reason. Before writing markup, search for what already exists:
+
+```bash
+ls components/ui/*.tsx | grep -v test
+git grep -nE '<button|type="checkbox"|role="(alert|status)"' -- components ':!components/ui' ':!*.test.tsx'
+```
+
+The second command lists today's hand-written elements. Those are mostly
+list rows, pills, tints, and credential screens that predate the primitives;
+they are debt, not precedent. Do not copy one into a new file.
+
+Walk this ladder and stop at the first match:
 
 1. **Existing primitive** in [components/ui/](./ui/) — import it directly by
    file path (`@/components/ui/Button`); there is no barrel file.
 2. **Existing composition** — for example [PanelHeader.tsx](./ui/PanelHeader.tsx),
    [Dialog.tsx](./ui/Dialog.tsx), [SettingsCard.tsx](./ui/SettingsCard.tsx),
    [TextField.tsx](./ui/TextField.tsx).
-3. **Private component** in the owning domain folder, used once.
-4. **Promote to `components/ui/`** on the second independent consumer, with a
-   co-located test and a semantic name.
+3. **Near match: extend it.** If a primitive almost fits, add a variant, size,
+   or slot to it, add a case to its test, and move the call sites that
+   hand-roll the same look onto it in the same change. Do not build a sibling.
+4. **Private component** in the owning domain folder, used once.
+5. **Promote to `components/ui/`** on the second independent consumer, with a
+   co-located test, a semantic name, and a row in the table below.
 
 Rules:
 
@@ -158,8 +174,17 @@ Rules:
   `ButtonVariant` and `ButtonSize`.
 - **Extend, do not fork.** If a primitive needs a different look, extend its
   variant or class map; do not create a parallel implementation with its own
-  focus, disabled, and theme handling. The duplicated avatar-gradient hash is
-  the current counterexample.
+  focus, disabled, and theme handling. Five separate avatar implementations
+  and per-file `*_BUTTON` class constants are the counterexamples this rule
+  replaced.
+- **A look that two call sites need is a variant, not a constant.** Do not
+  define a class-string constant to style an element a primitive already
+  covers. Callers pass layout classes only (`ml-auto`, `shrink-0`), never
+  colors, padding, or radius.
+- **Move the siblings.** When you extend or add a primitive, search for the
+  hand-written copies in the area you are editing and move them in the same
+  change. If there are more than about ten, move the ones in the files you
+  touch and list the rest in the PR.
 - **One owner per decision.** Token values live in
   [app/globals.css](../app/globals.css), primitive class maps in
   [components/ui/](./ui/), and domain status→tone mappings in shared helpers —
@@ -172,10 +197,10 @@ Common mappings:
 
 | Need | Use | Do not |
 | --- | --- | --- |
-| Action/button | [Button.tsx](./ui/Button.tsx) variants | a locally styled `<button>` |
 | Single-line or multiline text | [TextField.tsx](./ui/TextField.tsx) `TextInput`/`TextArea`; [MarkdownTextarea.tsx](./ui/MarkdownTextarea.tsx) for markdown | raw inputs with custom classes |
 | Action | [Button.tsx](./ui/Button.tsx) (variant + size) | a hand-styled `<button>` or a `*_BUTTON` class constant |
 | Checkbox | [Checkbox.tsx](./ui/Checkbox.tsx) | `<label><input type="checkbox">` |
+| Titled form control | [Field.tsx](./ui/Field.tsx) around a `TextInput`, `Select`, or `TextArea` | a `<label>` plus a styled `<span>` title |
 | Agent or user picture | [Avatar.tsx](./ui/Avatar.tsx) `AgentAvatar`/`UserAvatar` | a per-panel initials circle |
 | Dropdown | [Select.tsx](./ui/Select.tsx) | a restyled native select |
 | Panel title and actions | [PanelHeader.tsx](./ui/PanelHeader.tsx) `PanelHeader`/`HeaderAction` | local header markup |
@@ -194,7 +219,9 @@ Common mappings:
   [lib/ui/confirm.ts](../lib/ui/confirm.ts). Do not add `window.confirm`,
   `alert`, or a second modal confirmation path. Destructive confirmations use
   the `danger` variant and focus Cancel first.
-- Inline problems use [Notice.tsx](./ui/Notice.tsx); panel-level loading,
+- A one-line problem or status under a control uses
+  [InlineMessage.tsx](./ui/InlineMessage.tsx) (errors keep `role="alert"`); a
+  boxed banner uses [Notice.tsx](./ui/Notice.tsx); panel-level loading,
   empty, and error states use [PanelMessage.tsx](./ui/PanelMessage.tsx);
   transient success uses the shared toaster. Do not hand-roll alert markup.
 - While a mutation is pending, disable the trigger, keep the draft, and show the
@@ -236,9 +263,17 @@ Common mappings:
   queue still use refs and render-order bridges. Do not add new public methods
   or mirrored refs; split transport, content, and activity responsibilities in
   small steps instead.
-- **Forking a primitive** — a local button, field, dialog, or card duplicates
-  focus, disabled, and theme behavior and drifts on the next change. Extend the
-  shared primitive instead.
+- **Forking a primitive** — a local button, field, checkbox, avatar, dialog, or
+  card duplicates focus, disabled, and theme behavior and drifts on the next
+  change. Extend the shared primitive instead (ladder step 3).
+- **Hand-styled elements and style constants** — a raw `<button>`,
+  `<input type="checkbox">`, or title-plus-control `<label>` with its own color
+  and padding classes, or a `const X_BUTTON = "..."` shared inside one file.
+  Nine such constants remain (`git grep -nE "^const [A-Z_]*(BUTTON|BTN)"
+  components`); treat them as debt to remove, not a pattern to follow.
+- **Variant explosion** — boolean props or free-form `className` colors added
+  to dodge a variant. Add a named variant to the closed set, or compose with
+  children.
 - **Ad-hoc design values** — arbitrary colors, radii, spacing, shadows, or
   animation durations bypass the token contract and its contrast targets.
 - **A second confirmation system** — local confirm state, `window.confirm`, or
@@ -291,7 +326,10 @@ post-success notification.
 - [ ] No persistence/server imports and no new direct `fetch`.
 - [ ] Controller owns async work; view stays presentational.
 - [ ] All four states render, including failed requests.
-- [ ] Shared Dialog/panel/header/Button/Checkbox/Field/InlineMessage primitives reused; no forked primitives or per-file button class constants.
+- [ ] No new hand-written control: `git diff -U0 origin/main -- components ':!components/ui' ':!*.test.tsx' | grep -E '^\+.*(<button|type="checkbox"|role="(alert|status)")'` is empty, or each hit is a list row, pill, or status tint and the PR says so.
+- [ ] A near-match was handled by extending the primitive (variant, size, or slot) with a test case, not by a new sibling or a class constant, and the matching call sites were moved in the same change.
+- [ ] A new `components/ui/` primitive has two consumers, a co-located test, and a row in the section 9 table.
+- [ ] Shared Dialog/panel/header/Button/Checkbox/Field/InlineMessage/Avatar primitives reused; no forked primitives or per-file button class constants.
 - [ ] Colors, radius, spacing, focus, and motion come from tokens.
 - [ ] Destructive flows use `confirmAction()` and name the consequence.
 - [ ] Accessibility roles and labels are present for new controls.
