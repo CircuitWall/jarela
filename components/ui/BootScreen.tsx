@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "./Button";
 import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type {
@@ -560,13 +561,9 @@ function BootAgentChoices({ phase, recentAgents, defaultAgent, adoption, handleP
               Could not load agents: {agentsError}
             </p>
             {onRetryAgents && (
-              <button
-                type="button"
-                onClick={onRetryAgents}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-fg transition-colors hover:bg-surface-3"
-              >
+              <Button variant="secondary" size="sm" onClick={onRetryAgents}>
                 Retry
-              </button>
+              </Button>
             )}
           </div>
         ) : (

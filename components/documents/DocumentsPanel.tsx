@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { AlertCircle, FolderSearch, RefreshCw } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { useRef, useState } from "react";
@@ -43,13 +44,13 @@ export function DocumentsPanel({ embedded = false }: { embedded?: boolean } = {}
           Remote sources reuse credentials configured in <em>Credentials</em>:
           {" "}Jira/Confluence under <em>Atlassian</em>, GitHub PRs/repos under <em>GitHub</em>, and mail under <em>Gmail</em>/<em>Outlook</em>.
           Embedding uses the model chosen in{" "}
-          <button
-            type="button"
+          <Button
+            variant="link"
+            size="bare"
             onClick={() => dispatch({ type: "SET_SELECTION", tab: "settings", itemId: "models" })}
-            className="text-accent hover:text-accent-hover"
           >
             Settings → Models
-          </button>; without one, search falls back to substring match.
+          </Button>; without one, search falls back to substring match.
         </p>
 
         <AddSourceForm
@@ -60,14 +61,9 @@ export function DocumentsPanel({ embedded = false }: { embedded?: boolean } = {}
         />
 
         {embedded && (
-          <button
-            type="button"
-            onClick={refresh}
-            disabled={refreshing || panel.loading}
-            className="text-xs text-accent hover:text-accent-hover disabled:opacity-50"
-          >
+          <Button variant="link" size="bare" onClick={refresh} disabled={refreshing || panel.loading}>
             Refresh sources
-          </button>
+          </Button>
         )}
 
         {panel.error && (

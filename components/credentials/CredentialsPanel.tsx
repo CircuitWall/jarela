@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { CheckCircle2, ChevronRight, Filter, Key, Loader2, Plus, Trash2, XCircle } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { EnvSyncButton, EnvSyncNotice, useEnvSync } from "@/components/integrations/EnvSync";
@@ -265,13 +266,15 @@ function ProviderGroup({
         <span className="shrink-0 text-fg-subtle"><ProviderLogo name={provider} size={16} /></span>
         <span className="text-xs font-medium text-fg truncate">{title}</span>
         <span className="text-[10px] px-1.5 py-0.5 rounded border bg-surface-3 text-fg-muted border-border font-mono">{provider}</span>
-        <button
+        <Button
+          variant="link"
+          size="bare"
+          className="ml-auto"
           onClick={onAddAnother}
-          className="ml-auto inline-flex items-center gap-1 text-[11px] text-accent hover:text-accent-hover"
           title={`Add another credential for ${title}`}
         >
           <Plus size={11} /> Add another
-        </button>
+        </Button>
       </div>
       <ul className="divide-y divide-border/60">
         {rows.map((c) => {
@@ -303,13 +306,14 @@ function ProviderGroup({
                 </p>
               </div>
               <div className="flex gap-1 opacity-40 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
-                <button
+                <Button
+                  variant="dangerGhost"
+                  size="icon"
                   onClick={(e) => { e.stopPropagation(); onDelete(c); }}
-                  className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors"
                   title="Delete"
                 >
                   <Trash2 size={13} />
-                </button>
+                </Button>
               </div>
             </li>
           );

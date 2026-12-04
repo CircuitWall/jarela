@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Cloud, Eraser, FolderOpen, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import type { DocumentSource, DocumentSourceKind } from "@/api/types";
 import { summarizeRemote } from "./helpers";
@@ -60,33 +61,36 @@ function SourceRow({ source: s, busy, onReindex, onRemove, onToggle, onClearInde
           />
           enabled
         </label>
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={() => onReindex(s.id)}
           disabled={busy}
           title={busy ? "Processing…" : "Re-scan now"}
-          className="p-1 text-fg-subtle hover:text-fg disabled:opacity-40"
         >
           <RefreshCw size={13} className={busy ? "animate-spin" : ""} />
-        </button>
+        </Button>
         {!s.enabled && s.stats.chunk_count > 0 && (
-          <button
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={() => onClearIndex(s.id)}
             disabled={busy}
             title="Delete this disabled source's indexed chunks"
             aria-label="Delete indexed chunks"
-            className="p-1 text-fg-subtle hover:text-fg disabled:opacity-40"
           >
             <Eraser size={13} />
-          </button>
+          </Button>
         )}
-        <button
+        <Button
+          variant="dangerGhost"
+          size="icon"
           onClick={() => onRemove(s.id, summary, s.kind)}
           disabled={busy}
           title={busy ? "Processing…" : "Remove source"}
-          className="p-1 text-fg-faint hover:text-red-600 dark:hover:text-red-400 disabled:opacity-40"
         >
           {busy ? <Loader2 size={13} className="animate-spin text-red-600 dark:text-red-400" /> : <Trash2 size={13} />}
-        </button>
+        </Button>
       </div>
       <div className="text-[11px] text-fg-faint flex flex-wrap gap-x-3 gap-y-0.5">
         <span>{s.stats.document_count} files</span>

@@ -39,20 +39,17 @@ export function ShrinkConfirmDialog({ form, onConfirm, onSkip }: Props) {
 function DialogActions({ form, onConfirm, onSkip }: Props) {
   return (
     <div className="flex justify-end gap-2 pt-1">
-      <button
+      <Button
+        variant="ghost"
+        size="sm"
         onClick={() => form.setPendingShrinkConfirm(null)}
         disabled={form.compacting}
-        className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg transition-colors"
       >
         Cancel
-      </button>
-      <button
-        onClick={onSkip}
-        disabled={form.compacting || form.saving}
-        className="px-3 py-1.5 text-xs text-fg-muted hover:text-fg transition-colors"
-      >
+      </Button>
+      <Button variant="ghost" size="sm" onClick={onSkip} disabled={form.compacting || form.saving}>
         Skip &amp; save anyway
-      </button>
+      </Button>
       <Button
         onClick={onConfirm}
         disabled={form.compacting}

@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import type { DocumentRecallPolicy } from "@/lib/documents/recall-policy";
 
@@ -49,23 +50,20 @@ export function RecallExclusions({ policy, onSave }: Props) {
         When topic filtering cannot run, assistant document search is blocked instead of returning unchecked content.
         Topic descriptions use your selected embedding provider.
       </p>
-      <button type="button" disabled={saving || !Number.isFinite(similarity) || similarity < 0.1 || similarity > 1}
-        onClick={() => void save({
+      <Button variant="link" size="bare" disabled={saving || !Number.isFinite(similarity) || similarity < 0.1 || similarity > 1} onClick={() => void save({
           ...policy, topics: [...new Set(topics.split("\n").map((t) => t.trim()).filter(Boolean))],
           topic_similarity: similarity,
-        })}
-        className="text-xs text-accent disabled:opacity-50">
+        })}>
         {saving ? "Saving..." : "Save topic exclusions"}
-      </button>
+      </Button>
       {policy.excluded_documents.map((doc) => (
         <div key={`${doc.source_id}:${doc.path}`} className="flex gap-2 items-center text-xs text-fg-muted">
           <span className="truncate flex-1">{doc.label}</span>
-          <button type="button" disabled={saving} className="text-accent"
-            onClick={() => void save({
+          <Button variant="link" size="bare" disabled={saving} onClick={() => void save({
               ...policy, excluded_documents: policy.excluded_documents.filter(
                 (d) => d.source_id !== doc.source_id || d.path !== doc.path,
               ),
-            })}>Allow again</button>
+            })}>Allow again</Button>
         </div>
       ))}
     </section>

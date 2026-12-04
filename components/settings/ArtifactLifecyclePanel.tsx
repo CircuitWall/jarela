@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { Archive, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { SettingsCard } from "@/components/ui/SettingsCard";
 import { useCallback, useEffect, useState } from "react";
@@ -129,15 +130,15 @@ export function ArtifactLifecyclePanel() {
       title="Artifact lifecycle"
       description="Controls local files produced by browser reads, screenshots, generated media, and similar tool artifacts under the Jarela files directory."
       actions={
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={() => void refresh()}
           disabled={busy !== null}
-          className="p-1 rounded text-fg-faint hover:text-fg hover:bg-surface-3 disabled:opacity-50"
           title="Refresh artifact inventory"
         >
           {busy === "load" ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-        </button>
+        </Button>
       }
     >
 

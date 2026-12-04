@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/Button";
 import { useState, useMemo } from "react";
 import { Search, X } from "lucide-react";
 import type { AgentEditorForm } from "./useAgentEditorForm";
@@ -50,9 +51,15 @@ function ToolsBody({ form }: { form: AgentEditorForm }) {
             className="w-full pl-8 pr-8 py-1.5 text-xs rounded border border-border bg-surface-3 text-fg placeholder-fg-muted focus:outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/40"
           />
           {filterText && (
-            <button onClick={() => setFilterText("")} className="absolute right-2.5 top-2.5 p-0.5 hover:text-fg transition-colors" title="Clear search">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="absolute right-2.5 top-2.5"
+              onClick={() => setFilterText("")}
+              title="Clear search"
+            >
               <X size={12} />
-            </button>
+            </Button>
           )}
         </div>
         {filterText && (

@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Sparkles, User } from "lucide-react";
 import { PanelHeader } from "@/components/ui/PanelHeader";
 import { useRef, useState } from "react";
@@ -25,15 +26,11 @@ export function ProfilePanel() {
                 Credentials, models, and agents stay unchanged. Profile edits apply only when you finish.
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
+            <Button variant="secondary" size="sm" onClick={() => {
                 setShowWizard(false);
-              }}
-              className="text-xs px-2.5 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg"
-            >
+              }}>
               Exit wizard
-            </button>
+            </Button>
           </div>
         </div>
         <OnboardingWizard context="profile" />
@@ -45,15 +42,11 @@ export function ProfilePanel() {
     <div className="workspace-panel flex h-full flex-col">
       <PanelHeader icon={<User size={14} />} title="Profile">
         {isEssential && (
-          <button
-            type="button"
-            onClick={() => {
+          <Button variant="secondary" size="sm" className="ml-auto" onClick={() => {
               setShowWizard(true);
-            }}
-            className="ml-auto text-xs px-2.5 py-1 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg-muted hover:text-fg"
-          >
+            }}>
             Run setup wizard again
-          </button>
+          </Button>
         )}
       </PanelHeader>
       <div ref={containerRef} className="min-h-0 flex-1 overflow-y-auto no-scrollbar">

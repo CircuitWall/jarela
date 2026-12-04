@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 interface ToolSettingsActionRowProps {
   onSave: () => void;
   saving: boolean;
@@ -23,13 +24,9 @@ export function ToolSettingsActionRow({
 }: ToolSettingsActionRowProps) {
   return (
     <div className="flex items-center gap-2 pt-1">
-      <button
-        onClick={onSave}
-        disabled={saving}
-        className="text-xs px-2 py-1 rounded bg-accent text-white hover:bg-accent-hover disabled:opacity-50"
-      >
+      <Button variant="primary" size="sm" onClick={onSave} disabled={saving}>
         {saving ? savingLabel : saveLabel}
-      </button>
+      </Button>
       {onReset && (
         <button
           onClick={onReset}

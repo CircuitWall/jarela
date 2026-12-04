@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { AlertCircle, CheckCircle2, ChevronLeft, ExternalLink, Eye, EyeOff, Loader2, Plug, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { Dialog } from "@/components/ui/Dialog";
@@ -39,7 +40,6 @@ const SPEC_TEMPLATES = {
 
 const INPUT = "w-full px-2 py-1.5 text-sm rounded border border-border bg-surface-3 text-fg";
 const MONO_INPUT = "px-2 py-1.5 text-xs font-mono rounded border border-border bg-surface-3 text-fg";
-const ICON_BUTTON = "p-1.5 rounded border border-border text-fg-faint hover:bg-surface-3 hover:text-fg";
 
 function toJSON(value: unknown) {
   return JSON.stringify(value, null, 2);
@@ -223,9 +223,9 @@ function MCPEditor({
       onClose={e.requestClose}
       title={server ? `Edit ${server.name}` : entry ? `Install ${entry.name}` : "New MCP server"}
       titlePrefix={onBack ? (
-        <button onClick={onBack} className="p-1 text-fg-subtle hover:text-fg" title="Back to picker">
+        <Button variant="ghost" size="icon" onClick={onBack} title="Back to picker">
           <ChevronLeft size={14} />
-        </button>
+        </Button>
       ) : undefined}
       size="md"
       align="top"
@@ -375,14 +375,15 @@ function McpServerRow({ server: s, onSelect, onToggle, onRemove }: {
         )}
       </div>
       <div className="flex gap-1 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
-        <button
+        <Button
+          variant="dangerGhost"
+          size="icon"
           onClick={remove}
           disabled={deleting}
-          className="p-1 text-fg-subtle hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50"
           title={deleting ? "Deleting…" : "Delete"}
         >
           {deleting ? <Loader2 size={13} className="animate-spin text-red-600 dark:text-red-400" /> : <Trash2 size={13} />}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -439,9 +440,9 @@ function RegistryPicker({
         <div className="px-4 py-3 border-b border-border flex items-center gap-2">
           <Sparkles size={14} className="text-amber-700 dark:text-amber-400" />
           <h3 className="text-sm font-semibold text-fg mr-auto">Add MCP server</h3>
-          <button onClick={onClose} className="p-1 text-fg-subtle hover:text-fg">
+          <Button variant="ghost" size="icon" onClick={onClose}>
             <X size={14} />
-          </button>
+          </Button>
         </div>
 
         <div className="px-4 py-2 border-b border-border space-y-2">
@@ -504,9 +505,9 @@ function RegistryPicker({
           <button onClick={onCustom} className="text-xs text-fg-subtle hover:text-fg">
             …or set up a custom server
           </button>
-          <button onClick={onClose} className="px-3 py-1.5 text-xs text-fg-subtle hover:text-fg">
+          <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -580,24 +581,24 @@ function McpEnvironmentFields({ e }: { e: McpEditorController }) {
               placeholder="Value"
               className={`min-w-0 ${MONO_INPUT}`}
             />
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={() => e.toggleRevealed(entry.id)}
               aria-label={`${revealed ? "Hide" : "Show"} ${entry.name || "environment variable"} value`}
               title={revealed ? "Hide value" : "Show value"}
-              className={ICON_BUTTON}
             >
               {revealed ? <EyeOff size={12} /> : <Eye size={12} />}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={() => e.updateEnvironmentDrafts(drafts.filter((row) => row.id !== entry.id))}
               aria-label={`Remove ${entry.name || "environment variable"}`}
               title="Remove variable"
-              className={ICON_BUTTON}
             >
               <Trash2 size={12} />
-            </button>
+            </Button>
           </div>
         );
       })}

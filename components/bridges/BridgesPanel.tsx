@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Loader2, Plus, Smartphone, Trash2 } from "lucide-react";
 import { HeaderAction, PanelHeader } from "@/components/ui/PanelHeader";
 import { useEffect, useRef, useState } from "react";
@@ -73,9 +74,9 @@ export function BridgesPanel() {
               <button onClick={c.onCreate} disabled={!c.newKind} className="px-3 py-1 text-xs rounded bg-accent hover:bg-accent/90 text-white disabled:opacity-50">
                 Create
               </button>
-              <button onClick={() => { c.setCreating(false); c.setNewName(""); }} className="px-3 py-1 text-xs rounded text-fg-subtle hover:bg-surface-3">
+              <Button variant="ghost" size="sm" onClick={() => { c.setCreating(false); c.setNewName(""); }}>
                 Cancel
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -151,19 +152,14 @@ function BridgeRow({
           {bridge.enabled ? "On" : "Off"}
         </label>
 
-        <button
-          onClick={async (e) => {
+        <Button variant="dangerGhost" size="icon" onClick={async (e) => {
             e.stopPropagation();
             if (deleting) return;
             setDeleting(true);
             try { await onDelete(); } finally { setDeleting(false); }
-          }}
-          disabled={deleting}
-          className="p-1.5 rounded text-fg-faint hover:text-rose-700 dark:hover:text-rose-400 hover:bg-surface-3 transition-colors disabled:opacity-50"
-          title={deleting ? "Deleting…" : "Delete"}
-        >
+          }} disabled={deleting} title={deleting ? "Deleting…" : "Delete"}>
           {deleting ? <Loader2 size={13} className="animate-spin text-rose-600 dark:text-rose-400" /> : <Trash2 size={13} />}
-        </button>
+        </Button>
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { AlertCircle, Brain, Loader2, Moon, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type {
@@ -190,17 +191,12 @@ function DreamAdvancedSettings({ settings, models, busy, onSave }: SettingsProps
           </select>
         </label>
       </div>
-      <button
-        type="button"
-        onClick={() => void onSave({
+      <Button variant="secondary" size="sm" className="mt-2" onClick={() => void onSave({
           ...patchFrom(draft, ADVANCED_FIELDS),
           deep_model_config_name: String(draft.deep_model_config_name) || null,
-        })}
-        disabled={!changed || busy}
-        className="mt-2 text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-2 hover:bg-surface-3 text-fg disabled:opacity-50"
-      >
+        })} disabled={!changed || busy}>
         Save advanced
-      </button>
+      </Button>
     </details>
   );
 }
@@ -276,18 +272,13 @@ function DreamSettingsEditor({ settings, models, busy, onSave }: SettingsProps) 
 
       <DreamAdvancedSettings settings={settings} models={models} busy={busy} onSave={onSave} />
 
-      <button
-        type="button"
-        onClick={() => void onSave({
+      <Button variant="secondary" size="sm" onClick={() => void onSave({
           ...patchFrom(draft, BASIC_FIELDS),
           deep_weekday: Number(draft.deep_weekday),
           deep_hour: Number(draft.deep_hour),
-        })}
-        disabled={!changed || busy}
-        className="text-xs px-3 py-1.5 rounded-lg border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
-      >
+        })} disabled={!changed || busy}>
         Save settings
-      </button>
+      </Button>
     </section>
   );
 }
@@ -325,23 +316,23 @@ function DreamAgentList({
             </div>
             {agent.last_error && <div className="text-[10px] text-red-500 truncate">{agent.last_error}</div>}
           </div>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
             onClick={() => void onDream(agent.agent_id, "light")}
             disabled={busy || !agent.enabled}
-            className="text-[11px] px-2 py-1 rounded border border-border bg-surface-2 hover:bg-surface-3 text-fg disabled:opacity-50 inline-flex items-center gap-1"
           >
             <Play size={10} aria-hidden="true" /> Light
-          </button>
+          </Button>
           {agent.is_default && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => void onDream(agent.agent_id, "deep")}
               disabled={busy || !agent.enabled}
-              className="text-[11px] px-2 py-1 rounded border border-border bg-surface-2 hover:bg-surface-3 text-fg disabled:opacity-50 inline-flex items-center gap-1"
             >
               <Brain size={10} aria-hidden="true" /> Deep
-            </button>
+            </Button>
           )}
         </div>
       ))}
@@ -395,28 +386,23 @@ export function DreamsPanel({ embedded = false }: { embedded?: boolean } = {}) {
         <div className="flex items-center gap-2">
           <Moon size={13} className="text-fg-subtle" aria-hidden="true" />
           <h2 className="text-xs font-semibold text-fg-muted uppercase tracking-wide flex-1">Dreams</h2>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={() => void refresh()}
             disabled={loading || busy}
             title="Refresh dream status"
             aria-label="Refresh dream status"
-            className="p-1 text-fg-subtle hover:text-fg disabled:opacity-40"
           >
             <RefreshCw size={13} className={loading || busy ? "animate-spin" : ""} />
-          </button>
+          </Button>
         </div>
       )}
 
       {embedded && (
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          disabled={loading || busy}
-          className="text-xs text-accent hover:text-accent-hover disabled:opacity-50"
-        >
+        <Button variant="link" size="bare" onClick={() => void refresh()} disabled={loading || busy}>
           Refresh dream status
-        </button>
+        </Button>
       )}
 
       {error && (

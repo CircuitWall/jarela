@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { AnchorHTMLAttributes, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -129,14 +130,10 @@ function LocalFileLink({ href, threadId, children, className, title }: { href: s
         <span className="not-prose my-2 block rounded-md border border-border/60 bg-surface-2 overflow-hidden">
           <span className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] text-fg-faint bg-surface-3">
             <span className="truncate" title={preview.path}>{preview.path}</span>
-            <button
-              type="button"
-              onClick={openDefault}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border/60 bg-surface-2 text-fg-muted hover:text-fg shrink-0"
-            >
+            <Button variant="secondary" size="sm" className="shrink-0" onClick={openDefault}>
               <ExternalLink size={10} />
               Open
-            </button>
+            </Button>
           </span>
           <code className="block max-h-72 overflow-auto whitespace-pre-wrap break-words px-3 py-2 text-xs leading-relaxed text-fg-muted bg-[#0d1117]">
             {preview.snippet}{preview.truncated ? "\n..." : ""}
@@ -415,15 +412,10 @@ function CodeFence({ language, className, children }: { language: string; classN
     <div className="relative my-2 rounded-md overflow-hidden border border-border/60">
       <div className="flex items-center justify-between px-2 py-1 text-[10px] bg-surface-3 text-fg-faint uppercase tracking-wide">
         <span>{language}</span>
-        <button
-          onClick={copyCode}
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border/60 bg-surface-2 text-fg-muted hover:text-fg transition-colors"
-          title="Copy code"
-          aria-label="Copy code"
-        >
+        <Button variant="secondary" size="sm" onClick={copyCode} title="Copy code" aria-label="Copy code">
           {copied ? <Check size={10} /> : <Copy size={10} />}
           <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
+        </Button>
       </div>
       <pre className="m-0 p-3 text-xs leading-relaxed overflow-x-auto bg-[#0d1117]">
         <code className={className}>{children}</code>

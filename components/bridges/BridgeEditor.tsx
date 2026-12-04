@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { ArrowLeft, Camera, Check, Plus, QrCode, RefreshCw, Search, Trash2, Users, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "@/api/client";
@@ -21,9 +22,7 @@ const COMPACT_SELECT = "px-1.5 py-0.5 text-[11px] bg-surface-3 rounded border bo
 const FIELD_LABEL = "text-[10px] uppercase tracking-wide text-fg-faint font-semibold";
 const ERROR_TEXT = "text-[11px] text-rose-700 dark:text-rose-300";
 const WARNING_BOX = "text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1";
-const DELETE_BUTTON = "p-1 rounded text-fg-faint hover:text-rose-700 dark:hover:text-rose-400 hover:bg-surface-3";
 const LINK_BUTTON = "ml-auto text-[10px] text-fg-faint hover:text-accent underline-offset-2 hover:underline";
-const SMALL_BUTTON = "text-[11px] px-2 py-1 rounded border border-border bg-surface-3 hover:bg-surface-2 disabled:opacity-40";
 const FORM_BOX = "rounded border border-accent/30 bg-surface-3/30 p-2 space-y-2";
 const CHAT_LIST = "overflow-y-auto rounded border border-border bg-surface-3/40 divide-y divide-border";
 
@@ -62,9 +61,9 @@ export function BridgeEditor({
   return (
     <div className="flex flex-col h-full">
       <div className="border-b border-border px-4 py-3 flex items-center gap-2">
-        <button onClick={onBack} className="p-1 rounded hover:bg-surface-3 text-fg-subtle">
+        <Button variant="ghost" size="icon" onClick={onBack}>
           <ArrowLeft size={14} />
-        </button>
+        </Button>
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -311,9 +310,9 @@ function RouteRow({ route, c }: { route: BridgeRoute; c: RouteDraftController })
             <Camera size={11} />
           </span>
         )}
-        <button onClick={() => void onDelete()} className={DELETE_BUTTON} title="Delete route">
+        <Button variant="dangerGhost" size="icon" onClick={() => void onDelete()} title="Delete route">
           <Trash2 size={11} />
-        </button>
+        </Button>
       </div>
       <CheckOption
         className="mt-1"
@@ -450,14 +449,14 @@ function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeMo
               placeholder={module.remoteIdPlaceholder}
               className="flex-1 px-2 py-1 text-xs bg-surface-3 rounded border border-border focus:border-accent outline-none font-mono"
             />
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => void onAdd(manualJid, null)}
               disabled={!manualJid.trim()}
-              className={SMALL_BUTTON}
             >
               Ignore
-            </button>
+            </Button>
           </div>
           {error && <p className={ERROR_TEXT}>{error}</p>}
         </div>
@@ -476,13 +475,14 @@ function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeMo
             <p className="text-xs text-fg truncate">{i.label ?? i.remote_jid}</p>
             {i.label && <p className="text-[10px] font-mono text-fg-faint truncate">{i.remote_jid}</p>}
           </div>
-          <button
+          <Button
+            variant="dangerGhost"
+            size="icon"
             onClick={() => void onRemove(i.remote_jid)}
-            className={DELETE_BUTTON}
             title="Remove from ignore list (resume forwarding)"
           >
             <Trash2 size={11} />
-          </button>
+          </Button>
         </div>
       ))}
     </Card>
@@ -704,14 +704,14 @@ function RouteChatLookup({ c, lookup }: { c: RouteDraftController; lookup: NonNu
             disabled={c.searching}
           />
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="xs"
           onClick={() => void c.onSearch()}
           disabled={c.searching || !c.searchQuery.trim()}
-          className={SMALL_BUTTON}
         >
           {c.searching ? "…" : "Find"}
-        </button>
+        </Button>
       </div>
       <p className="text-[10px] text-fg-faint leading-snug">{lookup.description}</p>
     </>
@@ -752,9 +752,9 @@ function RouteChatPicker({ c, module }: { c: RouteDraftController; module: Bridg
             ? "No event types observed yet. Types appear here after the first delivery. If you can"
             : "No chats synced yet. Recent chats appear after the bridge connects. If you can"}
           &apos;t wait, you can{" "}
-          <button type="button" onClick={() => c.setManualMode(true)} className="text-accent hover:underline">
+          <Button variant="link" size="bare" onClick={() => c.setManualMode(true)}>
             enter the {module.remoteIdLabel} manually
-          </button>.
+          </Button>.
         </p>
       )}
       {availableChats.length > 0 && (
@@ -987,9 +987,9 @@ function RouteAddForm({ c, module }: { c: RouteDraftController; module: BridgeMo
         >
           Add route
         </button>
-        <button onClick={c.cancel} className="px-3 py-1 text-xs rounded text-fg-subtle hover:bg-surface-3">
+        <Button variant="ghost" size="sm" onClick={c.cancel}>
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   );

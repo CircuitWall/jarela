@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { agentGradient } from "@/components/ui/agentGradient";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ElementType, ReactNode } from "react";
@@ -1184,7 +1185,6 @@ function useMessageReferences({ isUser, parsed, streaming, message }: {
 }
 
 type MessageReferences = ReturnType<typeof useMessageReferences>;
-const ACTION_BTN = "text-fg-faint hover:text-fg p-0.5 rounded";
 
 function MessageActionBar({ timeLabel, messageId, isUser, copyLink, copyMessage, copiedMessage, canRetry, handleRetry, voiceEnabled, streaming, ttsAbleText, speak, audioState, audioError }: ReturnType<typeof useMessageActions> & ReturnType<typeof useMessageVoice> & {
   timeLabel: string | null;
@@ -1197,17 +1197,35 @@ function MessageActionBar({ timeLabel, messageId, isUser, copyLink, copyMessage,
     <div className={`flex items-center gap-1 mb-0.5 px-1 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity ${isUser ? "flex-row-reverse" : ""}`}>
       {timeLabel && <span className="text-[10px] text-fg-faint" aria-hidden>{timeLabel}</span>}
       {messageId && (
-        <button onClick={copyLink} className={ACTION_BTN} title="Copy link to this message" aria-label="Copy link to this message">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={copyLink}
+          title="Copy link to this message"
+          aria-label="Copy link to this message"
+        >
           <Link2 size={11} />
-        </button>
+        </Button>
       )}
-      <button onClick={copyMessage} className={ACTION_BTN} title={copiedMessage ? "Copied" : "Copy message text"} aria-label="Copy message text">
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={copyMessage}
+        title={copiedMessage ? "Copied" : "Copy message text"}
+        aria-label="Copy message text"
+      >
         {copiedMessage ? <Check size={11} /> : <Copy size={11} />}
-      </button>
+      </Button>
       {canRetry && (
-        <button onClick={handleRetry} className={ACTION_BTN} title="Resend this prompt as a new turn" aria-label="Resend this prompt as a new turn">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={handleRetry}
+          title="Resend this prompt as a new turn"
+          aria-label="Resend this prompt as a new turn"
+        >
           <RotateCcw size={11} />
-        </button>
+        </Button>
       )}
       {voiceEnabled && !streaming && ttsAbleText.trim() && (
         <button

@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "./Button";
 import { AlertCircle, Bot, ChevronDown, ChevronRight, Copy, ExternalLink, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { dismissToast, type Toast, useToasts } from "@/lib/ui/toasts";
@@ -195,15 +196,16 @@ function ToastCard({ toast }: { toast: Toast }) {
                 <Copy size={11} />
                 {copied ? "Copied" : "Copy report"}
               </button>
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="xs"
+                className="control-tap"
                 onClick={onReport}
-                className="control-tap inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white"
                 title="Opens a pre-filled GitHub issue"
               >
                 <ExternalLink size={11} />
                 Report this issue
-              </button>
+              </Button>
             </div>
           )}
         </div>

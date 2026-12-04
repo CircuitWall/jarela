@@ -26,6 +26,9 @@ describe("Button", () => {
     ["secondary", "border-border"],
     ["ghost", "hover:bg-surface-3"],
     ["danger", "bg-rose-600"],
+    ["success", "bg-emerald-700"],
+    ["link", "text-accent"],
+    ["dangerGhost", "hover:text-red-700"],
   ] as const)("applies %s variant classes", (variant, marker) => {
     render(<Button variant={variant}>X</Button>);
     expect(screen.getByRole("button").className).toContain(marker);
@@ -35,9 +38,18 @@ describe("Button", () => {
     ["sm", "text-xs"],
     ["md", "text-sm"],
     ["lg", "font-medium"],
+    ["xs", "text-[11px]"],
+    ["icon", "p-1"],
   ] as const)("applies %s size classes", (size, marker) => {
     render(<Button size={size}>X</Button>);
     expect(screen.getByRole("button").className).toContain(marker);
+  });
+
+  it("adds no padding or radius for the bare size, so a text link keeps its inline metrics", () => {
+    render(<Button size="bare" variant="link">Docs</Button>);
+    const cls = screen.getByRole("button").className;
+    expect(cls).not.toMatch(/\bp[xy]?-\d/);
+    expect(cls).not.toMatch(/\brounded/);
   });
 
   it("renders icon before and trailingIcon after children", () => {

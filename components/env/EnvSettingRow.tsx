@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { Edit3, RotateCcw, Save, ServerCog } from "lucide-react";
 import { EnvValueInput, ENV_TYPE_LABEL } from "./EnvValueInput";
 import type { RuntimeEnvRow, useRuntimeEnvSettings } from "./useRuntimeEnvSettings";
@@ -103,14 +104,14 @@ export function EnvSettingRow({ row, settings, className, detailed = false, inpu
         </div>
         {!isEditing && (
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="icon"
               onClick={() => setEditing({ name: row.name, value: row.current })}
-              className={ICON_BUTTON}
               title="Edit"
             >
               <Edit3 size={12} />
-            </button>
+            </Button>
             <button
               type="button"
               onClick={() => onReset(row)}

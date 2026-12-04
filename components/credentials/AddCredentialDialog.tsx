@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { ChevronLeft } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/api/client";
@@ -161,13 +162,9 @@ export function AddCredentialDialog({
                 the API key, base URL, and any extra headers on the individual
                 model row instead.
               </p>
-              <button
-                type="button"
-                onClick={onClose}
-                className="text-xs text-accent hover:text-accent/80"
-              >
+              <Button variant="link" size="bare" onClick={onClose}>
                 Close
-              </button>
+              </Button>
             </div>
           )
       )}
@@ -326,9 +323,9 @@ function CredentialProviderPicker({
       {USAGE_PROFILES[usageProfile].compactChat && (
         <div className="flex items-center justify-between gap-2 text-xs text-fg-muted">
           <span>{showAll ? "All integrations" : `${USAGE_PROFILES[usageProfile].label} integrations`}</span>
-          <button type="button" onClick={() => setShowAll((value) => !value)} className="text-accent hover:underline">
+          <Button variant="link" size="bare" onClick={() => setShowAll((value) => !value)}>
             {showAll ? "Use agent profile" : "Show all integrations"}
-          </button>
+          </Button>
         </div>
       )}
       {loading && <p className="text-fg-faint text-sm text-center py-6">Loading…</p>}

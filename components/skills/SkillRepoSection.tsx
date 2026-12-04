@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { FolderOpen, Loader2, Pin, PinOff, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/api/client";
@@ -162,14 +163,15 @@ function SkillRepoRow({ repo: r, busy, onWritable, onToggle, onRemove }: {
         />
             enabled
       </label>
-      <button
+      <Button
+        variant="dangerGhost"
+        size="icon"
         onClick={onRemove}
         disabled={busy}
         title={busy ? "Processing…" : "Remove repo"}
-        className="p-1 text-fg-faint hover:text-red-600 dark:hover:text-red-400 disabled:opacity-40"
       >
         {busy ? <Loader2 size={13} className="animate-spin text-red-600 dark:text-red-400" /> : <Trash2 size={13} />}
-      </button>
+      </Button>
     </div>
   );
 }

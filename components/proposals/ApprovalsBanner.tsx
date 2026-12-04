@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Check, ChevronDown, ChevronUp, ShieldAlert, X } from "lucide-react";
 import { useMemo, useState, useEffect, useRef, useId } from "react";
 import { api } from "@/api/client";
@@ -487,13 +488,14 @@ export function ApprovalsBanner(props: ApprovalsBannerProps) {
                           >
                             <X size={11} /> {a.kind === "ask_choice" ? "Dismiss" : "Deny"}
                           </button>
-                          <button
+                          <Button
+                            variant="success"
+                            size="xs"
                             onClick={() => approve(a)}
                             disabled={busy || !validResponse}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-emerald-700 hover:bg-emerald-600 text-white disabled:opacity-50"
                           >
                             <Check size={11} /> {busy ? "Submitting…" : a.kind === "ask_choice" ? "Submit response" : "Approve"}
-                          </button>
+                          </Button>
                         </div>
                       </>
                     )}
@@ -598,14 +600,9 @@ function SecretFormModal({ state, onChangeValue, onCancel, onSubmit }: {
           >
             Cancel
           </button>
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={state.submitting}
-            className="px-3 py-1.5 text-xs rounded bg-emerald-700 hover:bg-emerald-600 text-white disabled:opacity-50"
-          >
+          <Button variant="success" size="sm" onClick={onSubmit} disabled={state.submitting}>
             {state.submitting ? "Saving…" : "Approve and save"}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

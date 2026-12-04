@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { SettingsCard } from "@/components/ui/SettingsCard";
@@ -83,15 +84,15 @@ export function RedactionPanel() {
             user-edited
           </span>
         ) : (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="xs"
             onClick={() => void materialize()}
             disabled={busy}
-            className="text-[11px] px-2 py-1 rounded border border-border bg-surface-3 hover:bg-surface-2 text-fg disabled:opacity-50"
             title="Write the default pattern set to disk so you can edit it"
           >
             Create default file
-          </button>
+          </Button>
         )}
       </div>
 
