@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Download, Filter, Pause, Play, Search, Trash2 } from "lucide-react";
 
@@ -179,9 +180,9 @@ export function LogsPanel() {
           { key: "copy", title: "Copy filtered entries to clipboard", onClick: copyAll, icon: <Download size={14} /> },
           { key: "clear", title: "Clear locally (server ring keeps the entries)", onClick: clearLocal, icon: <Trash2 size={14} /> },
         ].map(({ key, title, onClick, icon }) => (
-          <button key={key} type="button" onClick={onClick} className="p-1 rounded border border-border text-fg-faint hover:bg-surface-2" title={title}>
+          <Button variant="secondary" size="icon" key={key} onClick={onClick} title={title}>
             {icon}
-          </button>
+          </Button>
         ))}
       </div>
 

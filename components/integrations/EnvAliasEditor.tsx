@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 // Extra env-var aliases per fixed (integration, field) target for env-sync; defaults show as read-only chips.
 
 import { useEffect, useState } from "react";
@@ -47,9 +48,9 @@ export function EnvAliasEditor({ onClose, onSaved }: { onClose: () => void; onSa
     <div className="mb-3 px-3 py-3 rounded border border-border bg-surface-2 text-[11px]">
       <div className="flex items-start gap-2 mb-2">
         <span className="font-semibold text-fg flex-1">Env-sync aliases</span>
-        <button onClick={onClose} className="text-fg-faint hover:text-fg" aria-label="Close alias editor">
+        <Button variant="muted" size="bare" onClick={onClose} aria-label="Close alias editor">
           <X size={12} />
-        </button>
+        </Button>
       </div>
       <p className="text-fg-faint mb-3">
         Default names are always checked. Add your own aliases (comma-separated) per row when your dotfile uses a different name.
@@ -82,14 +83,10 @@ export function EnvAliasEditor({ onClose, onSaved }: { onClose: () => void; onSa
                   placeholder="MY_OTHER_NAME, SOMETHING_ELSE"
                   className="flex-1 min-w-[160px] px-2 py-1 rounded border border-border bg-surface text-fg"
                 />
-                <button
-                  onClick={() => saveRow(m)}
-                  disabled={savingKey === key}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-50"
-                >
+                <Button variant="secondary" size="sm" onClick={() => saveRow(m)} disabled={savingKey === key}>
                   {savingKey === key ? <Loader2 size={11} className="animate-spin" /> : <Save size={11} />}
                   Save
-                </button>
+                </Button>
               </div>
             );
           })}

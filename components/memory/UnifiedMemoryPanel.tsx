@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { Brain, ChevronRight, FolderSearch, Loader2, Moon, Search } from "lucide-react";
 import type { DocumentHit, MemorySearchHit } from "@/api/types";
@@ -171,15 +172,15 @@ export function UnifiedMemoryPanel() {
             <option value="documents">Documents</option>
             <option value="chats">Chats</option>
           </Select>
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => void runSearch()}
             disabled={searching || !query.trim()}
-            className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-accent text-white text-xs font-medium disabled:opacity-50 hover:bg-accent-hover transition-colors"
           >
             {searching ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
             Search
-          </button>
+          </Button>
         </div>
         {error && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
       </div>

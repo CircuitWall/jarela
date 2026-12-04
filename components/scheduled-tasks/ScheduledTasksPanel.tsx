@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Calendar, Clock, Loader2, Play, Power, Repeat, Save, Trash2, X } from "lucide-react";
 import { PanelHeader } from "@/components/ui/PanelHeader";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -354,13 +355,9 @@ function TaskEditor({ task, agents, onCancel, onSaved }: TaskEditorProps) {
         <p className="text-[11px] text-rose-700 dark:text-rose-400">{error}</p>
       )}
       <div className="flex justify-end gap-2 pt-1">
-        <button
-          onClick={onCancel}
-          disabled={saving}
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-subtle hover:text-fg disabled:opacity-50"
-        >
+        <Button variant="secondary" size="xs" onClick={onCancel} disabled={saving}>
           <X size={11} /> Cancel
-        </button>
+        </Button>
         <button
           onClick={() => void save()}
           disabled={saving}

@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 // ADR-0042 — the warm-summary card and the context-boundary divider rendered in the message stream.
 import { useState, type MouseEventHandler, type PointerEventHandler } from "react";
 import { Archive, ChevronDown, ChevronUp } from "lucide-react";
@@ -90,13 +91,14 @@ export function WarmSummaryCard({ olderCount, summary, summaryBeforeSeq, hotSinc
       </div>
 
       {fresh && !summaryTopics && summaryLong(summary!) && (
-        <button
-          type="button"
+        <Button
+          variant="muted"
+          size="bare"
+          className="absolute right-3 bottom-2"
           onClick={() => setExpanded((x) => !x)}
-          className="absolute right-3 bottom-2 inline-flex items-center gap-1 text-[10px] text-fg-faint hover:text-fg-muted transition-colors"
         >
           {expanded ? <><ChevronUp className="w-3 h-3" /> Show less</> : <><ChevronDown className="w-3 h-3" /> Show more</>}
-        </button>
+        </Button>
       )}
     </div>
   );

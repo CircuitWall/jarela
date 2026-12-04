@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { FolderOpen, Plus } from "lucide-react";
 import type { Dispatch, InputHTMLAttributes, SetStateAction, TextareaHTMLAttributes } from "react";
 import type { DocumentSourceKind } from "@/api/types";
@@ -54,14 +55,9 @@ export function LocalFolderFields(props: FieldsProps) {
     <div className="flex flex-col gap-2 sm:flex-row">
       <div className="flex flex-1 min-w-0 gap-1">
         <Input name="addPath" state={state} set={set} placeholder="Pick or paste an absolute path" className={MONO_FLEX} />
-        <button
-          type="button"
-          onClick={onOpenPicker}
-          title="Browse for a folder"
-          className="flex items-center gap-1 px-2 py-1.5 rounded-md bg-surface-3 border border-border text-xs text-fg hover:bg-surface-2 transition-colors"
-        >
+        <Button variant="secondary" size="sm" onClick={onOpenPicker} title="Browse for a folder">
           <FolderOpen size={13} /> Browse
-        </button>
+        </Button>
       </div>
       <Input name="addLabel" state={state} set={set} placeholder="Label (optional)" className={`sm:w-40 ${BOX}`} />
       <SubmitButton disabled={disabled || !canSubmit} onClick={onSubmit} />
@@ -190,13 +186,9 @@ function RemoteLabelRow({ state, set, disabled, canSubmit, onSubmit }: FieldsPro
 
 function SubmitButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
   return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-accent text-white text-xs font-medium disabled:opacity-50 hover:bg-accent-hover transition-colors"
-    >
+    <Button variant="primary" size="sm" onClick={onClick} disabled={disabled}>
       <Plus size={13} /> Add
-    </button>
+    </Button>
   );
 }
 

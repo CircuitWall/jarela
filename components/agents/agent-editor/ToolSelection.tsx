@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, KeyRound, Lock } from "lucide-react";
 import type { ToolInfo } from "@/api/types";
@@ -213,14 +214,14 @@ function ToolSelectionSection({ label, state, onToggleAll, bodyClassName, childr
   return (
     <div className="rounded-xl border border-border bg-surface-1/40 overflow-hidden">
       <div className="flex items-center gap-2 px-2.5 py-2 bg-surface-2/50">
-        <button
-          type="button"
+        <Button
+          variant="muted"
+          size="bare"
           onClick={() => setOpen((v) => !v)}
-          className="text-fg-subtle hover:text-fg transition-colors"
           aria-label={open ? "Collapse" : "Expand"}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        </button>
+        </Button>
         <label className="flex items-center gap-1.5 cursor-pointer flex-1 min-w-0">
           <input
             ref={headerRef}

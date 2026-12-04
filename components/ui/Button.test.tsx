@@ -29,6 +29,7 @@ describe("Button", () => {
     ["success", "bg-emerald-700"],
     ["link", "text-accent"],
     ["dangerGhost", "hover:text-red-700"],
+    ["muted", "text-fg-faint"],
   ] as const)("applies %s variant classes", (variant, marker) => {
     render(<Button variant={variant}>X</Button>);
     expect(screen.getByRole("button").className).toContain(marker);

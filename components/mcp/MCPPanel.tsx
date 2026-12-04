@@ -494,17 +494,17 @@ function RegistryPicker({
           </div>
           {r.nextCursor && !r.error && (
             <div className="text-center my-3">
-              <button onClick={r.loadMore} disabled={r.loadingMore} className="text-xs text-fg-subtle hover:text-fg disabled:opacity-50">
+              <Button variant="muted" size="bare" onClick={r.loadMore} disabled={r.loadingMore}>
                 {r.loadingMore ? "Loading…" : "Load more"}
-              </button>
+              </Button>
             </div>
           )}
         </div>
 
         <div className="px-4 py-3 border-t border-border flex items-center justify-between">
-          <button onClick={onCustom} className="text-xs text-fg-subtle hover:text-fg">
+          <Button variant="muted" size="bare" onClick={onCustom}>
             …or set up a custom server
-          </button>
+          </Button>
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
@@ -517,15 +517,15 @@ function RegistryPicker({
 function McpAdvancedSpec({ e }: { e: McpEditorController }) {
   return (
     <div>
-      <button
-        type="button"
+      <Button
+        variant="muted"
+        size="bare"
         aria-expanded={e.showAdvancedSpec}
         onClick={() => e.setShowAdvancedSpec((shown) => !shown)}
-        className="inline-flex items-center gap-2 text-xs text-fg-subtle hover:text-fg"
       >
         <span>Advanced spec (JSON)</span>
         <span className="text-[11px] text-fg-faint">{e.showAdvancedSpec ? "Hide" : "Show"}</span>
-      </button>
+      </Button>
       {e.showAdvancedSpec && (
         <label className="block mt-1 text-xs text-fg-subtle">
           <p className="mb-1 text-[11px] text-fg-faint">
@@ -554,13 +554,9 @@ function McpEnvironmentFields({ e }: { e: McpEditorController }) {
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-fg-subtle font-medium">Environment variables</p>
-        <button
-          type="button"
-          onClick={e.addEnvironmentVariable}
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-muted hover:bg-surface-3"
-        >
+        <Button variant="secondary" size="xs" onClick={e.addEnvironmentVariable}>
           <Plus size={11} /> Add variable
-        </button>
+        </Button>
       </div>
       {drafts.map((entry) => {
         const revealed = e.revealedEnvironmentValues.has(entry.id);
@@ -817,15 +813,15 @@ function McpManifestImport({ e }: { e: McpEditorController }) {
           className={`mt-1 w-full ${MONO_INPUT}`}
         />
       </label>
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        size="sm"
         onClick={() => void e.importManifest()}
         disabled={e.importing || !e.manifestJSON.trim()}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-50"
       >
         {e.importing ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
         Import server.json
-      </button>
+      </Button>
     </div>
   );
 }

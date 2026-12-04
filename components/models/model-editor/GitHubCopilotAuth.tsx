@@ -70,12 +70,13 @@ function DeviceFlowBlock({ flow }: { flow: DeviceFlow }) {
         <code className="px-2 py-1 bg-surface-2 rounded font-mono text-fg text-sm tracking-wider">
           {flow.user_code}
         </code>
-        <button
+        <Button
+          variant="muted"
+          size="bare"
           onClick={() => { void navigator.clipboard.writeText(flow.user_code).catch(() => {}); }}
-          className="text-[10px] text-fg-subtle hover:text-fg"
         >
           Copy
-        </button>
+        </Button>
       </div>
     </div>
   );

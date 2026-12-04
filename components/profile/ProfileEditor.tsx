@@ -409,13 +409,9 @@ function TailscaleServe() {
           <code className="flex-1 text-[11px] font-mono bg-surface-3 text-fg-muted px-2 py-1.5 rounded border border-border break-all leading-snug">
             {status.serve_recipe}
           </code>
-          <button
-            onClick={copyRecipe}
-            className="px-2 text-xs bg-surface-3 hover:bg-surface text-fg-muted border border-border rounded transition-colors flex items-center gap-1"
-            title="Copy recipe"
-          >
+          <Button variant="secondary" size="sm" onClick={copyRecipe} title="Copy recipe">
             {copied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-          </button>
+          </Button>
         </div>
       )}
 

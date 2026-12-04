@@ -1,4 +1,5 @@
 "use client";
+import { Button } from "@/components/ui/Button";
 import { Loader2, RefreshCw, XCircle } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/api/client";
@@ -47,16 +48,17 @@ type EnvSync = ReturnType<typeof useEnvSync>;
 
 export function EnvSyncButton({ env }: { env: EnvSync }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="secondary"
+      size="xs"
+      className="control-tap touch-manipulation"
       onClick={() => void env.sync()}
       disabled={env.syncing}
       title="Pull standard credential env vars (GITHUB_TOKEN, ATLASSIAN_API_TOKEN, …) from your shell rc / Windows User env into the Credentials list. Fields you've edited in Credentials are never overwritten."
-      className="control-tap touch-manipulation inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-50"
     >
       {env.syncing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
       Sync from environment
-    </button>
+    </Button>
   );
 }
 
@@ -66,9 +68,9 @@ export function EnvSyncNotice({ env }: { env: EnvSync }) {
     <div role="status" className="px-3 py-2 rounded border border-border bg-surface-2 text-[11px] text-fg-muted flex items-start gap-2">
       <RefreshCw size={12} className="mt-0.5 text-fg-subtle shrink-0" />
       <span className="flex-1">{env.message}</span>
-      <button type="button" onClick={env.dismiss} className="text-fg-faint hover:text-fg" aria-label="Dismiss">
+      <Button variant="muted" size="bare" onClick={env.dismiss} aria-label="Dismiss">
         <XCircle size={12} />
-      </button>
+      </Button>
     </div>
   );
 }

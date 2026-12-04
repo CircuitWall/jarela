@@ -2,7 +2,7 @@
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "success" | "link" | "dangerGhost";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "success" | "link" | "dangerGhost" | "muted";
 export type ButtonSize = "xs" | "sm" | "md" | "lg" | "icon" | "bare";
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
@@ -13,6 +13,7 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
   success: "bg-emerald-700 hover:bg-emerald-600 text-white",
   link: "text-accent hover:text-accent-hover hover:underline",
   dangerGhost: "text-fg-subtle hover:text-red-700 dark:hover:text-red-400",
+  muted: "text-fg-faint hover:text-fg",
 };
 
 const SIZE_CLASS: Record<ButtonSize, string> = {

@@ -88,13 +88,14 @@ export function SearchProbe({ onSearch, onExclude }: Props) {
           placeholder="Ask something the docs would know…"
           className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
         />
-        <button
+        <Button
+          variant="primary"
+          size="sm"
           onClick={() => void runSearch()}
           disabled={searching || !query.trim()}
-          className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-accent text-white text-xs font-medium disabled:opacity-50 hover:bg-accent-hover transition-colors"
         >
           <Search size={13} /> Search
-        </button>
+        </Button>
       </div>
       {coverage?.truncated && (
         <p className="text-[11px] text-amber-600 dark:text-amber-400" role="status">

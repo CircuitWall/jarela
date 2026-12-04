@@ -73,14 +73,15 @@ export function NetworkSection() {
 
             <div className="flex items-center gap-2 pt-1">
               {mode === "system" && (
-                <button
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={p.save}
                   disabled={p.saving}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-xs rounded border border-border text-fg-muted hover:text-fg disabled:opacity-50"
                   title="Re-extract the macOS keychain trust store"
                 >
                   <RefreshCw size={11} /> Refresh trust store
-                </button>
+                </Button>
               )}
               {p.configured && (
                 <Button

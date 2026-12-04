@@ -395,12 +395,14 @@ function IgnoreList({ bridge_id, module }: { bridge_id: string; module: BridgeMo
       icon={<VolumeX size={12} className="text-fg-subtle" />}
       count={ignores.length}
       aside={(
-        <button
+        <Button
+          variant="secondary"
+          size="xs"
+          className="ml-auto"
           onClick={() => { setAdding((v) => !v); setError(null); }}
-          className="ml-auto px-2 py-0.5 text-[11px] rounded bg-surface-3 hover:bg-surface-2 text-fg-muted flex items-center gap-1"
         >
           <Plus size={10} /> {adding ? "Close" : "Add"}
-        </button>
+        </Button>
       )}
     >
       <p className="text-[11px] text-fg-faint leading-snug">
@@ -550,14 +552,10 @@ function BridgeConnection({ live, bridge, module, onToggleEnabled }: {
           />
           Enabled
         </label>
-        {pairing && <button
-          onClick={rePair}
-          disabled={repairing}
-          className="ml-auto px-2 py-1 text-xs rounded bg-surface-3 hover:bg-surface-3/70 text-fg-muted flex items-center gap-1 disabled:opacity-50"
-        >
+        {pairing && <Button variant="secondary" size="sm" className="ml-auto" onClick={rePair} disabled={repairing}>
           {repairing ? <RefreshCw size={11} className="animate-spin" /> : <QrCode size={11} />}
           {pairing.actionLabel}
-        </button>}
+        </Button>}
       </div>
     </Card>
   );
@@ -980,13 +978,14 @@ function RouteAddForm({ c, module }: { c: RouteDraftController; module: BridgeMo
 
       {c.error && <p className={ERROR_TEXT}>{c.error}</p>}
       <div className="flex gap-2">
-        <button
+        <Button
+          variant="primary"
+          size="sm"
           onClick={c.onAdd}
           disabled={!c.draft.remote_jid || !c.draft.agent_id}
-          className="px-3 py-1 text-xs rounded bg-accent text-white hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           Add route
-        </button>
+        </Button>
         <Button variant="ghost" size="sm" onClick={c.cancel}>
           Cancel
         </Button>

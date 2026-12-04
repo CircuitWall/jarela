@@ -75,14 +75,14 @@ export function SkillRepoSection({ repos, onChanged }: Props) {
             placeholder="Pick or paste an absolute path"
             className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg font-mono"
           />
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => setPickerOpen(true)}
             title="Browse for a folder"
-            className="flex items-center gap-1 px-2 py-1.5 rounded-md bg-surface-3 border border-border text-xs text-fg hover:bg-surface-2 transition-colors"
           >
             <FolderOpen size={13} /> Browse
-          </button>
+          </Button>
         </div>
         <input
           type="text"
@@ -91,13 +91,9 @@ export function SkillRepoSection({ repos, onChanged }: Props) {
           placeholder="Label (optional)"
           className="sm:w-40 px-2.5 py-1.5 rounded-md bg-surface-2 border border-border text-sm text-fg"
         />
-        <button
-          onClick={() => void add()}
-          disabled={!path.trim()}
-          className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-accent text-white text-xs font-medium disabled:opacity-50 hover:bg-accent-hover transition-colors"
-        >
+        <Button variant="primary" size="sm" onClick={() => void add()} disabled={!path.trim()}>
           <Plus size={13} /> Add
-        </button>
+        </Button>
       </div>
 
       {pickerOpen && (

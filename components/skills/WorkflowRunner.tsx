@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useState } from "react";
 import { api } from "@/api/client";
 import type { WorkflowRun } from "@/api/types";
@@ -54,10 +55,20 @@ export function WorkflowRunner() {
         <textarea className={`${fieldClass} min-h-24 font-mono`} value={invocation} onChange={(event) => setInvocation(event.target.value)} maxLength={65536} />
       </label>
       <div className="flex flex-wrap gap-2 text-xs">
-        <button className="rounded border border-border px-2 py-1" disabled={busy || !agentId || !workspace || !definition}
-          onClick={() => void perform(() => api.workflows.create({ agentId, workspace, definitionText: definition, invocationJson: invocation }))}>Create workflow</button>
-        <button className="rounded border border-border px-2 py-1" disabled={busy || !agentId}
-          onClick={() => void perform(async () => {})}>Refresh workflows</button>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !agentId || !workspace || !definition}
+          onClick={() => void perform(() => api.workflows.create({ agentId, workspace, definitionText: definition, invocationJson: invocation }))}>Create
+          workflow</Button
+        >
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || !agentId}
+          onClick={() => void perform(async () => {})}>Refresh
+          workflows</Button
+        >
       </div>
       {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
       {runs.map((run) => <section key={run.id} className="space-y-2 rounded border border-border p-2 text-xs">
@@ -65,12 +76,22 @@ export function WorkflowRunner() {
         {run.error && <p role="alert">{run.error}</p>}
         {run.executionApproval && <p>Script-plan approval is pending in the agent&apos;s shared review banner. After approval, resume this workflow.</p>}
         <div className="flex flex-wrap gap-2">
-          <button className="rounded border border-border px-2 py-1" disabled={busy || !["ready", "running"].includes(run.phase)}
-            onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "advance", agentId, version: run.version }))}>Resume / recover</button>
-          <button className="rounded border border-border px-2 py-1" disabled={busy || ["completed", "failed", "cancelled"].includes(run.phase)}
-            onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "cancel", agentId, version: run.version }))}>Cancel workflow</button>
-          {run.phase === "uncertain" && <button className="rounded border border-border px-2 py-1" disabled={busy}
-            onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "reconcile", agentId, version: run.version }))}>Verify through declared read-back</button>}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy || !["ready", "running"].includes(run.phase)}
+            onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "advance", agentId, version: run.version }))}>Resume
+            /
+            recover</Button
+          >
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy || ["completed", "failed", "cancelled"].includes(run.phase)}
+            onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "cancel", agentId, version: run.version }))}>Cancel
+            workflow</Button
+          >
+          {run.phase === "uncertain" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "reconcile", agentId, version: run.version }))}>Verify through declared read-back</Button>}
         </div>
         {run.question && <div className="space-y-2">
           <p>Human response for {run.question.stepId}. This response does NOT authorize script execution.</p>
@@ -80,9 +101,8 @@ export function WorkflowRunner() {
             <textarea className={`${fieldClass} font-mono`} value={answer[run.id] ?? "{}"}
               onChange={(event) => setAnswer((prior) => ({ ...prior, [run.id]: event.target.value }))} maxLength={65536} />
           </label>
-          <button className="rounded border border-border px-2 py-1" disabled={busy}
-            onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "answer", agentId,
-              version: run.version, revision: run.revision, stepId: run.question!.stepId, answerJson: answer[run.id] ?? "{}" }))}>Submit typed response</button>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void perform(() => api.workflows.mutate(run.id, { action: "answer", agentId,
+              version: run.version, revision: run.revision, stepId: run.question!.stepId, answerJson: answer[run.id] ?? "{}" }))}>Submit typed response</Button>
         </div>}
         <details><summary>Checked step results and evidence</summary>
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(run.steps, null, 2)}</pre>

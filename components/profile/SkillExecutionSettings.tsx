@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import { Shield } from "lucide-react";
 import { SettingsCard } from "@/components/ui/SettingsCard";
@@ -163,7 +164,7 @@ export function SkillExecutionSettings() {
                 />
               </label>
             ))}
-            <button type="button" onClick={addTrust} className="rounded-lg border border-border px-3 py-1.5 text-xs">Add trust scope to draft</button>
+            <Button variant="secondary" size="sm" onClick={addTrust}>Add trust scope to draft</Button>
           </div>
           {policy.mode === "trusted_revisions" && policy.trusted_revisions.length > 0 && (
             <label className="flex items-start gap-2 text-xs">

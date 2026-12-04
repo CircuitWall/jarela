@@ -108,9 +108,9 @@ function ToolsHeader({ form }: { form: AgentEditorForm }) {
   return (
     <div className="flex items-center justify-between">
       <span className="text-[11px] text-fg-faint">{selectedSelectable} of {selectableTools.length} enabled</span>
-      <button onClick={form.toggleAllTools} className="text-[11px] text-fg-faint hover:text-fg-muted transition-colors">
+      <Button variant="muted" size="bare" onClick={form.toggleAllTools}>
         {allOn ? "Deselect all" : "Select all"}
-      </button>
+      </Button>
     </div>
   );
 }

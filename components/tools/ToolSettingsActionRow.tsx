@@ -28,13 +28,9 @@ export function ToolSettingsActionRow({
         {saving ? savingLabel : saveLabel}
       </Button>
       {onReset && (
-        <button
-          onClick={onReset}
-          disabled={saving || !!resetDisabled}
-          className="text-xs px-2 py-1 rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-40"
-        >
+        <Button variant="secondary" size="sm" onClick={onReset} disabled={saving || !!resetDisabled}>
           {resetLabel}
-        </button>
+        </Button>
       )}
       {hint && <span className="text-[11px] text-fg-faint">{hint}</span>}
     </div>

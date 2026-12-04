@@ -574,15 +574,15 @@ function PackageListRow({
             </span>
           ) : null}
           {onRemove && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => void onRemove()}
               disabled={busy}
-              className="rounded-md border border-border px-2 py-1.5 text-xs text-fg-muted hover:text-fg hover:bg-surface-3 disabled:opacity-50"
               aria-label="Delete manifest"
             >
               <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            </Button>
           )}
         </div>
       </div>

@@ -46,25 +46,27 @@ export function IntegrationCredentialActions({
       <Button variant="primary" size="sm" onClick={save} disabled={saving}>
         {saving ? "Saving…" : creating ? "Create" : "Save"}
       </Button>
-      <button onClick={test} disabled={testing || !configured || disableTesting}
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={test}
+        disabled={testing || !configured || disableTesting}
         title={!configured ? "Save credentials first" : disableTesting ? "Save before testing" : credential ? "Test this credential" : "Test the connection"}
-        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-40 disabled:cursor-not-allowed">
+      >
         {testing ? <Loader2 size={11} className="animate-spin" /> : <ExternalLink size={11} />}
         Test
-      </button>
+      </Button>
       {oauthProvider && (
-        <button onClick={() => oauth.commands.connectOAuth(oauthProvider)} disabled={connecting || creating}
-          title={creating
+        <Button variant="secondary" size="sm" onClick={() => oauth.commands.connectOAuth(oauthProvider)} disabled={connecting || creating} title={creating
             ? `Save this credential first, then connect ${oauthLabel}`
             : {
                 gmail: "Authorize Gmail + Calendar via Google OAuth — opens a browser window",
                 outlook: "Authorize Outlook + Calendar via Microsoft OAuth — opens a browser window",
                 atlassian: "Authorize Atlassian (Jira + Confluence) via Atlassian OAuth — opens a browser window",
-              }[oauthProvider]}
-          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded border border-border text-fg-muted hover:bg-surface-3 disabled:opacity-40 disabled:cursor-not-allowed">
+              }[oauthProvider]}>
           {connecting ? <Loader2 size={11} className="animate-spin" /> : <LinkIcon size={11} />}
           {connecting ? "Waiting…" : `Connect ${oauthLabel}`}
-        </button>
+        </Button>
       )}
       {credential && !credential.is_default && (
         <Button
