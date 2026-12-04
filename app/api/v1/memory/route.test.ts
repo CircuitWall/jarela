@@ -30,6 +30,19 @@ describe("GET /api/v1/memory", () => {
     expect(items.map((i) => i.key).sort()).toEqual(["a", "b"]);
   });
 
+  it.each(["integrations", "github-copilot-auth", "tool-secrets"])("refuses the %s namespace and omits it from unfiltered and searched lists", async (namespace) => {
+    putMemory(namespace, "synthetic", { token: "synthetic-secret-value" });
+    putMemory("facts", "visible", "synthetic ordinary value");
+
+    expect((await get(`?namespace=${namespace}`)).status).toBe(403);
+    for (const query of ["", "?search=synthetic", "?search=synthetic-secret-value"]) {
+      const body = JSON.stringify(await (await get(query)).json());
+      expect(body).not.toContain("synthetic-secret-value");
+    }
+    const all = await (await get("")).json() as Array<{ namespace: string }>;
+    expect(all.map((i) => i.namespace)).toEqual(["facts"]);
+  });
+
   describe("memory write contracts", () => {
     const request = (body: unknown, method: "POST" | "PUT") => new NextRequest("http://localhost/api/v1/memory", {
       method, body: JSON.stringify(body), headers: { "content-type": "application/json" },

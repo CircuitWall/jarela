@@ -65,13 +65,16 @@ treat them as product surface.
 ```typescript
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import { getMemory } from "@/lib/stores/memory";
+import { assertMemoryExposable, getMemory } from "@/lib/stores/memory";
 import { registerLangChainPackage } from "../packages/langchain-package";
 
 const schema = z.strictObject({ namespace: z.string(), key: z.string() });
 
 export const memoryReadTool = tool(
-  async ({ namespace, key }) => getMemory(namespace, key)?.value ?? "null",
+  async ({ namespace, key }) => {
+    assertMemoryExposable(namespace); // a model-facing read never returns secrets
+    return getMemory(namespace, key)?.value ?? "null";
+  },
   {
     name: "memory_read",
     description: "Read one memory value. Does not create or modify memory.",

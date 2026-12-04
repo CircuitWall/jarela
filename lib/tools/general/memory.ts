@@ -1,7 +1,7 @@
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import {
-  getMemory, getStoredMemoryValue, putMemory, listMemory, deleteMemory, searchMemoryRows,
+  assertMemoryExposable, getMemory, getStoredMemoryValue, putMemory, listMemory, deleteMemory, searchMemoryRows,
 } from "@/lib/stores/memory";
 import { getDefaultChatMinSimilarity, searchMemory } from "@/lib/embeddings";
 import { CURRENT_STRUCTURED_MEMORY_VERSION, StructuredMemoryInputSchema } from "@/lib/memory/record";
@@ -21,6 +21,7 @@ function withoutHistory(value: unknown): unknown {
 
 export const memoryReadTool = tool(
   async ({ namespace, key, include_revision, include_history }) => {
+    assertMemoryExposable(namespace);
     const row = getMemory(namespace, key);
     if (!row) return JSON.stringify(null);
     const revision = include_revision === true;
