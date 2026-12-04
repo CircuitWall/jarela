@@ -31,9 +31,9 @@ function AuthHeader({ status, polling, onSignIn, onSignOut }: HeaderProps) {
         </p>
       </div>
       {status?.signed_in ? (
-        <Button variant="secondary" size="xs" className="whitespace-nowrap" onClick={onSignOut}>
+        <button onClick={onSignOut} className="px-2 py-1 text-[11px] bg-surface text-fg-muted hover:text-red-700 dark:hover:text-red-300 rounded border border-border whitespace-nowrap">
           Sign out
-        </Button>
+        </button>
       ) : (
         <Button
           onClick={onSignIn}
@@ -70,13 +70,12 @@ function DeviceFlowBlock({ flow }: { flow: DeviceFlow }) {
         <code className="px-2 py-1 bg-surface-2 rounded font-mono text-fg text-sm tracking-wider">
           {flow.user_code}
         </code>
-        <Button
-          variant="muted"
-          size="bare"
+        <button
           onClick={() => { void navigator.clipboard.writeText(flow.user_code).catch(() => {}); }}
+          className="text-[10px] text-fg-subtle hover:text-fg"
         >
           Copy
-        </Button>
+        </button>
       </div>
     </div>
   );
