@@ -1,5 +1,4 @@
 "use client";
-import { Button } from "@/components/ui/Button";
 import { ChevronLeft } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/api/client";
@@ -94,9 +93,9 @@ export function AddCredentialDialog({
       padded={false}
       titlePrefix={
         showBack ? (
-          <Button variant="muted" size="bare" onClick={backToPicker} title="Back to picker">
+          <button onClick={backToPicker} className="text-fg-subtle hover:text-fg" title="Back to picker">
             <ChevronLeft size={16} />
-          </Button>
+          </button>
         ) : undefined
       }
     >
@@ -105,9 +104,13 @@ export function AddCredentialDialog({
           <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">
             Couldn&apos;t load credential providers. Check that Jarela is running and try again.
           </p>
-          <Button variant="secondary" size="md" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+          <button
+            type="button"
+            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+            className="rounded-lg border border-border px-3 py-1.5 text-sm text-fg hover:bg-surface-3"
+          >
             Try again
-          </Button>
+          </button>
         </div>
       )}
       {step === "pick" && (
@@ -158,9 +161,13 @@ export function AddCredentialDialog({
                 the API key, base URL, and any extra headers on the individual
                 model row instead.
               </p>
-              <Button variant="link" size="bare" onClick={onClose}>
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-xs text-accent hover:text-accent/80"
+              >
                 Close
-              </Button>
+              </button>
             </div>
           )
       )}
@@ -319,9 +326,9 @@ function CredentialProviderPicker({
       {USAGE_PROFILES[usageProfile].compactChat && (
         <div className="flex items-center justify-between gap-2 text-xs text-fg-muted">
           <span>{showAll ? "All integrations" : `${USAGE_PROFILES[usageProfile].label} integrations`}</span>
-          <Button variant="link" size="bare" onClick={() => setShowAll((value) => !value)}>
+          <button type="button" onClick={() => setShowAll((value) => !value)} className="text-accent hover:underline">
             {showAll ? "Use agent profile" : "Show all integrations"}
-          </Button>
+          </button>
         </div>
       )}
       {loading && <p className="text-fg-faint text-sm text-center py-6">Loading…</p>}

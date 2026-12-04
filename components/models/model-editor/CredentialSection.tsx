@@ -1,4 +1,3 @@
-import { Button } from "@/components/ui/Button";
 import { api } from "@/api/client";
 import { Plus } from "lucide-react";
 import { Select } from "@/components/ui/Select";
@@ -33,9 +32,13 @@ export function CredentialSection({ form }: { form: ModelEditorForm }) {
       <div className="flex items-center justify-between">
         <span className="text-xs text-fg-subtle">Credential</span>
         {!noCredentials && (
-          <Button variant="link" size="bare" onClick={() => form.setCredentialDialogOpen(true)}>
+          <button
+            type="button"
+            onClick={() => form.setCredentialDialogOpen(true)}
+            className="text-[11px] text-accent hover:text-accent/80 transition-colors inline-flex items-center gap-1"
+          >
             + New credential
-          </Button>
+          </button>
         )}
       </div>
       {noCredentials ? (
@@ -50,9 +53,13 @@ export function CredentialSection({ form }: { form: ModelEditorForm }) {
         <CredentialDropdown form={form} />
       )}
       {form.credentialId && (
-        <Button variant="muted" size="bare" onClick={() => form.setCredentialDialogOpen(true)}>
+        <button
+          type="button"
+          onClick={() => form.setCredentialDialogOpen(true)}
+          className="text-[11px] text-fg-faint hover:text-fg-muted transition-colors"
+        >
           Edit selected credential
-        </Button>
+        </button>
       )}
     </div>
   );

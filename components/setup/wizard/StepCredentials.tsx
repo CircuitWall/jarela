@@ -1,6 +1,5 @@
 "use client";
 
-import { Button } from "@/components/ui/Button";
 import { Globe2, KeyRound, Loader2, RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/api/client";
@@ -348,16 +347,15 @@ function CredentialSetup({
               Bring it in now so you don&apos;t have to enter it again.
             </p>
           </div>
-          <Button
-            variant="secondary"
-            size="xs"
-            className="shrink-0"
+          <button
+            type="button"
             onClick={handleSyncFromEnv}
             disabled={syncing}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-fg-muted transition-colors hover:bg-surface-3 disabled:opacity-50"
           >
             {syncing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
             Bring in my key
-          </Button>
+          </button>
         </div>
         {syncMsg && <p className="mt-2 leading-relaxed text-fg-faint">{syncMsg}</p>}
       </div>}
