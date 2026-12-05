@@ -53,10 +53,12 @@ const { _resetAutoSpeak, requestLiveSpeech } = await import("./auto-speak");
 const { _resetLiveSpeech, useLiveSpeech } = await import("./use-live-speech");
 const { _resetVoiceConversation, consumeVoiceListen } = await import("./voice-conversation");
 
+// STT stays Gemini to prove the explicit TTS engine drives playback, not the input engine.
 const AGENT = {
   id: "agent-1",
   voice_enabled: true,
-  voice_stt_engine: "browser",
+  voice_stt_engine: "gemini",
+  voice_tts_engine: "browser",
   voice_browser_voice: "urn:hazel",
 } as AgentConfig;
 

@@ -9,7 +9,16 @@ Date: 2026-11-22
 
 Related: [ADR-0131](./0131-pluggable-voice-input-engines.md) (pluggable voice
 engines and reply TTS that follows the engine), [ADR-0017](./0017-voice-via-gemini.md)
-(Gemini TTS, its free-form `style` argument).
+(Gemini TTS, its free-form `style` argument), and
+[ADR-0148](./0148-openrouter-voice-engines.md) (explicit reply TTS engine,
+OpenRouter audio, and the shared engine registry).
+
+> **Amended by [ADR-0148](./0148-openrouter-voice-engines.md).** Browser voices
+> remain the client-side TTS implementation, but they are no longer selected
+> only by the STT engine: `voice_tts_engine` chooses Gemini, OpenRouter, or
+> browser explicitly. OpenRouter TTS receives the parsed tone note as
+> provider-supported `instructions` where the model accepts it; browser voices
+> keep the local rate/pitch/volume approximation.
 
 ## Context
 

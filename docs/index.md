@@ -55,7 +55,7 @@ The built-in documentation skill makes local documentation the first source of t
 ## Why Jarela exists
 
 - Local-first: a single app on your own machine, no hosted backend required.
-- Multi-provider: Anthropic, OpenAI, Google GenAI, Cohere, DeepSeek, and GitHub Copilot can all be configured.
+- Multi-provider: Anthropic, OpenAI, Google GenAI, Cohere, DeepSeek, GitHub Copilot, and OpenRouter (`openrouter`) can all be configured.
 - Agent-first: conversations are checkpointed, tool policies are per-agent, and scheduled/background flows are first-class.
 - Extensible: providers, tools, MCP servers, harnesses, and integration manifests all have explicit extension surfaces.
 

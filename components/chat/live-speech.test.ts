@@ -77,7 +77,7 @@ function useBrowserVoices({ failFirstSpeak = false } = {}) {
   Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synth });
 }
 
-function useGeminiAudio() {
+function useServerAudio() {
   class FakeAudio {
     onended: (() => void) | null = null;
     onerror: (() => void) | null = null;
@@ -90,11 +90,12 @@ function useGeminiAudio() {
     }
     pause() { /* unused */ }
   }
-  vi.stubGlobal("Audio", FakeAudio);
-  vi.stubGlobal("fetch", vi.fn(async () => ({
+  const fetchMock = vi.fn(async () => ({
     ok: true,
     blob: async () => new Blob(["audio"]),
-  })));
+  }));
+  vi.stubGlobal("Audio", FakeAudio);
+  vi.stubGlobal("fetch", fetchMock);
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
     value: () => `blob:${++objectUrls}`,
@@ -103,6 +104,7 @@ function useGeminiAudio() {
     configurable: true,
     value: (url: string) => { revokedUrls.push(url); },
   });
+  return fetchMock;
 }
 
 describe("createLiveSpeechQueue", () => {
@@ -193,7 +195,7 @@ describe("createLiveSpeechQueue", () => {
   });
 
   it("releases buffered audio for slices dropped by cancel", async () => {
-    useGeminiAudio();
+    useServerAudio();
     const h = handlers();
     const queue = createLiveSpeechQueue({ engine: "gemini", agentId: "agent-1", handlers: h })!;
 
@@ -207,7 +209,7 @@ describe("createLiveSpeechQueue", () => {
   });
 
   it("plays synthesized clips in order for Gemini agents", async () => {
-    useGeminiAudio();
+    useServerAudio();
     const h = handlers();
     const queue = createLiveSpeechQueue({ engine: "gemini", agentId: "agent-1", handlers: h })!;
 
@@ -218,6 +220,36 @@ describe("createLiveSpeechQueue", () => {
 
     expect(spoken).toEqual(["blob:1", "blob:2"]);
     expect(h.onStart).toHaveBeenCalledTimes(1);
+    expect(h.onDrain).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends OpenRouter replies through the server TTS route", async () => {
+    const fetchMock = useServerAudio();
+    const h = handlers();
+    const queue = createLiveSpeechQueue({ engine: "openrouter", agentId: "agent-1", handlers: h })!;
+
+    queue.push("One.");
+    queue.finish();
+    await wait(30);
+
+    expect(spoken).toEqual(["blob:1"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/voice/tts", expect.objectContaining({ method: "POST" }));
+    expect(h.onStart).toHaveBeenCalledTimes(1);
+    expect(h.onDrain).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to the server route when the browser cannot synthesize", async () => {
+    const fetchMock = useServerAudio();
+    const h = handlers();
+    const queue = createLiveSpeechQueue({ engine: "browser", agentId: "agent-1", handlers: h })!;
+
+    queue.push("Fallback sentence.");
+    queue.finish();
+    await wait(30);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(spoken).toEqual(["blob:1"]);
     expect(h.onDrain).toHaveBeenCalledTimes(1);
   });
 

@@ -1,6 +1,7 @@
 import { DEFAULT_HOT_TURN_LIMIT } from "@/api/types";
 import type { AgentConfigRow } from "@/lib/stores/agent-configs";
 import { normalizeSttEngine } from "@/lib/voice/stt/types";
+import { normalizeTtsEngine, normalizeTtsFormat } from "@/lib/voice/tts/engine";
 import { getAgentTierProportions, getAgentToolCredentials, parseCitationStrictness, parseDelegateTargets } from "@/lib/stores/agent-configs";
 import type { BridgeRow, BridgeRouteRow } from "@/lib/stores/bridges";
 import type { SkillRepoRow } from "@/lib/stores/skill-repos";
@@ -67,6 +68,11 @@ export function agentToResponse(a: AgentConfigRow) {
     voice_name: a.voice_name,
     voice_stt_model: a.voice_stt_model,
     voice_stt_engine: normalizeSttEngine(a.voice_stt_engine),
+    voice_tts_engine: normalizeTtsEngine(a.voice_tts_engine),
+    voice_openrouter_stt_model: a.voice_openrouter_stt_model ?? "",
+    voice_openrouter_tts_model: a.voice_openrouter_tts_model ?? "",
+    voice_openrouter_voice: a.voice_openrouter_voice ?? "",
+    voice_tts_format: normalizeTtsFormat(a.voice_tts_format),
     voice_auto_speak: !!a.voice_auto_speak,
     voice_browser_voice: a.voice_browser_voice ?? "",
     harness_id: a.harness_id,

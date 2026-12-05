@@ -208,7 +208,7 @@ const ENV_ENTRIES: readonly EnvVarInput[] = [
       "Maximum inline tool-result size in UTF-8 bytes before offloading to a retrievable result reference. Also bounds async readback and protected proxy envelopes; it does not limit stored result size.",
       { min: 1 }),
     envVar("int", "JARELA_VOICE_TIMEOUT_MS", ENV_DEFAULTS.voiceTimeoutMs, "B",
-      "Per-request timeout for Gemini voice (TTS/STT) calls.",
+      "Per-request timeout for provider voice (STT/TTS) calls.",
       { min: 1_000 }),
     envVar("int", "JARELA_IMAGE_TIMEOUT_MS", ENV_DEFAULTS.imageTimeoutMs, "B",
       "Per-request timeout for Gemini image-generation calls.",

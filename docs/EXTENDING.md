@@ -745,8 +745,9 @@ artifact-approval, immutable-snapshot, process-cleanup and execution design gate
 
 ## Adding an LLM provider (built-in)
 
-In-tree provider adapters (Anthropic, OpenAI, Gemini, DeepSeek, GitHub
-Copilot, …) live under `lib/providers/<name>.ts` and export a `ModelProvider`.
+In-tree provider adapters (Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter,
+GitHub Copilot, …) live under `lib/providers/<name>.ts` and export a
+`ModelProvider`.
 `lib/providers/builtins.ts` imports and registers those objects with
 `lib/providers/registry.ts`, which derives provider names from each module.
 The static imports keep modules visible to Next's server bundler.

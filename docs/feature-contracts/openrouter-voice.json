@@ -1,0 +1,267 @@
+{
+  "schemaVersion": 1,
+  "feature": "openrouter-voice",
+  "title": "Add explicit voice output engines and OpenRouter STT/TTS",
+  "adrRequired": true,
+  "adr": "docs/adr/0148-openrouter-voice-engines.md",
+  "integration": [
+    "npx vitest run lib/voice app/api/v1/voice app/api/v1/agents/payload.test.ts lib/api/serializers.test.ts lib/stores/agent-configs.test.ts lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts lib/tools/web/generate_voice.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "STT and TTS use one shared engine contract with client-safe descriptors and server-only implementation registries; browser speech stays a client implementation.",
+      "evidence": "lib/voice/stt/server-engines.test.ts and lib/voice/tts/server-engines.test.ts assert dispatch through the registry; routes have no provider-specific branches.",
+      "owner": "voice"
+    },
+    {
+      "decision": "TTS is an explicit per-agent engine with a legacy STT-derived fallback; Gemini-only fields are not reused for OpenRouter.",
+      "evidence": "lib/voice/tts/engine.test.ts covers explicit selection and legacy fallback; lib/stores/agent-configs.test.ts asserts the dedicated OpenRouter fields.",
+      "owner": "voice"
+    },
+    {
+      "decision": "The agent config gains additive columns with a migration that backfills voice_tts_engine from the legacy STT inference.",
+      "evidence": "lib/db/versioned-migrations.test.ts and lib/db/deferred-migrations.test.ts assert the new migration and schema; existing rows keep their previous behavior.",
+      "owner": "db"
+    },
+    {
+      "decision": "OpenRouter STT posts multipart to /api/v1/audio/transcriptions with compressed recording formats; OpenRouter TTS posts to /api/v1/audio/speech and returns the upstream audio content type.",
+      "evidence": "app/api/v1/voice/transcribe/route.test.ts and app/api/v1/voice/tts/route.test.ts mock the providers and assert request shape, MIME, headers, and error mapping.",
+      "owner": "api"
+    },
+    {
+      "decision": "Credentials resolve through the shared provider credential order and never reach the browser; TTS text is masked before leaving the process.",
+      "evidence": "The voice clients resolve via resolveProviderApiKey; route/client tests assert no key is exposed and the masked text is sent.",
+      "owner": "voice"
+    },
+    {
+      "decision": "generate_voice uses the same server TTS registry, with browser falling back to Gemini and multi-speaker input remaining Gemini-only.",
+      "evidence": "lib/tools/web/generate_voice.test.ts covers Gemini and OpenRouter selection, the browser fallback, file extensions, and the multi-speaker rejection.",
+      "owner": "tools"
+    }
+  ],
+  "shared": [
+    ".env.example",
+    "AGENTS.md",
+    "docs/ARCHITECTURE.md",
+    "docs/OPERATIONS.md",
+    "docs/VOICE_BROWSER_SUPPORT.md",
+    "docs/adr/0017-voice-via-gemini.md",
+    "docs/adr/0131-pluggable-voice-input-engines.md",
+    "docs/adr/0132-browser-voice-and-delivery-notes.md",
+    "docs/adr/0148-openrouter-voice-engines.md",
+    "docs/feature-contracts/openrouter-voice.json",
+    "lib/env/schema.ts",
+    "lib/voice/Agent.md",
+    "scripts/check-agent-docs.mjs",
+    "scripts/jarela-bin.mjs"
+  ],
+  "modules": [
+    {
+      "id": "db",
+      "guide": "lib/db/Agent.md",
+      "owns": [
+        "lib/db/deferred-migrations.test.ts",
+        "lib/db/fixtures/v3.0.0.sql",
+        "lib/db/migrations.ts",
+        "lib/db/versioned-migrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "openrouterVoiceColumns",
+          "file": "lib/db/migrations.ts",
+          "symbol": "SCHEMA_MIGRATIONS",
+          "semantics": "Adds the voice_tts_engine, voice_openrouter_* and voice_tts_format columns, backfills voice_tts_engine from the legacy STT inference, and stays idempotent."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/agent-configs.test.ts",
+        "lib/stores/agent-configs.ts"
+      ],
+      "provides": [
+        {
+          "name": "openrouterVoiceAgentFields",
+          "file": "lib/stores/agent-configs.ts",
+          "symbol": "upsertAgentConfig",
+          "semantics": "Persists and defaults voice_tts_engine, voice_openrouter_stt_model, voice_openrouter_tts_model, voice_openrouter_voice, and voice_tts_format without resetting existing values."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "db",
+          "name": "openrouterVoiceColumns"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/stores/agent-configs.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "voice",
+      "guide": "lib/voice/Agent.md",
+      "owns": [
+        "lib/voice/constants.ts",
+        "lib/voice/gemini.ts",
+        "lib/voice/openrouter/stt.test.ts",
+        "lib/voice/openrouter/stt.ts",
+        "lib/voice/openrouter/tts.test.ts",
+        "lib/voice/openrouter/tts.ts",
+        "lib/voice/stt/audio.ts",
+        "lib/voice/stt/browser.ts",
+        "lib/voice/stt/server-engines.test.ts",
+        "lib/voice/stt/server-engines.ts",
+        "lib/voice/stt/server.ts",
+        "lib/voice/stt/types.test.ts",
+        "lib/voice/stt/types.ts",
+        "lib/voice/tts/browser.ts",
+        "lib/voice/tts/engine.test.ts",
+        "lib/voice/tts/engine.ts",
+        "lib/voice/tts/server-engines.test.ts",
+        "lib/voice/tts/server-engines.ts",
+        "lib/voice/whisper-model.ts",
+        "lib/voice/wav.ts"
+      ],
+      "provides": [
+        {
+          "name": "sttEngines",
+          "file": "lib/voice/stt/types.ts",
+          "symbol": "STT_ENGINES",
+          "semantics": "The supported STT engine ids, labels, and client-safe descriptors, including openrouter."
+        },
+        {
+          "name": "ttsEngines",
+          "file": "lib/voice/tts/engine.ts",
+          "symbol": "TTS_ENGINES",
+          "semantics": "The supported TTS engine ids, labels, explicit resolver, and legacy STT-derived fallback."
+        },
+        {
+          "name": "serverSttEngines",
+          "file": "lib/voice/stt/server-engines.ts",
+          "symbol": "SERVER_STT_ENGINES",
+          "semantics": "Server-only transcribe() implementations for gemini, openrouter, and whisper, plus their accepted MIME types."
+        },
+        {
+          "name": "serverTtsEngines",
+          "file": "lib/voice/tts/server-engines.ts",
+          "symbol": "SERVER_TTS_ENGINES",
+          "semantics": "Server-only synthesize() implementations for gemini and openrouter, returning bytes plus a playable MIME type."
+        },
+        {
+          "name": "openrouterStt",
+          "file": "lib/voice/openrouter/stt.ts",
+          "symbol": "openrouterStt",
+          "semantics": "Posts multipart audio to OpenRouter's transcription endpoint and returns text; sanitizes errors and never logs the key."
+        },
+        {
+          "name": "openrouterTts",
+          "file": "lib/voice/openrouter/tts.ts",
+          "symbol": "openrouterTts",
+          "semantics": "Posts masked speech text to OpenRouter's speech endpoint and returns audio bytes plus MIME type."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/voice --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "api/types.ts",
+        "app/api/v1/agents/payload.test.ts",
+        "app/api/v1/agents/payload.ts",
+        "app/api/v1/files/[name]/route.ts",
+        "app/api/v1/voice/transcribe/route.test.ts",
+        "app/api/v1/voice/transcribe/route.ts",
+        "app/api/v1/voice/tts/route.test.ts",
+        "app/api/v1/voice/tts/route.ts",
+        "lib/api/serializers.test.ts",
+        "lib/api/serializers.ts",
+        "lib/files.ts"
+      ],
+      "provides": [
+        {
+          "name": "voiceRoutes",
+          "file": "app/api/v1/voice/tts/route.ts",
+          "symbol": "POST",
+          "semantics": "Dispatches TTS through the selected engine and returns audio/wav or audio/mpeg with the correct length; transcribe dispatches the selected STT server engine."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "stores",
+          "name": "openrouterVoiceAgentFields"
+        },
+        {
+          "module": "voice",
+          "name": "serverSttEngines"
+        },
+        {
+          "module": "voice",
+          "name": "serverTtsEngines"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/voice app/api/v1/agents/payload.test.ts lib/api/serializers.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/agents/agent-editor/VoiceFields.tsx",
+        "components/agents/agent-editor/useAgentEditorForm.test.tsx",
+        "components/agents/agent-editor/useAgentEditorForm.ts",
+        "components/chat/live-speech.test.ts",
+        "components/chat/live-speech.ts",
+        "components/chat/live-speech-wiring.test.tsx",
+        "components/chat/use-live-speech.test.tsx",
+        "components/chat/use-live-speech.ts",
+        "components/chat/MessageBubble.tsx",
+        "lib/ui/feature-readiness.test.ts",
+        "lib/ui/feature-readiness.ts"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "api",
+          "name": "voiceRoutes"
+        },
+        {
+          "module": "voice",
+          "name": "ttsEngines"
+        }
+      ],
+      "validation": [
+        "npx vitest run components/agents/agent-editor/useAgentEditorForm.test.tsx components/chat/use-live-speech.test.tsx components/chat/live-speech.test.ts lib/ui/feature-readiness.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "tools",
+      "guide": "lib/tools/Agent.md",
+      "owns": [
+        "lib/tools/system/agent-instruction.ts",
+        "lib/tools/web/generate_voice.test.ts",
+        "lib/tools/web/generate_voice.ts"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "voice",
+          "name": "serverTtsEngines"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/tools/web/generate_voice.test.ts --pool=vmForks"
+      ]
+    }
+  ]
+}

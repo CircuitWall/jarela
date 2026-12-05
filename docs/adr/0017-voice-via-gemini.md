@@ -16,6 +16,13 @@ informed:
 > input keeps Gemini TTS (Google key); browser and Whisper input speak through
 > the device's built-in voices, so reply playback no longer requires a Google
 > key unless the input engine is Gemini. `generate_voice` remains Gemini-only.
+>
+> **Amended by [ADR-0148](./0148-openrouter-voice-engines.md).** Reply TTS is
+> now an explicit per-agent engine (`gemini`, `openrouter`, `browser`) with the
+> legacy STT-derived choice as its fallback. OpenRouter STT/TTS are additional
+> server engines; `generate_voice` uses the agent's model-based engine
+> (Gemini or OpenRouter). The Gemini-only `voice_model` / `voice_name` fields
+> remain reserved for Gemini.
 
 ## Context and Problem Statement
 

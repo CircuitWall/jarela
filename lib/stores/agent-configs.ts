@@ -7,6 +7,13 @@ import { USAGE_STRATEGIES } from "@/lib/agents/usage-strategy";
 import type { UsageProfile } from "@/lib/agents/usage-profile";
 import { deleteAdvertisement, notifyAdvertisementSourceChanged } from "@/lib/stores/agent-advertisements";
 import { normalizeSttEngine, type SttEngine } from "@/lib/voice/stt/types";
+import {
+  normalizeTtsEngine,
+  normalizeTtsFormat,
+  resolveReplyTtsEngine,
+  type TtsEngine,
+  type VoiceTtsFormat,
+} from "@/lib/voice/tts/engine";
 import { parseJsonSafe } from "@/lib/utils/json";
 import { isNonEmptyString, parseJsonArrayColumn, parseJsonObjectColumn, queryAll, queryOne, runSql } from "./sql";
 
@@ -43,7 +50,12 @@ export interface AgentConfigRow {
   voice_model: string;               // Gemini TTS model id
   voice_name: string;                // Gemini prebuilt voice name (Kore, Puck, …)
   voice_stt_model: string;           // Gemini multimodal model used for transcription
-  voice_stt_engine: string;          // ADR-0131: 'gemini' | 'browser' | 'whisper'
+  voice_stt_engine: string;          // ADR-0131: 'gemini' | 'browser' | 'whisper' | 'openrouter'
+  voice_tts_engine: string;          // ADR-0148: 'gemini' | 'openrouter' | 'browser'
+  voice_openrouter_stt_model: string; // ADR-0148: OpenRouter transcription model id
+  voice_openrouter_tts_model: string; // ADR-0148: OpenRouter speech model id
+  voice_openrouter_voice: string;    // ADR-0148: OpenRouter speech voice name
+  voice_tts_format: string;          // ADR-0148: 'mp3' | 'wav'
   voice_auto_speak: number;          // 1 = auto-play reply when user sent voice
   voice_browser_voice: string;       // ADR-0132: device voice key; '' = device default
   display_filters: string | null;    // JSON: Partial<DisplayFilters>; NULL = inherit defaults (ADR-0022)
@@ -125,6 +137,11 @@ export interface UpsertAgentInput {
   voice_name?: string;
   voice_stt_model?: string;
   voice_stt_engine?: SttEngine;
+  voice_tts_engine?: TtsEngine;
+  voice_openrouter_stt_model?: string;
+  voice_openrouter_tts_model?: string;
+  voice_openrouter_voice?: string;
+  voice_tts_format?: VoiceTtsFormat;
   voice_auto_speak?: boolean;
   voice_browser_voice?: string;
   harness_id?: string | null;
@@ -232,12 +249,29 @@ function resolveAgentConfigValues(input: UpsertAgentInput, existing: AgentConfig
     ? Math.max(0, Math.floor(requestedWarmSummaryLimit))
     : existing?.warm_summary_limit ?? 50;
   const sttEngine = normalizeSttEngine(input.voice_stt_engine ?? existing?.voice_stt_engine);
+  const ttsEngine = normalizeTtsEngine(
+    input.voice_tts_engine ?? existing?.voice_tts_engine ?? resolveReplyTtsEngine(sttEngine),
+  );
+  const ttsFormat = normalizeTtsFormat(input.voice_tts_format ?? existing?.voice_tts_format);
+  const openrouterSttModel = resolveVoiceText(
+    input.voice_openrouter_stt_model, existing?.voice_openrouter_stt_model, "openai/whisper-1");
+  const openrouterTtsModel = resolveVoiceText(
+    input.voice_openrouter_tts_model, existing?.voice_openrouter_tts_model, "google/gemini-2.5-flash-tts");
+  const openrouterVoice = resolveVoiceText(
+    input.voice_openrouter_voice, existing?.voice_openrouter_voice, "Kore");
   return {
     created_at, mbti, strength, empathy, expressiveness, verbosity,
     harnessId, delegateTargets, tierProportions, antiHallucMode, antiHallucModel,
     citationStrictness, toolCredentials, routerPolicy, routerEnabled, usageStrategy, warmSummaryLimit,
-    sttEngine,
+    sttEngine, ttsEngine, ttsFormat, openrouterSttModel, openrouterTtsModel, openrouterVoice,
   };
+}
+
+const VOICE_VALUE_MAX_LENGTH = 200;
+
+/** Trim a voice model/name; whitespace-only input falls back, like voice_model/voice_name. */
+function resolveVoiceText(incoming: string | undefined, existing: string | undefined, fallback: string): string {
+  return (incoming ?? existing ?? "").trim().slice(0, VOICE_VALUE_MAX_LENGTH) || fallback;
 }
 
 function upsertAgentConfigTransaction(input: UpsertAgentInput): AgentConfigRow {
@@ -272,6 +306,11 @@ function upsertAgentConfigTransaction(input: UpsertAgentInput): AgentConfigRow {
     voice_name: (input.voice_name ?? existing?.voice_name ?? "Kore").trim() || "Kore",
     voice_stt_model: (input.voice_stt_model ?? existing?.voice_stt_model ?? "gemini-2.5-flash").trim() || "gemini-2.5-flash",
     voice_stt_engine: v.sttEngine,
+    voice_tts_engine: v.ttsEngine,
+    voice_openrouter_stt_model: v.openrouterSttModel,
+    voice_openrouter_tts_model: v.openrouterTtsModel,
+    voice_openrouter_voice: v.openrouterVoice,
+    voice_tts_format: v.ttsFormat,
     voice_auto_speak: resolveFlag(input.voice_auto_speak, existing?.voice_auto_speak, 1),
     voice_browser_voice: (input.voice_browser_voice ?? existing?.voice_browser_voice ?? "").trim().slice(0, 200),
     harness_id: v.harnessId,

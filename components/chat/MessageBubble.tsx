@@ -988,7 +988,7 @@ function useMessageVoice({ isUser, agentConfig, message, streaming, messageId }:
 }) {
   const voiceEnabled = !isUser && !!agentConfig?.voice_enabled;
   const ttsAbleText = !isUser ? plainTextForTts(message.content) : "";
-  const ttsEngine = resolveReplyTtsEngine(agentConfig?.voice_stt_engine);
+  const ttsEngine = resolveReplyTtsEngine(agentConfig?.voice_stt_engine, agentConfig?.voice_tts_engine);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const browserSpeechRef = useRef<BrowserSpeechSession | null>(null);
@@ -1035,7 +1035,8 @@ function useMessageVoice({ isUser, agentConfig, message, streaming, messageId }:
       }
       const voice = agentConfig.voice_browser_voice ?? null;
       if (startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef: browserSpeechRef, setAudioState, setAudioError })) return;
-      // No speech synthesis in this browser: fall through to Gemini TTS.
+      // No speech synthesis in this browser: fall through to server TTS, which
+      // resolves a browser agent to Gemini (browser voices are client-only).
     }
 
     if (audioRef.current && audioUrlRef.current) {

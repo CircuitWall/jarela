@@ -59,7 +59,7 @@ function describeSpeechError(code: string): string {
 
 export function startBrowserStt({ lang, onPartial, onEnd }: SttStartOptions = {}): SttSession {
   const Ctor = recognitionCtor();
-  if (!Ctor) throw new Error("This browser has no built-in speech recognition. Choose Whisper or Gemini in the agent's voice settings.");
+  if (!Ctor) throw new Error("This browser has no built-in speech recognition. Choose Whisper, Gemini, or OpenRouter in the agent's voice settings.");
 
   const recognition = new Ctor();
   recognition.continuous = true;

@@ -17,7 +17,7 @@ These shared instructions apply to coding agents working in this repository. `CL
 - **Runtime:** Next.js 16 (App Router) on Node 24.15.0+ (24.x), or 26+
 - **UI:** React 19, Tailwind, lucide-react, react-markdown
 - **Agents:** LangGraph (`@langchain/langgraph` + SQLite checkpoint)
-- **Providers:** Anthropic, OpenAI, Google GenAI, DeepSeek, GitHub Copilot; Cohere via the LangChain bridge
+- **Providers:** Anthropic, OpenAI, Google GenAI, DeepSeek, GitHub Copilot, OpenRouter; Cohere via the LangChain bridge
 - **Tools:** MCP via `@langchain/mcp-adapters` + built-ins under `lib/tools/`
 - **Persistence:** SQLite under the platform data directory (`%LOCALAPPDATA%\Jarela` on Windows, `~/.jarela` on macOS/Linux; configurable via `JARELA_DB_DIR`)
 - **Validation:** zod
@@ -134,6 +134,7 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 | Components | [components/Agent.md](./components/Agent.md) |
 | Hooks | [hooks/Agent.md](./hooks/Agent.md) |
 | Stores | [lib/stores/Agent.md](./lib/stores/Agent.md) |
+| Voice | [lib/voice/Agent.md](./lib/voice/Agent.md) |
 | MCP | [lib/mcp/Agent.md](./lib/mcp/Agent.md) |
 | Scripts | [scripts/Agent.md](./scripts/Agent.md) |
 | Tests | [tests/Agent.md](./tests/Agent.md) |

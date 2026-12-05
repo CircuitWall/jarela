@@ -89,7 +89,7 @@ export function useLiveSpeech({ content, streaming, agentConfig }: {
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
   const voiceEnabled = !!agentConfig?.voice_enabled;
-  const ttsEngine = resolveReplyTtsEngine(agentConfig?.voice_stt_engine);
+  const ttsEngine = resolveReplyTtsEngine(agentConfig?.voice_stt_engine, agentConfig?.voice_tts_engine);
   const agentId = agentConfig?.id ?? null;
   const browserVoice = agentConfig?.voice_browser_voice ?? null;
 

@@ -14,6 +14,7 @@ const PROVIDER_ENV: Record<string, string> = {
   openai: "OPENAI_API_KEY",
   gemini: "GEMINI_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
   cohere: "COHERE_API_KEY",
   "github-copilot": "GITHUB_COPILOT_TOKEN",
 };

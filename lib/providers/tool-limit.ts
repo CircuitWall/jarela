@@ -7,6 +7,7 @@ const OPENAI_COMPAT_PROVIDERS = new Set([
   "openai",
   "github-copilot",
   "deepseek",
+  "openrouter",
 ]);
 
 export interface EffectiveModelToolLimits {

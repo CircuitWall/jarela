@@ -105,6 +105,36 @@ describe("agentToResponse", () => {
     expect(legacy.voice_stt_engine).toBe("gemini");
   });
 
+  it("normalizes the explicit voice output engine and format with Gemini/mp3 fallbacks", () => {
+    expect(agentToResponse(baseRow)).toMatchObject({ voice_tts_engine: "gemini", voice_tts_format: "mp3" });
+    const configured = agentToResponse({
+      ...baseRow,
+      voice_tts_engine: "openrouter",
+      voice_tts_format: "wav",
+    } as AgentConfigRow);
+    expect(configured.voice_tts_engine).toBe("openrouter");
+    expect(configured.voice_tts_format).toBe("wav");
+    const legacy = agentToResponse({
+      ...baseRow,
+      voice_tts_engine: "nonsense",
+      voice_tts_format: "pcm",
+    } as unknown as AgentConfigRow);
+    expect(legacy.voice_tts_engine).toBe("gemini");
+    expect(legacy.voice_tts_format).toBe("mp3");
+  });
+
+  it("passes the OpenRouter voice fields through to the client", () => {
+    const out = agentToResponse({
+      ...baseRow,
+      voice_openrouter_stt_model: "openai/gpt-4o-transcribe",
+      voice_openrouter_tts_model: "openai/gpt-4o-mini-tts",
+      voice_openrouter_voice: "Ash",
+    } as AgentConfigRow);
+    expect(out.voice_openrouter_stt_model).toBe("openai/gpt-4o-transcribe");
+    expect(out.voice_openrouter_tts_model).toBe("openai/gpt-4o-mini-tts");
+    expect(out.voice_openrouter_voice).toBe("Ash");
+  });
+
   it("defaults citation_strictness to 'off' when column is unset", () => {
     expect(agentToResponse(baseRow).citation_strictness).toBe("off");
   });

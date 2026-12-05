@@ -27,10 +27,19 @@ import { _resetAutoSpeak, requestLiveSpeech } from "./auto-speak";
 import { _resetLiveSpeech, useLiveSpeech } from "./use-live-speech";
 import { _resetVoiceConversation, consumeVoiceListen, getVoiceConversationState, stopVoiceSpeech } from "./voice-conversation";
 
-const AGENT = { id: "agent-1", voice_enabled: true, voice_stt_engine: "browser" } as AgentConfig;
+const AGENT = {
+  id: "agent-1",
+  voice_enabled: true,
+  voice_stt_engine: "gemini",
+  voice_tts_engine: "browser",
+} as AgentConfig;
 
-function Probe({ content, streaming }: { content: string; streaming: boolean }) {
-  useLiveSpeech({ content, streaming, agentConfig: AGENT });
+function Probe({ content, streaming, agent = AGENT }: {
+  content: string;
+  streaming: boolean;
+  agent?: AgentConfig;
+}) {
+  useLiveSpeech({ content, streaming, agentConfig: agent });
   return null;
 }
 
@@ -63,6 +72,30 @@ describe("useLiveSpeech", () => {
     view.rerender(<Probe content="Hello there. The build is green. And done." streaming={false} />);
     expect(mocks.queue.push).toHaveBeenLastCalledWith("And done.");
     expect(mocks.queue.finish).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the explicit TTS engine instead of inferring it from the STT engine", () => {
+    requestLiveSpeech();
+    render(
+      <Probe
+        agent={{ id: "agent-2", voice_enabled: true, voice_stt_engine: "gemini", voice_tts_engine: "openrouter" } as AgentConfig}
+        content="Hello there."
+        streaming
+      />,
+    );
+    expect(mocks.state.engine).toBe("openrouter");
+  });
+
+  it("infers the reply engine from STT when the explicit engine is absent", () => {
+    requestLiveSpeech();
+    render(
+      <Probe
+        agent={{ id: "agent-3", voice_enabled: true, voice_stt_engine: "whisper" } as AgentConfig}
+        content="Hello there."
+        streaming
+      />,
+    );
+    expect(mocks.state.engine).toBe("browser");
   });
 
   it("joins the conversation loop and hands listening back when the clip ends", () => {

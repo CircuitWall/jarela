@@ -61,7 +61,7 @@ export function speakWithBrowser(text: string, handlers: BrowserSpeechHandlers =
     settled = true;
     cancelled = true;
     try { synth.cancel(); } catch { /* not speaking */ }
-    handlers.onError?.("the browser did not start speech synthesis — check the system voice output, or switch the speech engine to Gemini");
+    handlers.onError?.("the browser did not start speech synthesis — check the system voice output, or switch the speech engine to Gemini or OpenRouter");
   }, START_TIMEOUT_MS);
 
   const clearStart = () => clearTimeout(startTimer);

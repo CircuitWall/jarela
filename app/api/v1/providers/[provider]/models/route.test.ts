@@ -212,6 +212,91 @@ describe("provider model catalogs", () => {
     });
   });
 
+  it("loads the OpenRouter catalog through the default external adapter path", async () => {
+    // The public catalog endpoint needs no key; make sure the host env can't leak one in.
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    // Real GET https://openrouter.ai/api/v1/models rows: one text chat model and
+    // one image-generation model whose output_modalities is image-only.
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [
+        {
+          id: "anthropic/claude-sonnet-4",
+          canonical_slug: "anthropic/claude-sonnet-4",
+          name: "Anthropic: Claude Sonnet 4",
+          created: 1747931245,
+          description: "Claude Sonnet 4 is a hybrid reasoning model.",
+          context_length: 200000,
+          architecture: {
+            modality: "text+image+file->text",
+            input_modalities: ["text", "image", "file"],
+            output_modalities: ["text"],
+            tokenizer: "Claude",
+            instruct_type: null,
+          },
+          pricing: { prompt: "0.000003", completion: "0.000015", request: "0", image: "0.0048" },
+          top_provider: { context_length: 200000, max_completion_tokens: 64000, is_moderated: false },
+          per_request_limits: null,
+          supported_parameters: ["tools", "tool_choice", "response_format", "temperature", "max_tokens"],
+          default_parameters: {},
+        },
+        {
+          id: "google/imagen-3.0-generate-002",
+          canonical_slug: "google/imagen-3.0-generate-002",
+          name: "Google: Imagen 3",
+          created: 1738187778,
+          description: "Image generation model.",
+          context_length: 480,
+          architecture: {
+            modality: "text->image",
+            input_modalities: ["text"],
+            output_modalities: ["image"],
+            tokenizer: "Gemini",
+            instruct_type: null,
+          },
+          pricing: { prompt: "0.00000003", completion: "0", request: "0", image: "0.03" },
+          top_provider: { context_length: 480, max_completion_tokens: 0, is_moderated: false },
+          per_request_limits: null,
+          supported_parameters: ["max_tokens"],
+          default_parameters: {},
+        },
+      ],
+    })));
+    vi.stubGlobal("fetch", fetch);
+
+    const response = await GET(request("openrouter"), routeParams("openrouter"));
+
+    expect(response.status).toBe(200);
+    const models = await response.json() as Array<{
+      id: string;
+      context_length: number | null;
+      max_output_tokens: number | null;
+      hosted_on: string | null;
+      capabilities: {
+        vision: boolean; tools: boolean; streaming: boolean; json_mode: boolean;
+        web_search: boolean; audio: boolean; files: boolean;
+      };
+    }>;
+    expect(models.map((model) => model.id)).toEqual(["anthropic/claude-sonnet-4"]);
+    expect(models[0]).toMatchObject({
+      hosted_on: "openrouter",
+      context_length: 200000,
+      max_output_tokens: 64000,
+      capabilities: {
+        vision: true,
+        tools: true,
+        streaming: true,
+        json_mode: true,
+        web_search: false,
+        audio: false,
+        files: true,
+      },
+    });
+    expect(models.find((model) => model.id === "google/imagen-3.0-generate-002")).toBeUndefined();
+    expect(String(fetch.mock.calls[0][0])).toBe("https://openrouter.ai/api/v1/models");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1]?.headers).not.toHaveProperty("Authorization");
+  });
+
   it("uses unsaved credentials and base URLs for OpenAI catalog discovery", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       data: [{ id: "gpt-live-catalog-model" }],

@@ -431,6 +431,95 @@ describe("agent usage strategy", () => {
   });
 });
 
+describe("agent voice engine fields (ADR-0148)", () => {
+  const base = (id: string) => ({ id, name: id, identity: "", instructions: "", tools: [] });
+
+  it("defaults a fresh agent to Gemini TTS, mp3, and the OpenRouter defaults", () => {
+    const created = seedAgent("voice-defaults");
+    expect(created).toMatchObject({
+      voice_tts_engine: "gemini",
+      voice_tts_format: "mp3",
+      voice_openrouter_stt_model: "openai/whisper-1",
+      voice_openrouter_tts_model: "google/gemini-2.5-flash-tts",
+      voice_openrouter_voice: "Kore",
+    });
+    expect(getAgentConfig("voice-defaults")).toMatchObject(created);
+  });
+
+  it("infers browser TTS from browser/whisper STT unless an engine is explicit", () => {
+    expect(upsertAgentConfig({ ...base("voice-legacy-whisper"), voice_stt_engine: "whisper" }).voice_tts_engine)
+      .toBe("browser");
+    expect(upsertAgentConfig({ ...base("voice-legacy-browser"), voice_stt_engine: "browser" }).voice_tts_engine)
+      .toBe("browser");
+    expect(upsertAgentConfig({ ...base("voice-legacy-gemini"), voice_stt_engine: "gemini" }).voice_tts_engine)
+      .toBe("gemini");
+    expect(upsertAgentConfig({
+      ...base("voice-explicit-gemini"), voice_stt_engine: "whisper", voice_tts_engine: "gemini",
+    }).voice_tts_engine).toBe("gemini");
+  });
+
+  it("round-trips explicit engine, format, and OpenRouter fields", () => {
+    const fields = {
+      voice_tts_engine: "openrouter" as const,
+      voice_tts_format: "wav" as const,
+      voice_openrouter_stt_model: "openai/gpt-4o-mini-transcribe",
+      voice_openrouter_tts_model: "google/gemini-2.5-pro-tts",
+      voice_openrouter_voice: "Puck",
+    };
+    upsertAgentConfig({ ...base("voice-roundtrip"), voice_stt_engine: "openrouter", ...fields });
+    expect(getAgentConfig("voice-roundtrip")).toMatchObject(fields);
+  });
+
+  it("preserves the new fields when a later upsert omits them", () => {
+    const fields = {
+      voice_tts_engine: "openrouter" as const,
+      voice_tts_format: "wav" as const,
+      voice_openrouter_stt_model: "openai/gpt-4o-mini-transcribe",
+      voice_openrouter_tts_model: "google/gemini-2.5-pro-tts",
+      voice_openrouter_voice: "Puck",
+    };
+    upsertAgentConfig({ ...base("voice-preserve"), voice_stt_engine: "openrouter", ...fields });
+    const updated = upsertAgentConfig({ ...base("voice-preserve"), name: "Renamed" });
+    expect(updated).toMatchObject({ ...fields, name: "Renamed" });
+  });
+
+  it("normalizes unknown TTS engines and formats to the Gemini/mp3 defaults", () => {
+    const created = upsertAgentConfig({
+      ...base("voice-normalize"),
+      voice_stt_engine: "whisper",
+      // @ts-expect-error — runtime input from an older or newer client
+      voice_tts_engine: "synthetic-engine",
+      // @ts-expect-error — raw PCM and unknown containers are not client formats
+      voice_tts_format: "pcm",
+    });
+    expect(created.voice_tts_engine).toBe("gemini");
+    expect(created.voice_tts_format).toBe("mp3");
+    // Omitted later, stored valid values are normalized rather than reset.
+    upsertAgentConfig({ ...base("voice-normalize"), voice_tts_engine: "browser", voice_tts_format: "wav" });
+    const omitted = upsertAgentConfig(base("voice-normalize"));
+    expect(omitted.voice_tts_engine).toBe("browser");
+    expect(omitted.voice_tts_format).toBe("wav");
+  });
+
+  it("trims OpenRouter model and voice names and falls back when blank", () => {
+    const created = upsertAgentConfig({
+      ...base("voice-trim"),
+      voice_openrouter_stt_model: "  openai/whisper-1  ",
+      voice_openrouter_tts_model: " google/gemini-2.5-flash-tts ",
+      voice_openrouter_voice: "  Kore  ",
+    });
+    expect(created).toMatchObject({
+      voice_openrouter_stt_model: "openai/whisper-1",
+      voice_openrouter_tts_model: "google/gemini-2.5-flash-tts",
+      voice_openrouter_voice: "Kore",
+    });
+    const blanked = upsertAgentConfig({ ...base("voice-trim"), voice_openrouter_voice: "   " });
+    expect(blanked.voice_openrouter_voice).toBe("Kore");
+    const long = upsertAgentConfig({ ...base("voice-trim"), voice_openrouter_voice: ` ${"x".repeat(250)} ` });
+    expect(long.voice_openrouter_voice).toHaveLength(200);
+  });
+});
+
 describe.each([
   { field: "anti_hallucination_mode", choices: ["off", "regex", "model"] },
   { field: "router_policy", choices: ["cheap", "fast", "balanced", "quality"] },

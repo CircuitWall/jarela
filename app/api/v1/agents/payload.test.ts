@@ -26,6 +26,11 @@ const baseRow: AgentConfigRow = {
   voice_name: "Kore",
   voice_stt_model: "gemini-2.5-flash",
   voice_stt_engine: "gemini",
+  voice_tts_engine: "gemini",
+  voice_openrouter_stt_model: "openai/whisper-1",
+  voice_openrouter_tts_model: "google/gemini-2.5-flash-tts",
+  voice_openrouter_voice: "Kore",
+  voice_tts_format: "mp3",
   voice_auto_speak: 1,
   harness_id: null,
   delegate_targets: null,
@@ -98,5 +103,52 @@ describe("agent payload mapping", () => {
     expect(out.router_policy).toBeUndefined();
     expect(out.router_enabled).toBeUndefined();
     expect(out.usage_strategy).toBeUndefined();
+  });
+
+  it("passes the voice output engine and OpenRouter voice fields through on create", () => {
+    const out = toCreateAgentInput("agent-1", {
+      name: "Agent One",
+      voice_tts_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/gpt-4o-transcribe",
+      voice_openrouter_tts_model: "openai/gpt-4o-mini-tts",
+      voice_openrouter_voice: "Ash",
+      voice_tts_format: "wav",
+    });
+
+    expect(out).toMatchObject({
+      voice_tts_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/gpt-4o-transcribe",
+      voice_openrouter_tts_model: "openai/gpt-4o-mini-tts",
+      voice_openrouter_voice: "Ash",
+      voice_tts_format: "wav",
+    });
+  });
+
+  it("passes the voice output engine and OpenRouter voice fields through on update", () => {
+    const out = toUpdateAgentInput("agent-1", {
+      voice_tts_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/gpt-4o-transcribe",
+      voice_openrouter_tts_model: "openai/gpt-4o-mini-tts",
+      voice_openrouter_voice: "Ash",
+      voice_tts_format: "wav",
+    }, baseRow);
+
+    expect(out).toMatchObject({
+      voice_tts_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/gpt-4o-transcribe",
+      voice_openrouter_tts_model: "openai/gpt-4o-mini-tts",
+      voice_openrouter_voice: "Ash",
+      voice_tts_format: "wav",
+    });
+  });
+
+  it("leaves voice output fields undefined on update when omitted", () => {
+    const out = toUpdateAgentInput("agent-1", {}, baseRow);
+
+    expect(out.voice_tts_engine).toBeUndefined();
+    expect(out.voice_openrouter_stt_model).toBeUndefined();
+    expect(out.voice_openrouter_tts_model).toBeUndefined();
+    expect(out.voice_openrouter_voice).toBeUndefined();
+    expect(out.voice_tts_format).toBeUndefined();
   });
 });

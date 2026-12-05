@@ -167,6 +167,61 @@ describe("resolveModelCapabilities", () => {
   });
 });
 
+describe("OpenRouter namespaced models", () => {
+  it("classifies openrouter as a known provider", () => {
+    expect(isProviderClassified("openrouter")).toBe(true);
+    expect(isProviderClassified("OpenRouter")).toBe(true);
+  });
+
+  it("delegates known vendors to the upstream heuristics", () => {
+    expect(modelCapabilities("openrouter", "anthropic/claude-sonnet-4.6"))
+      .toEqual(modelCapabilities("anthropic", "claude-sonnet-4.6"));
+    expect(modelCapabilities("openrouter", "openai/gpt-4o"))
+      .toEqual(modelCapabilities("openai", "gpt-4o"));
+    expect(modelCapabilities("openrouter", "google/gemini-2.5-pro"))
+      .toEqual(modelCapabilities("gemini", "gemini-2.5-pro"));
+    expect(modelCapabilities("openrouter", "deepseek/deepseek-v4-pro"))
+      .toEqual(modelCapabilities("deepseek", "deepseek-v4-pro"));
+  });
+
+  it("keeps upstream tool exclusions after delegation", () => {
+    expect(modelCapabilities("openrouter", "deepseek/deepseek-reasoner").tools).toBe(false);
+  });
+
+  it("strips :free/:batch variants and stealth ~ prefixes before matching", () => {
+    expect(modelCapabilities("openrouter", "anthropic/claude-sonnet-4.6:free").vision).toBe(true);
+    expect(modelCapabilities("openrouter", "anthropic/claude-opus-4.7:batch").vision).toBe(true);
+    expect(modelCapabilities("openrouter", "~anthropic/claude-opus-4.7").vision).toBe(true);
+    expect(modelCapabilities("openrouter", "openai/gpt-4o:free").vision).toBe(true);
+    expect(modelCapabilities("openrouter", "deepseek/deepseek-v4-flash:free").vision).toBe(true);
+  });
+
+  it("keeps unknown vendors conservative", () => {
+    const conservative = {
+      vision: false,
+      tools: true,
+      streaming: true,
+      json_mode: false,
+      web_search: false,
+      audio: false,
+      files: false,
+    };
+    expect(modelCapabilities("openrouter", "mistralai/mistral-large-2411")).toEqual(conservative);
+    expect(modelCapabilities("openrouter", "meta-llama/llama-3.3-70b-instruct")).toEqual(conservative);
+    // No vendor namespace: nothing to delegate to.
+    expect(modelCapabilities("openrouter", "gpt-4o")).toEqual(conservative);
+  });
+
+  it("delegates modelSupportsImages through the namespace", () => {
+    expect(modelSupportsImages("openrouter", "openai/gpt-4o")).toBe(true);
+    expect(modelSupportsImages("openrouter", "anthropic/claude-3-opus")).toBe(true);
+    expect(modelSupportsImages("openrouter", "google/gemini-2.0-flash:free")).toBe(true);
+    expect(modelSupportsImages("openrouter", "deepseek/deepseek-v4-flash")).toBe(true);
+    expect(modelSupportsImages("openrouter", "meta-llama/llama-3.3-70b-instruct")).toBe(false);
+    expect(modelSupportsImages("openrouter", "gpt-4o")).toBe(false);
+  });
+});
+
 describe("isProviderClassified", () => {
   it("returns true for providers with an explicit capability list", () => {
     expect(isProviderClassified("openai")).toBe(true);

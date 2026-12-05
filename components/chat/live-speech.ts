@@ -62,7 +62,7 @@ function releaseClips(clips: Clip[]): void {
   }
 }
 
-/** Null when nothing can synthesize (no browser voices and no Gemini agent). */
+/** Null when nothing can synthesize (no browser voices and no server-backed agent). */
 export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers }: LiveSpeechOptions): LiveSpeechQueue | null {
   const useBrowser = engine === "browser" && isBrowserTtsAvailable();
   if (!useBrowser && !agentId) return null;
@@ -117,7 +117,8 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
     }
   }
 
-  async function playGemini(clip: Clip): Promise<void> {
+  // Gemini and OpenRouter both speak through the server route.
+  async function playServer(clip: Clip): Promise<void> {
     if (!clip.audio) throw new Error("no audio for this slice");
     const url = await clip.audio;
     if (cancelled) {
@@ -162,7 +163,7 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
     const clip = queue.shift()!;
     busy = true;
     handlers.onDispatch?.();
-    const played = useBrowser ? playBrowser(clip) : playGemini(clip);
+    const played = useBrowser ? playBrowser(clip) : playServer(clip);
     void played.then(
       () => {
         busy = false;
@@ -185,7 +186,7 @@ export function createLiveSpeechQueue({ engine, agentId, browserVoice, handlers 
       // Text may arrive straight from a stream without the splitter's cleanup.
       const speakable = cleanSpeechChunk(directed);
       if (!speakable) return;
-      // Request Gemini audio immediately so the next slice is buffered in time.
+      // Request server audio immediately so the next slice is buffered in time.
       queue.push({
         text: speakable,
         style,

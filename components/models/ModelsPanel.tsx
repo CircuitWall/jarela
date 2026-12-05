@@ -26,6 +26,7 @@ const PROVIDER_COLORS: Record<string, string> = {
   anthropic: "bg-orange-900/40 text-orange-700 dark:text-orange-300 border-orange-700",
   openai: "bg-green-900/40 text-green-700 dark:text-green-300 border-green-700",
   "github-copilot": "bg-purple-900/40 text-purple-300 border-purple-700",
+  openrouter: "bg-sky-900/40 text-sky-700 dark:text-sky-300 border-sky-700",
 };
 
 type RouterMode = "off" | "heuristic";

@@ -26,6 +26,7 @@ const PROVIDER_ORDER = [
   "google",
   "github-copilot",
   "deepseek",
+  "openrouter",
   "cohere",
 ] as const;
 

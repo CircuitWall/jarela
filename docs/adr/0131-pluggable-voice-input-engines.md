@@ -19,6 +19,12 @@ Date: 2026-11-21
 > microphone. Reading starts with the first complete sentence of a streaming
 > reply rather than after the last token. Whisper remains recognition-only.
 > Barge-in and speech-to-speech stay out of scope.
+>
+> **Amended by [ADR-0148](./0148-openrouter-voice-engines.md).** OpenRouter is
+> an additional server STT engine. Reply TTS is no longer permanently derived
+> from the STT engine: `voice_tts_engine` is explicit, with the engine-derived
+> choice as the legacy fallback. STT and TTS now share one descriptor/registry
+> contract across Gemini, OpenRouter, Whisper, and browser.
 
 Related: [ADR-0017](./0017-voice-via-gemini.md) (voice via Gemini — input path
 amended here), [ADR-0101](./0101-on-demand-local-embedding-model.md)

@@ -30,6 +30,7 @@ export function pickOpenAICompatOptions(params: ProviderParams): Record<string, 
     "logprobs",
     "top_logprobs",
     "reasoning_effort",
+    "reasoning",
     "thinking",
     "stream_options",
     "user",
@@ -153,9 +154,19 @@ type OpenAIUrlCitation = {
   url_citation?: { url?: string; title?: string };
 };
 
+type OpenAIReasoningDetail = {
+  type?: string;
+  text?: string;
+  summary?: string;
+};
+
 type OpenAIStreamDelta = {
   content?: string | null;
   reasoning_content?: string | null;
+  // OpenRouter normalizes reasoning into a plain delta string plus structured
+  // details; some providers use one, some the other.
+  reasoning?: string | null;
+  reasoning_details?: OpenAIReasoningDetail[] | null;
   tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
   annotations?: OpenAIUrlCitation[];
 };
@@ -178,6 +189,29 @@ function parseStopReason(reason: string | null | undefined): InvokeResult["stop_
   if (reason === "tool_calls") return "tool_use";
   if (reason === "length") return "length";
   return "stop";
+}
+
+/**
+ * Collect a delta's reasoning text in precedence order. `reasoning_content`
+ * (DeepSeek-style) stays first, then OpenRouter's plain `reasoning` string,
+ * then structured `reasoning_details`. OpenRouter repeats the same content in
+ * `reasoning` and `reasoning_details`, so identical strings are emitted once
+ * per delta rather than twice.
+ */
+function reasoningDeltaTexts(delta: OpenAIStreamDelta): string[] {
+  const texts: string[] = [];
+  const push = (value: string | null | undefined) => {
+    if (typeof value !== "string" || !value || texts.includes(value)) return;
+    texts.push(value);
+  };
+  push(delta.reasoning_content);
+  push(delta.reasoning);
+  for (const detail of delta.reasoning_details ?? []) {
+    if (!detail) continue;
+    if (detail.type === "reasoning.text") push(detail.text);
+    else if (detail.type === "reasoning.summary") push(detail.summary);
+  }
+  return texts;
 }
 
 function isSafeCitationUrl(url: string): boolean {
@@ -272,6 +306,9 @@ export type OpenAIStreamChunk = {
 export async function* streamOpenAIEvents(
   stream: AsyncIterable<OpenAIStreamChunk>,
 ): AsyncIterable<ProviderStreamEvent> {
+  // OpenRouter's final usage chunk repeats finish_reason in a content-free
+  // choice; the contract allows exactly one terminal stop.
+  let stopEmitted = false;
   for await (const chunk of stream) {
     if (chunk.usage) {
       yield {
@@ -294,8 +331,8 @@ export async function* streamOpenAIEvents(
         yield { type: "citation", url, source: annotation.url_citation?.title };
       }
     }
-    if (typeof delta?.reasoning_content === "string" && delta.reasoning_content) {
-      yield { type: "thinking", delta: delta.reasoning_content };
+    for (const text of reasoningDeltaTexts(delta ?? {})) {
+      yield { type: "thinking", delta: text };
     }
     if (delta?.tool_calls) {
       for (const tc of delta.tool_calls) {
@@ -308,7 +345,8 @@ export async function* streamOpenAIEvents(
         };
       }
     }
-    if (choice.finish_reason) {
+    if (choice.finish_reason && !stopEmitted) {
+      stopEmitted = true;
       yield { type: "stop", reason: parseStopReason(choice.finish_reason) };
     }
   }
