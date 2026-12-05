@@ -5,7 +5,7 @@
   "adrRequired": true,
   "adr": "docs/adr/0148-openrouter-voice-engines.md",
   "integration": [
-    "npx vitest run lib/voice app/api/v1/voice app/api/v1/agents/payload.test.ts lib/api/serializers.test.ts lib/stores/agent-configs.test.ts lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts lib/tools/web/generate_voice.test.ts --pool=vmForks"
+    "npx vitest run lib/voice app/api/v1/voice app/api/v1/agents/payload.test.ts lib/api/serializers.test.ts lib/stores/agent-configs.test.ts lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts lib/tools/web/generate_voice.test.ts components/agents/agent-editor/VoiceFields.test.tsx --pool=vmForks"
   ],
   "decisions": [
     {
@@ -175,10 +175,13 @@
       "id": "api",
       "guide": "app/api/Agent.md",
       "owns": [
+        "api/client.ts",
         "api/types.ts",
         "app/api/v1/agents/payload.test.ts",
         "app/api/v1/agents/payload.ts",
         "app/api/v1/files/[name]/route.ts",
+        "app/api/v1/voice/openrouter/models/route.test.ts",
+        "app/api/v1/voice/openrouter/models/route.ts",
         "app/api/v1/voice/transcribe/route.test.ts",
         "app/api/v1/voice/transcribe/route.ts",
         "app/api/v1/voice/tts/route.test.ts",
@@ -193,6 +196,12 @@
           "file": "app/api/v1/voice/tts/route.ts",
           "symbol": "POST",
           "semantics": "Dispatches TTS through the selected engine and returns audio/wav or audio/mpeg with the correct length; transcribe dispatches the selected STT server engine."
+        },
+        {
+          "name": "openrouterAudioCatalog",
+          "file": "app/api/v1/voice/openrouter/models/route.ts",
+          "symbol": "GET",
+          "semantics": "Returns the public OpenRouter transcription/speech catalogs as shared {id,label,voices,formats} options, cached per kind; speech models that only return raw PCM are hidden."
         }
       ],
       "consumes": [
@@ -217,6 +226,7 @@
       "id": "components",
       "guide": "components/Agent.md",
       "owns": [
+        "components/agents/agent-editor/VoiceFields.test.tsx",
         "components/agents/agent-editor/VoiceFields.tsx",
         "components/agents/agent-editor/useAgentEditorForm.test.tsx",
         "components/agents/agent-editor/useAgentEditorForm.ts",
@@ -236,12 +246,16 @@
           "name": "voiceRoutes"
         },
         {
+          "module": "api",
+          "name": "openrouterAudioCatalog"
+        },
+        {
           "module": "voice",
           "name": "ttsEngines"
         }
       ],
       "validation": [
-        "npx vitest run components/agents/agent-editor/useAgentEditorForm.test.tsx components/chat/use-live-speech.test.tsx components/chat/live-speech.test.ts lib/ui/feature-readiness.test.ts --pool=vmForks"
+        "npx vitest run components/agents/agent-editor/useAgentEditorForm.test.tsx components/agents/agent-editor/VoiceFields.test.tsx components/chat/use-live-speech.test.tsx components/chat/live-speech.test.ts lib/ui/feature-readiness.test.ts --pool=vmForks"
       ]
     },
     {
