@@ -109,6 +109,7 @@
       "owns": [
         "lib/voice/constants.ts",
         "lib/voice/gemini.ts",
+        "lib/voice/openrouter/audio-catalog.ts",
         "lib/voice/openrouter/stt.test.ts",
         "lib/voice/openrouter/stt.ts",
         "lib/voice/openrouter/tts.test.ts",
@@ -180,6 +181,8 @@
         "app/api/v1/agents/payload.test.ts",
         "app/api/v1/agents/payload.ts",
         "app/api/v1/files/[name]/route.ts",
+        "app/api/v1/voice/models/route.test.ts",
+        "app/api/v1/voice/models/route.ts",
         "app/api/v1/voice/openrouter/models/route.test.ts",
         "app/api/v1/voice/openrouter/models/route.ts",
         "app/api/v1/voice/transcribe/route.test.ts",
@@ -202,6 +205,12 @@
           "file": "app/api/v1/voice/openrouter/models/route.ts",
           "symbol": "GET",
           "semantics": "Returns the public OpenRouter transcription/speech catalogs as shared {id,label,voices,formats} options, cached per kind; speech models that only return raw PCM are hidden."
+        },
+        {
+          "name": "voiceCapabilityCatalog",
+          "file": "app/api/v1/voice/models/route.ts",
+          "symbol": "GET",
+          "semantics": "Merges Gemini's curated STT/TTS models with the discovered OpenRouter audio catalogs into one provider-tagged capability list for the agent editor."
         }
       ],
       "consumes": [
@@ -248,6 +257,10 @@
         {
           "module": "api",
           "name": "openrouterAudioCatalog"
+        },
+        {
+          "module": "api",
+          "name": "voiceCapabilityCatalog"
         },
         {
           "module": "voice",

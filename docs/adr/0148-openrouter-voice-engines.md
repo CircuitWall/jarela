@@ -68,12 +68,13 @@ backends vs browser), not provider conditionals spread through routes and UI.
    OpenRouter gets OpenRouter audio; browser falls back to Gemini.
    Multi-speaker input stays Gemini-only and returns a clear error for
    OpenRouter.
-9. **Model and voice discovery.** `GET /api/v1/voice/openrouter/models?kind=transcriptions|speech`
-   serves the public OpenRouter audio catalogs, cached per kind. The agent editor
-   renders model, voice, and playable-format selects using the same
-   `{ id, label }` shape as the Gemini constants. Models that report only raw PCM
-   are hidden because the chat client cannot play them; saved/custom values stay
-   selectable.
+9. **Model and voice discovery.** `GET /api/v1/voice/models?kind=stt|tts`
+   merges Gemini's curated audio rows with OpenRouter's public audio catalogs;
+   the provider-specific `/api/v1/voice/openrouter/models` route remains
+   available. The agent editor renders model, voice, and playable-format
+   selects using the same `{ id, label }` shape for every provider. Models that
+   report only raw PCM are hidden because the chat client cannot play them;
+   saved/custom values stay selectable.
 
 ## Consequences
 

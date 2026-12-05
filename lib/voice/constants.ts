@@ -18,6 +18,17 @@ export interface VoiceCatalogResponse {
   models: VoiceCatalogModel[];
 }
 
+/** A catalog row tagged with the provider that can execute it. */
+export interface VoiceProviderModel extends VoiceCatalogModel {
+  provider: "gemini" | "openrouter";
+}
+
+export interface VoiceProviderCatalogResponse {
+  models: VoiceProviderModel[];
+  /** Per-provider discovery failure; the other providers still returned models. */
+  error?: string;
+}
+
 /** Keep a saved/custom value selectable when discovery does not return it. */
 export function withSavedOption<T extends { id: string; label: string }>(
   options: readonly T[],
