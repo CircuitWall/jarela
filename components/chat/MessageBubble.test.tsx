@@ -3,17 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AppProvider } from "@/contexts/AppContext";
 import { MessageBubble } from "./MessageBubble";
-import type { Message } from "@/api/types";
+import type { AgentConfig, Message } from "@/api/types";
 
-// The real Mermaid renderer pulls khroma's ESM graph through Vite's dependency
-// optimizer, which mis-resolves a khroma relative import on Windows. The
-// renderer contract (sanitization, controls, failure fallback) is covered with
-// the same mock in MessageContent.mermaid.test.tsx; here the bubble path only
-// needs a deterministic diagram preview.
 const mermaidRenderer = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
 vi.mock("mermaid", () => ({ default: mermaidRenderer }));
 
+const errorReports = vi.hoisted(() => ({ pushErrorToast: vi.fn() }));
+vi.mock("@/lib/ui/error-report", () => ({ pushErrorToast: errorReports.pushErrorToast }));
+
 beforeEach(() => {
+  errorReports.pushErrorToast.mockClear();
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     disconnect() {}
@@ -510,5 +509,55 @@ describe("MessageBubble references", () => {
       href: "notes/plan.md",
       thread_id: "thread-1",
     });
+  });
+});
+
+describe("MessageBubble voice errors", () => {
+  it("surfaces a server TTS failure in a visible error toast", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/v1/voice/tts")) {
+        return new Response(JSON.stringify({ error: "OpenRouter TTS 402: Insufficient credits." }), {
+          status: 502,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ version: "test" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const agent = {
+      id: "agent-1",
+      name: "Voice",
+      voice_enabled: true,
+      voice_stt_engine: "openrouter",
+      voice_tts_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/whisper-1",
+      voice_openrouter_tts_model: "google/gemini-2.5-flash-tts",
+      voice_openrouter_voice: "Kore",
+      voice_tts_format: "mp3",
+      voice_browser_voice: "",
+    } as unknown as AgentConfig;
+    const message: Message = {
+      id: "voice-error",
+      role: "assistant",
+      content: "Hello there.",
+      created_at: "2026-12-05T00:00:00.000Z",
+    };
+
+    render(
+      <AppProvider>
+        <MessageBubble message={message} agentConfig={agent} showAvatar={false} />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Play voice" }));
+
+    await waitFor(() => expect(errorReports.pushErrorToast).toHaveBeenCalled());
+    expect(errorReports.pushErrorToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Could not play the reply aloud",
+      summary: "OpenRouter TTS 402: Insufficient credits.",
+    }));
+    expect(fetchMock).toHaveBeenCalled();
   });
 });

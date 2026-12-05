@@ -63,6 +63,8 @@ export async function POST(req: NextRequest) {
       headers: { "Content-Type": mime, "Content-Length": String(audio.length), "Cache-Control": "no-store" },
     });
   } catch (err) {
-    return errorResponse(String(err instanceof Error ? err.message : err), 502);
+    const message = String(err instanceof Error ? err.message : err);
+    console.warn(`[voice/tts] agent=${agentId} engine=${serverEngine} failed: ${message}`);
+    return errorResponse(message, 502);
   }
 }
