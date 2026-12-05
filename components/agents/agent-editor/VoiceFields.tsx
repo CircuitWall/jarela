@@ -3,10 +3,11 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { Select } from "@/components/ui/Select";
+import { TextInput } from "@/components/ui/TextField";
 import { GEMINI_STT_MODELS, GEMINI_TTS_MODELS, GEMINI_VOICES } from "@/lib/voice/constants";
 import { isBrowserVoiceMissing, listBrowserVoices, type BrowserVoiceOption } from "@/lib/voice/tts/browser-voice";
-import { STT_ENGINES, sttEngineLabel, type SttEngine } from "@/lib/voice/stt/types";
-import { replyTtsEngineLabel, resolveReplyTtsEngine, type ReplyTtsEngine } from "@/lib/voice/tts/engine";
+import { STT_ENGINES, STT_ENGINE_INFO, sttEngineLabel, type SttEngine } from "@/lib/voice/stt/types";
+import { TTS_ENGINES, TTS_ENGINE_INFO, type TtsEngine, type VoiceTtsFormat } from "@/lib/voice/tts/engine";
 import { useAppContext } from "@/contexts/AppContext";
 import { computeFeatureReadiness } from "@/lib/ui/feature-readiness";
 import { errorMessage } from "@/lib/utils/error";
@@ -29,9 +30,10 @@ export function VoiceFields({ form, models, integrations, selectedModel, onClose
     selectedProvider: selectedModel?.provider,
     selectedModelId: selectedModel?.model_id,
   });
-  // Spoken replies follow the speech engine: Gemini input keeps Gemini TTS;
-  // Browser and Whisper input use the device's built-in voices.
-  const ttsEngine = resolveReplyTtsEngine(form.voiceSttEngine);
+  const openCredentials = () => onClose(() => {
+    dispatch({ type: "SET_TAB", tab: "credentials" });
+    dispatch({ type: "SET_SELECTION", tab: "credentials", itemId: "list" });
+  });
   return (
     <>
       <Checkbox checked={form.voiceEnabled} onChange={(e) => form.setVoiceEnabled(e.target.checked)}>
@@ -39,18 +41,17 @@ export function VoiceFields({ form, models, integrations, selectedModel, onClose
       </Checkbox>
       <p className="text-[11px] text-fg-faint">
         When on, the chat input shows a microphone and assistant replies show a play button.
-        Spoken replies follow the speech engine: Gemini uses Gemini TTS (Google key), while
-        Browser and Whisper use this device&apos;s voices.
+        Spoken replies follow the selected text-to-speech engine: Gemini needs the Google
+        integration, OpenRouter needs the OpenRouter integration, and Browser voices run on
+        this device.
       </p>
-      {ttsEngine === "gemini" && !readiness.hasGoogleIntegration && (
-        <VoiceReadinessNotice
-          onOpenCredentials={() => onClose(() => {
-            dispatch({ type: "SET_TAB", tab: "credentials" });
-            dispatch({ type: "SET_SELECTION", tab: "credentials", itemId: "list" });
-          })}
-        />
+      {form.voiceTtsEngine === "gemini" && !readiness.hasGoogleIntegration && (
+        <VoiceReadinessNotice provider="Gemini" onOpenCredentials={openCredentials} />
       )}
-      <VoicePickers form={form} ttsEngine={ttsEngine} />
+      {form.voiceTtsEngine === "openrouter" && !readiness.hasOpenRouterIntegration && (
+        <VoiceReadinessNotice provider="OpenRouter" onOpenCredentials={openCredentials} />
+      )}
+      <VoicePickers form={form} />
     </>
   );
 }
@@ -71,7 +72,28 @@ function VoiceSelect({ label, value, onChange, disabled, children }: {
   );
 }
 
-function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: ReplyTtsEngine }) {
+function VoiceTextInput({ label, value, onChange, placeholder, disabled }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  disabled: boolean;
+}) {
+  return (
+    <Field label={label}>
+      <TextInput
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        disabled={disabled}
+        spellCheck={false}
+        autoComplete="off"
+      />
+    </Field>
+  );
+}
+
+function VoicePickers({ form }: { form: AgentEditorForm }) {
   const disabled = !form.voiceEnabled;
   return (
     <>
@@ -88,6 +110,7 @@ function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: R
         Chrome and Edge may send audio to the browser vendor&apos;s speech service.
         Whisper: runs locally on this machine after a one-time ~45 MB model download.
         Gemini: sends audio to Google and needs the Google integration.
+        OpenRouter: sends audio to OpenRouter and needs the OpenRouter integration.
       </p>
       {form.voiceEnabled && form.voiceSttEngine === "whisper" && <WhisperModelPanel />}
       {form.voiceSttEngine === "gemini" && (
@@ -95,7 +118,24 @@ function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: R
           {GEMINI_STT_MODELS.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
         </VoiceSelect>
       )}
-      {ttsEngine === "gemini" ? (
+      {form.voiceSttEngine === "openrouter" && (
+        <VoiceTextInput
+          label="OpenRouter transcription model"
+          value={form.voiceOpenrouterSttModel}
+          onChange={form.setVoiceOpenrouterSttModel}
+          placeholder={STT_ENGINE_INFO.openrouter.defaultModel}
+          disabled={disabled}
+        />
+      )}
+      <VoiceSelect
+        label="Text-to-speech engine"
+        value={form.voiceTtsEngine}
+        onChange={(v) => form.setVoiceTtsEngine(v as TtsEngine)}
+        disabled={disabled}
+      >
+        {TTS_ENGINES.map((engine) => <option key={engine} value={engine}>{TTS_ENGINE_INFO[engine].label}</option>)}
+      </VoiceSelect>
+      {form.voiceTtsEngine === "gemini" && (
         <>
           <VoiceSelect label="TTS model" value={form.voiceModel} onChange={form.setVoiceModel} disabled={disabled}>
             {GEMINI_TTS_MODELS.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
@@ -104,13 +144,46 @@ function VoicePickers({ form, ttsEngine }: { form: AgentEditorForm; ttsEngine: R
             {GEMINI_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
           </VoiceSelect>
         </>
-      ) : (
+      )}
+      {form.voiceTtsEngine === "openrouter" && (
+        <>
+          <VoiceTextInput
+            label="OpenRouter TTS model"
+            value={form.voiceOpenrouterTtsModel}
+            onChange={form.setVoiceOpenrouterTtsModel}
+            placeholder={TTS_ENGINE_INFO.openrouter.defaultModel}
+            disabled={disabled}
+          />
+          <VoiceTextInput
+            label="OpenRouter voice"
+            value={form.voiceOpenrouterVoice}
+            onChange={form.setVoiceOpenrouterVoice}
+            placeholder={TTS_ENGINE_INFO.openrouter.defaultVoice}
+            disabled={disabled}
+          />
+          <VoiceSelect
+            label="Audio format"
+            value={form.voiceTtsFormat}
+            onChange={(v) => form.setVoiceTtsFormat(v as VoiceTtsFormat)}
+            disabled={disabled}
+          >
+            <option value="mp3">MP3 (smaller files)</option>
+            <option value="wav">WAV (higher fidelity)</option>
+          </VoiceSelect>
+          <p className="text-[11px] text-fg-faint">
+            Spoken replies and the agent&apos;s generate_voice tool use the selected model, voice,
+            and format through OpenRouter.
+          </p>
+        </>
+      )}
+      {form.voiceTtsEngine === "browser" && (
         <>
           <BrowserVoicePicker form={form} />
           <p className="text-[11px] text-fg-faint">
-            Spoken replies use {replyTtsEngineLabel(ttsEngine)} — pick one of this device&apos;s voices
-            above, or keep the device default. Switch the speech engine to Gemini to choose a Gemini
-            voice and TTS model. The agent&apos;s generate_voice tool always uses Gemini.
+            Spoken replies use this device&apos;s voices — pick one above, or keep the device
+            default. When this browser cannot synthesize speech, replies fall back to Gemini TTS.
+            The generate_voice tool always produces a server-side file, so it uses Gemini instead
+            of device voices.
           </p>
         </>
       )}
@@ -245,13 +318,18 @@ function WhisperModelPanel() {
   );
 }
 
-function VoiceReadinessNotice({ onOpenCredentials }: { onOpenCredentials: () => void }) {
+function VoiceReadinessNotice({ provider, onOpenCredentials }: {
+  provider: "Gemini" | "OpenRouter";
+  onOpenCredentials: () => void;
+}) {
+  const integration = provider === "Gemini" ? "Google AI" : "OpenRouter";
+  const credential = provider === "Gemini" ? "Google" : "OpenRouter";
   return (
     <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
-      <p>Gemini spoken replies need the Google AI integration.</p>
+      <p>{provider} spoken replies need the {integration} integration.</p>
       <p className="mt-1 text-amber-900/90 dark:text-amber-100/90">
-        Add the Google key, or choose Browser or Whisper as the speech engine to speak with
-        this device&apos;s voices instead.
+        Add the {credential} key, or choose Browser voices as the text-to-speech engine to speak
+        with this device&apos;s voices instead.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button

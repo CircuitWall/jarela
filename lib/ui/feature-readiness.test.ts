@@ -35,6 +35,7 @@ describe("computeFeatureReadiness", () => {
     const r = computeFeatureReadiness({ models: [] });
     expect(r.selectedModelCaps).toBeNull();
     expect(r.hasGoogleIntegration).toBe(false);
+    expect(r.hasOpenRouterIntegration).toBe(false);
     expect(r.hasGeminiModel).toBe(false);
     expect(r.hasEmbeddingsModel).toBe(false);
     expect(r.voiceReady).toBe(false);
@@ -58,18 +59,29 @@ describe("computeFeatureReadiness", () => {
     expect(r.selectedModelCaps).not.toBeNull();
   });
 
-  it("marks voice ready only when google integration + gemini model both present", () => {
+  it("marks voice ready with google integration + gemini model, or with OpenRouter", () => {
     const r = computeFeatureReadiness({
       models: [model("gemini", "gemini-2.0-flash")],
       integrations: [integration("google", true)],
     });
     expect(r.voiceReady).toBe(true);
+    expect(r.hasOpenRouterIntegration).toBe(false);
 
     const notReady = computeFeatureReadiness({
       models: [model("gemini", "gemini-2.0-flash")],
-      integrations: [integration("google", false)],
+      integrations: [integration("google", false), integration("openrouter", false)],
     });
     expect(notReady.voiceReady).toBe(false);
+  });
+
+  it("marks voice ready from the OpenRouter integration alone", () => {
+    const r = computeFeatureReadiness({
+      models: [],
+      integrations: [integration("openrouter", true)],
+    });
+    expect(r.hasOpenRouterIntegration).toBe(true);
+    expect(r.hasGoogleIntegration).toBe(false);
+    expect(r.voiceReady).toBe(true);
   });
 
   it("marks documents ready when an embeddings-capable provider is registered", () => {

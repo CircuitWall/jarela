@@ -76,7 +76,7 @@ content, and mid-stream failures are explicit cases in adapter tests.
 
 | Change | Required surfaces |
 | --- | --- |
-| New provider | Adapter module beside [builtins.ts](./builtins.ts), static registration there, runtime access through [index.ts](./index.ts) (rate-limited and redacted), catalog/limits/capability coverage, [docs/index.md](../../docs/index.md) provider list, co-located tests |
+| New provider | Adapter module beside [builtins.ts](./builtins.ts), static registration there, runtime access through [index.ts](./index.ts) (rate-limited and redacted), catalog/limits/capability coverage, [docs/index.md](../../docs/index.md) provider list (include the exact provider id token, e.g. `openrouter`; `npm run review:module` checks it), co-located tests |
 | New stream event | [types.ts](./types.ts) union, every adapter that can emit it, collectors/consumers, event-shape tests |
 | New credential path | [credentials.ts](./credentials.ts), [provider-integrations.ts](./provider-integrations.ts), probe definition, doc-safety test |
 | New model/limit | [known-context-windows.ts](./known-context-windows.ts), [capabilities.ts](./capabilities.ts), pricing snapshot when cost-visible |
@@ -133,6 +133,18 @@ via `getKnownModelLimits()`, `getKnownContextLength()`, and
 `getKnownMaxOutputTokens()`. Unknown models must fall back safely rather than
 claim unsupported capabilities.
 
+OpenRouter model ids are namespaced (`vendor/model[:variant]`). Both
+[capabilities.ts](./capabilities.ts) and
+[known-context-windows.ts](./known-context-windows.ts) strip a leading `~` and
+`:free` / `:batch` / other variant suffixes, then delegate known vendors
+(`anthropic`, `openai`, `google` → `gemini`, `deepseek`) to the upstream
+heuristic or static table; Claude dotted versions are canonicalized
+(`claude-sonnet-4.6` → `claude-sonnet-4-6`). Unknown vendors stay conservative
+(vision off, tools on, no web search) and unknown limits return null, so the
+live catalog layer remains authoritative. [openrouter.ts](./openrouter.ts)
+maps its public `/models` rows into `ProviderCatalogModel` rows, including
+input/output modalities.
+
 Tool-definition and bind limits resolve in [tool-limit.ts](./tool-limit.ts):
 `getEffectiveModelToolLimits(providerName, params)` combines the global
 `JARELA_PROVIDER_TOOL_LIMIT` / `JARELA_TOOL_BIND_BUDGET`, the provider hard
@@ -178,7 +190,7 @@ code must use it; constructing an adapter directly bypasses both protections.
 
 | Concern | Files |
 | --- | --- |
-| Adapters | [anthropic.ts](./anthropic.ts), [openai.ts](./openai.ts), [gemini.ts](./gemini.ts), [deepseek.ts](./deepseek.ts), [github-copilot.ts](./github-copilot.ts), [langchain.ts](./langchain.ts), [external.ts](./external.ts), [mock.ts](./mock.ts) |
+| Adapters | [anthropic.ts](./anthropic.ts), [openai.ts](./openai.ts), [gemini.ts](./gemini.ts), [deepseek.ts](./deepseek.ts), [openrouter.ts](./openrouter.ts), [github-copilot.ts](./github-copilot.ts), [langchain.ts](./langchain.ts), [external.ts](./external.ts), [mock.ts](./mock.ts) |
 | Contract and registry | [types.ts](./types.ts), [registry.ts](./registry.ts), [index.ts](./index.ts), [builtins.ts](./builtins.ts) |
 | Credentials and errors | [credentials.ts](./credentials.ts), [provider-integration-map.ts](./provider-integration-map.ts), [provider-integrations.ts](./provider-integrations.ts), [errors.ts](./errors.ts), [rate-limit.ts](./rate-limit.ts) |
 | Capabilities and limits | [capabilities.ts](./capabilities.ts), [known-context-windows.ts](./known-context-windows.ts) |
@@ -194,9 +206,15 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
 - Adapter tests are co-located: [anthropic.test.ts](./anthropic.test.ts),
   [openai.test.ts](./openai.test.ts), [gemini.test.ts](./gemini.test.ts),
   [github-copilot.test.ts](./github-copilot.test.ts),
-  [langchain.test.ts](./langchain.test.ts), [mock.test.ts](./mock.test.ts).
+  [langchain.test.ts](./langchain.test.ts), [mock.test.ts](./mock.test.ts),
+  [openrouter.test.ts](./openrouter.test.ts).
   DeepSeek shares the OpenAI-compatible adapter coverage; add a dedicated test
-  when its request shaping diverges.
+  when its request shaping diverges. OpenRouter likewise reuses that adapter;
+  its dedicated test covers catalog mapping, keyless vs bearer requests,
+  sanitized catalog errors, and the no-hosted-search contract. The shared
+  parser cases (OpenRouter `reasoning`/`reasoning_details`, one terminal
+  `stop` when a usage chunk repeats `finish_reason`) live in
+  [openai.test.ts](./openai.test.ts).
 - Error classification: [errors.test.ts](./errors.test.ts); rate limiting:
   [rate-limit.test.ts](./rate-limit.test.ts).
 - Capabilities and limits: [capabilities.test.ts](./capabilities.test.ts),

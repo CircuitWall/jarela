@@ -64,6 +64,9 @@ const PATTERNS: Record<string, RegExp[]> = {
   // can read images today. Populate this only once a native Cohere adapter
   // sends image parts.
   cohere: [],
+  // OpenRouter ids are namespaced (`vendor/model`); resolution delegates to
+  // the upstream vendor below instead of matching the whole id.
+  openrouter: [],
   // LangChain pass-through could be anything; treat as unknown (handled
   // separately below) rather than yes/no.
   langchain: [],
@@ -78,6 +81,10 @@ const PATTERNS: Record<string, RegExp[]> = {
  * "we don't recognize this".
  */
 export function modelSupportsImages(provider: string, modelId: string): boolean {
+  if (provider.toLowerCase() === "openrouter") {
+    const upstream = openRouterUpstream(modelId);
+    return upstream ? modelSupportsImages(upstream.provider, upstream.modelId) : false;
+  }
   return matchesAny(PATTERNS, provider, modelId);
 }
 
@@ -197,6 +204,7 @@ export const CAPABILITY_KEYS = [
  */
 export function modelCapabilities(provider: string, modelId: string): ModelCapabilities {
   const p = provider.toLowerCase();
+  if (p === "openrouter") return openRouterCapabilities(modelId);
   // Reasoner-style models that don't expose tool calling.
   const noTools = /^deepseek-reasoner/i.test(modelId);
   return {
@@ -208,6 +216,48 @@ export function modelCapabilities(provider: string, modelId: string): ModelCapab
     audio: matchesAny(AUDIO_PATTERNS, provider, modelId),
     files: matchesAny(FILES_PATTERNS, provider, modelId),
   };
+}
+
+// OpenRouter vendor → upstream provider whose heuristics we already trust.
+// `google` is OpenRouter's vendor prefix for Gemini models.
+const OPENROUTER_VENDOR_PROVIDERS: Record<string, string> = {
+  anthropic: "anthropic",
+  openai: "openai",
+  google: "gemini",
+  deepseek: "deepseek",
+};
+
+// Unknown aggregator vendors stay conservative: assume tool calling and
+// streaming (nearly every chat model on OpenRouter has them) but claim no
+// multimodal, JSON-mode, or hosted-search support until the live catalog says
+// otherwise.
+const OPENROUTER_UNKNOWN_CAPABILITIES: ModelCapabilities = {
+  vision: false,
+  tools: true,
+  streaming: true,
+  json_mode: false,
+  web_search: false,
+  audio: false,
+  files: false,
+};
+
+function openRouterUpstream(modelId: string): { provider: string; modelId: string } | null {
+  // `~vendor/model` is OpenRouter's stealth variant notation; `:free` /
+  // `:batch` / other suffixes are routing variants, not model identity.
+  const normalized = modelId.trim().replace(/^~+/, "");
+  const slash = normalized.indexOf("/");
+  if (slash <= 0) return null;
+  const vendor = normalized.slice(0, slash).toLowerCase();
+  const model = normalized.slice(slash + 1).replace(/:[^/]*$/, "");
+  if (!model) return null;
+  const provider = OPENROUTER_VENDOR_PROVIDERS[vendor];
+  return provider ? { provider, modelId: model } : null;
+}
+
+function openRouterCapabilities(modelId: string): ModelCapabilities {
+  const upstream = openRouterUpstream(modelId);
+  if (upstream) return modelCapabilities(upstream.provider, upstream.modelId);
+  return { ...OPENROUTER_UNKNOWN_CAPABILITIES };
 }
 
 /**

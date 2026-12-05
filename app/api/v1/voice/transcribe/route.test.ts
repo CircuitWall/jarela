@@ -22,8 +22,14 @@ vi.mock("@/lib/voice/gemini", () => ({
   resolveGoogleApiKey: vi.fn(() => null as string | null),
   geminiStt: vi.fn(async () => ({ text: "gemini transcript" })),
 }));
+vi.mock("@/lib/voice/openrouter/stt", () => ({
+  openrouterStt: vi.fn(async () => ({ text: "openrouter transcript" })),
+}));
 vi.mock("@/lib/voice/whisper", () => ({
   whisperTranscribe: vi.fn(async () => "whisper transcript"),
+}));
+vi.mock("@/lib/providers/credentials", () => ({
+  resolveProviderApiKey: vi.fn(() => undefined as string | undefined),
 }));
 vi.mock("@/lib/voice/whisper-model", () => ({
   WhisperModelNotReadyError: hoisted.WhisperModelNotReadyError,
@@ -32,7 +38,9 @@ vi.mock("@/lib/voice/whisper-model", () => ({
 }));
 
 const { upsertAgentConfig } = await import("@/lib/stores/agent-configs");
+const credentials = await import("@/lib/providers/credentials");
 const gemini = await import("@/lib/voice/gemini");
+const openrouter = await import("@/lib/voice/openrouter/stt");
 const whisper = await import("@/lib/voice/whisper");
 const { POST } = await import("./route");
 
@@ -42,6 +50,8 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.mocked(gemini.resolveGoogleApiKey).mockReturnValue(null);
+  vi.mocked(credentials.resolveProviderApiKey).mockReturnValue(undefined);
+  vi.mocked(openrouter.openrouterStt).mockResolvedValue({ text: "openrouter transcript" });
   vi.mocked(whisper.whisperTranscribe).mockResolvedValue("whisper transcript");
   hoisted.whisperModelState.state = "ready";
   upsertAgentConfig({
@@ -59,10 +69,11 @@ function wav(size = 8): Blob {
   return new Blob([new Uint8Array(size)], { type: "audio/wav" });
 }
 
-function post(fields: { agent_id?: string; engine?: string; audio?: Blob }): NextRequest {
+function post(fields: { agent_id?: string; engine?: string; language?: string; audio?: Blob }): NextRequest {
   const form = new FormData();
   if (fields.agent_id !== undefined) form.append("agent_id", fields.agent_id);
   if (fields.engine !== undefined) form.append("engine", fields.engine);
+  if (fields.language !== undefined) form.append("language", fields.language);
   if (fields.audio) form.append("audio", fields.audio, "voice.wav");
   return new NextRequest("http://localhost/api/v1/voice/transcribe", { method: "POST", body: form });
 }
@@ -115,6 +126,77 @@ describe("POST /api/v1/voice/transcribe engine dispatch", () => {
     const res = await POST(post({ agent_id: "voice-agent", engine: "gemini", audio: wav() }));
     expect(res.status).toBe(400);
     expect((await res.json() as { error: string }).error).toContain("Google API key");
+  });
+
+  it("uses the agent's stored OpenRouter engine and forwards model, language, and full MIME type", async () => {
+    vi.mocked(credentials.resolveProviderApiKey).mockReturnValue("openrouter-key");
+    upsertAgentConfig({
+      id: "openrouter-agent",
+      name: "OpenRouter",
+      identity: "",
+      instructions: "",
+      tools: [],
+      voice_enabled: true,
+      voice_stt_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/gpt-4o-transcribe",
+    });
+    const res = await POST(post({
+      agent_id: "openrouter-agent",
+      language: " zh ",
+      audio: new Blob([new Uint8Array([1, 2, 3, 4])], { type: "audio/webm;codecs=opus" }),
+    }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: "openrouter transcript", engine: "openrouter" });
+    expect(credentials.resolveProviderApiKey).toHaveBeenCalledWith("openrouter", {});
+    expect(openrouter.openrouterStt).toHaveBeenCalledWith({
+      apiKey: "openrouter-key",
+      model: "openai/gpt-4o-transcribe",
+      audio: Buffer.from([1, 2, 3, 4]),
+      mimeType: "audio/webm;codecs=opus",
+      language: "zh",
+    });
+  });
+
+  it("routes explicit OpenRouter requests through the OpenRouter client with the agent's default model", async () => {
+    vi.mocked(credentials.resolveProviderApiKey).mockReturnValue("openrouter-key");
+    const res = await POST(post({ agent_id: "voice-agent", engine: "openrouter", audio: wav() }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: "openrouter transcript", engine: "openrouter" });
+    expect(openrouter.openrouterStt).toHaveBeenCalledWith({
+      apiKey: "openrouter-key",
+      model: "openai/whisper-1",
+      audio: expect.any(Buffer) as Buffer,
+      mimeType: "audio/wav",
+      language: undefined,
+    });
+    expect(whisper.whisperTranscribe).not.toHaveBeenCalled();
+  });
+
+  it("explains the missing OpenRouter key", async () => {
+    const res = await POST(post({ agent_id: "voice-agent", engine: "openrouter", audio: wav() }));
+    expect(res.status).toBe(400);
+    expect((await res.json() as { error: string }).error).toContain("OpenRouter API key");
+    expect(openrouter.openrouterStt).not.toHaveBeenCalled();
+  });
+
+  it("rejects audio types the selected engine does not accept", async () => {
+    vi.mocked(credentials.resolveProviderApiKey).mockReturnValue("openrouter-key");
+    const res = await POST(post({
+      agent_id: "voice-agent",
+      engine: "openrouter",
+      audio: new Blob([new Uint8Array(4)], { type: "audio/amr" }),
+    }));
+    expect(res.status).toBe(415);
+    expect((await res.json() as { error: string }).error).toContain("audio/amr");
+    expect(openrouter.openrouterStt).not.toHaveBeenCalled();
+  });
+
+  it("maps OpenRouter provider failures to 502", async () => {
+    vi.mocked(credentials.resolveProviderApiKey).mockReturnValue("openrouter-key");
+    vi.mocked(openrouter.openrouterStt).mockRejectedValueOnce(new Error("OpenRouter STT 500: upstream failed"));
+    const res = await POST(post({ agent_id: "voice-agent", engine: "openrouter", audio: wav() }));
+    expect(res.status).toBe(502);
+    expect((await res.json() as { error: string }).error).toContain("OpenRouter STT 500");
   });
 
   it("rejects unknown and client-only engines", async () => {

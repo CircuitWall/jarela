@@ -27,6 +27,7 @@ const probeGithub = () => runProbe("github");
 const probeGoogle = () => runProbe("google");
 const probeAnthropic = () => runProbe("anthropic");
 const probeOpenAI = () => runProbe("openai");
+const probeOpenRouter = () => runProbe("openrouter");
 const probeDeepseek = () => runProbe("deepseek");
 const probeCohere = () => runProbe("cohere");
 
@@ -42,7 +43,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function wipe(): void {
   clearDynamicIntegrations();
-  for (const k of ["atlassian", "jira_align", "firecrawl", "github", "google", "gmail", "outlook", "icloud", "anthropic", "openai", "deepseek", "cohere", "github-copilot", "claude-code", "openai-codex"]) {
+  for (const k of ["atlassian", "jira_align", "firecrawl", "github", "google", "gmail", "outlook", "icloud", "anthropic", "openai", "openrouter", "deepseek", "cohere", "github-copilot", "claude-code", "openai-codex"]) {
     deleteIntegration(k);
   }
   clearStoredOAuthToken();
@@ -55,6 +56,7 @@ function wipe(): void {
   delete process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL;
   delete process.env.JARELA_CLAUDE_BIN;
   delete process.env.OPENAI_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.COHERE_API_KEY;
   delete process.env.ATLASSIAN_URL;
@@ -672,6 +674,53 @@ describe("health probes", () => {
     });
   });
 
+  describe("openrouter", () => {
+    it("unconfigured", async () => {
+      expect((await probeOpenRouter()).status).toBe("unconfigured");
+    });
+    it("checks /api/v1/auth/key with bearer auth and reports the key's limit and usage", async () => {
+      saveIntegration("openrouter", { api_key: "sk-or-v1-store" });
+      const calls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+      mockFetch((input, init) => {
+        calls.push({ input, init });
+        return jsonResponse({ data: { label: "sk-or-v1-st…", limit: 20, usage: 4.5, is_free_tier: false } });
+      });
+
+      const result = await probeOpenRouter();
+      expect(result).toMatchObject({
+        ok: true,
+        status: "ok",
+        detail: { httpStatus: 200, label: "sk-or-v1-st…", limit: 20, usage: 4.5, is_free_tier: false },
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].input).toBe("https://openrouter.ai/api/v1/auth/key");
+      expect(calls[0].init).toMatchObject({
+        headers: { Authorization: "Bearer sk-or-v1-store" },
+      });
+    });
+    it("falls back to OPENROUTER_API_KEY env var", async () => {
+      process.env.OPENROUTER_API_KEY = "sk-or-v1-env";
+      let authorization = "";
+      mockFetch((_input, init) => {
+        authorization = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+        return jsonResponse({ data: { label: "env-key", is_free_tier: true } });
+      });
+
+      expect((await probeOpenRouter()).status).toBe("ok");
+      expect(authorization).toBe("Bearer sk-or-v1-env");
+    });
+    it("401 auth_failed", async () => {
+      saveIntegration("openrouter", { api_key: "sk-or-v1-bad" });
+      mockFetch(() => new Response("invalid", { status: 401 }));
+      expect((await probeOpenRouter()).status).toBe("auth_failed");
+    });
+    it("429 transient", async () => {
+      saveIntegration("openrouter", { api_key: "sk-or-v1-bad" });
+      mockFetch(() => new Response("rate limited", { status: 429 }));
+      expect((await probeOpenRouter()).status).toBe("transient");
+    });
+  });
+
   describe("deepseek", () => {
     it("unconfigured", async () => {
       expect((await probeDeepseek()).status).toBe("unconfigured");
@@ -916,7 +965,7 @@ describe("health probes", () => {
   describe("registry helpers", () => {
     it("lists every probe with a label and category", () => {
       const names = listProbes();
-      expect(names.length).toBe(15);
+      expect(names.length).toBe(16);
       for (const n of names) {
         expect(typeof probeLabel(n)).toBe("string");
         expect(["integration", "llm"]).toContain(probeCategory(n));
@@ -926,6 +975,7 @@ describe("health probes", () => {
       expect(isIntegrationProbe("github")).toBe(true);
       expect(isIntegrationProbe("atlassian")).toBe(true);
       expect(isIntegrationProbe("firecrawl")).toBe(true);
+      expect(isIntegrationProbe("openrouter")).toBe(true);
       expect(isIntegrationProbe("cohere")).toBe(true);
       expect(isIntegrationProbe("github-copilot")).toBe(true);
       expect(isIntegrationProbe("claude-code")).toBe(true);

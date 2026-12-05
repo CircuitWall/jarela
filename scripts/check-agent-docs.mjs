@@ -28,6 +28,7 @@ export const GUIDES = [
   { guide: "lib/providers/Agent.md", scope: "lib/providers" },
   { guide: "lib/stores/Agent.md", scope: "lib/stores" },
   { guide: "lib/tools/Agent.md", scope: "lib/tools" },
+  { guide: "lib/voice/Agent.md", scope: "lib/voice" },
   { guide: "scripts/Agent.md", scope: "scripts" },
   { guide: "tests/Agent.md", scope: "tests" },
 ];

@@ -6,29 +6,98 @@ import { registerLangChainPackage } from "../packages/langchain-package";
 import { parseVoiceDirectives } from "@/lib/voice/tone";
 import { withStreamDefault } from "../support/tool-metadata";
 import { writeBinaryFile } from "@/lib/files";
-import { geminiTts, resolveGoogleApiKey } from "@/lib/voice/gemini";
+import { resolveGoogleApiKey } from "@/lib/voice/gemini";
 import { getThread } from "@/lib/stores/threads";
-import { getAgentConfig } from "@/lib/stores/agent-configs";
+import { getAgentConfig, type AgentConfigRow } from "@/lib/stores/agent-configs";
+import { resolveProviderApiKey } from "@/lib/providers/credentials";
+import { normalizeSttEngine } from "@/lib/voice/stt/types";
+import {
+  normalizeTtsFormat,
+  resolveReplyTtsEngine,
+  TTS_ENGINE_INFO,
+  type VoiceTtsFormat,
+} from "@/lib/voice/tts/engine";
+import { SERVER_TTS_ENGINES, type ServerTtsEngineId } from "@/lib/voice/tts/server-engines";
 
-const DEFAULT_MODEL = "gemini-2.5-flash-preview-tts";
-const DEFAULT_VOICE = "Kore";
 const MAX_TEXT_CHARS = 5000;
+
+const DEFAULT_MODEL: Record<ServerTtsEngineId, string> = {
+  gemini: TTS_ENGINE_INFO.gemini.defaultModel ?? "gemini-2.5-flash-preview-tts",
+  openrouter: TTS_ENGINE_INFO.openrouter.defaultModel ?? "google/gemini-2.5-flash-tts",
+};
+const DEFAULT_VOICE: Record<ServerTtsEngineId, string> = {
+  gemini: TTS_ENGINE_INFO.gemini.defaultVoice ?? "Kore",
+  openrouter: TTS_ENGINE_INFO.openrouter.defaultVoice ?? "Kore",
+};
 
 const SpeakerSchema = z.object({
   name: z.string().min(1).describe("Speaker label that appears in the text, e.g. 'Alice'."),
   voice_name: z.string().min(1).describe("Gemini prebuilt voice for this speaker (e.g. 'Kore', 'Puck')."),
 });
 
-function resolveAgentVoice(config?: RunnableConfig): { model: string; voice: string } {
+function resolveAgent(config?: RunnableConfig): AgentConfigRow | null {
   const threadId = config?.configurable?.thread_id as string | undefined;
-  if (!threadId) return { model: DEFAULT_MODEL, voice: DEFAULT_VOICE };
+  if (!threadId) return null;
   const thread = getThread(threadId);
-  if (!thread?.agent_id) return { model: DEFAULT_MODEL, voice: DEFAULT_VOICE };
-  const agent = getAgentConfig(thread.agent_id);
+  if (!thread?.agent_id) return null;
+  return getAgentConfig(thread.agent_id);
+}
+
+/**
+ * Browser voices are client-only, and generate_voice must produce a server-side
+ * file, so a browser selection falls back to Gemini (the pre-OpenRouter
+ * behavior). Everything else dispatches through the server TTS registry.
+ */
+function resolveServerEngine(agent: AgentConfigRow | null): ServerTtsEngineId {
+  const selected = resolveReplyTtsEngine(
+    normalizeSttEngine(agent?.voice_stt_engine),
+    agent?.voice_tts_engine,
+  );
+  return selected === "browser" ? "gemini" : selected;
+}
+
+interface SynthesisSettings {
+  apiKey: string;
+  model: string;
+  voice: string;
+  format: VoiceTtsFormat;
+}
+
+function resolveSynthesisSettings(engine: ServerTtsEngineId, agent: AgentConfigRow | null): SynthesisSettings {
+  if (engine === "openrouter") {
+    const apiKey = resolveProviderApiKey("openrouter", {});
+    if (!apiKey) {
+      throw new Error(
+        'OpenRouter API key not configured. Open Integrations and set "OpenRouter", or set OPENROUTER_API_KEY in the environment.',
+      );
+    }
+    return {
+      apiKey,
+      model: agent?.voice_openrouter_tts_model?.trim() || DEFAULT_MODEL.openrouter,
+      voice: agent?.voice_openrouter_voice?.trim() || DEFAULT_VOICE.openrouter,
+      format: normalizeTtsFormat(agent?.voice_tts_format),
+    };
+  }
+
+  const apiKey = resolveGoogleApiKey();
+  if (!apiKey) {
+    throw new Error(
+      'Google API key not configured. Open Integrations and set "Google AI (Gemini + Imagen)", or set GEMINI_API_KEY in the environment.',
+    );
+  }
+  // Gemini synthesis always produces WAV; its stored format field is unused.
   return {
-    model: agent?.voice_model?.trim() || DEFAULT_MODEL,
-    voice: agent?.voice_name?.trim() || DEFAULT_VOICE,
+    apiKey,
+    model: agent?.voice_model?.trim() || DEFAULT_MODEL.gemini,
+    voice: agent?.voice_name?.trim() || DEFAULT_VOICE.gemini,
+    format: "wav",
   };
+}
+
+function extensionForMime(mime: string): "wav" | "mp3" {
+  if (mime === "audio/wav") return "wav";
+  if (mime === "audio/mpeg") return "mp3";
+  throw new Error(`TTS returned an unsupported audio type: ${mime || "unknown"}`);
 }
 
 export const generateVoiceTool = withStreamDefault(tool(
@@ -39,47 +108,48 @@ export const generateVoiceTool = withStreamDefault(tool(
     if (!trimmed) throw new Error("text is required and must be non-empty");
     if (trimmed.length > MAX_TEXT_CHARS) throw new Error(`text exceeds ${MAX_TEXT_CHARS} character cap`);
 
-    const apiKey = resolveGoogleApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'Google API key not configured. Open Integrations and set "Google AI (Gemini + Imagen)", or set GEMINI_API_KEY in the environment.',
-      );
-    }
-
-    const { model, voice } = resolveAgentVoice(config);
+    const agent = resolveAgent(config);
+    const engine = resolveServerEngine(agent);
     const speakerList = (speakers ?? [])
       .map((s) => ({ name: s.name.trim(), voiceName: s.voice_name.trim() }))
       .filter((s) => s.name && s.voiceName);
+    const multiSpeaker = speakerList.length >= 2;
 
-    const { wav } = await geminiTts({
-      apiKey,
-      model,
-      voiceName: voice,
+    if (multiSpeaker && engine !== "gemini") {
+      throw new Error("multi-speaker is only supported by Gemini TTS; use a single voice or switch this agent's voice output engine to Gemini.");
+    }
+
+    const settings = resolveSynthesisSettings(engine, agent);
+    const { audio, mime } = await SERVER_TTS_ENGINES[engine].synthesize({
       text: trimmed,
       style: resolvedStyle,
-      speakers: speakerList.length >= 2 ? speakerList : undefined,
+      model: settings.model,
+      voice: settings.voice,
+      format: settings.format,
+      apiKey: settings.apiKey,
+      ...(multiSpeaker ? { speakers: speakerList.map((s) => ({ name: s.name, voice: s.voiceName })) } : {}),
     });
 
-    const name = `voice-${randomUUID()}.wav`;
-    const savedTo = writeBinaryFile(name, wav);
+    const name = `voice-${randomUUID()}.${extensionForMime(mime)}`;
+    const savedTo = writeBinaryFile(name, audio);
     const baseUrl = `/api/v1/files/${name}`;
     const url = autoplay ? `${baseUrl}?autoplay=1` : baseUrl;
 
     return JSON.stringify({
       style: resolvedStyle ?? null,
-      speakers: speakerList.length >= 2 ? speakerList : null,
+      speakers: multiSpeaker ? speakerList : null,
       autoplay: !!autoplay,
-      bytes: wav.length,
+      bytes: audio.length,
       url,
       path: savedTo,
       markdown: `[\u{1F50A} Voice clip${autoplay ? " (auto)" : ""}](${url})`,
-      hint: "Embed the `markdown` field verbatim in your reply on its own line; the chat renderer will turn that link into an inline audio player. Set autoplay=true only when the user asked you to speak (e.g. they sent voice input or explicitly asked you to talk). Do NOT wrap it in a code fence and do NOT transcribe the audio in the reply \u2014 the player is the answer.",
+      hint: "Embed the `markdown` field verbatim in your reply on its own line; the chat renderer will turn that link into an inline audio player. Set autoplay=true only when the user asked you to speak (e.g. they sent voice input or explicitly asked you to talk). Do NOT wrap it in a code fence and do NOT transcribe the audio in the reply — the player is the answer.",
     });
   },
   {
     name: "generate_voice",
     description:
-      "Synthesize speech with Google's Gemini TTS using the agent's configured voice, and return a local audio URL the assistant must embed via the returned `markdown`. Use the `style` arg to steer tone/emotion (e.g. 'Say cheerfully', 'Whisper conspiratorially'). For dialogues, pass up to 2 `speakers` (with explicit voice names per speaker) and prefix each line in `text` with `Name: `. Requires the Google integration (api_key). The voice and model are picked by the user in the agent's settings and cannot be overridden here.",
+      "Synthesize speech with the agent's configured TTS engine (Gemini or OpenRouter) and return a local audio URL the assistant must embed via the returned `markdown`. Use the `style` arg to steer tone/emotion (e.g. 'Say cheerfully', 'Whisper conspiratorially'). For dialogues, pass up to 2 `speakers` (with explicit voice names per speaker) and prefix each line in `text` with `Name: `; multi-speaker dialogues are supported only by Gemini TTS. Requires the matching credential: the Google AI integration (api_key) for Gemini or the OpenRouter integration (api_key) for OpenRouter. The engine, voice, model, and format are picked by the user in the agent's settings and cannot be overridden here.",
     schema: z.object({
       text: z
         .string()
@@ -99,13 +169,13 @@ export const generateVoiceTool = withStreamDefault(tool(
         .max(2)
         .optional()
         .describe(
-          "Optional 2-speaker setup for dialogues. When set, the agent's default voice is ignored and each line in `text` should start with one of the speaker `name`s followed by ': '. Use this only when composing a scripted dialogue with two distinct characters.",
+          "Optional 2-speaker setup for dialogues, supported only by Gemini TTS. When set, the agent's default voice is ignored and each line in `text` should start with one of the speaker `name`s followed by ': '. Use this only when composing a scripted dialogue with two distinct characters.",
         ),
       autoplay: z
         .boolean()
         .optional()
         .describe(
-          "If true, the audio plays automatically when the message renders. Use this ONLY when the user clearly wants you to speak back (they sent voice input, said 'say it out loud', etc.). Default false \u2014 user clicks play.",
+          "If true, the audio plays automatically when the message renders. Use this ONLY when the user clearly wants you to speak back (they sent voice input, said 'say it out loud', etc.). Default false — user clicks play.",
         ),
     }),
   },

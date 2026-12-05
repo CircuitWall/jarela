@@ -45,7 +45,7 @@ describe("health runner", () => {
     __resetCredentialHealthForTests();
     // Wipe every integration so unconfigured probes are silent and we
     // can opt into one at a time.
-    for (const k of ["atlassian", "github", "google", "gmail", "outlook", "anthropic", "jira_align"]) {
+    for (const k of ["atlassian", "github", "google", "gmail", "outlook", "anthropic", "openrouter", "jira_align"]) {
       deleteIntegration(k);
     }
     // Several integrations have env-var fallbacks that bypass the
@@ -58,6 +58,7 @@ describe("health runner", () => {
     // it needs.
     for (const v of [
       "OPENAI_API_KEY",
+      "OPENROUTER_API_KEY",
       "DEEPSEEK_API_KEY",
       "GITHUB_TOKEN",
       "GH_TOKEN",

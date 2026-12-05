@@ -7,7 +7,21 @@ import type { UsageStrategy } from "@/lib/agents/usage-strategy";
 import { DEFAULT_PERSONA_STYLE, USAGE_PROFILES, type UsageProfile } from "@/lib/agents/usage-profile";
 import { useAgentExternalData } from "./useAgentExternalData";
 import { useAgentToolHandlers } from "./useAgentToolHandlers";
-import { normalizeSttEngine, type SttEngine } from "@/lib/voice/stt/types";
+import { STT_ENGINE_INFO, normalizeSttEngine, type SttEngine } from "@/lib/voice/stt/types";
+import {
+  TTS_ENGINE_INFO,
+  normalizeTtsFormat,
+  resolveReplyTtsEngine,
+  type TtsEngine,
+  type VoiceTtsFormat,
+} from "@/lib/voice/tts/engine";
+
+// ADR-0148 defaults; the agent store applies the same fallbacks when a value is blank.
+const OPENROUTER_DEFAULTS = {
+  sttModel: STT_ENGINE_INFO.openrouter.defaultModel ?? "openai/whisper-1",
+  ttsModel: TTS_ENGINE_INFO.openrouter.defaultModel ?? "google/gemini-2.5-flash-tts",
+  voice: TTS_ENGINE_INFO.openrouter.defaultVoice ?? "Kore",
+} as const;
 
 type TierOverride = { hot: number; warm: number; facts: number } | null;
 type AntiHallucMode = "" | "off" | "regex" | "model";
@@ -59,11 +73,28 @@ export function useAgentEditorForm(agent: AgentConfig | undefined) {
   const [adaptiveEmpathy, setAdaptiveEmpathy] = useState(agent?.adaptive_empathy ?? DEFAULT_PERSONA_STYLE.empathy);
   const [adaptiveExpressiveness, setAdaptiveExpressiveness] = useState(agent?.adaptive_expressiveness ?? DEFAULT_PERSONA_STYLE.expressiveness);
   const [adaptiveVerbosity, setAdaptiveVerbosity] = useState(agent?.adaptive_verbosity ?? DEFAULT_PERSONA_STYLE.verbosity);
+  const initialSttEngine = normalizeSttEngine(agent?.voice_stt_engine);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(agent?.voice_enabled ?? false);
   const [voiceModel, setVoiceModel] = useState<string>(agent?.voice_model ?? "gemini-2.5-flash-preview-tts");
   const [voiceName, setVoiceName] = useState<string>(agent?.voice_name ?? "Kore");
   const [voiceSttModel, setVoiceSttModel] = useState<string>(agent?.voice_stt_model ?? "gemini-2.5-flash");
-  const [voiceSttEngine, setVoiceSttEngine] = useState<SttEngine>(normalizeSttEngine(agent?.voice_stt_engine));
+  const [voiceSttEngine, setVoiceSttEngine] = useState<SttEngine>(initialSttEngine);
+  // Explicit engine wins; agents saved before ADR-0148 infer it from their STT engine.
+  const [voiceTtsEngine, setVoiceTtsEngine] = useState<TtsEngine>(
+    resolveReplyTtsEngine(initialSttEngine, agent?.voice_tts_engine),
+  );
+  const [voiceOpenrouterSttModel, setVoiceOpenrouterSttModel] = useState<string>(
+    agent?.voice_openrouter_stt_model?.trim() || OPENROUTER_DEFAULTS.sttModel,
+  );
+  const [voiceOpenrouterTtsModel, setVoiceOpenrouterTtsModel] = useState<string>(
+    agent?.voice_openrouter_tts_model?.trim() || OPENROUTER_DEFAULTS.ttsModel,
+  );
+  const [voiceOpenrouterVoice, setVoiceOpenrouterVoice] = useState<string>(
+    agent?.voice_openrouter_voice?.trim() || OPENROUTER_DEFAULTS.voice,
+  );
+  const [voiceTtsFormat, setVoiceTtsFormat] = useState<VoiceTtsFormat>(
+    normalizeTtsFormat(agent?.voice_tts_format),
+  );
   const [voiceAutoSpeak, setVoiceAutoSpeak] = useState<boolean>(agent?.voice_auto_speak ?? true);
   const [voiceBrowserVoice, setVoiceBrowserVoice] = useState<string>(agent?.voice_browser_voice ?? "");
   const [routerPolicy, setRouterPolicy] = useState<RouterPolicy>(agent?.router_policy ?? "");
@@ -112,6 +143,11 @@ export function useAgentEditorForm(agent: AgentConfig | undefined) {
     voiceEnabled, setVoiceEnabled, voiceModel, setVoiceModel,
     voiceName, setVoiceName, voiceSttModel, setVoiceSttModel,
     voiceSttEngine, setVoiceSttEngine,
+    voiceTtsEngine, setVoiceTtsEngine,
+    voiceOpenrouterSttModel, setVoiceOpenrouterSttModel,
+    voiceOpenrouterTtsModel, setVoiceOpenrouterTtsModel,
+    voiceOpenrouterVoice, setVoiceOpenrouterVoice,
+    voiceTtsFormat, setVoiceTtsFormat,
     voiceAutoSpeak, setVoiceAutoSpeak,
     voiceBrowserVoice, setVoiceBrowserVoice,
     routerPolicy, setRouterPolicy, routerEnabled, setRouterEnabled,
@@ -135,6 +171,8 @@ interface PayloadFields {
   voiceEnabled: boolean; voiceModel: string; voiceName: string;
   voiceSttModel: string; voiceSttEngine: SttEngine; voiceAutoSpeak: boolean;
   voiceBrowserVoice: string;
+  voiceTtsEngine: TtsEngine; voiceTtsFormat: VoiceTtsFormat;
+  voiceOpenrouterSttModel: string; voiceOpenrouterTtsModel: string; voiceOpenrouterVoice: string;
   routerPolicy: RouterPolicy; routerEnabled: RouterEnabled;
   usageStrategy: UsageStrategyOverride;
 }
@@ -163,6 +201,11 @@ function buildAgentPayload(f: PayloadFields): AgentConfigIn {
     voice_name: f.voiceName,
     voice_stt_model: f.voiceSttModel,
     voice_stt_engine: f.voiceSttEngine,
+    voice_tts_engine: f.voiceTtsEngine,
+    voice_openrouter_stt_model: f.voiceOpenrouterSttModel.trim() || OPENROUTER_DEFAULTS.sttModel,
+    voice_openrouter_tts_model: f.voiceOpenrouterTtsModel.trim() || OPENROUTER_DEFAULTS.ttsModel,
+    voice_openrouter_voice: f.voiceOpenrouterVoice.trim() || OPENROUTER_DEFAULTS.voice,
+    voice_tts_format: f.voiceTtsFormat,
     voice_auto_speak: f.voiceAutoSpeak,
     voice_browser_voice: f.voiceBrowserVoice,
     harness_id: f.harnessId || null,

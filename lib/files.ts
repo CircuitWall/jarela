@@ -80,6 +80,9 @@ const MIME_BY_EXT: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".json": "application/json",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
 };
 
 export function listArtifactFiles(nowMs = Date.now()): ArtifactInventory {

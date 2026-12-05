@@ -215,6 +215,26 @@ export const INTEGRATIONS = {
     fields: [apiKeyField("sk-… or sk-proj-…")],
     probe: modelListProbe("https://api.openai.com/v1/models", "OPENAI_API_KEY"),
   },
+  openrouter: {
+    label: "OpenRouter",
+    category: "llm" as IntegrationCategory,
+    description:
+      "Used by OpenRouter chat, embedding, speech, and image models. Create a key at " +
+      "openrouter.ai → Keys.",
+    fields: [apiKeyField("sk-or-v1-…")],
+    probe: {
+      endpoint: "https://openrouter.ai/api/v1/auth/key",
+      credentialField: "api_key",
+      auth: { type: "bearer" },
+      env: "OPENROUTER_API_KEY",
+      responseDetails: {
+        label: { path: "data.label" },
+        limit: { path: "data.limit" },
+        usage: { path: "data.usage" },
+        is_free_tier: { path: "data.is_free_tier" },
+      },
+    },
+  },
   "openai-codex": {
     label: "OpenAI Codex (ChatGPT)",
     category: "infrastructure" as IntegrationCategory,

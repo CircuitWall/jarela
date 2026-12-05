@@ -4,6 +4,7 @@ import {
   isOpenAIWebSearchUnsupportedError,
   openAIWebSearchEnabled,
   parseOpenAIInvokeChoice,
+  pickOpenAICompatOptions,
   streamOpenAIEvents,
   withOpenAIWebSearch,
 } from "./openai";
@@ -55,6 +56,97 @@ describe("OpenAI tool argument delivery", () => {
       yield { choices: [{ finish_reason: "length" }] };
     })())) events.push(event);
     expect(events).toEqual([{ type: "stop", reason: "length" }]);
+  });
+});
+
+describe("OpenAI-compatible reasoning and terminal events", () => {
+  it("passes the OpenRouter `reasoning` option through without dropping it", () => {
+    expect(pickOpenAICompatOptions({ reasoning: { effort: "high" } })).toMatchObject({
+      reasoning: { effort: "high" },
+    });
+    expect(pickOpenAICompatOptions({})).not.toHaveProperty("reasoning");
+  });
+
+  it("maps reasoning, reasoning_details text/summary, and legacy reasoning_content to thinking", async () => {
+    const events = [];
+    for await (const event of streamOpenAIEvents((async function* () {
+      yield { choices: [{ delta: { reasoning: "plan" } }] };
+      yield {
+        choices: [{
+          delta: {
+            reasoning_details: [
+              { type: "reasoning.text", text: "step" },
+              { type: "reasoning.summary", summary: "summary" },
+              { type: "reasoning.encrypted", text: "ignored" },
+            ],
+          },
+        }],
+      };
+      yield { choices: [{ delta: { reasoning_content: "legacy" } }] };
+    })())) events.push(event);
+
+    expect(events).toEqual([
+      { type: "thinking", delta: "plan" },
+      { type: "thinking", delta: "step" },
+      { type: "thinking", delta: "summary" },
+      { type: "thinking", delta: "legacy" },
+    ]);
+  });
+
+  it("keeps reasoning_content precedence and does not double-emit identical delta text", async () => {
+    const events = [];
+    for await (const event of streamOpenAIEvents((async function* () {
+      yield { choices: [{ delta: { reasoning_content: "same", reasoning: "same" } }] };
+      yield {
+        choices: [{
+          delta: {
+            reasoning: "duplicate",
+            reasoning_details: [{ type: "reasoning.text", text: "duplicate" }],
+          },
+        }],
+      };
+      yield {
+        choices: [{
+          delta: {
+            reasoning_details: [
+              { type: "reasoning.text", text: "same-entry" },
+              { type: "reasoning.summary", summary: "same-entry" },
+            ],
+          },
+        }],
+      };
+    })())) events.push(event);
+
+    expect(events).toEqual([
+      { type: "thinking", delta: "same" },
+      { type: "thinking", delta: "duplicate" },
+      { type: "thinking", delta: "same-entry" },
+    ]);
+  });
+
+  it("emits exactly one stop when the final usage chunk repeats finish_reason", async () => {
+    const events = [];
+    for await (const event of streamOpenAIEvents((async function* () {
+      yield { choices: [{ delta: { content: "answer" }, finish_reason: "stop" }] };
+      yield {
+        choices: [{ delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
+      };
+    })())) events.push(event);
+
+    expect(events).toEqual([
+      { type: "text", delta: "answer" },
+      { type: "stop", reason: "stop" },
+      {
+        type: "usage",
+        input_tokens: 3,
+        output_tokens: 4,
+        total_tokens: 7,
+        cache_read_input_tokens: undefined,
+        thinking_tokens: undefined,
+      },
+    ]);
+    expect(events.filter((event) => event.type === "stop")).toHaveLength(1);
   });
 });
 

@@ -36,7 +36,7 @@ describe("versioned database migrations", () => {
   it("initializes a fresh database and records the baseline", () => {
     const db = database();
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
     expect(db.prepare("SELECT last_seq FROM message_seq_allocator WHERE id=1").get()).toEqual({ last_seq: 0 });
     expect(db.prepare("SELECT * FROM agent_configs").all()).toEqual([]);
   });
@@ -125,7 +125,7 @@ describe("versioned database migrations", () => {
     expect(prepare.mock.calls.filter(([sql]) => sql === "SELECT name FROM sqlite_schema WHERE type='index'")).toHaveLength(1);
     prepare.mockRestore();
     expect(db.prepare("SELECT thread_id, agent_id FROM threads").all()).toEqual([{ thread_id: "thread", agent_id: "agent" }]);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
   });
 
   it("backfills disabled_at from the last update and stays idempotent", () => {
@@ -146,6 +146,48 @@ describe("versioned database migrations", () => {
     runMigrations(db);
     expect(db.prepare("SELECT disabled_at FROM document_sources WHERE id='disabled'").get())
       .toEqual({ disabled_at: "2026-01-02" });
+  });
+
+  it("adds explicit voice output columns and backfills the legacy speech path", () => {
+    const db = database();
+    db.exec(releaseSchema);
+    const insert = db.prepare(
+      "INSERT INTO agent_configs (id, name, created_at, updated_at, voice_stt_engine) VALUES (?, ?, ?, ?, ?)",
+    );
+    insert.run("browser", "Browser", "date", "date", "browser");
+    insert.run("whisper", "Whisper", "date", "date", "whisper");
+    insert.run("gemini", "Gemini", "date", "date", "gemini");
+    runMigrations(db);
+    const select = "SELECT id, voice_tts_engine, voice_openrouter_stt_model, voice_openrouter_tts_model, voice_openrouter_voice, voice_tts_format FROM agent_configs ORDER BY id";
+    const defaults = {
+      voice_openrouter_stt_model: "openai/whisper-1",
+      voice_openrouter_tts_model: "google/gemini-2.5-flash-tts",
+      voice_openrouter_voice: "Kore",
+      voice_tts_format: "mp3",
+    };
+    expect(db.prepare(select).all()).toEqual([
+      { id: "browser", voice_tts_engine: "browser", ...defaults },
+      { id: "gemini", voice_tts_engine: "gemini", ...defaults },
+      { id: "whisper", voice_tts_engine: "browser", ...defaults },
+    ]);
+    // A removed completion marker must re-run cleanly without changing the
+    // backfilled engine or any OpenRouter default.
+    db.prepare("DELETE FROM jarela_migrations WHERE id='3.8.4-openrouter-voice'").run();
+    runMigrations(db);
+    expect(db.prepare("SELECT id, voice_tts_engine FROM agent_configs ORDER BY id").all()).toEqual([
+      { id: "browser", voice_tts_engine: "browser" },
+      { id: "gemini", voice_tts_engine: "gemini" },
+      { id: "whisper", voice_tts_engine: "browser" },
+    ]);
+
+    // A fresh database gains the same defaults through the guarded ALTERs.
+    const fresh = database();
+    runMigrations(fresh);
+    fresh.prepare("INSERT INTO agent_configs (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)")
+      .run("default", "Default", "date", "date");
+    expect(fresh.prepare(
+      "SELECT voice_tts_engine, voice_openrouter_stt_model, voice_openrouter_tts_model, voice_openrouter_voice, voice_tts_format FROM agent_configs",
+    ).get()).toEqual({ voice_tts_engine: "gemini", ...defaults });
   });
 
   it("does not rerun an applied baseline", () => {
@@ -190,7 +232,7 @@ describe("versioned database migrations", () => {
     spy.mockRestore();
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='threads'").get()).toBeUndefined();
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
   });
 
   it("runs deferred encrypted data migration once, after the key is available", () => {
@@ -200,9 +242,9 @@ describe("versioned database migrations", () => {
     db.prepare("INSERT INTO model_configs (name, provider, model_id, params, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run("old-model", "test", "model", JSON.stringify({ api_key: "test-key", temperature: 0.5 }), "date", "date");
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations").all()).toHaveLength(7);
+    expect(db.prepare("SELECT id FROM jarela_migrations").all()).toHaveLength(8);
     runDeferredDataMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toHaveLength(9);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toHaveLength(10);
     const config = db.prepare("SELECT credential_id, params FROM model_configs WHERE name='old-model'").get();
     expect(config?.credential_id).toBe("model-test");
     expect(JSON.parse(decryptIfNeeded(String(config?.params)))).toEqual({ temperature: 0.5 });
@@ -258,6 +300,7 @@ describe("versioned database migrations", () => {
       { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },
     { id: "3.8.3-agent-dreaming" },
+    { id: "3.8.4-openrouter-voice" },
     ]);
     // The crypto migration committed independently and already encrypted
     // this row at rest, even though reshaping — which runs after it, and
@@ -287,6 +330,7 @@ describe("versioned database migrations", () => {
       { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },
     { id: "3.8.3-agent-dreaming" },
+    { id: "3.8.4-openrouter-voice" },
     ]);
     expect(String(db.prepare("SELECT spec FROM mcp_servers WHERE name='good-server'").get()?.spec))
       .toMatch(/^enc:v1:/);

@@ -56,6 +56,38 @@ describe("known-context-windows", () => {
   });
 });
 
+describe("OpenRouter namespaced limits", () => {
+  it("resolves known vendors through the upstream tables", () => {
+    expect(getKnownModelLimits("openrouter", "openai/gpt-4o")).toEqual({
+      context_length: 128_000,
+      max_output_tokens: 16_384,
+    });
+    expect(getKnownContextLength("openrouter", "google/gemini-2.5-pro")).toBe(1_048_576);
+    expect(getKnownContextLength("openrouter", "deepseek/deepseek-v4-pro")).toBe(1_000_000);
+    expect(getKnownMaxOutputTokens("openrouter", "openai/gpt-5")).toBe(128_000);
+  });
+
+  it("canonicalizes Claude dotted versions before matching", () => {
+    expect(getKnownContextLength("openrouter", "anthropic/claude-sonnet-4.6")).toBe(200_000);
+    expect(getKnownContextLength("openrouter", "anthropic/claude-opus-4.7")).toBe(1_000_000);
+    expect(getKnownContextLength("openrouter", "anthropic/claude-haiku-4.5")).toBe(200_000);
+    expect(getKnownContextLength("openrouter", "anthropic/claude-3.5-sonnet")).toBe(200_000);
+  });
+
+  it("strips :free/:batch variants and leading ~ markers", () => {
+    expect(getKnownContextLength("openrouter", "deepseek/deepseek-v4-pro:free")).toBe(1_000_000);
+    expect(getKnownContextLength("openrouter", "anthropic/claude-sonnet-4.6:batch")).toBe(200_000);
+    expect(getKnownContextLength("openrouter", "~anthropic/claude-opus-4.7")).toBe(1_000_000);
+  });
+
+  it("returns null for unknown vendors, unknown models, and non-namespaced ids", () => {
+    expect(getKnownModelLimits("openrouter", "mistralai/mistral-large-2411")).toBeNull();
+    expect(getKnownModelLimits("openrouter", "deepseek/deepseek-r1")).toBeNull();
+    expect(getKnownModelLimits("openrouter", "gpt-4o")).toBeNull();
+    expect(getKnownModelLimits("openrouter", "anthropic/")).toBeNull();
+  });
+});
+
 describe("stripSupersededLimits", () => {
   it("drops a context/output pair copied from a previous catalog snapshot", () => {
     expect(stripSupersededLimits("deepseek", "deepseek-v4-flash", {

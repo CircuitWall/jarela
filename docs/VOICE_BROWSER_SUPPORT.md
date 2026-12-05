@@ -15,7 +15,7 @@ checks at the bottom of this page.
 | Safari (macOS) | `webkitSpeechRecognition` | `speechSynthesis` | no `continuous` support; one utterance per session |
 | Safari (iOS / iPadOS, incl. PWA) | `webkitSpeechRecognition` | `speechSynthesis` | **user-gesture rule, see below** |
 | VS Code / Electron integrated browser | `SpeechRecognition` | `speechSynthesis` | voices often empty; device default is used |
-| Firefox | not supported | Gemini TTS only | no Web Speech recognition; read-aloud must not silently fail |
+| Firefox | not supported | server TTS only (Gemini/OpenRouter) | no Web Speech recognition; read-aloud must not silently fail |
 
 Voice engines (`agent_configs.voice_stt_engine`, ADR-0131) map to backends:
 
@@ -24,6 +24,12 @@ Voice engines (`agent_configs.voice_stt_engine`, ADR-0131) map to backends:
 | `browser` | Web Speech recognition in the page | device voices (`speechSynthesis`) |
 | `whisper` | Whisper tiny on the server | device voices (`speechSynthesis`) |
 | `gemini` | Gemini transcription (server) | Gemini TTS (audio element) |
+| `openrouter` | OpenRouter transcription (server) | set by `voice_tts_engine` |
+
+Reply read-aloud is chosen independently by `agent_configs.voice_tts_engine`
+(ADR-0148): `gemini`, `openrouter`, or `browser`. When that column is absent,
+the legacy mapping above is used. `browser` remains device-local; Gemini and
+OpenRouter return server audio (`audio/wav` or `audio/mpeg`).
 
 ## Platform quirks and the required mitigation
 
@@ -87,3 +93,6 @@ chat voice wiring:
    Screen, and again after locking/unlocking the phone.
 8. Firefox: dictation reports a clear message and read-aloud either uses Gemini
    or fails with a visible error — never silence.
+9. OpenRouter engine: selecting OpenRouter for dictation or read-aloud sends
+   through the configured OpenRouter integration; a missing key surfaces an
+   actionable error, and the other engines keep working.

@@ -30,7 +30,7 @@ const installer = createModelInstaller({
   downloadingMessage: "the Whisper model is downloading; voice input resumes when it finishes",
   failedMessage: (error) => `Whisper model download failed: ${error}`,
   disabledMessage: (env) =>
-    `the Whisper model is not installed and ${env}=0 disables downloading it; use an offline bundle or the Gemini engine`,
+    `the Whisper model is not installed and ${env}=0 disables downloading it; use an offline bundle, or the Gemini or OpenRouter engine`,
 });
 
 export function downloadedWhisperRoot(): string {

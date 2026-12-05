@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "feature": "openrouter-provider",
+  "title": "Add OpenRouter as a first-class OpenAI-compatible LLM provider",
+  "adrRequired": true,
+  "adr": "docs/adr/0147-openrouter-provider.md",
+  "integration": [
+    "npx vitest run lib/providers/openrouter.test.ts lib/providers/capabilities.test.ts lib/providers/known-context-windows.test.ts lib/providers/tool-limit.test.ts lib/health/probes.test.ts app/api/v1/providers components/tools/provider-grouping.test.tsx --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "OpenRouter is implemented as a built-in provider on the shared OpenAI-compatible adapter, not as an external plugin or a second transport.",
+      "evidence": "lib/providers/openrouter.test.ts exercises the shared chat/invoke/stream/tool/usage/abort paths and asserts OpenAI-only hosted search is not sent.",
+      "owner": "providers"
+    },
+    {
+      "decision": "The model catalog is exposed through the adapter's listModels(); the existing catalog route default path calls it, so no provider-specific route branch is added.",
+      "evidence": "app/api/v1/providers/[provider]/models/route.test.ts returns OpenRouter catalog rows from a mocked /models response.",
+      "owner": "providers"
+    },
+    {
+      "decision": "Namespaced OpenRouter model IDs delegate to upstream vendor capability and limit heuristics; unknown vendors remain conservative and live catalog facts override the static layer.",
+      "evidence": "lib/providers/capabilities.test.ts and lib/providers/known-context-windows.test.ts cover anthropic/openai/google/deepseek IDs, unknown vendors, and :free/:batch variants.",
+      "owner": "providers"
+    },
+    {
+      "decision": "The OpenRouter credential lives in the normal integration store and its health probe validates against /api/v1/auth/key; OPENROUTER_API_KEY is not added to the env-sync/subprocess allowlist.",
+      "evidence": "lib/stores/integrations.test.ts and lib/health/probes.test.ts assert the definition and probe; lib/env/allowlist.ts is unchanged.",
+      "owner": "stores"
+    },
+    {
+      "decision": "OpenRouter remains an aggregator comparison feed in pricing and is not added to EXPECTED_PROVIDERS or direct rate sources.",
+      "evidence": "lib/stores/pricing.ts is unchanged and continues to consume the separate aggregator snapshot section described by ADR-0100.",
+      "owner": "providers"
+    },
+    {
+      "decision": "The shared OpenAI-compatible stream parser emits exactly one terminal stop and maps OpenRouter reasoning deltas to thinking events.",
+      "evidence": "lib/providers/openai.test.ts covers a repeated finish_reason in the usage chunk and reasoning/reasoning_details deltas.",
+      "owner": "providers"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    ".env.example",
+    "docs/ARCHITECTURE.md",
+    "docs/EXTENDING.md",
+    "docs/adr/0147-openrouter-provider.md",
+    "docs/api.md",
+    "docs/feature-contracts/openrouter-provider.json",
+    "docs/index.md"
+  ],
+  "modules": [
+    {
+      "id": "providers",
+      "guide": "lib/providers/Agent.md",
+      "owns": [
+        "lib/providers/Agent.md",
+        "lib/providers/builtins.ts",
+        "lib/providers/capabilities.test.ts",
+        "lib/providers/capabilities.ts",
+        "lib/providers/credentials.ts",
+        "lib/providers/known-context-windows.test.ts",
+        "lib/providers/known-context-windows.ts",
+        "lib/providers/openai.test.ts",
+        "lib/providers/openai.ts",
+        "lib/providers/openrouter.test.ts",
+        "lib/providers/openrouter.ts",
+        "lib/providers/provider-integration-map.ts",
+        "lib/providers/tool-limit.test.ts",
+        "lib/providers/tool-limit.ts"
+      ],
+      "provides": [
+        {
+          "name": "openrouterProvider",
+          "file": "lib/providers/openrouter.ts",
+          "symbol": "openrouterProvider",
+          "semantics": "A ModelProvider for OpenRouter's OpenAI-compatible Chat Completions and embeddings APIs, with a public model catalog via listModels(); reached through getProvider()."
+        },
+        {
+          "name": "listOpenRouterModels",
+          "file": "lib/providers/openrouter.ts",
+          "symbol": "listOpenRouterModels",
+          "semantics": "Fetches and maps OpenRouter /models rows into ProviderCatalogModel[] without requiring an API key."
+        },
+        {
+          "name": "modelCapabilities",
+          "file": "lib/providers/capabilities.ts",
+          "symbol": "modelCapabilities",
+          "semantics": "Static capability heuristic for a saved provider/model pair; OpenRouter namespaced IDs delegate to upstream vendor heuristics and unknown vendors stay conservative."
+        },
+        {
+          "name": "getKnownModelLimits",
+          "file": "lib/providers/known-context-windows.ts",
+          "symbol": "getKnownModelLimits",
+          "semantics": "Static context/output fallback for a provider/model pair; resolves OpenRouter namespaced IDs and variants to upstream tables."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/providers/openrouter.test.ts lib/providers/capabilities.test.ts lib/providers/known-context-windows.test.ts lib/providers/tool-limit.test.ts lib/providers/openai.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/health/probes.test.ts",
+        "lib/health/runner.test.ts",
+        "lib/stores/integrations.test.ts",
+        "lib/stores/integrations.ts"
+      ],
+      "provides": [
+        {
+          "name": "openrouterIntegration",
+          "file": "lib/stores/integrations.ts",
+          "symbol": "INTEGRATIONS",
+          "semantics": "Adds the OpenRouter credential definition (api_key, llm category) and the /api/v1/auth/key bearer probe to the integration registry."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/integrations.test.ts lib/health/probes.test.ts lib/health/runner.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/models/ModelsPanel.test.tsx",
+        "components/models/ModelsPanel.tsx",
+        "components/models/ProviderLogo.tsx",
+        "components/models/model-editor/form-state.ts",
+        "components/setup/wizard/StepCredentials.test.tsx",
+        "components/setup/wizard/StepCredentials.tsx",
+        "components/tools/provider-grouping.ts"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run components/setup/wizard/StepCredentials.test.tsx components/models/ModelsPanel.test.tsx --pool=vmForks"
+      ]
+    },
+    {
+      "id": "catalog-api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/providers/[provider]/models/route.test.ts"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "openrouterProvider"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/providers --pool=vmForks"
+      ]
+    }
+  ]
+}

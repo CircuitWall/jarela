@@ -12,6 +12,7 @@ function isIntegrationConfigured(statuses: IntegrationStatus[], name: string): b
 export interface FeatureReadiness {
   selectedModelCaps: ModelCapabilities | null;
   hasGoogleIntegration: boolean;
+  hasOpenRouterIntegration: boolean;
   hasGeminiModel: boolean;
   hasEmbeddingsModel: boolean;
   voiceReady: boolean;
@@ -37,6 +38,9 @@ export function computeFeatureReadiness({
     : null;
 
   const hasGoogleIntegration = isIntegrationConfigured(integrations ?? [], "google");
+  // ADR-0148: the explicit TTS engine can be OpenRouter, so its key alone makes
+  // spoken replies work even without a Gemini model.
+  const hasOpenRouterIntegration = isIntegrationConfigured(integrations ?? [], "openrouter");
   const hasGeminiModel = models.some((model) => model.provider === "gemini") || selectedProvider === "gemini";
   const hasEmbeddingsModel = !!hasLocalEmbeddingModel
     || models.some((model) => providerLikelySupportsEmbeddings(model.provider))
@@ -45,9 +49,10 @@ export function computeFeatureReadiness({
   return {
     selectedModelCaps,
     hasGoogleIntegration,
+    hasOpenRouterIntegration,
     hasGeminiModel,
     hasEmbeddingsModel,
-    voiceReady: hasGoogleIntegration && hasGeminiModel,
+    voiceReady: (hasGoogleIntegration && hasGeminiModel) || hasOpenRouterIntegration,
     documentsReady: hasEmbeddingsModel,
   };
 }

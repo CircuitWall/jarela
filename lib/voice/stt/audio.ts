@@ -22,11 +22,11 @@ export function encodeWav(samples: Float32Array, sampleRate: number): Blob {
 
 export async function blobToWhisperWav(blob: Blob): Promise<Blob> {
   const Ctor = offlineCtor();
-  if (!Ctor) throw new Error("This browser cannot decode the recording locally. Choose the Gemini engine in the agent's voice settings.");
+  if (!Ctor) throw new Error("This browser cannot decode the recording locally. Choose the Gemini or OpenRouter engine in the agent's voice settings.");
   const context = new Ctor(1, 1, WHISPER_SAMPLE_RATE);
   let decoded: AudioBuffer;
   try { decoded = await context.decodeAudioData(await blob.arrayBuffer()); } catch {
-    throw new Error("Could not decode the recording for local transcription. Choose the Gemini engine in the agent's voice settings.");
+    throw new Error("Could not decode the recording for local transcription. Choose the Gemini or OpenRouter engine in the agent's voice settings.");
   }
   const channels = decoded.numberOfChannels;
   const length = decoded.length;

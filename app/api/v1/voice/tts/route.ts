@@ -1,13 +1,21 @@
-// Gemini TTS for a voice-enabled agent → WAV body; overrides are not persisted.
+// ADR-0148. Speaks a reply with the agent's selected server TTS engine and
+// returns playable audio in the engine's own content type; overrides are not
+// persisted. Browser voices are client-only, so they fall back to Gemini.
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAgentConfig } from "@/lib/stores/agent-configs";
-import { geminiTts, resolveGoogleApiKey } from "@/lib/voice/gemini";
+import { resolveProviderApiKey } from "@/lib/providers/credentials";
+import { resolveGoogleApiKey } from "@/lib/voice/gemini";
+import { normalizeSttEngine } from "@/lib/voice/stt/types";
+import { TTS_ENGINE_INFO, normalizeTtsFormat, resolveReplyTtsEngine } from "@/lib/voice/tts/engine";
+import { SERVER_TTS_ENGINES } from "@/lib/voice/tts/server-engines";
 import { errorResponse, notFoundResponse, validateBody } from "@/lib/api/responses";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
 const MAX_TEXT = 5000;
 const MAX_STYLE = 200;
+const GOOGLE_KEY_ERROR = 'Google API key not configured. Open Integrations → "Google AI (Gemini + Imagen)".';
+const OPENROUTER_KEY_ERROR = 'OpenRouter API key not configured. Open Integrations → "OpenRouter".';
 
 const BodySchema = z.object({
   agent_id: z.string().min(1, "agent_id is required"),
@@ -28,20 +36,31 @@ export async function POST(req: NextRequest) {
   if (!agent) return notFoundResponse(NOT_FOUND_ERRORS.AGENT_LEGACY);
   if (!agent.voice_enabled) return errorResponse("voice is not enabled for this agent");
 
-  const apiKey = resolveGoogleApiKey();
-  if (!apiKey) return errorResponse('Google API key not configured. Open Integrations → "Google AI (Gemini + Imagen)".');
+  const engine = resolveReplyTtsEngine(normalizeSttEngine(agent.voice_stt_engine), agent.voice_tts_engine);
+  const serverEngine = engine === "browser" ? "gemini" : engine;
+  const info = TTS_ENGINE_INFO[serverEngine];
+  const isOpenRouter = serverEngine === "openrouter";
+  const agentModel = isOpenRouter ? agent.voice_openrouter_tts_model : agent.voice_model;
+  const agentVoice = isOpenRouter ? agent.voice_openrouter_voice : agent.voice_name;
+  const model = parsed.model?.trim() || (agentModel ?? "").trim() || info.defaultModel || "";
+  const voice = parsed.voice_name?.trim() || (agentVoice ?? "").trim() || info.defaultVoice || "";
+  const format = isOpenRouter ? normalizeTtsFormat(agent.voice_tts_format) : "wav";
+
+  const apiKey = isOpenRouter ? resolveProviderApiKey("openrouter", {}) : resolveGoogleApiKey() ?? undefined;
+  if (!apiKey) return errorResponse(isOpenRouter ? OPENROUTER_KEY_ERROR : GOOGLE_KEY_ERROR);
 
   try {
-    const { wav } = await geminiTts({
-      apiKey,
-      model: parsed.model?.trim() || agent.voice_model || "gemini-2.5-flash-preview-tts",
-      voiceName: parsed.voice_name?.trim() || agent.voice_name || "Kore",
+    const { audio, mime } = await SERVER_TTS_ENGINES[serverEngine].synthesize({
       text,
       style: parsed.style?.trim() || undefined,
+      model,
+      voice,
+      format,
+      apiKey,
     });
-    return new NextResponse(new Uint8Array(wav), {
+    return new NextResponse(new Uint8Array(audio), {
       status: 200,
-      headers: { "Content-Type": "audio/wav", "Content-Length": String(wav.length), "Cache-Control": "no-store" },
+      headers: { "Content-Type": mime, "Content-Length": String(audio.length), "Cache-Control": "no-store" },
     });
   } catch (err) {
     return errorResponse(String(err instanceof Error ? err.message : err), 502);

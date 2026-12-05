@@ -47,10 +47,15 @@ describe("getEffectiveModelToolLimits", () => {
   });
 
   it("clamps a model tool cap to the OpenAI-compatible hard limit", () => {
-    for (const provider of ["openai", "github-copilot", "deepseek"]) {
+    for (const provider of ["openai", "github-copilot", "deepseek", "openrouter"]) {
       expect(getEffectiveModelToolLimits(provider, { max_tools: 2000 }).maxToolDefinitions).toBe(128);
       expect(getEffectiveModelToolLimits(provider, undefined).maxToolDefinitions).toBe(128);
     }
+  });
+
+  it("applies the 128-tool hard limit to openrouter", () => {
+    expect(getEffectiveModelToolLimits("openrouter", { max_tools: 64 }).maxToolDefinitions).toBe(64);
+    expect(getEffectiveProviderToolLimit("openrouter")).toBe(128);
   });
 
   it("applies a model bind budget below the global", () => {

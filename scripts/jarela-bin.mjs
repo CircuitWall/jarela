@@ -50,7 +50,7 @@ Environment:
                                  %LOCALAPPDATA%\\Jarela on Windows); also
                                  the source for jarela backup
   JARELA_RECURSION_LIMIT       — max LangGraph steps per run (default 200)
-  JARELA_VOICE_TIMEOUT_MS      — Gemini voice request timeout (default 60000)
+  JARELA_VOICE_TIMEOUT_MS      — provider voice (STT/TTS) request timeout (default 60000)
   JARELA_IMAGE_TIMEOUT_MS      — Gemini image request timeout (default 60000)
   JARELA_DISABLE_UPDATE_CHECK  — set to 1 to skip the npm update check
   JARELA_PREFLIGHT_OPTIMIZE_CLIENT

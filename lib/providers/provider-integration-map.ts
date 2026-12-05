@@ -12,6 +12,7 @@ export const PROVIDER_TO_INTEGRATION: Record<string, string> = {
   openai: "openai",
   gemini: "google",
   deepseek: "deepseek",
+  openrouter: "openrouter",
   cohere: "cohere",
   "github-copilot": "github-copilot",
 };

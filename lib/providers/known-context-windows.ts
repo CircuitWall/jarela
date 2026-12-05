@@ -96,6 +96,36 @@ function resolveCopilot(model_id: string): KnownModelLimits | null {
   return null;
 }
 
+// OpenRouter aggregates vendor models under namespaced ids (`vendor/model`,
+// optionally suffixed with a routing variant such as `:free` or `:batch`).
+// Resolve the vendor to the upstream static table so offline fallbacks still
+// work for proxied models.
+const OPENROUTER_VENDOR_TABLES: Record<string, Record<string, KnownModelLimits>> = {
+  anthropic: ANTHROPIC,
+  openai: OPENAI,
+  gemini: GEMINI,
+  google: GEMINI,
+  deepseek: DEEPSEEK,
+};
+
+function resolveOpenRouter(model_id: string): KnownModelLimits | null {
+  // `~vendor/model` is OpenRouter's stealth variant notation.
+  const normalized = model_id.trim().replace(/^~+/, "");
+  const slash = normalized.indexOf("/");
+  if (slash <= 0) return null;
+  const vendor = normalized.slice(0, slash).toLowerCase();
+  let model = normalized.slice(slash + 1).replace(/:[^/]*$/, "").toLowerCase();
+  if (!model) return null;
+  const table = Object.hasOwn(OPENROUTER_VENDOR_TABLES, vendor)
+    ? OPENROUTER_VENDOR_TABLES[vendor]
+    : undefined;
+  if (!table) return null;
+  // Claude ids use dotted versions in the OpenRouter catalog
+  // (`claude-sonnet-4.6`); the upstream table stores dashed versions.
+  if (table === ANTHROPIC) model = model.replace(/(\d)\.(\d)/g, "$1-$2");
+  return matchPrefix(table, model);
+}
+
 function matchPrefix(table: Record<string, KnownModelLimits>, id: string): KnownModelLimits | null {
   const lower = id.toLowerCase();
   const exact = table[lower];
@@ -114,6 +144,7 @@ function matchPrefix(table: Record<string, KnownModelLimits>, id: string): Known
 export function getKnownModelLimits(provider: string, model_id: string): KnownModelLimits | null {
   if (!provider || !model_id) return null;
   if (provider === "github-copilot") return resolveCopilot(model_id);
+  if (provider === "openrouter") return resolveOpenRouter(model_id);
   const table = Object.hasOwn(TABLES, provider) ? TABLES[provider] : undefined;
   return table ? matchPrefix(table, model_id) : null;
 }

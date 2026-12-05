@@ -9,6 +9,7 @@ const MIME: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
   ".svg": "image/svg+xml", ".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
   ".html": "text/html; charset=utf-8", ".json": "application/json",
+  ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg",
 };
 
 // Streams tool-produced files; fileAbsPath's strict name regex keeps it path-traversal safe.

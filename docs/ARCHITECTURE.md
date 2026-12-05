@@ -14,11 +14,11 @@ C4Container
       Container(routes, "API Routes", "Next.js Route Handlers", "REST + SSE endpoints under /api/v1")
       Container(agents, "Agent Runtime", "LangGraph + @langchain/*", "State-machine orchestration of LLM + tools; streams completions through providers")
       Container(advertisements, "Derived Agent Metadata", "lib/agents/advertisement-service + lib/stores", "Opt-in configured-model queue, encrypted fingerprints/state, bounded authorized catalog (Unreleased)")
-      Container(providers, "Provider Adapters", "lib/providers", "Per-vendor SDK glue (Anthropic, OpenAI, Gemini, DeepSeek, GitHub Copilot), the LangChain bridge (Cohere), and external .cjs plugins")
+      Container(providers, "Provider Adapters", "lib/providers", "Per-vendor SDK glue (Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, GitHub Copilot), the LangChain bridge (Cohere), and external .cjs plugins")
       Container(pricing, "Pricing and Model Updates", "lib/pricing + lib/stores/pricing + lib/stores/model-metadata", "Refreshes provider pricing, separate aggregator signals, and source-backed API model metadata")
       Container(embed, "Embeddings", "lib/embeddings", "Vector embedding generator for semantic memory recall")
       Container(docs, "Document RAG", "lib/documents (+ lib/documents/remote)", "Folder indexer + remote indexers for GitHub, Gmail, Outlook, iCloud, Jira, and Confluence; chunked + embedded into the documents tables; surfaced via documents_search (ADR-0024, ADR-0026, ADR-0029, ADR-0110)")
-      Container(voice, "Voice", "lib/voice", "Per-agent STT engines — Gemini multimodal, browser Web Speech API, or local Whisper tiny ONNX (ADR-0017, ADR-0131) — with hands-free pause/auto-end, a continuous conversation loop after spoken replies, and sentence-by-sentence reading of a reply that is still streaming, plus spoken replies that follow the engine: Gemini TTS for Gemini input and the generate_voice tool, device voices for Browser/Whisper input; reply-level tone directives never reach the visible message")
+      Container(voice, "Voice", "lib/voice", "Per-agent STT engines — Gemini multimodal, OpenRouter transcription, browser Web Speech API, or local Whisper tiny ONNX (ADR-0017, ADR-0131, ADR-0148) — and an explicit per-agent TTS engine (Gemini, OpenRouter, or device voices) behind one execution registry; hands-free pause/auto-end, a continuous conversation loop after spoken replies, sentence-by-sentence reading of a streaming reply, and tone directives that never reach the visible message")
       Container(mcp, "MCP Adapter", "@langchain/mcp-adapters", "Discovers & invokes external MCP tool servers")
       Container(sched, "Scheduler", "cron-parser", "Runs scheduled tasks + polls event-driven watchers; persists in DB (ADR-0022, ADR-0025, ADR-0027, ADR-0144)")
       Container(bridges, "Bridges", "lib/bridges", "Channel transports (WhatsApp/Baileys, Jarela system events, webhook events with callback replies) routed to agents through explicit bridge routes")
@@ -38,7 +38,7 @@ C4Container
     System_Ext(google, "Google GenAI", "Gemini (LLM + STT/TTS)")
     System_Ext(deepseek, "DeepSeek", "Chat completions + optional standalone Search/Fetch APIs")
     System_Ext(cohere, "Cohere", "Embeddings + text-only chat via the LangChain bridge")
-    System_Ext(openrouter, "OpenRouter", "Model route pricing catalog")
+    System_Ext(openrouter, "OpenRouter", "LLM provider, audio STT/TTS, and model route pricing catalog")
     System_Ext(litellm, "LiteLLM", "Model pricing catalog")
     System_Ext(mcps, "MCP Servers", "External tool providers (stdio / streamable HTTP)")
     System_Ext(mcpreg, "MCP Registry", "registry.modelcontextprotocol.io — discovery only (ADR-0014)")
@@ -95,10 +95,12 @@ C4Container
     Rel(providers, openai, "HTTPS")
     Rel(providers, google, "HTTPS")
     Rel(providers, deepseek, "HTTPS")
+    Rel(providers, openrouter, "HTTPS chat + embeddings")
     Rel(agents, deepseek, "HTTPS via web tools, only with separate DeepSeek Search & Fetch opt-in")
     Rel(agents, firecrawl, "HTTPS web search (optional)")
     Rel(routes, oauthproxy, "HTTPS token exchange for the bundled Gmail client")
-    Rel(voice, google, "HTTPS (Gemini STT/TTS); browser and Whisper engines skip it")
+    Rel(voice, google, "HTTPS (Gemini STT/TTS); browser, Whisper, and OpenRouter engines skip it")
+    Rel(voice, openrouter, "HTTPS (OpenRouter STT/TTS when selected)")
     Rel(embed, cohere, "HTTPS (embed)")
     Rel(mcp, mcps, "stdio / streamable HTTP")
     Rel(routes, mcpreg, "HTTPS (picker search)")
@@ -1023,8 +1025,9 @@ state. See [ADR-0106](adr/0106-on-demand-release-documentation.md).
 
 | Dependency | Purpose | Failure mode |
 |---|---|---|
-| Anthropic / OpenAI / Google / Cohere / DeepSeek / GitHub Copilot | LLM inference (Cohere via the LangChain bridge; DeepSeek also has optional Search/Fetch web tools) | Surface provider error to UI; allow model switch |
-| Google GenAI (Gemini) — STT + TTS endpoints | Gemini voice input engine (default), Gemini-engine spoken replies, and the `generate_voice` tool (ADR-0017, ADR-0131) | Gemini-engine input and Gemini spoken replies degrade; browser and Whisper input plus device-voice replies keep working |
+| Anthropic / OpenAI / Google / Cohere / DeepSeek / OpenRouter / GitHub Copilot | LLM inference (Cohere via the LangChain bridge; OpenRouter is an OpenAI-compatible aggregator; DeepSeek also has optional Search/Fetch web tools) | Surface provider error to UI; allow model switch |
+| Google GenAI (Gemini) — STT + TTS endpoints | Gemini voice input engine (default), Gemini-engine spoken replies, and the `generate_voice` tool when Gemini is selected (ADR-0017, ADR-0131, ADR-0148) | Gemini-engine input and Gemini spoken replies degrade; browser and Whisper input, device-voice replies, and OpenRouter engines keep working |
+| OpenRouter — `audio/transcriptions` and `audio/speech` | OpenRouter STT/TTS engines when the agent selects them (ADR-0148) | Selected OpenRouter input or output reports the provider error; other engines and chat continue |
 | Hugging Face model CDN (huggingface.co) | One-time hash-pinned download of the Whisper tiny model (ADR-0131) | Whisper input reports "not installed"; browser and Gemini engines keep working, chat continues |
 | MCP servers | External tools | Tool call returns error; agent can recover or skip |
 | Firecrawl (`api.firecrawl.dev`) | Default `web_search` engine; an API key is optional but rate-limited traffic needs one | Tool call returns the API error; agent can retry with a configured DeepSeek Search engine or skip |

@@ -4,7 +4,7 @@ import type { CatalogModel, Credential, IntegrationStatus, ModelConfig } from "@
 import { integrationNameForProvider } from "@/lib/providers/provider-integration-map";
 import type { ProbeResult, ShrinkPending } from "./useModelEditorForm";
 
-const FALLBACK_PROVIDERS = ["anthropic", "openai", "github-copilot", "deepseek", "gemini", "langchain"];
+const FALLBACK_PROVIDERS = ["anthropic", "openai", "github-copilot", "deepseek", "gemini", "langchain", "openrouter"];
 
 export function useIdentityState(model: ModelConfig | undefined, initialProvider?: string) {
   const isEdit = !!model;

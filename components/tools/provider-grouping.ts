@@ -24,6 +24,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   discord: "Discord",
   anthropic: "Anthropic",
   openai: "OpenAI",
+  openrouter: "OpenRouter",
   cohere: "Cohere",
   perplexity: "Perplexity",
   mistral: "Mistral",

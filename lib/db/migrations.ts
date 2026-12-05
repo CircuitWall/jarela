@@ -151,6 +151,34 @@ const SCHEMA_MIGRATIONS: readonly Migration[] = [{
     db.exec("ALTER TABLE bridge_routes_multi_route RENAME TO bridge_routes");
     db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_routes_bridge ON bridge_routes(bridge_id)");
   },
+}, {
+  // ADR-0148. Voice *output* becomes an explicit engine (`gemini`, `browser`,
+  // `openrouter`) with dedicated OpenRouter STT/TTS fields, so the Gemini
+  // identifiers in voice_model/voice_name/voice_stt_model never reach
+  // OpenRouter. Existing agents keep their behavior: the new engine defaults
+  // to Gemini, and rows already on the browser/whisper speech path are
+  // backfilled to the browser engine. Guards make a re-run a no-op.
+  id: "3.8.4-openrouter-voice",
+  apply(db) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info('agent_configs')").all();
+    const has = (name: string) => columns.some((column) => column.name === name);
+    if (!has("voice_tts_engine")) {
+      db.exec("ALTER TABLE agent_configs ADD COLUMN voice_tts_engine TEXT NOT NULL DEFAULT 'gemini'");
+    }
+    if (!has("voice_openrouter_stt_model")) {
+      db.exec("ALTER TABLE agent_configs ADD COLUMN voice_openrouter_stt_model TEXT NOT NULL DEFAULT 'openai/whisper-1'");
+    }
+    if (!has("voice_openrouter_tts_model")) {
+      db.exec("ALTER TABLE agent_configs ADD COLUMN voice_openrouter_tts_model TEXT NOT NULL DEFAULT 'google/gemini-2.5-flash-tts'");
+    }
+    if (!has("voice_openrouter_voice")) {
+      db.exec("ALTER TABLE agent_configs ADD COLUMN voice_openrouter_voice TEXT NOT NULL DEFAULT 'Kore'");
+    }
+    if (!has("voice_tts_format")) {
+      db.exec("ALTER TABLE agent_configs ADD COLUMN voice_tts_format TEXT NOT NULL DEFAULT 'mp3'");
+    }
+    db.exec("UPDATE agent_configs SET voice_tts_engine='browser' WHERE voice_stt_engine IN ('browser','whisper')");
+  },
 }];
 // Encryption commits as its own migration, separate from credential
 // reshaping below. Reshaping reads already-encrypted `memory_store` rows

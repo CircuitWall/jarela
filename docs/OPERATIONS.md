@@ -177,11 +177,15 @@ are labeled and cannot be newly selected. Each change saves immediately for
 that agent across conversations, preserving other settings. Saving and failure
 states are shown explicitly. Model/strategy changes affect new runs, not a
 reply already in progress. Voice input is hands-free: a short silence pauses
-the capture and a longer one sends the turn. Spoken replies follow the speech
-engine — Gemini input uses Gemini TTS and needs the Google AI integration,
-while Browser and Whisper input use the device's built-in voices, with a
-per-agent device voice picker and a small tone vocabulary (calm, warm,
-reassuring, serious, whisper, excited, slow) approximated as rate/pitch/volume.
+the capture and a longer one sends the turn. Reply read-aloud is chosen by the
+agent's **TTS engine** setting: Gemini TTS (Google AI integration), OpenRouter
+TTS (OpenRouter integration), or the device's built-in voices. When that
+setting is absent, the legacy mapping applies — Gemini input uses Gemini TTS,
+while Browser and Whisper input use the device's built-in voices. The device
+path has a per-agent voice picker and a small tone vocabulary (calm, warm,
+reassuring, serious, whisper, excited, slow) approximated as rate/pitch/volume;
+Gemini and OpenRouter receive the tone note through their own style/instruction
+mechanisms where supported.
 Turns that
 arrived as speech are marked so replies favor prose over tables and code, and
 a spoken reply continues the exchange hands-free: when it finishes — or the

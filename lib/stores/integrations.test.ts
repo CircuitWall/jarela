@@ -73,6 +73,7 @@ describe("integrations store (credentials-backed)", () => {
       },
     },
     { name: "google", value: { api_key: "AIza-roundtrip" } },
+    { name: "openrouter", value: { api_key: "sk-or-v1-roundtrip" } },
     { name: "openai-codex", value: { cli_path: "codex" } },
     { name: "github", value: { token: "ghp_roundtrip" } },
     { name: "atlassian", value: { url: "https://r.atlassian.net", email: "r@r.io", api_token: "ATATT-roundtrip" } },
@@ -90,6 +91,31 @@ describe("integrations store (credentials-backed)", () => {
       expect(raw).toEqual(f.value);
     });
   }
+
+  it("defines OpenRouter as an LLM integration focused on a single API key", () => {
+    const def = INTEGRATIONS.openrouter;
+    expect(def.label).toBe("OpenRouter");
+    expect(def.category).toBe("llm");
+    expect(def.fields).toEqual([
+      { key: "api_key", label: "API key", placeholder: "sk-or-v1-…", secret: true, required: true },
+    ]);
+    expect(def.description).toMatch(/chat, embedding, speech, and image models/i);
+    expect(def.description).toContain("openrouter.ai → Keys");
+  });
+
+  it("validates OpenRouter keys against /api/v1/auth/key with bearer auth and an env fallback", () => {
+    const probe = INTEGRATIONS.openrouter.probe;
+    expect(probe.endpoint).toBe("https://openrouter.ai/api/v1/auth/key");
+    expect(probe.credentialField).toBe("api_key");
+    expect(probe.auth).toEqual({ type: "bearer" });
+    expect(probe.env).toBe("OPENROUTER_API_KEY");
+    expect(probe.responseDetails).toEqual({
+      label: { path: "data.label" },
+      limit: { path: "data.limit" },
+      usage: { path: "data.usage" },
+      is_free_tier: { path: "data.is_free_tier" },
+    });
+  });
 
   it("returns SECRET_MASK on getIntegrationStatus for secret fields", () => {
     saveIntegration("atlassian", { url: "https://a.atlassian.net", email: "a@a", api_token: "ATATT-secret" });
