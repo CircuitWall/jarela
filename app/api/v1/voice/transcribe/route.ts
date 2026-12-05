@@ -95,6 +95,8 @@ export async function POST(req: NextRequest) {
       return errorJson({ error: err.message, engine, model: getWhisperModelStatus() }, { status: 409 });
     }
     if (err instanceof RuntimePackageUnavailableError) return errorResponse(err.message, 503);
-    return errorResponse(String(err instanceof Error ? err.message : err), 502);
+    const message = String(err instanceof Error ? err.message : err);
+    console.warn(`[voice/transcribe] agent=${agentId} engine=${engine} failed: ${message}`);
+    return errorResponse(message, 502);
   }
 }

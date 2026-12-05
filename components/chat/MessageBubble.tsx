@@ -15,6 +15,7 @@ import { useAppContext } from "@/contexts/AppContext";
 import { parseHref } from "@/lib/ui/navigate";
 import { formatRoutingDecisionSummary, formatRoutingDuration, humanizeRouteClass } from "@/lib/ui/routing-decision";
 import { pushToast } from "@/lib/ui/toasts";
+import { pushErrorToast } from "@/lib/ui/error-report";
 import { parseBridgePrompt, type BridgePromptContext } from "@/lib/bridges/message-role";
 import { parseExtensionTurn, type ExtensionTurnContext } from "@/lib/api/extension-turn-prompt";
 import { errorMessage } from "@/lib/utils/error";
@@ -928,7 +929,7 @@ function toggleBrowserSession(session: BrowserSpeechSession, playing: boolean): 
 }
 
 /** Starts a fresh OS-voice clip. False when this browser cannot synthesize. */
-function startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef, setAudioState, setAudioError }: {
+function startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef, setAudioState, setAudioError, reportError }: {
   speakable: string;
   style: string | null;
   voice: string | null;
@@ -937,6 +938,7 @@ function startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef
   sessionRef: { current: BrowserSpeechSession | null };
   setAudioState: (state: AudioPlaybackState) => void;
   setAudioError: (error: string | null) => void;
+  reportError: (error: string) => void;
 }): boolean {
   setAudioError(null);
   setAudioState("loading");
@@ -951,6 +953,7 @@ function startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef
       sessionRef.current = null;
       setAudioError(error);
       setAudioState("error");
+      reportError(error);
       if (messageId) notifyVoiceSpeechFailed(messageId);
     },
   }, { voice, style });
@@ -1013,12 +1016,26 @@ function useMessageVoice({ isUser, agentConfig, message, streaming, messageId }:
 
   useEffect(() => () => releaseAudio(), [releaseAudio]);
 
+  const reportVoiceError = useCallback((err: unknown) => {
+    const message = errorMessage(err);
+    setAudioError(message);
+    setAudioState("error");
+    pushErrorToast({
+      title: "Could not play the reply aloud",
+      summary: message,
+      error: message,
+      context: {
+        panel: "chat",
+        action: "message_voice",
+        message_id: messageId ?? undefined,
+        agent_id: agentConfig?.id,
+      },
+    });
+  }, [messageId, agentConfig?.id]);
+
   const speak = useCallback(async (auto = false) => {
     if (!voiceEnabled || !agentConfig || streaming) return;
-    const fail = (err: unknown) => {
-      setAudioError(errorMessage(err));
-      setAudioState("error");
-    };
+    const fail = reportVoiceError;
     // `[[tone: …]]` steers delivery as the TTS style; browser voices ignore it.
     const { text: speakable, style } = parseVoiceDirectives(ttsAbleText);
     if (!speakable.trim()) {
@@ -1034,7 +1051,7 @@ function useMessageVoice({ isUser, agentConfig, message, streaming, messageId }:
         return;
       }
       const voice = agentConfig.voice_browser_voice ?? null;
-      if (startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef: browserSpeechRef, setAudioState, setAudioError })) return;
+      if (startBrowserClip({ speakable, style, voice, auto, messageId, sessionRef: browserSpeechRef, setAudioState, setAudioError, reportError: reportVoiceError })) return;
       // No speech synthesis in this browser: fall through to server TTS, which
       // resolves a browser agent to Gemini (browser voices are client-only).
     }
@@ -1062,8 +1079,7 @@ function useMessageVoice({ isUser, agentConfig, message, streaming, messageId }:
       };
       audio.onpause = () => setAudioState((s) => (s === "playing" ? "paused" : s));
       audio.onerror = () => {
-        setAudioState("error");
-        setAudioError("playback failed");
+        reportVoiceError(new Error("The browser could not play the generated audio."));
         if (messageId) notifyVoiceSpeechFailed(messageId);
       };
       audioRef.current = audio;
@@ -1082,7 +1098,7 @@ function useMessageVoice({ isUser, agentConfig, message, streaming, messageId }:
         else endVoiceConversation();
       }
     }
-  }, [voiceEnabled, agentConfig, streaming, ttsAbleText, audioState, ttsEngine, messageId]);
+  }, [voiceEnabled, agentConfig, streaming, ttsAbleText, audioState, ttsEngine, messageId, reportVoiceError]);
 
   useEffect(() => {
     // A request arriving during the finalize frame stays parked and is consumed here.
