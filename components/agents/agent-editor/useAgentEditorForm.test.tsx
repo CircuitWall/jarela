@@ -152,8 +152,8 @@ describe("agent usage profile defaults", () => {
   });
 });
 
-function VoiceEditor() {
-  const form = useAgentEditorForm(undefined);
+function VoiceEditor({ agent }: { agent?: AgentConfig } = {}) {
+  const form = useAgentEditorForm(agent);
   return (
     <VoiceFields
       form={form}
@@ -208,29 +208,37 @@ describe("agent voice engine settings", () => {
   });
 
   it("edits the explicit TTS engine and OpenRouter fields in the editor", () => {
-    render(<VoiceEditor />);
-    const tts = screen.getByRole("combobox", { name: "Text-to-speech engine" }) as HTMLSelectElement;
-    expect(tts.value).toBe("gemini");
-    expect(screen.queryByLabelText("OpenRouter TTS model")).toBeNull();
+    render(<VoiceEditor agent={{
+      voice_enabled: true,
+      voice_tts_engine: "openrouter",
+      voice_openrouter_tts_model: "openai/gpt-4o-mini-tts",
+      voice_openrouter_voice: "Ash",
+      voice_tts_format: "wav",
+    } as AgentConfig} />);
 
-    fireEvent.change(tts, { target: { value: "openrouter" } });
-
-    expect((screen.getByLabelText("OpenRouter TTS model") as HTMLInputElement).value)
-      .toBe("google/gemini-2.5-flash-tts");
-    expect((screen.getByLabelText("OpenRouter voice") as HTMLInputElement).value).toBe("Kore");
-    expect((screen.getByLabelText("Audio format") as HTMLSelectElement).value).toBe("mp3");
+    const tts = screen.getByRole("combobox", { name: "Text-to-speech" }) as HTMLSelectElement;
+    expect(tts.value).toBe("openrouter:openai/gpt-4o-mini-tts");
+    expect((screen.getByRole("combobox", { name: "Voice" }) as HTMLSelectElement).value).toBe("Ash");
+    expect((screen.getByRole("combobox", { name: "Audio format" }) as HTMLSelectElement).value).toBe("wav");
     expect(screen.getByText(/OpenRouter spoken replies need the OpenRouter integration/)).toBeTruthy();
+
+    fireEvent.change(tts, { target: { value: "browser" } });
+    expect(tts.value).toBe("browser");
+    expect(screen.queryByRole("combobox", { name: "Audio format" })).toBeNull();
   });
 
-  it("shows the OpenRouter transcription model for OpenRouter input", () => {
-    render(<VoiceEditor />);
-    expect(screen.queryByLabelText("OpenRouter transcription model")).toBeNull();
+  it("shows the saved OpenRouter transcription model for OpenRouter input", () => {
+    render(<VoiceEditor agent={{
+      voice_enabled: true,
+      voice_stt_engine: "openrouter",
+      voice_openrouter_stt_model: "openai/whisper-1",
+    } as AgentConfig} />);
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Speech recognition engine" }), {
-      target: { value: "openrouter" },
-    });
+    const stt = screen.getByRole("combobox", { name: "Speech recognition" }) as HTMLSelectElement;
+    expect(stt.value).toBe("openrouter:openai/whisper-1");
+    expect(screen.getByRole("option", { name: "openai/whisper-1 — openai/whisper-1 (saved)" })).toBeTruthy();
 
-    expect((screen.getByLabelText("OpenRouter transcription model") as HTMLInputElement).value)
-      .toBe("openai/whisper-1");
+    fireEvent.change(stt, { target: { value: "browser" } });
+    expect(stt.value).toBe("browser");
   });
 });
