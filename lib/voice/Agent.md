@@ -89,13 +89,15 @@ files route's MIME map in sync.
 
 ### 7. Model discovery
 
-OpenRouter audio catalogs are served by
-[app/api/v1/voice/openrouter/models](../../app/api/v1/voice/openrouter/models/route.ts)
-(`?kind=transcriptions|speech`, cached per kind). The agent editor consumes
-them through `api.voice.openrouterModels` and renders the same `{ id, label }`
-option shape as the Gemini constants. Speech models that report only raw PCM
-are hidden; saved/custom values remain selectable. Keep discovery calls in the
-typed client, not in components.
+The agent editor loads `/api/v1/voice/models?kind=stt|tts`
+([route](../../app/api/v1/voice/models/route.ts)), which merges Gemini's
+curated TTS/STT rows with OpenRouter's public audio catalogs from
+[audio-catalog.ts](./openrouter/audio-catalog.ts). The provider-specific
+`/api/v1/voice/openrouter/models` route remains for provider-only consumers.
+Both use the same `{ id, label, voices, formats }` row shape as the Gemini
+constants. Speech models that report only raw PCM are hidden; saved/custom
+values remain selectable. Keep discovery calls in the typed client, not in
+components.
 
 ## Anti-patterns
 

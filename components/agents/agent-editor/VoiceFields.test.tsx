@@ -5,14 +5,14 @@ import { AppProvider } from "@/contexts/AppContext";
 import type { AgentEditorForm } from "./useAgentEditorForm";
 import { VoiceFields } from "./VoiceFields";
 
-const catalogs = vi.hoisted(() => ({ openrouterModels: vi.fn() }));
+const catalogs = vi.hoisted(() => ({ voiceModels: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/client")>();
   return {
     ...actual,
     api: {
       ...actual.api,
-      voice: { openrouterModels: catalogs.openrouterModels },
+      voice: { models: catalogs.voiceModels },
     },
   };
 });
@@ -49,19 +49,32 @@ function form(overrides: Partial<AgentEditorForm> = {}): AgentEditorForm {
 }
 
 beforeEach(() => {
-  catalogs.openrouterModels.mockReset().mockImplementation(async (kind: string) => {
-    if (kind === "transcriptions") {
+  catalogs.voiceModels.mockReset().mockImplementation(async (kind: string) => {
+    if (kind === "stt") {
       return {
-        models: [{ id: "openai/whisper-1", label: "OpenAI: Whisper 1", voices: [], formats: [] }],
+        models: [
+          { provider: "gemini", id: "gemini-2.5-flash", label: "Flash (fast, multilingual)", voices: [], formats: [] },
+          { provider: "openrouter", id: "openai/whisper-1", label: "OpenAI: Whisper 1", voices: [], formats: [] },
+        ],
       };
     }
     return {
-      models: [{
-        id: "google/gemini-2.5-flash-tts",
-        label: "Google: Gemini 2.5 Flash TTS",
-        voices: [{ id: "Kore", label: "Kore" }, { id: "Puck", label: "Puck" }],
-        formats: ["wav"],
-      }],
+      models: [
+        {
+          provider: "gemini",
+          id: "gemini-2.5-flash-preview-tts",
+          label: "Flash TTS (fast, cheap)",
+          voices: [{ id: "Kore", label: "Kore · firm" }, { id: "Puck", label: "Puck · upbeat" }],
+          formats: ["wav"],
+        },
+        {
+          provider: "openrouter",
+          id: "google/gemini-2.5-flash-tts",
+          label: "Google: Gemini 2.5 Flash TTS",
+          voices: [{ id: "Kore", label: "Kore" }, { id: "Puck", label: "Puck" }],
+          formats: ["wav"],
+        },
+      ],
     };
   });
 });
@@ -81,20 +94,20 @@ describe("VoiceFields OpenRouter catalogs", () => {
       </AppProvider>,
     );
 
-    await waitFor(() => expect(catalogs.openrouterModels).toHaveBeenCalledWith("transcriptions"));
-    expect(catalogs.openrouterModels).toHaveBeenCalledWith("speech");
+    await waitFor(() => expect(catalogs.voiceModels).toHaveBeenCalledWith("stt"));
+    expect(catalogs.voiceModels).toHaveBeenCalledWith("tts");
 
     expect(await screen.findByRole("option", { name: "openai/whisper-1 — OpenAI: Whisper 1" })).toBeTruthy();
     expect(await screen.findByRole("option", { name: "google/gemini-2.5-flash-tts — Google: Gemini 2.5 Flash TTS" })).toBeTruthy();
-    expect(await screen.findByRole("option", { name: "Kore — Kore" })).toBeTruthy();
-    expect(screen.getByRole("option", { name: "Puck — Puck" })).toBeTruthy();
+    expect(await screen.findByRole("option", { name: "Kore" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Puck" })).toBeTruthy();
     // Gemini TTS over OpenRouter supports wav, not the stored mp3 default.
     await waitFor(() => expect(f.setVoiceTtsFormat).toHaveBeenCalledWith("wav"));
   });
 
   it("keeps the saved model selectable when discovery omits it", async () => {
-    catalogs.openrouterModels.mockResolvedValue({
-      models: [{ id: "openai/whisper-1", label: "OpenAI: Whisper 1", voices: [], formats: [] }],
+    catalogs.voiceModels.mockResolvedValue({
+      models: [{ provider: "gemini", id: "gemini-2.5-flash", label: "Flash (fast, multilingual)", voices: [], formats: [] }],
     });
 
     render(

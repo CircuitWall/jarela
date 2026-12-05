@@ -5,15 +5,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Select } from "@/components/ui/Select";
 import { api } from "@/api/client";
 import {
-  GEMINI_STT_MODELS,
-  GEMINI_TTS_MODELS,
   GEMINI_VOICES,
   withSavedOption,
-  type VoiceCatalogModel,
+  type VoiceProviderModel,
 } from "@/lib/voice/constants";
 import { isBrowserVoiceMissing, listBrowserVoices, type BrowserVoiceOption } from "@/lib/voice/tts/browser-voice";
-import { STT_ENGINES, sttEngineLabel, type SttEngine } from "@/lib/voice/stt/types";
-import { TTS_ENGINES, TTS_ENGINE_INFO, type TtsEngine, type VoiceTtsFormat } from "@/lib/voice/tts/engine";
+import { STT_ENGINE_INFO } from "@/lib/voice/stt/types";
+import { TTS_ENGINE_INFO, type VoiceTtsFormat } from "@/lib/voice/tts/engine";
 import { useAppContext } from "@/contexts/AppContext";
 import { computeFeatureReadiness } from "@/lib/ui/feature-readiness";
 import { errorMessage } from "@/lib/utils/error";
@@ -80,27 +78,121 @@ function VoiceSelect({ label, value, onChange, disabled, children }: {
 
 function VoicePickers({ form }: { form: AgentEditorForm }) {
   const disabled = !form.voiceEnabled;
-  const stt = useOpenRouterModels(form.voiceEnabled && form.voiceSttEngine === "openrouter", "transcriptions");
-  const tts = useOpenRouterModels(form.voiceEnabled && form.voiceTtsEngine === "openrouter", "speech");
-  const sttOptions = withSavedOption(stt.models, form.voiceOpenrouterSttModel);
-  const ttsOptions = withSavedOption(tts.models, form.voiceOpenrouterTtsModel);
-  const selectedTts = tts.models.find((model) => model.id === form.voiceOpenrouterTtsModel);
-  const voiceOptions = withSavedOption(selectedTts?.voices ?? [], form.voiceOpenrouterVoice);
-  const formatOptions = selectedTts?.formats.length ? selectedTts.formats : (["mp3", "wav"] as const);
-  const catalogError = stt.error ?? tts.error;
+  const sttCatalog = useVoiceCatalog(form.voiceEnabled, "stt");
+  const ttsCatalog = useVoiceCatalog(form.voiceEnabled, "tts");
 
-  // A model can support only some response formats (Gemini TTS is wav-only,
-  // some free models are pcm-only). Keep the form on a playable format.
+  const sttValue = form.voiceSttEngine === "gemini"
+    ? `gemini:${form.voiceSttModel}`
+    : form.voiceSttEngine === "openrouter"
+      ? `openrouter:${form.voiceOpenrouterSttModel}`
+      : form.voiceSttEngine;
+  const geminiStt = providerOptions(sttCatalog.models, "gemini", form.voiceSttEngine === "gemini" ? form.voiceSttModel : null);
+  const openrouterStt = providerOptions(sttCatalog.models, "openrouter", form.voiceSttEngine === "openrouter" ? form.voiceOpenrouterSttModel : null);
+  const catalogError = sttCatalog.error;
+
+  function onSttChange(value: string): void {
+    if (value === "browser" || value === "whisper") {
+      form.setVoiceSttEngine(value);
+      return;
+    }
+    const [provider, ...rest] = value.split(":");
+    const model = rest.join(":");
+    if (provider === "gemini") {
+      form.setVoiceSttEngine("gemini");
+      form.setVoiceSttModel(model);
+    } else if (provider === "openrouter") {
+      form.setVoiceSttEngine("openrouter");
+      form.setVoiceOpenrouterSttModel(model);
+    }
+  }
+
+  return (
+    <>
+      <VoiceSelect label="Speech recognition" value={sttValue} onChange={onSttChange} disabled={disabled}>
+        <option value="browser">{STT_ENGINE_INFO.browser.label}</option>
+        <option value="whisper">{STT_ENGINE_INFO.whisper.label}</option>
+        <optgroup label="Gemini">
+          {geminiStt.map((model) => (
+            <option key={`gemini:${model.id}`} value={`gemini:${model.id}`}>{model.id} — {model.label}</option>
+          ))}
+        </optgroup>
+        <optgroup label="OpenRouter">
+          {openrouterStt.map((model) => (
+            <option key={`openrouter:${model.id}`} value={`openrouter:${model.id}`}>{model.id} — {model.label}</option>
+          ))}
+        </optgroup>
+      </VoiceSelect>
+      <p className="text-[11px] text-fg-faint">
+        Browser: free and instant, but Chromium/Safari only and weaker on technical terms.
+        Chrome and Edge may send audio to the browser vendor&apos;s speech service.
+        Whisper: runs locally on this machine after a one-time ~45 MB model download.
+        Gemini and OpenRouter models send audio to the selected provider and need that
+        provider&apos;s integration.
+      </p>
+      {form.voiceEnabled && form.voiceSttEngine === "whisper" && <WhisperModelPanel />}
+      {catalogError && (
+        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+          Some models could not be discovered: {catalogError}. Saved choices remain selectable.
+        </p>
+      )}
+
+      <TextToSpeechPicker form={form} catalog={ttsCatalog} disabled={disabled} />
+      <Checkbox checked={form.voiceAutoSpeak} onChange={(e) => form.setVoiceAutoSpeak(e.target.checked)} disabled={disabled}>
+        <span className="text-xs text-fg-subtle">Auto-speak reply when I send a voice message</span>
+      </Checkbox>
+    </>
+  );
+}
+
+/** Text-to-speech model, voice, and format controls. */
+function TextToSpeechPicker({ form, catalog, disabled }: {
+  form: AgentEditorForm;
+  catalog: { models: VoiceProviderModel[]; error: string | null };
+  disabled: boolean;
+}) {
+  const value = form.voiceTtsEngine === "gemini"
+    ? `gemini:${form.voiceModel}`
+    : form.voiceTtsEngine === "openrouter"
+      ? `openrouter:${form.voiceOpenrouterTtsModel}`
+      : "browser";
+  const gemini = providerOptions(catalog.models, "gemini", form.voiceTtsEngine === "gemini" ? form.voiceModel : null);
+  const openrouter = providerOptions(catalog.models, "openrouter", form.voiceTtsEngine === "openrouter" ? form.voiceOpenrouterTtsModel : null);
+  const selectedOpenRouter = catalog.models.find(
+    (model) => model.provider === "openrouter" && model.id === form.voiceOpenrouterTtsModel,
+  );
+  const selectedGemini = catalog.models.find(
+    (model) => model.provider === "gemini" && model.id === form.voiceModel,
+  );
+  const selectedVoices = form.voiceTtsEngine === "openrouter"
+    ? selectedOpenRouter?.voices ?? []
+    : selectedGemini?.voices ?? GEMINI_VOICES;
+  const voiceOptions = withSavedOption(
+    selectedVoices,
+    form.voiceTtsEngine === "openrouter" ? form.voiceOpenrouterVoice : form.voiceName,
+  );
+  const formatOptions = form.voiceTtsEngine === "openrouter" && selectedOpenRouter?.formats.length
+    ? selectedOpenRouter.formats
+    : (["mp3", "wav"] as const);
+
   useEffect(() => {
     if (!form.voiceEnabled || form.voiceTtsEngine !== "openrouter") return;
-    const selected = tts.models.find((model) => model.id === form.voiceOpenrouterTtsModel);
-    if (!selected || selected.formats.length === 0) return;
-    if (!selected.formats.includes(form.voiceTtsFormat)) form.setVoiceTtsFormat(selected.formats[0]);
-  }, [form, form.voiceEnabled, form.voiceTtsEngine, form.voiceOpenrouterTtsModel, form.voiceTtsFormat, tts.models]);
+    if (!selectedOpenRouter || selectedOpenRouter.formats.length === 0) return;
+    if (!selectedOpenRouter.formats.includes(form.voiceTtsFormat)) {
+      form.setVoiceTtsFormat(selectedOpenRouter.formats[0]);
+    }
+  }, [form, form.voiceEnabled, form.voiceTtsEngine, form.voiceTtsFormat, selectedOpenRouter]);
 
-  function onOpenRouterTtsModelChange(id: string): void {
+  useEffect(() => {
+    if (!form.voiceEnabled || form.voiceTtsEngine !== "openrouter") return;
+    if (!selectedOpenRouter || selectedOpenRouter.voices.length === 0) return;
+    if (!selectedOpenRouter.voices.some((voice) => voice.id === form.voiceOpenrouterVoice)) {
+      form.setVoiceOpenrouterVoice(selectedOpenRouter.voices[0].id);
+    }
+  }, [form, form.voiceEnabled, form.voiceTtsEngine, form.voiceOpenrouterVoice, selectedOpenRouter]);
+
+  function setOpenRouterModel(id: string): void {
     form.setVoiceOpenrouterTtsModel(id);
-    const selected = tts.models.find((model) => model.id === id);
+    const selected = catalog.models.find((model) => model.provider === "openrouter" && model.id === id);
     if (!selected) return;
     if (selected.voices.length > 0 && !selected.voices.some((voice) => voice.id === form.voiceOpenrouterVoice)) {
       form.setVoiceOpenrouterVoice(selected.voices[0].id);
@@ -110,74 +202,53 @@ function VoicePickers({ form }: { form: AgentEditorForm }) {
     }
   }
 
+  function onChange(next: string): void {
+    if (next === "browser") {
+      form.setVoiceTtsEngine("browser");
+      return;
+    }
+    const [provider, ...rest] = next.split(":");
+    const model = rest.join(":");
+    if (provider === "gemini") {
+      form.setVoiceTtsEngine("gemini");
+      form.setVoiceModel(model);
+    } else if (provider === "openrouter") {
+      form.setVoiceTtsEngine("openrouter");
+      setOpenRouterModel(model);
+    }
+  }
+
   return (
     <>
-      <VoiceSelect
-        label="Speech recognition engine"
-        value={form.voiceSttEngine}
-        onChange={(v) => form.setVoiceSttEngine(v as SttEngine)}
-        disabled={disabled}
-      >
-        {STT_ENGINES.map((engine) => <option key={engine} value={engine}>{sttEngineLabel(engine)}</option>)}
+      <VoiceSelect label="Text-to-speech" value={value} onChange={onChange} disabled={disabled}>
+        <option value="browser">{TTS_ENGINE_INFO.browser.label}</option>
+        <optgroup label="Gemini">
+          {gemini.map((model) => (
+            <option key={`gemini:${model.id}`} value={`gemini:${model.id}`}>{model.id} — {model.label}</option>
+          ))}
+        </optgroup>
+        <optgroup label="OpenRouter">
+          {openrouter.map((model) => (
+            <option key={`openrouter:${model.id}`} value={`openrouter:${model.id}`}>{model.id} — {model.label}</option>
+          ))}
+        </optgroup>
       </VoiceSelect>
-      <p className="text-[11px] text-fg-faint">
-        Browser: free and instant, but Chromium/Safari only and weaker on technical terms.
-        Chrome and Edge may send audio to the browser vendor&apos;s speech service.
-        Whisper: runs locally on this machine after a one-time ~45 MB model download.
-        Gemini: sends audio to Google and needs the Google integration.
-        OpenRouter: sends audio to OpenRouter and needs the OpenRouter integration.
-      </p>
-      {form.voiceEnabled && form.voiceSttEngine === "whisper" && <WhisperModelPanel />}
-      {form.voiceSttEngine === "gemini" && (
-        <VoiceSelect label="Transcription model" value={form.voiceSttModel} onChange={form.setVoiceSttModel} disabled={disabled}>
-          {GEMINI_STT_MODELS.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
-        </VoiceSelect>
-      )}
-      {form.voiceSttEngine === "openrouter" && (
-        <VoiceSelect
-          label="OpenRouter transcription model"
-          value={form.voiceOpenrouterSttModel}
-          onChange={form.setVoiceOpenrouterSttModel}
-          disabled={disabled}
-        >
-          {sttOptions.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
-        </VoiceSelect>
-      )}
-      <VoiceSelect
-        label="Text-to-speech engine"
-        value={form.voiceTtsEngine}
-        onChange={(v) => form.setVoiceTtsEngine(v as TtsEngine)}
-        disabled={disabled}
-      >
-        {TTS_ENGINES.map((engine) => <option key={engine} value={engine}>{TTS_ENGINE_INFO[engine].label}</option>)}
-      </VoiceSelect>
+
       {form.voiceTtsEngine === "gemini" && (
-        <>
-          <VoiceSelect label="TTS model" value={form.voiceModel} onChange={form.setVoiceModel} disabled={disabled}>
-            {GEMINI_TTS_MODELS.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
-          </VoiceSelect>
-          <VoiceSelect label="Voice" value={form.voiceName} onChange={form.setVoiceName} disabled={disabled}>
-            {GEMINI_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
-          </VoiceSelect>
-        </>
+        <VoiceSelect label="Voice" value={form.voiceName} onChange={form.setVoiceName} disabled={disabled}>
+          {voiceOptions.map((voice) => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
+        </VoiceSelect>
       )}
+
       {form.voiceTtsEngine === "openrouter" && (
         <>
           <VoiceSelect
-            label="OpenRouter TTS model"
-            value={form.voiceOpenrouterTtsModel}
-            onChange={onOpenRouterTtsModelChange}
-            disabled={disabled}
-          >
-            {ttsOptions.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
-          </VoiceSelect>
-          <VoiceSelect
-            label="OpenRouter voice"
+            label="Voice"
             value={form.voiceOpenrouterVoice}
             onChange={form.setVoiceOpenrouterVoice}
             disabled={disabled}
           >
-            {voiceOptions.map((v) => <option key={v.id} value={v.id}>{v.id} — {v.label}</option>)}
+            {voiceOptions.map((voice) => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
           </VoiceSelect>
           <VoiceSelect
             label="Audio format"
@@ -193,13 +264,14 @@ function VoicePickers({ form }: { form: AgentEditorForm }) {
             Spoken replies and the agent&apos;s generate_voice tool use the selected model, voice,
             and format through OpenRouter.
           </p>
-          {catalogError && (
+          {catalog.error && (
             <p className="text-[11px] text-amber-700 dark:text-amber-300">
-              Could not load OpenRouter models: {catalogError}. The saved model and voice remain selectable.
+              Some models could not be discovered: {catalog.error}. Saved choices remain selectable.
             </p>
           )}
         </>
       )}
+
       {form.voiceTtsEngine === "browser" && (
         <>
           <BrowserVoicePicker form={form} />
@@ -211,25 +283,34 @@ function VoicePickers({ form }: { form: AgentEditorForm }) {
           </p>
         </>
       )}
-      <Checkbox checked={form.voiceAutoSpeak} onChange={(e) => form.setVoiceAutoSpeak(e.target.checked)} disabled={disabled}>
-        <span className="text-xs text-fg-subtle">Auto-speak reply when I send a voice message</span>
-      </Checkbox>
     </>
   );
 }
 
-/** Loads one OpenRouter audio catalog only when the matching engine is selected. */
-function useOpenRouterModels(enabled: boolean, kind: "transcriptions" | "speech") {
-  const [models, setModels] = useState<VoiceCatalogModel[]>([]);
+/** Group one provider's rows and keep the current saved value selectable. */
+function providerOptions(
+  models: VoiceProviderModel[],
+  provider: "gemini" | "openrouter",
+  saved: string | null,
+) {
+  const rows = models
+    .filter((model) => model.provider === provider)
+    .map(({ id, label }) => ({ id, label }));
+  return withSavedOption(rows, saved);
+}
+
+/** Loads the unified capability catalog only while voice is enabled. */
+function useVoiceCatalog(enabled: boolean, kind: "stt" | "tts") {
+  const [models, setModels] = useState<VoiceProviderModel[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    void api.voice.openrouterModels(kind)
+    void api.voice.models(kind)
       .then((res) => {
         if (cancelled) return;
         setModels(res.models);
-        setError(null);
+        setError(res.error ?? null);
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));

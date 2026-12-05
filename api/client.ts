@@ -1,5 +1,5 @@
 import type { DocumentRecallPolicy } from "@/lib/documents/recall-policy";
-import type { VoiceCatalogResponse } from "@/lib/voice/constants";
+import type { VoiceProviderCatalogResponse } from "@/lib/voice/constants";
 import type {
   WorkflowRun,
   WorkflowCreate,
@@ -815,8 +815,8 @@ export const api = {
   },
 
   voice: {
-    openrouterModels: (kind: "transcriptions" | "speech") =>
-      request<VoiceCatalogResponse>(`/voice/openrouter/models?kind=${kind}`),
+    models: (kind: "stt" | "tts") =>
+      request<VoiceProviderCatalogResponse>(`/voice/models?kind=${kind}`),
   },
 
   credentials: {
