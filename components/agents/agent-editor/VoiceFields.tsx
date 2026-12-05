@@ -3,10 +3,16 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
 import { useCallback, useEffect, useState } from "react";
 import { Select } from "@/components/ui/Select";
-import { TextInput } from "@/components/ui/TextField";
-import { GEMINI_STT_MODELS, GEMINI_TTS_MODELS, GEMINI_VOICES } from "@/lib/voice/constants";
+import { api } from "@/api/client";
+import {
+  GEMINI_STT_MODELS,
+  GEMINI_TTS_MODELS,
+  GEMINI_VOICES,
+  withSavedOption,
+  type VoiceCatalogModel,
+} from "@/lib/voice/constants";
 import { isBrowserVoiceMissing, listBrowserVoices, type BrowserVoiceOption } from "@/lib/voice/tts/browser-voice";
-import { STT_ENGINES, STT_ENGINE_INFO, sttEngineLabel, type SttEngine } from "@/lib/voice/stt/types";
+import { STT_ENGINES, sttEngineLabel, type SttEngine } from "@/lib/voice/stt/types";
 import { TTS_ENGINES, TTS_ENGINE_INFO, type TtsEngine, type VoiceTtsFormat } from "@/lib/voice/tts/engine";
 import { useAppContext } from "@/contexts/AppContext";
 import { computeFeatureReadiness } from "@/lib/ui/feature-readiness";
@@ -72,29 +78,38 @@ function VoiceSelect({ label, value, onChange, disabled, children }: {
   );
 }
 
-function VoiceTextInput({ label, value, onChange, placeholder, disabled }: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  disabled: boolean;
-}) {
-  return (
-    <Field label={label}>
-      <TextInput
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        disabled={disabled}
-        spellCheck={false}
-        autoComplete="off"
-      />
-    </Field>
-  );
-}
-
 function VoicePickers({ form }: { form: AgentEditorForm }) {
   const disabled = !form.voiceEnabled;
+  const stt = useOpenRouterModels(form.voiceEnabled && form.voiceSttEngine === "openrouter", "transcriptions");
+  const tts = useOpenRouterModels(form.voiceEnabled && form.voiceTtsEngine === "openrouter", "speech");
+  const sttOptions = withSavedOption(stt.models, form.voiceOpenrouterSttModel);
+  const ttsOptions = withSavedOption(tts.models, form.voiceOpenrouterTtsModel);
+  const selectedTts = tts.models.find((model) => model.id === form.voiceOpenrouterTtsModel);
+  const voiceOptions = withSavedOption(selectedTts?.voices ?? [], form.voiceOpenrouterVoice);
+  const formatOptions = selectedTts?.formats.length ? selectedTts.formats : (["mp3", "wav"] as const);
+  const catalogError = stt.error ?? tts.error;
+
+  // A model can support only some response formats (Gemini TTS is wav-only,
+  // some free models are pcm-only). Keep the form on a playable format.
+  useEffect(() => {
+    if (!form.voiceEnabled || form.voiceTtsEngine !== "openrouter") return;
+    const selected = tts.models.find((model) => model.id === form.voiceOpenrouterTtsModel);
+    if (!selected || selected.formats.length === 0) return;
+    if (!selected.formats.includes(form.voiceTtsFormat)) form.setVoiceTtsFormat(selected.formats[0]);
+  }, [form, form.voiceEnabled, form.voiceTtsEngine, form.voiceOpenrouterTtsModel, form.voiceTtsFormat, tts.models]);
+
+  function onOpenRouterTtsModelChange(id: string): void {
+    form.setVoiceOpenrouterTtsModel(id);
+    const selected = tts.models.find((model) => model.id === id);
+    if (!selected) return;
+    if (selected.voices.length > 0 && !selected.voices.some((voice) => voice.id === form.voiceOpenrouterVoice)) {
+      form.setVoiceOpenrouterVoice(selected.voices[0].id);
+    }
+    if (selected.formats.length > 0 && !selected.formats.includes(form.voiceTtsFormat)) {
+      form.setVoiceTtsFormat(selected.formats[0]);
+    }
+  }
+
   return (
     <>
       <VoiceSelect
@@ -119,13 +134,14 @@ function VoicePickers({ form }: { form: AgentEditorForm }) {
         </VoiceSelect>
       )}
       {form.voiceSttEngine === "openrouter" && (
-        <VoiceTextInput
+        <VoiceSelect
           label="OpenRouter transcription model"
           value={form.voiceOpenrouterSttModel}
           onChange={form.setVoiceOpenrouterSttModel}
-          placeholder={STT_ENGINE_INFO.openrouter.defaultModel}
           disabled={disabled}
-        />
+        >
+          {sttOptions.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
+        </VoiceSelect>
       )}
       <VoiceSelect
         label="Text-to-speech engine"
@@ -147,33 +163,41 @@ function VoicePickers({ form }: { form: AgentEditorForm }) {
       )}
       {form.voiceTtsEngine === "openrouter" && (
         <>
-          <VoiceTextInput
+          <VoiceSelect
             label="OpenRouter TTS model"
             value={form.voiceOpenrouterTtsModel}
-            onChange={form.setVoiceOpenrouterTtsModel}
-            placeholder={TTS_ENGINE_INFO.openrouter.defaultModel}
+            onChange={onOpenRouterTtsModelChange}
             disabled={disabled}
-          />
-          <VoiceTextInput
+          >
+            {ttsOptions.map((m) => <option key={m.id} value={m.id}>{m.id} — {m.label}</option>)}
+          </VoiceSelect>
+          <VoiceSelect
             label="OpenRouter voice"
             value={form.voiceOpenrouterVoice}
             onChange={form.setVoiceOpenrouterVoice}
-            placeholder={TTS_ENGINE_INFO.openrouter.defaultVoice}
             disabled={disabled}
-          />
+          >
+            {voiceOptions.map((v) => <option key={v.id} value={v.id}>{v.id} — {v.label}</option>)}
+          </VoiceSelect>
           <VoiceSelect
             label="Audio format"
             value={form.voiceTtsFormat}
             onChange={(v) => form.setVoiceTtsFormat(v as VoiceTtsFormat)}
             disabled={disabled}
           >
-            <option value="mp3">MP3 (smaller files)</option>
-            <option value="wav">WAV (higher fidelity)</option>
+            {formatOptions.map((format) => (
+              <option key={format} value={format}>{format.toUpperCase()}</option>
+            ))}
           </VoiceSelect>
           <p className="text-[11px] text-fg-faint">
             Spoken replies and the agent&apos;s generate_voice tool use the selected model, voice,
             and format through OpenRouter.
           </p>
+          {catalogError && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              Could not load OpenRouter models: {catalogError}. The saved model and voice remain selectable.
+            </p>
+          )}
         </>
       )}
       {form.voiceTtsEngine === "browser" && (
@@ -192,6 +216,27 @@ function VoicePickers({ form }: { form: AgentEditorForm }) {
       </Checkbox>
     </>
   );
+}
+
+/** Loads one OpenRouter audio catalog only when the matching engine is selected. */
+function useOpenRouterModels(enabled: boolean, kind: "transcriptions" | "speech") {
+  const [models, setModels] = useState<VoiceCatalogModel[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    void api.voice.openrouterModels(kind)
+      .then((res) => {
+        if (cancelled) return;
+        setModels(res.models);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      });
+    return () => { cancelled = true; };
+  }, [enabled, kind]);
+  return { models, error };
 }
 
 /** Device voices for the Browser/Whisper reply path (ADR-0124). */

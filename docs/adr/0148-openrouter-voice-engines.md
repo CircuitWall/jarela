@@ -68,9 +68,12 @@ backends vs browser), not provider conditionals spread through routes and UI.
    OpenRouter gets OpenRouter audio; browser falls back to Gemini.
    Multi-speaker input stays Gemini-only and returns a clear error for
    OpenRouter.
-9. **First-slice boundary.** Model/voice fields are free-text with validated
-   defaults. A server route that discovers OpenRouter audio models and voices
-   is a follow-up; the engine contract does not depend on it.
+9. **Model and voice discovery.** `GET /api/v1/voice/openrouter/models?kind=transcriptions|speech`
+   serves the public OpenRouter audio catalogs, cached per kind. The agent editor
+   renders model, voice, and playable-format selects using the same
+   `{ id, label }` shape as the Gemini constants. Models that report only raw PCM
+   are hidden because the chat client cannot play them; saved/custom values stay
+   selectable.
 
 ## Consequences
 
@@ -83,8 +86,8 @@ backends vs browser), not provider conditionals spread through routes and UI.
   and additive defaults.
 - Bad, because the agent config gains four columns and a migration; the upsert
   path must include every column or `INSERT OR REPLACE` resets them.
-- Bad, because OpenRouter voices and instructions vary by model; users may need
-  to discover valid values manually until model discovery lands.
+- Bad, because OpenRouter voices and instructions vary by model; the editor
+  discovers model/voice values, but instruction support still varies by model.
 - Neutral, because browser synthesis remains client-only and cannot be used
   server-side by `generate_voice`.
 

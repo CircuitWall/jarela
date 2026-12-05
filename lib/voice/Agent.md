@@ -87,6 +87,16 @@ gets a clear unsupported error rather than silently dropping speakers. Write
 the file with the extension implied by the returned MIME type and keep the
 files route's MIME map in sync.
 
+### 7. Model discovery
+
+OpenRouter audio catalogs are served by
+[app/api/v1/voice/openrouter/models](../../app/api/v1/voice/openrouter/models/route.ts)
+(`?kind=transcriptions|speech`, cached per kind). The agent editor consumes
+them through `api.voice.openrouterModels` and renders the same `{ id, label }`
+option shape as the Gemini constants. Speech models that report only raw PCM
+are hidden; saved/custom values remain selectable. Keep discovery calls in the
+typed client, not in components.
+
 ## Anti-patterns
 
 - **Reusing Gemini model/voice fields for OpenRouter.** They feed

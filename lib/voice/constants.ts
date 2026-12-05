@@ -1,4 +1,35 @@
-export const GEMINI_VOICES: ReadonlyArray<{ id: string; label: string }> = [
+export interface VoiceModelOption {
+  id: string;
+  label: string;
+}
+
+export interface VoiceOption {
+  id: string;
+  label: string;
+}
+
+/** One model row shared by Gemini constants and OpenRouter discovery. */
+export interface VoiceCatalogModel extends VoiceModelOption {
+  voices: VoiceOption[];
+  formats: Array<"mp3" | "wav">;
+}
+
+export interface VoiceCatalogResponse {
+  models: VoiceCatalogModel[];
+}
+
+/** Keep a saved/custom value selectable when discovery does not return it. */
+export function withSavedOption<T extends { id: string; label: string }>(
+  options: readonly T[],
+  saved: string | null | undefined,
+  suffix = "saved",
+): T[] {
+  const value = saved?.trim();
+  if (!value || options.some((option) => option.id === value)) return [...options];
+  return [{ id: value, label: `${value} (${suffix})` } as T, ...options];
+}
+
+export const GEMINI_VOICES: ReadonlyArray<VoiceOption> = [
   { id: "Zephyr",      label: "Zephyr · bright" },
   { id: "Puck",        label: "Puck · upbeat" },
   { id: "Charon",      label: "Charon · informative" },
@@ -31,12 +62,12 @@ export const GEMINI_VOICES: ReadonlyArray<{ id: string; label: string }> = [
   { id: "Sulafat",     label: "Sulafat · warm" },
 ];
 
-export const GEMINI_TTS_MODELS: ReadonlyArray<{ id: string; label: string }> = [
+export const GEMINI_TTS_MODELS: ReadonlyArray<VoiceModelOption> = [
   { id: "gemini-2.5-flash-preview-tts", label: "Flash TTS (fast, cheap)" },
   { id: "gemini-2.5-pro-preview-tts",   label: "Pro TTS (higher quality)" },
 ];
 
-export const GEMINI_STT_MODELS: ReadonlyArray<{ id: string; label: string }> = [
+export const GEMINI_STT_MODELS: ReadonlyArray<VoiceModelOption> = [
   { id: "gemini-2.5-flash", label: "Flash (fast, multilingual)" },
   { id: "gemini-2.5-pro",   label: "Pro (slower, more accurate)" },
 ];
