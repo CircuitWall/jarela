@@ -19,6 +19,7 @@ C4Container
       Container(embed, "Embeddings", "lib/embeddings", "Vector embedding generator for semantic memory recall")
       Container(docs, "Document RAG", "lib/documents (+ lib/documents/remote)", "Folder indexer + remote indexers for GitHub, Gmail, Outlook, iCloud, Jira, and Confluence; chunked + embedded into the documents tables; surfaced via documents_search (ADR-0024, ADR-0026, ADR-0029, ADR-0110)")
       Container(voice, "Voice", "lib/voice", "Per-agent STT engines — Gemini multimodal, OpenRouter transcription, browser Web Speech API, or local Whisper tiny ONNX (ADR-0017, ADR-0131, ADR-0148) — and an explicit per-agent TTS engine (Gemini, OpenRouter, or device voices) behind one execution registry; hands-free pause/auto-end, a continuous conversation loop after spoken replies, sentence-by-sentence reading of a streaming reply, and tone directives that never reach the visible message")
+      Container(imagegen, "Image Generation", "lib/tools/web", "generate_image dispatches to a backend registry — Google Gemini/Imagen or OpenRouter images — selected per call or by the global Tools default, with a curated + discovered model catalog (ADR-0149)")
       Container(mcp, "MCP Adapter", "@langchain/mcp-adapters", "Discovers & invokes external MCP tool servers")
       Container(sched, "Scheduler", "cron-parser", "Runs scheduled tasks + polls event-driven watchers; persists in DB (ADR-0022, ADR-0025, ADR-0027, ADR-0144)")
       Container(bridges, "Bridges", "lib/bridges", "Channel transports (WhatsApp/Baileys, Jarela system events, webhook events with callback replies) routed to agents through explicit bridge routes")
@@ -38,7 +39,7 @@ C4Container
     System_Ext(google, "Google GenAI", "Gemini (LLM + STT/TTS)")
     System_Ext(deepseek, "DeepSeek", "Chat completions + optional standalone Search/Fetch APIs")
     System_Ext(cohere, "Cohere", "Embeddings + text-only chat via the LangChain bridge")
-    System_Ext(openrouter, "OpenRouter", "LLM provider, audio STT/TTS, and model route pricing catalog")
+    System_Ext(openrouter, "OpenRouter", "LLM provider, image + audio generation, and model route pricing catalog")
     System_Ext(litellm, "LiteLLM", "Model pricing catalog")
     System_Ext(mcps, "MCP Servers", "External tool providers (stdio / streamable HTTP)")
     System_Ext(mcpreg, "MCP Registry", "registry.modelcontextprotocol.io — discovery only (ADR-0014)")
@@ -101,6 +102,10 @@ C4Container
     Rel(routes, oauthproxy, "HTTPS token exchange for the bundled Gmail client")
     Rel(voice, google, "HTTPS (Gemini STT/TTS); browser, Whisper, and OpenRouter engines skip it")
     Rel(voice, openrouter, "HTTPS (OpenRouter STT/TTS when selected)")
+    Rel(imagegen, google, "HTTPS (Gemini/Imagen images when selected)")
+    Rel(imagegen, openrouter, "HTTPS (OpenRouter images when selected)")
+    Rel(agents, imagegen, "generate_image tool")
+    Rel(routes, imagegen, "GET /api/v1/images/models catalog")
     Rel(embed, cohere, "HTTPS (embed)")
     Rel(mcp, mcps, "stdio / streamable HTTP")
     Rel(routes, mcpreg, "HTTPS (picker search)")
@@ -1028,6 +1033,8 @@ state. See [ADR-0106](adr/0106-on-demand-release-documentation.md).
 | Anthropic / OpenAI / Google / Cohere / DeepSeek / OpenRouter / GitHub Copilot | LLM inference (Cohere via the LangChain bridge; OpenRouter is an OpenAI-compatible aggregator; DeepSeek also has optional Search/Fetch web tools) | Surface provider error to UI; allow model switch |
 | Google GenAI (Gemini) — STT + TTS endpoints | Gemini voice input engine (default), Gemini-engine spoken replies, and the `generate_voice` tool when Gemini is selected (ADR-0017, ADR-0131, ADR-0148) | Gemini-engine input and Gemini spoken replies degrade; browser and Whisper input, device-voice replies, and OpenRouter engines keep working |
 | OpenRouter — `audio/transcriptions` and `audio/speech` | OpenRouter STT/TTS engines when the agent selects them (ADR-0148) | Selected OpenRouter input or output reports the provider error; other engines and chat continue |
+| Google GenAI — Gemini/Imagen image endpoints | `generate_image` with provider `google` (default), or a non-namespaced Google model id (ADR-0149) | The tool reports the provider error; OpenRouter images (when selected) and text continue |
+| OpenRouter — `api/v1/images` | `generate_image` with provider `openrouter`, or a namespaced `vendor/model` id (ADR-0149) | The tool reports the provider error; Google images and text continue |
 | Hugging Face model CDN (huggingface.co) | One-time hash-pinned download of the Whisper tiny model (ADR-0131) | Whisper input reports "not installed"; browser and Gemini engines keep working, chat continues |
 | MCP servers | External tools | Tool call returns error; agent can recover or skip |
 | Firecrawl (`api.firecrawl.dev`) | Default `web_search` engine; an API key is optional but rate-limited traffic needs one | Tool call returns the API error; agent can retry with a configured DeepSeek Search engine or skip |

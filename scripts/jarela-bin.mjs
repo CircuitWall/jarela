@@ -51,7 +51,9 @@ Environment:
                                  the source for jarela backup
   JARELA_RECURSION_LIMIT       — max LangGraph steps per run (default 200)
   JARELA_VOICE_TIMEOUT_MS      — provider voice (STT/TTS) request timeout (default 60000)
-  JARELA_IMAGE_TIMEOUT_MS      — Gemini image request timeout (default 60000)
+  JARELA_IMAGE_TIMEOUT_MS      — image-generation request timeout (default 60000)
+  JARELA_IMAGE_PROVIDER        — default image backend: google (default) or openrouter
+  JARELA_IMAGE_MODEL           — default image model id (empty = backend default)
   JARELA_DISABLE_UPDATE_CHECK  — set to 1 to skip the npm update check
   JARELA_PREFLIGHT_OPTIMIZE_CLIENT
                                — set to 1 to run one-time local chunk

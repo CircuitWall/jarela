@@ -1,5 +1,6 @@
 import type { DocumentRecallPolicy } from "@/lib/documents/recall-policy";
 import type { VoiceProviderCatalogResponse } from "@/lib/voice/constants";
+import type { ImageCatalogResponse } from "@/lib/tools/web/image-catalog";
 import type {
   WorkflowRun,
   WorkflowCreate,
@@ -542,6 +543,41 @@ const bridgePath = (id: string) => `/bridges/${enc(id)}`;
 const recallPolicyPath = "/documents/recall-policy";
 type RecallPolicyResponse = { policy: DocumentRecallPolicy; local_embeddings: boolean };
 
+/** One runtime env setting row, as rendered by the settings panels. */
+export interface EnvSettingEntry {
+  name: string;
+  type: "int" | "string" | "bool" | "enum";
+  default: number | string | boolean;
+  current: string;
+  overridden: boolean;
+  description: string;
+  category: string;
+  tier: "A" | "B" | "C";
+  requiresRestart: boolean;
+  agentWritable: boolean;
+  enumValues?: readonly string[];
+  min?: number;
+  max?: number;
+}
+
+export interface EnvSettingPatch {
+  name: string;
+  value: string | null;
+}
+
+/** Surface the route's `{ error }` message instead of the raw status + JSON body. */
+function normalizeEnvError(err: unknown): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  const jsonStart = message.indexOf(" {");
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(message.slice(jsonStart + 1)) as { error?: unknown };
+      if (typeof parsed.error === "string" && parsed.error) return new Error(parsed.error);
+    } catch { /* not a JSON body */ }
+  }
+  return err instanceof Error ? err : new Error(message);
+}
+
 export const api = {
   workflows: {
     list: (agentId: string, limit = 50, after?: string) => {
@@ -819,6 +855,10 @@ export const api = {
       request<VoiceProviderCatalogResponse>(`/voice/models?kind=${kind}`),
   },
 
+  images: {
+    models: () => request<ImageCatalogResponse>("/images/models"),
+  },
+
   credentials: {
     list: (filter?: { type?: string; provider?: string }) => {
       if (filter?.type === "integration" && !filter.provider) {
@@ -929,6 +969,16 @@ export const api = {
     outlookOauthStatus: oauthStatus("outlook"),
     atlassianOauthStart: oauthStart("atlassian"),
     atlassianOauthStatus: oauthStatus("atlassian"),
+  },
+
+  env: {
+    list: () => request<{ entries: EnvSettingEntry[] }>("/env"),
+    save: (name: string, value: string | null) =>
+      patch<{ ok: boolean; requiresRestart: boolean }>("/env", { name, value })
+        .catch((err) => { throw normalizeEnvError(err); }),
+    saveMany: (updates: readonly EnvSettingPatch[]) =>
+      patch<{ ok: boolean; updates: EnvSettingPatch[] }>("/env", { updates })
+        .catch((err) => { throw normalizeEnvError(err); }),
   },
 
   envSync: {

@@ -764,6 +764,7 @@ serve the in-app UI and are subject to change without notice:
 - `/api/v1/memory/...`
 - `/api/v1/dashboard/...`
 - `/api/v1/voice/...`
+- `/api/v1/images/...`
 - `/api/v1/documents/...`
 - `/api/v1/env-sync/...`
 - `/api/v1/proxy-config/...`

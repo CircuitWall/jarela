@@ -143,6 +143,18 @@ definition cap from
 the same cap as the turn's bound set instead of the global
 `providerToolLimit`.
 
+### 6. Put provider backends behind a registry
+
+Media tools that can run on more than one provider select an implementation from
+a registry instead of branching on provider inside the tool. `generate_image`
+uses [web/image-backends.ts](./web/image-backends.ts) (`IMAGE_BACKENDS` keyed by
+`google`/`openrouter`); each backend owns its request shape, credential,
+timeout, and error mapping. Provider resolution is explicit — the `provider`
+argument, then a namespaced model id, then the global Tools setting — with no
+key-presence inference and no silent failover. Client-safe catalog rows live in
+[web/image-catalog.ts](./web/image-catalog.ts); do not import stores or server
+code there.
+
 ## Anti-patterns
 
 - **Loose input schema** — a permissive object or `any` lets the model send
@@ -174,6 +186,7 @@ the same cap as the turn's bound set instead of the global
 | Registry and catalog | [runtime/registry.ts](./runtime/registry.ts), [runtime/catalog.ts](./runtime/catalog.ts), [runtime/runtime.ts](./runtime/runtime.ts), [runtime/categories.ts](./runtime/categories.ts) |
 | Built-in barrel | [runtime/builtins.ts](./runtime/builtins.ts) |
 | Domain tools | [general/](./general/), [filesystem/](./filesystem/), [web/](./web/), [communications/](./communications/), [delegation/](./delegation/), [security/](./security/), [system/](./system/) |
+| Media backends | [web/image-backends.ts](./web/image-backends.ts) (Google/OpenRouter image registry), [web/image-catalog.ts](./web/image-catalog.ts) (client-safe catalog rows), [web/generate_image.ts](./web/generate_image.ts), [web/generate_voice.ts](./web/generate_voice.ts) |
 | Automation activity | [general/automation-activity.ts](./general/automation-activity.ts) (read-only ledger), [general/schedule.ts](./general/schedule.ts), [general/watcher.ts](./general/watcher.ts), [general/mcp-watcher.ts](./general/mcp-watcher.ts) |
 | Delegation supervision | [delegation/delegation-contract.ts](./delegation/delegation-contract.ts) (preflight, evidence review, cadence), [delegation/chief-of-staff.ts](./delegation/chief-of-staff.ts) (read-only tools), [delegation/delegate-support.ts](./delegation/delegate-support.ts) (shared workspace, label and progress helpers for the claude/codex/copilot delegates), [delegation/delegate-jobs.ts](./delegation/delegate-jobs.ts) (shared background job store, plus the codex and copilot job-status readers) |
 | Programmatic agent sessions | [delegation/agent-session.ts](./delegation/agent-session.ts) (`agent_session` tool and in-memory registry), [delegation/claude-agent-session.ts](./delegation/claude-agent-session.ts), [delegation/codex-agent-session.ts](./delegation/codex-agent-session.ts), [delegation/copilot-agent-session.ts](./delegation/copilot-agent-session.ts) |
@@ -211,6 +224,9 @@ Tests are co-located with each tool module (for example
 - [ ] Description states when to use and when not to use the tool.
 - [ ] Output is a documented string/stream shape; refusals are explicit.
 - [ ] Capability and category are the narrowest true values.
+- [ ] Multi-provider media tools dispatch through a backend registry with
+      explicit selection; provider keys resolve server-side and never fail over
+      silently.
 - [ ] Tool module is imported from `runtime/builtins.ts`.
 - [ ] `list_tools` resolves its definition cap from the run's model config via
       `getEffectiveModelToolLimits()`, not the global `providerToolLimit`.
