@@ -561,6 +561,11 @@ const INTEGRATION_GUIDANCE: Record<string, readonly string[]> = {
     "Google AI: configured.",
     "  Use generate_image when the user asks to create images; don't claim image generation is unavailable.",
   ],
+  openrouter: [
+    "OpenRouter: configured.",
+    "  OpenRouter-hosted chat, image, speech-to-text, and text-to-speech models use this key.",
+    "  generate_image reaches OpenRouter image models with provider \"openrouter\" or a namespaced vendor/model id.",
+  ],
 };
 
 // Without this the model shells out to CLIs (`jira`, `gh`) even though typed tools are bound.

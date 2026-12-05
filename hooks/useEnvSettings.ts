@@ -1,23 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { api, type EnvSettingEntry } from "@/api/client";
 import { refreshRuntimeConfig } from "@/api/runtime-config";
 
-export interface EnvSettingRow {
-  name: string;
-  type: "int" | "string" | "bool" | "enum";
-  default: number | string | boolean;
-  current: string;
-  overridden: boolean;
-  description: string;
-  category: string;
-  tier: "A" | "B" | "C";
-  requiresRestart: boolean;
-  agentWritable: boolean;
-  enumValues?: readonly string[];
-  min?: number;
-  max?: number;
-}
+export type EnvSettingRow = EnvSettingEntry;
 
 export function useEnvSettings() {
   const [rows, setRows] = useState<EnvSettingRow[]>([]);
@@ -26,9 +13,7 @@ export function useEnvSettings() {
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch("/api/v1/env", { cache: "no-store" });
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-      const body = (await r.json()) as { entries: EnvSettingRow[] };
+      const body = await api.env.list();
       setRows(body.entries);
       setError(null);
     } catch (e) {
@@ -43,19 +28,18 @@ export function useEnvSettings() {
   }, [load]);
 
   const save = useCallback(async (name: string, value: string | null) => {
-    const r = await fetch("/api/v1/env", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, value }),
-    });
-    if (!r.ok) {
-      const body = (await r.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error ?? `${r.status} ${r.statusText}`);
-    }
-    const body = (await r.json()) as { requiresRestart: boolean };
+    const body = await api.env.save(name, value);
     refreshRuntimeConfig();
     await load();
     return body;
+  }, [load]);
+
+  /** Patch several env vars atomically (one request, one validation pass). */
+  const saveMany = useCallback(async (updates: readonly { name: string; value: string | null }[]) => {
+    if (updates.length === 0) return;
+    await api.env.saveMany(updates);
+    refreshRuntimeConfig();
+    await load();
   }, [load]);
 
   return {
@@ -65,5 +49,6 @@ export function useEnvSettings() {
     setError,
     reload: load,
     save,
+    saveMany,
   };
 }

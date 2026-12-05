@@ -16,6 +16,8 @@ const KEYS = [
   "JARELA_RECURSION_LIMIT",
   "JARELA_VOICE_TIMEOUT_MS",
   "JARELA_IMAGE_TIMEOUT_MS",
+  "JARELA_IMAGE_PROVIDER",
+  "JARELA_IMAGE_MODEL",
   "JARELA_PROVIDER_TOOL_LIMIT",
   "JARELA_PROVIDER_RATE_LIMITS",
   "JARELA_FETCH_TOOL_MAX_BYTES",
@@ -59,6 +61,8 @@ describe("getConfig", () => {
     expect(c.recursionLimit).toBe(200);
     expect(c.voiceTimeoutMs).toBe(60_000);
     expect(c.imageTimeoutMs).toBe(60_000);
+    expect(c.imageProvider).toBe("google");
+    expect(c.imageModel).toBe("");
     expect(c.providerToolLimit).toBe(512);
     expect(c.fetchToolMaxBytes).toBe(8_000_000);
     expect(c.execMaxOutputBytes).toBe(64_000);
@@ -93,6 +97,19 @@ describe("getConfig", () => {
     process.env.NEXT_PUBLIC_APP_ISSUE_URL = "https://example.com/issues/new";
     resetConfigCache();
     expect(getConfig().issueUrl).toBe("https://example.com/issues/new");
+  });
+
+  it("parses the image provider and model setting", () => {
+    process.env.JARELA_IMAGE_PROVIDER = "openrouter";
+    process.env.JARELA_IMAGE_MODEL = " openai/gpt-image-1 ";
+    resetConfigCache();
+    const c = getConfig();
+    expect(c.imageProvider).toBe("openrouter");
+    expect(c.imageModel).toBe("openai/gpt-image-1");
+
+    process.env.JARELA_IMAGE_PROVIDER = "stability";
+    resetConfigCache();
+    expect(getConfig().imageProvider).toBe("google");
   });
 
   it("honours configured tool and document limits", () => {

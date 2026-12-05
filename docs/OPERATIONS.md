@@ -197,6 +197,14 @@ Chat voice controls refresh after saving without a page reload. The additions
 use the existing desktop breakpoints and sidebar widths; the mobile header and
 small-screen menu drawer are unchanged.
 
+Image generation uses the global **generate_image default** under Settings →
+Tools. Google models run on the Google AI integration and are the default;
+OpenRouter models run on the OpenRouter integration. The selector merges a
+curated Google shortlist with OpenRouter's live image catalog, keeps a saved
+choice selectable when discovery fails, and writes the provider and model
+together. A tool call that names `provider` or a namespaced model id overrides
+the global default; there is no automatic failover between providers.
+
 Usage strategies (Unreleased) scale context budgets against the selected
 model's configured or known context window: Economical uses 60%, Fast 50%,
 Balanced 80%, and High reasoning 100%. Output uses the selected model's real

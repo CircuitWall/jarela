@@ -7,12 +7,13 @@ import { useEnvSettings, type EnvSettingRow } from "@/hooks/useEnvSettings";
 import { ToolSettingInput } from "./ToolSettingInput";
 import { ToolSettingsActionRow } from "./ToolSettingsActionRow";
 import { ToolSettingsStatus } from "./ToolSettingsStatus";
+import { ImageModelSetting } from "./ImageModelSetting";
 import { SettingsCard } from "@/components/ui/SettingsCard";
 
 const TOOL_GROUPS = [
   { title: "Search & fetch", description: "Web search fallback order and fetch payload limits.", vars: ["JARELA_WEB_SEARCH_PROVIDER_ORDER", "JARELA_GOOGLE_SEARCH_ENGINE_ID", "JARELA_FETCH_TOOL_MAX_BYTES"] },
   { title: "Files & command execution", description: "Output/read/write byte caps for local tooling.", vars: ["JARELA_EXEC_MAX_OUTPUT_BYTES", "JARELA_FILES_MAX_READ_BYTES", "JARELA_FILES_MAX_WRITE_BYTES"] },
-  { title: "Media generation", description: "Per-request timeout limits for voice and image tools.", vars: ["JARELA_VOICE_TIMEOUT_MS", "JARELA_IMAGE_TIMEOUT_MS"] },
+  { title: "Media generation", description: "Default image backend and model, plus per-request timeouts for voice and image tools.", vars: ["JARELA_VOICE_TIMEOUT_MS", "JARELA_IMAGE_TIMEOUT_MS"] },
   { title: "Registry & safety", description: "MCP discovery timeout and global tool safety mode.", vars: ["JARELA_MCP_REGISTRY_TIMEOUT_MS", "JARELA_TOOL_SAFETY"] },
 ];
 
@@ -69,12 +70,14 @@ function ToolVarField({ row, value, saving, onChange, onSave, onReset }: {
 }
 
 export function InternalToolConfigCard() {
-  const { rows, loading, error, setError, save: saveEnv } = useEnvSettings();
+  const { rows, loading, error, setError, save: saveEnv, saveMany } = useEnvSettings();
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<string | null>(null);
 
   const toolRows = useMemo(() => rows.filter((r) => r.category === "tools"), [rows]);
+  const providerRow = useMemo(() => rows.find((r) => r.name === "JARELA_IMAGE_PROVIDER"), [rows]);
+  const modelRow = useMemo(() => rows.find((r) => r.name === "JARELA_IMAGE_MODEL"), [rows]);
   const grouped = useMemo(() => {
     const rowByName = new Map(toolRows.map((r) => [r.name, r]));
     return TOOL_GROUPS.map((group) => ({
@@ -133,6 +136,15 @@ export function InternalToolConfigCard() {
             <p className="text-[11px] text-fg-faint">{group.description}</p>
           </div>
           <div className="grid gap-2">
+            {group.title === "Media generation" && (
+              <ImageModelSetting
+                provider={providerRow?.current ?? "google"}
+                model={modelRow?.current ?? ""}
+                save={saveMany}
+                onStatus={setStatus}
+                onError={setError}
+              />
+            )}
             {group.rows.map((row) => {
               const value = drafts[row.name] ?? row.current;
               return (

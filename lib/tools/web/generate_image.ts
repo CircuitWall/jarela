@@ -2,106 +2,15 @@ import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { writeBinaryFile } from "@/lib/files";
-import { getConfig } from "@/lib/env/config";
-import { maskOutboundText } from "@/lib/redaction/mask-provider";
-import { resolveGoogleApiKey, timeoutSignal } from "@/lib/utils/google-api";
+import {
+  IMAGE_BACKENDS,
+  imageModelFromEnv,
+  imageProviderFromEnv,
+  inferImageProvider,
+  type ImageProvider,
+} from "./image-backends";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { withStreamDefault } from "../support/tool-metadata";
-import { errorMessageWithCause as describeError } from "@/lib/utils/error";
-
-const DEFAULT_MODEL = "gemini-2.5-flash-image";
-const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
-
-interface InlineData {
-  mimeType?: string;
-  mime_type?: string;
-  data?: string;
-}
-interface GeminiPart {
-  text?: string;
-  inlineData?: InlineData;
-  inline_data?: InlineData;
-}
-interface GeminiResponse {
-  candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
-  error?: { message?: string };
-}
-
-interface ImagenPrediction {
-  bytesBase64Encoded?: string;
-  mimeType?: string;
-}
-interface ImagenResponse {
-  predictions?: ImagenPrediction[];
-  error?: { message?: string };
-}
-
-async function readProviderJson<T extends { error?: { message?: string } }>(res: Response, provider: string, apiKey: string): Promise<T> {
-  const raw = await res.text();
-  let json: T | null = null;
-  try { json = JSON.parse(raw) as T; } catch { /* handled below */ }
-  if (!res.ok) {
-    const detail = json?.error?.message ?? (raw.trim().slice(0, 200) || "request failed");
-    throw new Error(`${provider} ${res.status}: ${detail.split(apiKey).join("[redacted]")}`);
-  }
-  if (!json) throw new Error(`${provider} returned an invalid response`);
-  return json;
-}
-
-async function postProvider<T extends { error?: { message?: string } }>(
-  provider: string,
-  url: string,
-  body: unknown,
-  apiKey: string,
-): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: timeoutSignal(getConfig().imageTimeoutMs),
-    });
-  } catch (err) {
-    throw new Error(`${provider} request failed: ${describeError(err)}`);
-  }
-  return readProviderJson<T>(res, provider, apiKey);
-}
-
-async function callGemini(model: string, prompt: string, apiKey: string): Promise<{ data: Buffer; mime: string }> {
-  const url = `${ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    contents: [{ role: "user", parts: [{ text: maskOutboundText(prompt) }] }],
-    generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
-  };
-  const json = await postProvider<GeminiResponse>("Gemini", url, body, apiKey);
-  const parts = json.candidates?.[0]?.content?.parts ?? [];
-  for (const p of parts) {
-    const inline = p.inlineData ?? p.inline_data;
-    const data = inline?.data;
-    const mime = inline?.mimeType ?? inline?.mime_type ?? "image/png";
-    if (data) return { data: Buffer.from(data, "base64"), mime };
-  }
-  const text = parts.map((p) => p.text).filter(Boolean).join(" ").trim();
-  throw new Error(text ? `Gemini returned no image: ${text}` : "Gemini returned no image");
-}
-
-async function callImagen(model: string, prompt: string, apiKey: string, n: number, aspect: string): Promise<Array<{ data: Buffer; mime: string }>> {
-  const url = `${ENDPOINT}/${encodeURIComponent(model)}:predict?key=${encodeURIComponent(apiKey)}`;
-  const body = {
-    instances: [{ prompt: maskOutboundText(prompt) }],
-    parameters: { sampleCount: Math.max(1, Math.min(4, n)), aspectRatio: aspect },
-  };
-  const json = await postProvider<ImagenResponse>("Imagen", url, body, apiKey);
-  const out: Array<{ data: Buffer; mime: string }> = [];
-  for (const p of json.predictions ?? []) {
-    if (p.bytesBase64Encoded) {
-      out.push({ data: Buffer.from(p.bytesBase64Encoded, "base64"), mime: p.mimeType ?? "image/png" });
-    }
-  }
-  if (out.length === 0) throw new Error("Imagen returned no image");
-  return out;
-}
 
 const EXT_BY_MIME = new Map([["image/jpeg", "jpg"], ["image/webp", "webp"], ["image/gif", "gif"]]);
 
@@ -109,25 +18,66 @@ function extForMime(mime: string): string {
   return EXT_BY_MIME.get(mime) ?? "png";
 }
 
+interface ImageSelection {
+  provider: ImageProvider;
+  model: string;
+}
+
+/**
+ * Resolve provider and model in a fixed order: explicit arguments, then the
+ * global Tools setting, then the backend default. A namespaced model id
+ * (`vendor/model`) implies OpenRouter. No failover: an explicit provider that
+ * conflicts with an explicit model is a caller error.
+ */
+export function resolveImageSelection(
+  providerArg?: string | null,
+  modelArg?: string | null,
+): ImageSelection {
+  const explicitModel = modelArg?.trim() || null;
+  const envProvider = imageProviderFromEnv();
+  const envModel = imageModelFromEnv();
+
+  let provider: ImageProvider;
+  if (providerArg === "google" || providerArg === "openrouter") {
+    provider = providerArg;
+  } else if (explicitModel) {
+    provider = inferImageProvider(explicitModel);
+  } else {
+    provider = envProvider;
+  }
+  const backend = IMAGE_BACKENDS[provider];
+
+  if (explicitModel && (providerArg === "google" || providerArg === "openrouter") && inferImageProvider(explicitModel) !== provider) {
+    throw new Error(
+      `Model "${explicitModel}" is not a ${provider} image model. Use a namespaced OpenRouter id (vendor/model) with provider "openrouter", or a Google model id with provider "google".`,
+    );
+  }
+
+  const useEnvModel = !explicitModel && !!envModel && (!providerArg || envProvider === provider);
+  if (useEnvModel && envModel && inferImageProvider(envModel) !== provider) {
+    throw new Error(
+      `The global image default "${envModel}" is not a ${provider} model. Update the generate_image default in Settings → Tools, or pass an explicit provider and model.`,
+    );
+  }
+
+  const model = explicitModel ?? (useEnvModel ? envModel : null) ?? backend.defaultModel;
+
+  return { provider, model };
+}
+
 export const generateImageTool = withStreamDefault(tool(
-  async ({ prompt, model, count, aspect_ratio }) => {
+  async ({ prompt, model, count, aspect_ratio, provider: requestedProvider }) => {
     const trimmed = prompt.trim();
     if (!trimmed) throw new Error("prompt is required and must be non-empty");
 
-    const apiKey = resolveGoogleApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'Google API key not configured. Open the Integrations panel and set "Google AI (Gemini + Imagen)", or set GEMINI_API_KEY in the environment.',
-      );
-    }
-
-    const m = (model ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL;
-    const aspect = aspect_ratio ?? "1:1";
-    const n = count ?? 1;
-
-    const images = m.startsWith("imagen")
-      ? await callImagen(m, trimmed, apiKey, n, aspect)
-      : [await callGemini(m, trimmed, apiKey)];
+    const selection = resolveImageSelection(requestedProvider, model);
+    const backend = IMAGE_BACKENDS[selection.provider];
+    const images = await backend.generate({
+      prompt: trimmed,
+      model: selection.model,
+      count: count ?? 1,
+      aspectRatio: aspect_ratio ?? "1:1",
+    });
 
     const saved = images.map((img) => {
       const name = `img-${randomUUID()}.${extForMime(img.mime)}`;
@@ -137,7 +87,8 @@ export const generateImageTool = withStreamDefault(tool(
     });
 
     return JSON.stringify({
-      model: m,
+      provider: selection.provider,
+      model: selection.model,
       prompt: trimmed,
       images: saved,
       markdown: saved.map((s, i) => `![${trimmed.slice(0, 80)}${images.length > 1 ? ` (${i + 1})` : ""}](${s.url})`).join("\n\n"),
@@ -147,19 +98,23 @@ export const generateImageTool = withStreamDefault(tool(
   {
     name: "generate_image",
     description:
-      "Generate one or more images from a text prompt using Google's Gemini image models (default: gemini-2.5-flash-image) or Imagen. Returns local URLs the assistant should embed in its reply via markdown `![alt](url)`. Requires the Google integration (api_key) to be configured.",
+      "Generate one or more images from a text prompt. Google models (Gemini image, Imagen) use the Google integration; OpenRouter models use the OpenRouter integration. The provider comes from the `provider` argument, else a namespaced `model` id, else the global Tools image setting. There is no automatic failover. Returns local URLs the assistant should embed in its reply via markdown `![alt](url)`.",
     schema: z.object({
       prompt: z.string().describe("Detailed description of the image to generate."),
+      provider: z
+        .enum(["google", "openrouter"])
+        .optional()
+        .describe("Optional backend. Defaults to the provider inferred from `model`, then the global Tools image setting, then `google`."),
       model: z
         .string()
         .optional()
         .describe(
-          "Optional Google model id. Defaults to `gemini-2.5-flash-image`. Use an `imagen-*` model (e.g. `imagen-3.0-generate-002`) for higher-fidelity stills.",
+          "Optional model id. Google: `gemini-2.5-flash-image` (default) or an `imagen-*` model. OpenRouter: a namespaced id such as `google/gemini-2.5-flash-image`.",
         ),
       count: z.number().int().min(1).max(4).optional()
-        .describe("Number of images to generate. Only honored by Imagen models; Gemini models always return 1."),
+        .describe("Number of images to generate. Honored by Imagen and most OpenRouter models; Gemini image models always return 1."),
       aspect_ratio: z.enum(["1:1", "3:4", "4:3", "9:16", "16:9"]).optional()
-        .describe("Aspect ratio. Only honored by Imagen models; ignored by Gemini image models."),
+        .describe("Aspect ratio. Honored by Imagen and OpenRouter models; ignored by Gemini image models."),
     }),
   },
 ), true);

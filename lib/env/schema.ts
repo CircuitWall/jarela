@@ -72,6 +72,8 @@ export const ENV_DEFAULTS = {
   maxSessionArchives: 50,
   voiceTimeoutMs: 60_000,
   imageTimeoutMs: 60_000,
+  imageProvider: "google" as const,
+  imageModel: "",
   fetchToolMaxBytes: 8_000_000,
   mcpRegistryTimeoutMs: 15_000,
   execMaxOutputBytes: 64_000,
@@ -112,6 +114,7 @@ export const MODEL_ROUTER_MODES = ["off", "heuristic"] as const;
 export const MODEL_ROUTER_POLICIES = ["cheap", "fast", "balanced", "quality"] as const;
 export const TOOL_SAFETY_VALUES = ["safe", "mostly_safe", "bypass"] as const;
 export const LOG_LEVEL_VALUES = ["debug", "info", "warn", "error"] as const;
+export const IMAGE_PROVIDER_VALUES = ["google", "openrouter"] as const;
 
 type EnvVarInput = Omit<EnvVarDef, "requiresRestart" | "agentWritable">
   & Partial<Pick<EnvVarDef, "requiresRestart" | "agentWritable">>;
@@ -211,8 +214,13 @@ const ENV_ENTRIES: readonly EnvVarInput[] = [
       "Per-request timeout for provider voice (STT/TTS) calls.",
       { min: 1_000 }),
     envVar("int", "JARELA_IMAGE_TIMEOUT_MS", ENV_DEFAULTS.imageTimeoutMs, "B",
-      "Per-request timeout for Gemini image-generation calls.",
+      "Per-request timeout for image-generation calls to Google or OpenRouter.",
       { min: 1_000 }),
+    envVar("enum", "JARELA_IMAGE_PROVIDER", ENV_DEFAULTS.imageProvider, "B",
+      "Default image-generation backend for generate_image when the call names neither a provider nor a namespaced OpenRouter model id. google uses the Google integration; openrouter uses the OpenRouter integration. No automatic failover.",
+      { enumValues: IMAGE_PROVIDER_VALUES }),
+    envVar("string", "JARELA_IMAGE_MODEL", ENV_DEFAULTS.imageModel, "B",
+      "Default image model id for generate_image when the call does not pass one. Empty uses the backend default (gemini-2.5-flash-image for google, google/gemini-2.5-flash-image for openrouter)."),
     envVar("int", "JARELA_PROVIDER_TOOL_LIMIT", ENV_DEFAULTS.providerToolLimit, "B",
       "Maximum number of tool definitions sent to the LLM provider in one agent turn, still clamped by provider hard limits such as OpenAI-compatible APIs' 128-tool maximum. A model config may narrow this with params.max_tools; the effective limit is min(the global value, the provider hard limit, the model value). If an agent has more enabled tools than the effective limit, explicitly selected and self-configuration tools are prioritized; omitted tools appear with reason=provider_tool_limit.",
       { agentWritable: true, min: 1, max: 2048 }),

@@ -22,7 +22,6 @@
     "components/ui/ServerStatus.tsx": 1,
     "components/ui/UpdateAvailableBanner.tsx": 4,
     "components/ui/VersionTag.tsx": 1,
-    "hooks/useEnvSettings.ts": 2,
     "hooks/useMessageFilters.ts": 4
   },
   "localStorage": {}

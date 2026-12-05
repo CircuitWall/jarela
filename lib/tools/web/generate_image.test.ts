@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   apiKey: "test-key" as string | null,
+  openrouterKey: "sk-or-test" as string | null,
+  config: {
+    imageTimeoutMs: 1_000,
+    imageProvider: "google" as "google" | "openrouter",
+    imageModel: "",
+  },
   writes: [] as Array<{ name: string; bytes: number }>,
 }));
 
@@ -9,10 +15,13 @@ vi.mock("@/lib/utils/google-api", () => ({
   resolveGoogleApiKey: () => mocks.apiKey,
   timeoutSignal: () => undefined,
 }));
+vi.mock("@/lib/providers/credentials", () => ({
+  resolveProviderApiKey: (provider: string) => provider === "openrouter" ? mocks.openrouterKey : null,
+}));
 vi.mock("@/lib/files", () => ({
   writeBinaryFile: (name: string, data: Buffer) => { mocks.writes.push({ name, bytes: data.length }); },
 }));
-vi.mock("@/lib/env/config", () => ({ getConfig: () => ({ imageTimeoutMs: 1_000 }) }));
+vi.mock("@/lib/env/config", () => ({ getConfig: () => mocks.config }));
 
 const { generateImageTool } = await import("./generate_image");
 
@@ -30,6 +39,9 @@ async function generate(args: Record<string, unknown>) {
 describe("generate_image as used by an agent", () => {
   beforeEach(() => {
     mocks.apiKey = "test-key";
+    mocks.openrouterKey = "sk-or-test";
+    mocks.config.imageProvider = "google";
+    mocks.config.imageModel = "";
     mocks.writes = [];
     fetchMock.mockReset();
     vi.stubGlobal("fetch", fetchMock);
@@ -42,9 +54,85 @@ describe("generate_image as used by an agent", () => {
   it("saves a Gemini image and returns embeddable markdown", async () => {
     fetchMock.mockResolvedValue(jsonResponse({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: PNG } }] } }] }));
     const result = await generate({ prompt: "a red bicycle" });
+    expect(result.provider).toBe("google");
     expect(result.images).toHaveLength(1);
     expect(result.markdown).toMatch(/^!\[a red bicycle\]\(\/api\/v1\/files\/img-.+\.png\)$/);
     expect(mocks.writes).toHaveLength(1);
+  });
+
+  it("saves an OpenRouter b64 image and reports its provider", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: [{ b64_json: PNG, media_type: "image/webp" }] }));
+    const result = await generate({
+      prompt: "a red bicycle",
+      provider: "openrouter",
+      model: "openai/gpt-image-1",
+      count: 2,
+      aspect_ratio: "16:9",
+    });
+
+    expect(result.provider).toBe("openrouter");
+    expect(result.model).toBe("openai/gpt-image-1");
+    expect(result.images[0].mime).toBe("image/webp");
+    expect(result.images[0].url).toMatch(/^\/api\/v1\/files\/img-.+\.webp$/);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://openrouter.ai/api/v1/images");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-or-test");
+    expect(JSON.parse(String(init.body))).toEqual({
+      model: "openai/gpt-image-1",
+      prompt: "a red bicycle",
+      n: 2,
+      aspect_ratio: "16:9",
+      response_format: "b64_json",
+    });
+  });
+
+  it("infers the OpenRouter backend from a namespaced model id", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: [{ b64_json: PNG }] }));
+    const result = await generate({ prompt: "cat", model: "google/gemini-2.5-flash-image" });
+    expect(result.provider).toBe("openrouter");
+    expect(fetchMock.mock.calls[0][0]).toBe("https://openrouter.ai/api/v1/images");
+  });
+
+  it("does not guess a provider from which key exists", async () => {
+    mocks.apiKey = null;
+    await expect(generate({ prompt: "cat", provider: "google" })).rejects.toThrow(/Google API key not configured/);
+    mocks.apiKey = "test-key";
+    mocks.openrouterKey = null;
+    await expect(generate({ prompt: "cat", provider: "openrouter", model: "openai/gpt-image-1" }))
+      .rejects.toThrow(/OpenRouter API key not configured/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("uses the global Tools default when the call names neither provider nor model", async () => {
+    mocks.config.imageProvider = "openrouter";
+    mocks.config.imageModel = "openai/gpt-image-1";
+    fetchMock.mockResolvedValue(jsonResponse({ data: [{ b64_json: PNG }] }));
+    const result = await generate({ prompt: "cat" });
+    expect(result.provider).toBe("openrouter");
+    expect(result.model).toBe("openai/gpt-image-1");
+  });
+
+  it("rejects a model that conflicts with an explicit provider", async () => {
+    await expect(generate({ prompt: "cat", provider: "google", model: "openai/gpt-image-1" }))
+      .rejects.toThrow(/not a google image model/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports an inconsistent global default instead of sending the wrong model", async () => {
+    mocks.config.imageProvider = "openrouter";
+    mocks.config.imageModel = "imagen-3.0-generate-002";
+    await expect(generate({ prompt: "cat" }))
+      .rejects.toThrow(/global image default "imagen-3\.0-generate-002" is not a openrouter model/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the OpenRouter error status and redacts the key", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: "bad key sk-or-test" } }, 401));
+    const error = await generate({ prompt: "cat", provider: "openrouter", model: "openai/gpt-image-1" })
+      .catch((e: Error) => e);
+    expect(String(error)).toMatch(/OpenRouter image 401: bad key \[redacted\]/);
+    expect(String(error)).not.toContain("sk-or-test");
+    expect(mocks.writes).toHaveLength(0);
   });
 
   it("rejects a blank prompt before calling the provider", async () => {
@@ -113,6 +201,11 @@ describe("generate_image as used by an agent", () => {
 
   it("rejects an out-of-range count at the schema boundary", async () => {
     await expect(generate({ prompt: "cat", count: 9 })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown provider at the schema boundary", async () => {
+    await expect(generate({ prompt: "cat", provider: "stability" })).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

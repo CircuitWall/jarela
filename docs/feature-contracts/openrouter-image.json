@@ -1,0 +1,172 @@
+{
+  "schemaVersion": 1,
+  "feature": "openrouter-image",
+  "title": "Add pluggable image-generation backends, OpenRouter images, and a global model setting",
+  "adrRequired": true,
+  "adr": "docs/adr/0149-image-generation-backends.md",
+  "integration": [
+    "npx vitest run lib/tools/web/generate_image.test.ts app/api/v1/images/models/route.test.ts components/tools/ImageModelSetting.test.tsx lib/agents/prepare/system-prompt.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "Image generation uses one ImageGenerationBackend contract and an IMAGE_BACKENDS registry; Google (Gemini/Imagen) and OpenRouter are implementations, not branches in the tool.",
+      "evidence": "lib/tools/web/generate_image.test.ts exercises both backends through the same tool invocation and asserts the returned provider.",
+      "owner": "tools"
+    },
+    {
+      "decision": "Provider resolution is explicit: provider argument, then a namespaced model id, then the global Tools setting, then google. There is no key-presence inference or silent failover, and a model that conflicts with an explicit provider is an error.",
+      "evidence": "lib/tools/web/generate_image.test.ts covers inference, the global default, missing keys, and the conflict error.",
+      "owner": "tools"
+    },
+    {
+      "decision": "The OpenRouter backend posts to /api/v1/images with response_format b64_json, resolves credentials through resolveProviderApiKey, masks the prompt, redacts the key from errors, and defaults a missing media type to image/png.",
+      "evidence": "lib/tools/web/generate_image.test.ts asserts the request URL, bearer header, body shape, b64 decoding, MIME mapping, missing-key error, and key redaction.",
+      "owner": "tools"
+    },
+    {
+      "decision": "The global default is JARELA_IMAGE_PROVIDER plus JARELA_IMAGE_MODEL, written together in one PATCH /api/v1/env batch and cleared together on reset; no persistence schema changes.",
+      "evidence": "components/tools/ImageModelSetting.test.tsx asserts the paired save and reset payloads; app/api/v1/env/route.test.ts covers batch env updates.",
+      "owner": "hooks"
+    },
+    {
+      "decision": "The image catalog route merges curated Google rows with OpenRouter's public /images/models catalog in one provider-tagged shape, keeps Google rows on discovery failure, and preserves saved ids at the UI boundary.",
+      "evidence": "app/api/v1/images/models/route.test.ts covers the merged catalog and the partial-failure response; components/tools/ImageModelSetting.test.tsx covers the saved option.",
+      "owner": "api"
+    },
+    {
+      "decision": "generate_image's model-facing contract adds an optional provider enum and reports provider in its JSON output while keeping the existing prompt/count/aspect_ratio surface.",
+      "evidence": "lib/tools/web/generate_image.test.ts asserts the invalid-provider rejection and the provider field; the tool schema declares the enum.",
+      "owner": "tools"
+    }
+  ],
+  "shared": [
+    ".env.example",
+    "docs/ARCHITECTURE.md",
+    "docs/OPERATIONS.md",
+    "docs/adr/0149-image-generation-backends.md",
+    "docs/api.md",
+    "docs/feature-contracts/openrouter-image.json",
+    "lib/env/config.test.ts",
+    "lib/env/config.ts",
+    "lib/env/schema.ts",
+    "lib/tools/Agent.md",
+    "scripts/jarela-bin.mjs",
+    "scripts/ui-data-access-baseline.json"
+  ],
+  "modules": [
+    {
+      "id": "tools",
+      "guide": "lib/tools/Agent.md",
+      "owns": [
+        "lib/tools/web/generate_image.test.ts",
+        "lib/tools/web/generate_image.ts",
+        "lib/tools/web/image-backends.ts",
+        "lib/tools/web/image-catalog.ts"
+      ],
+      "provides": [
+        {
+          "name": "imageBackends",
+          "file": "lib/tools/web/image-backends.ts",
+          "symbol": "IMAGE_BACKENDS",
+          "semantics": "A provider-keyed registry of ImageGenerationBackend implementations (google, openrouter); each owns its request shape, credential, timeout, and error mapping and returns decoded image bytes plus a playable MIME type."
+        },
+        {
+          "name": "imageCatalog",
+          "file": "lib/tools/web/image-catalog.ts",
+          "symbol": "ImageCatalogModel",
+          "semantics": "The client-safe provider-tagged image model row shape, curated Google rows, and the helper that keeps a saved id selectable when discovery omits it."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/tools/web/generate_image.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "api/client.ts",
+        "app/api/Agent.md",
+        "app/api/v1/images/models/route.test.ts",
+        "app/api/v1/images/models/route.ts"
+      ],
+      "provides": [
+        {
+          "name": "imageCapabilityCatalog",
+          "file": "app/api/v1/images/models/route.ts",
+          "symbol": "GET",
+          "semantics": "Returns the merged provider-tagged image model catalog, cached for ten minutes with ?fresh=1 bypass, and keeps Google rows with an error field when OpenRouter discovery fails. api.images.models() exposes the same contract to the UI."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "tools",
+          "name": "imageCatalog"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/images/models/route.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "hooks",
+      "guide": "hooks/Agent.md",
+      "owns": [
+        "hooks/useEnvSettings.ts"
+      ],
+      "provides": [
+        {
+          "name": "saveManyEnvSettings",
+          "file": "hooks/useEnvSettings.ts",
+          "symbol": "saveMany",
+          "semantics": "Patches several env overrides in one request, refreshes runtime config, and reloads the rows; rejects with the server error message."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/Agent.md",
+        "components/tools/ImageModelSetting.test.tsx",
+        "components/tools/ImageModelSetting.tsx",
+        "components/tools/InternalToolConfigCard.tsx"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "api",
+          "name": "imageCapabilityCatalog"
+        },
+        {
+          "module": "hooks",
+          "name": "saveManyEnvSettings"
+        },
+        {
+          "module": "tools",
+          "name": "imageCatalog"
+        }
+      ],
+      "validation": [
+        "npx vitest run components/tools/ImageModelSetting.test.tsx --pool=vmForks"
+      ]
+    },
+    {
+      "id": "agents",
+      "guide": "lib/agents/Agent.md",
+      "owns": [
+        "lib/agents/prepare/system-prompt.ts"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/agents/prepare/system-prompt.test.ts --pool=vmForks"
+      ]
+    }
+  ]
+}

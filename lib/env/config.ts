@@ -3,6 +3,7 @@ import { getAppName, getAppDescription, getAppIssueUrl } from "./app-config";
 import {
   ENV_DEFAULTS,
   HALLUCINATION_DETECTOR_MODES,
+  IMAGE_PROVIDER_VALUES,
   LOG_LEVEL_VALUES,
   MODEL_ROUTER_MODES,
   MODEL_ROUTER_POLICIES,
@@ -87,6 +88,8 @@ function readConfig() {
 
     voiceTimeoutMs: parsePositiveInt(env.JARELA_VOICE_TIMEOUT_MS, ENV_DEFAULTS.voiceTimeoutMs),
     imageTimeoutMs: parsePositiveInt(env.JARELA_IMAGE_TIMEOUT_MS, ENV_DEFAULTS.imageTimeoutMs),
+    imageProvider: parseEnum(env.JARELA_IMAGE_PROVIDER, IMAGE_PROVIDER_VALUES, ENV_DEFAULTS.imageProvider),
+    imageModel: (env.JARELA_IMAGE_MODEL ?? "").trim(),
     fetchToolMaxBytes: parsePositiveInt(env.JARELA_FETCH_TOOL_MAX_BYTES, ENV_DEFAULTS.fetchToolMaxBytes),
     mcpRegistryTimeoutMs: parsePositiveInt(env.JARELA_MCP_REGISTRY_TIMEOUT_MS, ENV_DEFAULTS.mcpRegistryTimeoutMs),
     execMaxOutputBytes: parsePositiveInt(env.JARELA_EXEC_MAX_OUTPUT_BYTES, ENV_DEFAULTS.execMaxOutputBytes),
