@@ -61,6 +61,8 @@ async function writeContentAddressedFile(buf: Buffer, ext: string): Promise<{ na
 }
 
 // ADR-0066
+const DISPLAY_THUMBNAIL_EDGE_PX = 512;
+
 export async function spillImageBuffer(
   raw: Buffer,
   media_type: string,
@@ -75,6 +77,19 @@ export async function spillImageBuffer(
     sha256,
     size: shrunk.buf.length,
   };
+  // UI previews should not download a multi-megabyte canonical image. The
+  // model still reads `name`; `thumbnail_name` is display-only.
+  if (Math.max(shrunk.width, shrunk.height) > DISPLAY_THUMBNAIL_EDGE_PX) {
+    const thumb = await shrinkImage(shrunk.buf, shrunk.media_type, {
+      maxEdge: DISPLAY_THUMBNAIL_EDGE_PX,
+      jpegQuality: 80,
+      minBytesToTouch: 0,
+    });
+    if (!thumb.passthrough && thumb.buf.length < shrunk.buf.length) {
+      const stored = await writeContentAddressedFile(thumb.buf, extForMime(thumb.media_type));
+      if (stored.name !== name) ref.thumbnail_name = stored.name;
+    }
+  }
   if (opts?.filename) ref.filename = safeDisplayName(opts.filename);
   if (shrunk.width) ref.width = shrunk.width;
   if (shrunk.height) ref.height = shrunk.height;

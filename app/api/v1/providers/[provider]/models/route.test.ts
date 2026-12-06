@@ -76,8 +76,16 @@ describe("provider model catalogs", () => {
     const response = await GET(request("github-copilot"), routeParams("github-copilot"));
 
     expect(response.status).toBe(200);
-    const models = await response.json() as Array<{ id: string }>;
+    const models = await response.json() as Array<{
+      id: string;
+      capabilities: { vision: boolean };
+      capability_tags: string[];
+    }>;
     expect(models.length).toBeGreaterThan(0);
+    expect(models.find((model) => model.id === "o3-mini")).toMatchObject({
+      capabilities: { vision: false },
+      capability_tags: expect.not.arrayContaining(["modal:image", "modal:pdf"]),
+    });
     expect(fetch).not.toHaveBeenCalled();
   });
 

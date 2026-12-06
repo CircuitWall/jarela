@@ -25,7 +25,10 @@ call uses and how vectors are maintained. The unified model decision is
 [index.ts](./index.ts) owns the decision: bundled Jarela Local when enabled,
 otherwise `EMBEDDING_MODEL_CONFIG`, then the persisted app-level selection, then
 the default chat model when it supports embeddings, then the first configured
-model with an embed API. A missing or failing client is a supported state:
+model with an embed API. OpenRouter is skipped in the chat-model fallback unless
+`params.embedding_model_id` is explicit: its namespaced ids are chat ids and a
+request to `/embeddings` fails silently. A missing or failing client is a
+supported state:
 `embed()`, `embedQuery()`, and `embedOne()` return `null`; callers fall back to
 keyword or substring search. Never turn "no embedder configured" into a thrown
 error on the recall path.
@@ -193,7 +196,8 @@ test-only seams; production code must not call them.
 ## Review checks
 
 - [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
-- [ ] Client resolution precedence is unchanged; a missing provider returns
+- [ ] Client resolution precedence matches the documented order, including the
+      explicit OpenRouter embedding-model requirement; a missing provider returns
       `null` and callers degrade to keyword search.
 - [ ] Maintenance selects candidates in SQL on the read pool; no full message-
       vector load and no per-row job query.

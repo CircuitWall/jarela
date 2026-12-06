@@ -7,7 +7,7 @@ import { TierOverrideField } from "./TierOverrideField";
 import { VoiceFields } from "./VoiceFields";
 import { ToolCredentialsSection } from "./ToolCredentialsSection";
 import { Select } from "@/components/ui/Select";
-import { modelSupportsImages } from "@/lib/providers/capabilities";
+import { modelSupportsImages } from "@/lib/providers/model-profile";
 import { isModelEnabled } from "@/lib/agents/effective-model";
 import { SelectedModelDescription } from "./ModelSection";
 

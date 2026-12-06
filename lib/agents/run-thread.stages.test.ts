@@ -69,6 +69,90 @@ function request(threadId: string) {
   };
 }
 
+const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64");
+
+function imageRequest(threadId: string) {
+  return {
+    ...request(threadId),
+    attachments: [{ type: "image" as const, media_type: "image/png", data: PNG }],
+  };
+}
+
+it("blocks an image turn on an explicit text-only model before inference", async () => {
+  const agentId = "stages-text-agent";
+  const thread = createThread(agentId);
+  upsertModelConfig("stages-text", "deepseek", "deepseek-v4-pro", {}, false);
+  upsertAgentConfig({
+    id: agentId, name: "Stage fixture", identity: "Helper", instructions: "Be helpful.",
+    tools: [], model_config_name: "stages-text", usage_strategy: "balanced",
+  });
+
+  await expect(prepareThreadRun(imageRequest(thread.thread_id)))
+    .rejects.toMatchObject({ code: "media_model_incompatible" });
+  expect(state.stream).not.toHaveBeenCalled();
+  deleteModelConfig("stages-text");
+});
+
+it("blocks an image turn when the model capability is unknown", async () => {
+  const agentId = "stages-unknown-agent";
+  const thread = createThread(agentId);
+  upsertModelConfig("stages-unknown", "custom-provider", "corp-llm", {}, false);
+  upsertAgentConfig({
+    id: agentId, name: "Stage fixture", identity: "Helper", instructions: "Be helpful.",
+    tools: [], model_config_name: "stages-unknown", usage_strategy: "balanced",
+  });
+
+  await expect(prepareThreadRun(imageRequest(thread.thread_id)))
+    .rejects.toMatchObject({ code: "media_capability_unknown" });
+  expect(state.stream).not.toHaveBeenCalled();
+  deleteModelConfig("stages-unknown");
+});
+
+it("blocks a current-turn PDF on a provider without a native document path", async () => {
+  const agentId = "stages-pdf-agent";
+  const thread = createThread(agentId);
+  upsertAgentConfig({
+    id: agentId, name: "Stage fixture", identity: "Helper", instructions: "Be helpful.",
+    tools: [], model_config_name: "stages", usage_strategy: "balanced",
+  });
+  await expect(prepareThreadRun({
+    ...request(thread.thread_id),
+    attachments: [{
+      type: "file" as const,
+      name: "report.pdf",
+      media_type: "application/pdf",
+      data: Buffer.from("%PDF-fake").toString("base64"),
+    }],
+  })).rejects.toMatchObject({ code: "media_unsupported_by_app" });
+  expect(state.stream).not.toHaveBeenCalled();
+});
+
+it("allows a current-turn PDF on Anthropic's native document path", async () => {
+  const agentId = "stages-anthropic-pdf-agent";
+  const thread = createThread(agentId);
+  upsertModelConfig("stages-anthropic", "anthropic", "claude-sonnet-4-6", {}, false);
+  upsertAgentConfig({
+    id: agentId, name: "Stage fixture", identity: "Helper", instructions: "Be helpful.",
+    tools: [], model_config_name: "stages-anthropic", usage_strategy: "balanced",
+  });
+
+  const prepared = await prepareThreadRun({
+    ...request(thread.thread_id),
+    attachments: [{
+      type: "file" as const,
+      name: "report.pdf",
+      media_type: "application/pdf",
+      data: Buffer.from("%PDF-fake").toString("base64"),
+    }],
+  });
+  const options = state.stream.mock.calls[0]?.[2] as {
+    agent_run_config?: { required_media?: string[] };
+  };
+  expect(options.agent_run_config?.required_media).toEqual(["pdf"]);
+  expect(prepared.route_decision?.model_config_name).toBe("stages-anthropic");
+  deleteModelConfig("stages-anthropic");
+});
+
 it("preserves user persistence before boundary validation and never starts inference on an invalid boundary", async () => {
   const thread = createThread("stages");
   const persisted = vi.fn();

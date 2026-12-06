@@ -1,9 +1,12 @@
 import { useCallback, useMemo } from "react";
-import type { AgentConfig, ContentPart, PendingAction } from "@/api/types";
+import type { AgentConfig, ContentPart, ModelConfig, PendingAction } from "@/api/types";
 import { type ChatQueueApi } from "./useChatQueue";
 import { requestLiveSpeech } from "./auto-speak";
 import { buildProposalResponseMessage } from "@/lib/proposals/response-message";
 import type { ChatRunOptions } from "./chat-helpers";
+import { preflightMedia } from "@/lib/agents/media/client-preflight";
+import { confirmAction } from "@/lib/ui/confirm";
+import { pushErrorToast } from "@/lib/ui/error-report";
 
 interface Params {
   agentId: string | null;
@@ -18,9 +21,37 @@ interface Params {
   onCompact: () => Promise<void>;
   pendingAutoSpeakRef: React.MutableRefObject<boolean>;
   agentConfig: AgentConfig | null;
+  /** Saved model rows, for the explicit-model media preflight. */
+  models?: ModelConfig[];
 }
 
-export function useChatSubmitHandlers({ agentId, steerRun, attachments, setAttachments, queue, launchRun, stopStreaming, streaming, onCompact, pendingAutoSpeakRef, agentConfig }: Params) {
+export function useChatSubmitHandlers({ agentId, steerRun, attachments, setAttachments, queue, launchRun, stopStreaming, streaming, onCompact, pendingAutoSpeakRef, agentConfig, models }: Params) {
+  // Explicit agent model only. With automatic routing the server picks a
+  // compatible candidate; the server gate remains authoritative either way.
+  const preflightAttachments = useCallback(async (atts: ContentPart[]): Promise<boolean> => {
+    if (atts.length === 0 || !agentConfig?.model_config_name || !models?.length) return true;
+    const model = models.find((row) => row.name === agentConfig.model_config_name);
+    if (!model) return true;
+    const result = preflightMedia(model, atts);
+    if (result.status === "ok") return true;
+    if (result.status === "blocked") {
+      pushErrorToast({
+        title: "Attachments aren't supported by this model",
+        error: new Error(result.message),
+        context: { panel: "chat", action: "media_preflight", model: model.name },
+      });
+      return false;
+    }
+    return confirmAction({
+      title: "Model capability is unknown",
+      message: result.message ?? "The selected model's media capability is unknown.",
+      confirmLabel: "Send anyway",
+      cancelLabel: "Choose another model",
+      destructive: true,
+    });
+  }, [agentConfig, models]);
+
+
   // ADR-0080 — send when idle, steer when streaming (the run is not aborted). Attachments
   // can't ride the steering channel, so they queue and abort.
   const handleSubmit = useCallback(async (rawInput: string) => {
@@ -33,12 +64,13 @@ export function useChatSubmitHandlers({ agentId, steerRun, attachments, setAttac
       if (!msg) return;
     }
     const atts = attachments;
+    if (!(await preflightAttachments(atts))) return;
     setAttachments([]);
     if (queue.isReady()) { await launchRun(msg, atts); return; }
     if (streaming && atts.length === 0 && await steerRun(msg)) return;
     queue.prepend(msg, atts);
     if (streaming) stopStreaming();
-  }, [agentId, attachments, launchRun, onCompact, queue, setAttachments, steerRun, stopStreaming, streaming]);
+  }, [agentId, attachments, launchRun, onCompact, preflightAttachments, queue, setAttachments, steerRun, stopStreaming, streaming]);
 
   // Ctrl/Cmd+Enter always appends and never aborts; idle with an empty queue just sends.
   const handleQueue = useCallback(async (rawInput: string) => {
@@ -49,10 +81,11 @@ export function useChatSubmitHandlers({ agentId, steerRun, attachments, setAttac
       return;
     }
     const atts = attachments;
+    if (!(await preflightAttachments(atts))) return;
     setAttachments([]);
     if (queue.isReady()) { await launchRun(msg, atts); return; }
     queue.enqueue(msg, atts);
-  }, [agentId, attachments, handleSubmit, launchRun, queue, setAttachments]);
+  }, [agentId, attachments, handleSubmit, launchRun, preflightAttachments, queue, setAttachments]);
 
   const handleVoiceTranscript = useCallback((text: string) => {
     const msg = text.trim();
@@ -68,11 +101,12 @@ export function useChatSubmitHandlers({ agentId, steerRun, attachments, setAttac
     queue.enqueue(msg, [], options);
   }, [agentConfig?.voice_auto_speak, agentId, launchRun, pendingAutoSpeakRef, queue]);
 
-  const handleRetryMessage = useCallback((text: string, atts: ContentPart[]) => {
+  const handleRetryMessage = useCallback(async (text: string, atts: ContentPart[]) => {
     const msg = text.trim();
     if (!msg || !agentId) return;
+    if (!(await preflightAttachments(atts))) return;
     queue.retry(msg, atts);
-  }, [agentId, queue]);
+  }, [agentId, preflightAttachments, queue]);
 
   const handleProposalResolved = useCallback(async (action: PendingAction) => {
     if (!agentId || action.agent_id !== agentId) throw new Error("Proposal belongs to a different agent");

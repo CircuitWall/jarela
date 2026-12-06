@@ -27,6 +27,7 @@ export function buildPayload(form: ModelEditorForm) {
     max_tokens: form.maxTokens,
     context_window_tokens: form.contextWindowTokens,
     openai_web_search: form.openaiWebSearch,
+    tags: form.tags,
     is_default: form.isDefault,
     credential_id: form.credentialId,
   });

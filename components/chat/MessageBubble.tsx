@@ -1,10 +1,9 @@
 "use client";
 import { Button } from "@/components/ui/Button";
 import { AgentAvatar, UserAvatar } from "@/components/ui/Avatar";
-import { agentGradient } from "@/components/ui/agentGradient";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ElementType, ReactNode } from "react";
-import { AlertTriangle, Bell, Bot, Brain, Check, Clock, Copy, CornerDownRight, Eye, EyeOff, ExternalLink, Link as LinkIcon, Link2, Loader2, MessageCircle, Paperclip, Pause, Play, RotateCcw, ShieldCheck, User, Users, Zap } from "lucide-react";
+import { AlertTriangle, Bell, Brain, Check, Clock, Copy, CornerDownRight, Eye, EyeOff, ExternalLink, Link as LinkIcon, Link2, Loader2, MessageCircle, Paperclip, Pause, Play, RotateCcw, ShieldCheck, Users, Zap } from "lucide-react";
 import type { AgentConfig, AutomationActivityMetadata, ContentPart, Message, RouteDecisionMetadata, UserProfile } from "@/api/types";
 import { ToolList } from "@/components/chat/ToolList";
 import { ContextUsageBar } from "@/components/chat/ContextUsageBar";

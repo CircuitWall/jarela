@@ -26,6 +26,7 @@ export function ModelEditor({ model, initialProvider, autoLoadCatalog = false, o
     baseUrl: form.baseUrl, extraHeaders: form.extraHeaders, temperature: form.temperature,
     maxTokens: form.maxTokens, contextWindowTokens: form.contextWindowTokens,
     maxTools: form.maxTools, toolBindBudget: form.toolBindBudget, isDefault: form.isDefault,
+    openaiWebSearch: form.openaiWebSearch, tags: form.tags,
   });
   const requestClose = useDismissGuard({ dirty, busy: form.saving, onClose });
 

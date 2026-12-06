@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { CAPABILITY_KEYS } from "@/lib/providers/capabilities";
+import { CAPABILITY_KEYS } from "@/lib/providers/model-profile";
 import {
   capabilityKeySchema,
   clearModelMetadata,

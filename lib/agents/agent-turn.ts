@@ -1,5 +1,5 @@
 import type { ContentPart } from "@/lib/tools/runtime/types";
-import { prepareThreadRun, persistAssistantMessage, snapshotThreadModelConfigName, withInterruptMarker, type AssistantUsageSnapshot } from "@/lib/agents/run-thread";
+import { prepareThreadRun, persistAssistantMessage, snapshotThreadModelConfigName, withInterruptMarker, RunThreadError, type AssistantUsageSnapshot } from "@/lib/agents/run-thread";
 import { createAssistantTranscriptDraft, persistAssistantDraftChunk, type AssistantTranscriptDraft } from "@/lib/agents/transcript-draft";
 import { safeTranscriptFailureReason } from "@/api/message-content";
 import { finalizeRouteDecision } from "@/lib/agents/model-router";
@@ -250,7 +250,9 @@ async function runTurnAttempt(
     // Leave the draft open when a retry will keep writing into it.
     const willRetry = !isFinalAttempt && isRetryableIdleTimeout(err);
     if (!willRetry && !transcriptFinalized && (state.assistantDraft || wantsTranscript(req))) {
-      const reason = safeTranscriptFailureReason(err instanceof AgentTurnStreamError ? err.code : undefined);
+      const reason = safeTranscriptFailureReason(
+        err instanceof AgentTurnStreamError ? err.code : err instanceof RunThreadError ? err.code : undefined,
+      );
       try {
         if (state.assistantDraft) {
           updateMessageContent(state.assistantDraft.msg_id, state.assistantDraft.visibleContent, {

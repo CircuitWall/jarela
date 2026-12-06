@@ -1,9 +1,23 @@
 import type { ModelConfig } from "@/api/types";
 import type { ContentPart } from "@/lib/tools/runtime/types";
-import { modelCapabilities } from "@/lib/providers/capabilities";
+import {
+  appSupportsMedia,
+  estimateTurnMediaTokens,
+  mediaKindsFromParts,
+  mediaNativeFor,
+  modelProfileForConfig,
+  supportsRequiredMedia,
+  type MediaCompatibilityCode,
+  type MediaKind,
+  type TurnMediaAnalysis,
+} from "@/lib/agents/media";
 import { detectModelFunctionality } from "@/lib/dashboard/classify";
 import type { ProviderRates } from "@/lib/stores/pricing";
 import { getKnownContextLength } from "@/lib/providers/known-context-windows";
+import {
+  SPEED_FAST_TOKENS_PER_SECOND,
+  SPEED_STANDARD_TOKENS_PER_SECOND,
+} from "@/lib/providers/model-speed";
 import { computeContextBudget, DEFAULT_CONTEXT_WINDOW_TOKENS, effectiveContextWindowTokens, type ContextTierProportions } from "@/lib/agents/context-budget";
 
 export type ModelRouterPolicy = "cheap" | "fast" | "balanced" | "quality";
@@ -20,7 +34,10 @@ export interface RouteTurnModelOptions {
   models: readonly ModelConfig[];
   message: string;
   attachments?: readonly ContentPart[];
-  hasImageContext?: boolean;
+  /** Native media from the current turn; older history placeholders must not set this. */
+  requiredMedia?: readonly MediaKind[];
+  /** Dimensions/refs for per-candidate media token estimates. */
+  mediaAnalysis?: TurnMediaAnalysis;
   allowedTools?: readonly string[];
   requiredHotContextTokens?: number | null;
   contextTierProportions?: ContextTierProportions | null;
@@ -35,6 +52,8 @@ export interface RouteTurnModelResult {
   routeClass: ModelRouteClass;
   reason: string;
   candidates: string[];
+  /** Set when current-turn media leaves no compatible candidate. */
+  mediaError?: { code: MediaCompatibilityCode; missing: MediaKind[] };
 }
 
 export interface RouteDecisionMetadata {
@@ -68,7 +87,8 @@ const RESEARCH_TOOLS = new Set(["web_search", "fetch_webpage", "documents", "fil
 const NON_GENERATIVE_FUNCTIONALITY = new Set(["embeddings", "reranking", "moderation"]);
 
 export function routeTurnModel(options: RouteTurnModelOptions): RouteTurnModelResult {
-  const observedClass = classifyTurn(options.message, options.attachments, options.allowedTools, options.hasImageContext);
+  const requiredMedia = options.requiredMedia ?? mediaKindsFromParts(options.attachments);
+  const observedClass = classifyTurn(options.message, options.attachments, options.allowedTools, requiredMedia);
   const previousClass = options.latestObservation?.route_class ?? null;
   const routeClass = applyClassRatchet(observedClass, previousClass, options.message);
   const held = routeClass !== observedClass;
@@ -77,9 +97,34 @@ export function routeTurnModel(options: RouteTurnModelOptions): RouteTurnModelRe
     return { modelConfigName: null, routeClass, reason: "no chat-capable model configs available", candidates: [] };
   }
 
-  const filtered = filterCandidates(routable, routeClass, options.attachments, options.allowedTools, options.hasImageContext);
+  const filtered = filterCandidates(routable, routeClass, requiredMedia, options.allowedTools);
+  if (requiredMedia.length > 0 && filtered.length === 0) {
+    const unsupported = requiredMedia.filter((kind) => !routable.some((model) =>
+      appSupportsMedia(kind, model.provider, model.params as Record<string, unknown>)));
+    const unknown = routable.some((model) => {
+      const profile = modelProfileForConfig(model.provider, model.model_id, model.params as Record<string, unknown>);
+      return requiredMedia.some((kind) =>
+        appSupportsMedia(kind, model.provider, model.params as Record<string, unknown>)
+        && mediaNativeFor(profile, kind) === "unknown");
+    });
+    const code = unsupported.length > 0
+      ? "media_unsupported_by_app"
+      : unknown ? "media_capability_unknown" : "media_model_incompatible";
+    return {
+      modelConfigName: null,
+      routeClass,
+      reason: `current-turn media (${requiredMedia.join(", ")}) has no compatible model candidate`,
+      candidates: [],
+      mediaError: { code, missing: [...requiredMedia] },
+    };
+  }
   const capabilityCandidates = filtered.length > 0 ? filtered : routable;
-  const contextFit = filterByHotContextBudget(capabilityCandidates, options.requiredHotContextTokens, options.contextTierProportions);
+  const contextFit = filterByHotContextBudget(
+    capabilityCandidates,
+    options.requiredHotContextTokens,
+    options.contextTierProportions,
+    options.mediaAnalysis,
+  );
   const candidates = contextFit.length > 0 ? contextFit : capabilityCandidates;
   const scored = candidates
     .map((model) => ({ model, score: scoreCandidate(model, routeClass, options) }))
@@ -116,15 +161,15 @@ export function classifyTurn(
   message: string,
   attachments?: readonly ContentPart[],
   allowedTools?: readonly string[],
-  hasImageContext?: boolean,
+  requiredMedia?: readonly MediaKind[],
 ): ModelRouteClass {
   const text = (message ?? "").trim();
   const lowerTools = new Set((allowedTools ?? []).map((tool) => tool.toLowerCase()));
-  const hasImage = hasImageContext || (attachments ?? []).some((part) => part.type === "image" || part.type === "image_ref");
+  const media = requiredMedia ?? mediaKindsFromParts(attachments);
   const hasFile = (attachments ?? []).some((part) => FILEY_TYPES.has(part.type));
   const hasResearchTool = Array.from(lowerTools).some((tool) => RESEARCH_TOOLS.has(tool));
 
-  if (hasImage) return "multimodal";
+  if (media.length > 0) return "multimodal";
   if ((hasFile && hasResearchTool) || RESEARCH_RE.test(text)) return "research";
   if (FACTUAL_RE.test(text)) return "factual";
   if (COMPLEX_RE.test(text) || text.length > 500) return "complex-reasoning";
@@ -134,26 +179,36 @@ export function classifyTurn(
 function filterCandidates(
   models: readonly ModelConfig[],
   routeClass: ModelRouteClass,
-  attachments?: readonly ContentPart[],
+  requiredMedia: readonly MediaKind[],
   allowedTools?: readonly string[],
-  hasImageContext?: boolean,
 ): ModelConfig[] {
-  const requiresVision = hasImageContext || (attachments ?? []).some((part) => part.type === "image" || part.type === "image_ref");
-  const requiresFiles = (attachments ?? []).some((part) => part.type === "file" || part.type === "file_ref");
   const requiresTools = (allowedTools ?? []).length > 0 || routeClass === "research";
   return models.filter((model) => {
-    const caps = modelCapabilities(model.provider, model.model_id);
-    return !(requiresVision && !caps.vision) && !(requiresFiles && !caps.files) && !(requiresTools && !caps.tools);
+    const profile = modelProfileForConfig(model.provider, model.model_id, model.params as Record<string, unknown>);
+    if (!requiredMedia.every((kind) => supportsRequiredMedia(
+      profile, kind, model.provider, model.params as Record<string, unknown>,
+    ))) return false;
+    return !(requiresTools && !profile.capabilities.tools);
   });
+}
+
+function resolvedCapabilities(model: ModelConfig) {
+  return modelProfileForConfig(model.provider, model.model_id, model.params as Record<string, unknown>).capabilities;
 }
 
 function filterByHotContextBudget(
   models: readonly ModelConfig[],
   requiredHotContextTokens: number | null | undefined,
   contextTierProportions: ContextTierProportions | null | undefined,
+  mediaAnalysis?: TurnMediaAnalysis,
 ): ModelConfig[] {
   if (!requiredHotContextTokens || requiredHotContextTokens <= 0) return [];
-  return models.filter((model) => modelHotBudgetTokens(model, contextTierProportions) >= requiredHotContextTokens);
+  return models.filter((model) => {
+    const budget = modelHotBudgetTokens(model, contextTierProportions);
+    if (!mediaAnalysis) return budget >= requiredHotContextTokens;
+    const profile = modelProfileForConfig(model.provider, model.model_id, model.params as Record<string, unknown>);
+    return budget >= requiredHotContextTokens + estimateTurnMediaTokens(mediaAnalysis, profile);
+  });
 }
 
 function modelContextWindowTokens(model: ModelConfig): number {
@@ -171,7 +226,7 @@ function modelHotBudgetTokens(model: ModelConfig, contextTierProportions: Contex
 }
 
 function scoreCandidate(model: ModelConfig, routeClass: ModelRouteClass, options: RouteTurnModelOptions): number {
-  const caps = modelCapabilities(model.provider, model.model_id);
+  const caps = resolvedCapabilities(model);
   const functionality = detectModelFunctionality(model.model_id);
   const rateResolver = options.rateResolver ?? (() => ({ inputPer1M: null, outputPer1M: null }));
   const rates = rateResolver(model.provider, model.model_id);
@@ -179,20 +234,32 @@ function scoreCandidate(model: ModelConfig, routeClass: ModelRouteClass, options
   const cacheAffinity = latestCacheAffinity(model.name, options.latestUsage);
   const observationBias = latestObservationBias(model.name, options.latestObservation, options.policy);
   const contextWindow = modelContextWindowTokens(model);
+  const tags = new Set(model.tags ?? []);
+  const hasTag = (tag: string) => tags.has(tag);
+  const measuredTps = model.speed?.outputTokensPerSecondP50;
+  const fastModel = measuredTps !== null && measuredTps !== undefined
+    ? measuredTps >= SPEED_FAST_TOKENS_PER_SECOND
+    : FAST_MODEL_RE.test(model.model_id);
+  const slowModel = measuredTps !== null && measuredTps !== undefined
+    ? measuredTps < SPEED_STANDARD_TOKENS_PER_SECOND
+    : SLOW_MODEL_RE.test(model.model_id);
   let score = 0;
 
   switch (routeClass) {
     case "simple-chat":
       score += functionality === "chat" ? 8 : 0;
       score += functionality === "reasoning" ? -10 : 0;
-      score += FAST_MODEL_RE.test(model.model_id) ? 8 : 0;
-      score += SLOW_MODEL_RE.test(model.model_id) ? -8 : 0;
+      score += fastModel ? 8 : 0;
+      score += slowModel ? -8 : 0;
+      score += hasTag("workload:simple-chat") ? 6 : 0;
+      score += hasTag("workload:complex-reasoning") ? -3 : 0;
       break;
     case "factual":
       score += caps.tools ? 8 : -12;
       score += caps.files ? 4 : 0;
       score += contextWindow >= 32_000 ? 4 : 0;
       score += functionality === "reasoning" ? 4 : 0;
+      score += hasTag("workload:factual") ? 4 : 0;
       break;
     case "research":
       score += caps.tools ? 10 : -20;
@@ -200,12 +267,15 @@ function scoreCandidate(model: ModelConfig, routeClass: ModelRouteClass, options
       score += caps.web_search ? 5 : 0;
       score += contextWindow >= 64_000 ? 8 : contextWindow >= 32_000 ? 4 : -4;
       score += functionality === "reasoning" ? 4 : 0;
+      score += hasTag("workload:research") ? 6 : 0;
       break;
     case "complex-reasoning":
       score += functionality === "reasoning" ? 14 : 0;
-      score += SLOW_MODEL_RE.test(model.model_id) ? 8 : 0;
-      score += FAST_MODEL_RE.test(model.model_id) ? -2 : 0;
+      score += slowModel ? 8 : 0;
+      score += fastModel ? -2 : 0;
       score += contextWindow >= 32_000 ? 3 : 0;
+      score += hasTag("workload:complex-reasoning") ? 12 : 0;
+      score += hasTag("workload:coding") ? 2 : 0;
       break;
     case "multimodal":
       score += caps.vision ? 18 : -30;
@@ -217,21 +287,23 @@ function scoreCandidate(model: ModelConfig, routeClass: ModelRouteClass, options
   if (options.policy === "cheap") {
     score -= estimatedCost * 1200;
     score += cacheAffinity * 1.4;
-    score += FAST_MODEL_RE.test(model.model_id) ? 4 : 0;
+    score += fastModel ? 4 : 0;
   } else if (options.policy === "fast") {
     score -= estimatedCost * 350;
-    score += FAST_MODEL_RE.test(model.model_id) ? 8 : 0;
-    score += SLOW_MODEL_RE.test(model.model_id) ? -10 : 0;
+    score += fastModel ? 8 : 0;
+    score += slowModel ? -10 : 0;
     score += cacheAffinity;
   } else if (options.policy === "quality") {
     score -= estimatedCost * 120;
     score += functionality === "reasoning" ? 8 : 0;
-    score += SLOW_MODEL_RE.test(model.model_id) ? 6 : 0;
+    score += slowModel ? 6 : 0;
+    score += hasTag("workload:complex-reasoning") ? 8 : 0;
     score += cacheAffinity * 0.6;
   } else {
     score -= estimatedCost * 550;
-    score += FAST_MODEL_RE.test(model.model_id) ? 3 : 0;
+    score += fastModel ? 3 : 0;
     score += functionality === "reasoning" && routeClass === "complex-reasoning" ? 6 : 0;
+    score += hasTag("workload:complex-reasoning") && routeClass === "complex-reasoning" ? 4 : 0;
     score += cacheAffinity;
   }
 

@@ -37,24 +37,24 @@ describe("shrinkImage", () => {
     expect(out.media_type).toBe("image/jpeg");
   });
 
-  it("resizes a 4000px image down to 1600px longest edge", async () => {
-    const big = await makeJpeg(4000, 3000);
+  it("resizes a 6000px image down to the 4096px canonical edge", async () => {
+    const big = await makeJpeg(6000, 4500);
     const out = await shrinkImage(big, "image/jpeg");
     expect(out.passthrough).toBe(false);
-    expect(out.width).toBe(1600);
-    expect(out.height).toBe(1200);
+    expect(out.width).toBe(4096);
+    expect(out.height).toBe(3072);
     // JPEG re-encode of a synthetic solid-colour image should be << original.
     expect(out.buf.length).toBeLessThan(big.length);
     expect(out.media_type).toBe("image/jpeg");
   });
 
   it("keeps PNG when the source has alpha", async () => {
-    const png = await makeAlphaPng(3000, 3000);
+    const png = await makeAlphaPng(5000, 5000);
     const out = await shrinkImage(png, "image/png");
     expect(out.passthrough).toBe(false);
     expect(out.media_type).toBe("image/png");
-    expect(out.width).toBe(1600);
-    expect(out.height).toBe(1600);
+    expect(out.width).toBe(4096);
+    expect(out.height).toBe(4096);
   });
 
   it("leaves SVG alone", async () => {

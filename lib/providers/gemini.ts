@@ -244,6 +244,7 @@ function toGenerationConfig(params: ProviderParams): Record<string, unknown> | u
     if (!base.responseMimeType) base.responseMimeType = "application/json";
   }
   if (p.gemini_thinking_config && typeof p.gemini_thinking_config === "object") base.thinkingConfig = p.gemini_thinking_config;
+  if (typeof p.gemini_media_resolution === "string") base.mediaResolution = p.gemini_media_resolution;
   const merged = p.gemini_generation_config && typeof p.gemini_generation_config === "object"
     ? { ...base, ...(p.gemini_generation_config as Record<string, unknown>) }
     : base;

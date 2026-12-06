@@ -60,6 +60,10 @@ export function useParamsState(model: ModelConfig | undefined) {
   const [maxTools, setMaxTools] = useState(paramText(model?.params, "max_tools"));
   const [toolBindBudget, setToolBindBudget] = useState(paramText(model?.params, "tool_bind_budget"));
   const [openaiWebSearch, setOpenaiWebSearch] = useState(model?.params.openai_web_search === true);
+  const initialTags = model?.params.tags?.length
+    ? model.params.tags
+    : model?.default_tags ?? [];
+  const [tags, setTags] = useState(initialTags.join(", "));
   const [autoMaxTokens, setAutoMaxTokens] = useState<string | null>(null);
   const [autoContextWindowTokens, setAutoContextWindowTokens] = useState<string | null>(null);
   const [isDefault, setIsDefault] = useState(model?.is_default ?? false);
@@ -69,6 +73,7 @@ export function useParamsState(model: ModelConfig | undefined) {
     contextWindowTokens, setContextWindowTokens,
     maxTools, setMaxTools, toolBindBudget, setToolBindBudget,
     openaiWebSearch, setOpenaiWebSearch,
+    tags, setTags,
     autoMaxTokens, setAutoMaxTokens, autoContextWindowTokens, setAutoContextWindowTokens,
     isDefault, setIsDefault,
   };

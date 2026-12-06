@@ -1,4 +1,5 @@
 import type { ModelConfig } from "@/api/types";
+import { normalizeUserTags } from "@/lib/providers/model-tags";
 
 export interface ModelEditorFormInput {
   name: string;
@@ -11,6 +12,7 @@ export interface ModelEditorFormInput {
   max_tokens: string;
   context_window_tokens: string;
   openai_web_search?: boolean;
+  tags?: string;
   is_default: boolean;
   credential_id?: string | null;
 }
@@ -61,6 +63,17 @@ export function buildModelEditorPayload(input: ModelEditorFormInput): BuildResul
   if (win !== undefined && win > 0) params.context_window_tokens = Math.floor(win);
 
   if (input.provider === "openai") params.openai_web_search = input.openai_web_search === true;
+
+  if (input.tags !== undefined) {
+    const raw = input.tags.split(",").map((tag) => tag.trim()).filter(Boolean);
+    const tags = normalizeUserTags(raw);
+    if (raw.length > 0 && tags.length === 0) {
+      return { ok: false, error: "Tags must be lowercase words using letters, numbers, :, _, or -." };
+    }
+    // Always persist the field when the editor supplied it: an empty list must
+    // clear previously saved tags instead of leaving them in merged params.
+    params.tags = tags;
+  }
 
   const payload = { provider: input.provider, model_id, params, is_default: input.is_default, credential_id: input.credential_id ?? null };
   return { ok: true, name, payload };

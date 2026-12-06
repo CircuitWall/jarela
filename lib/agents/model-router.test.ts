@@ -43,6 +43,36 @@ describe("classifyTurn", () => {
 });
 
 describe("routeTurnModel", () => {
+  it("uses measured speed and user workload tags instead of model names", () => {
+    const speed = (tps: number) => ({
+      samples: 5, ttftMsP50: 500, ttftMsP90: 700,
+      outputTokensPerSecondP50: tps, outputTokensPerSecondP90: tps,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const tagged = { ...model("tagged", "openai", "gpt-5"), tags: ["workload:simple-chat"], speed: speed(80) };
+    const mini = { ...model("mini", "openai", "gpt-4o-mini"), tags: ["workload:complex-reasoning"], speed: speed(10) };
+
+    const simple = routeTurnModel({
+      models: [tagged, mini],
+      message: "Write a short friendly reply",
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(simple.routeClass).toBe("simple-chat");
+    expect(simple.modelConfigName).toBe("tagged");
+
+    const complex = routeTurnModel({
+      models: [tagged, mini],
+      message: "Design the root cause analysis and trade-offs step by step",
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(complex.routeClass).toBe("complex-reasoning");
+    expect(complex.modelConfigName).toBe("mini");
+  });
+
   it("chooses a cheaper fast chat model for simple chat", () => {
     const result = routeTurnModel({
       models: [
@@ -73,6 +103,19 @@ describe("routeTurnModel", () => {
     expect(result.modelConfigName).toBe("reasoner");
   });
 
+  it("honors a manual model family when filtering multimodal turns", () => {
+    const result = routeTurnModel({
+      models: [model("custom", "openai", "corp-llm", { model_family: "claude" })],
+      message: "Describe this image",
+      attachments: [{ type: "image", media_type: "image/png", data: "abcd" }],
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(result.modelConfigName).toBe("custom");
+    expect(result.candidates).toEqual(["custom"]);
+  });
+
   it("filters out non-vision models for multimodal turns", () => {
     const result = routeTurnModel({
       models: [
@@ -89,21 +132,71 @@ describe("routeTurnModel", () => {
     expect(result.candidates).toEqual(["vision"]);
   });
 
-  it("filters out non-vision models when prior hot history has images", () => {
+  it("does not require vision for an older image that is already a text placeholder", () => {
     const result = routeTurnModel({
       models: [
         model("text-only", "deepseek", "deepseek-v4-pro"),
         model("vision", "openai", "gpt-4.1"),
       ],
       message: "Continue from the prior screenshot",
-      hasImageContext: true,
       allowedTools: ["memory_read"],
       policy: "quality",
       rateResolver,
     });
-    expect(result.routeClass).toBe("multimodal");
-    expect(result.modelConfigName).toBe("vision");
-    expect(result.candidates).toEqual(["vision"]);
+    expect(result.routeClass).toBe("simple-chat");
+    expect(result.candidates).toEqual(expect.arrayContaining(["text-only", "vision"]));
+  });
+
+  it("returns a typed media error when current-turn media has no compatible model", () => {
+    const result = routeTurnModel({
+      models: [model("text-only", "deepseek", "deepseek-v4-pro")],
+      message: "Describe this image",
+      requiredMedia: ["image"],
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(result.modelConfigName).toBeNull();
+    expect(result.mediaError).toMatchObject({ code: "media_model_incompatible", missing: ["image"] });
+  });
+
+  it("does not guess when the only model's media capability is unknown", () => {
+    const result = routeTurnModel({
+      models: [model("unknown", "custom-provider", "corp-llm")],
+      message: "Describe this image",
+      requiredMedia: ["image"],
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(result.modelConfigName).toBeNull();
+    expect(result.mediaError).toMatchObject({ code: "media_capability_unknown", missing: ["image"] });
+  });
+
+  it("routes a PDF to a provider with a native document path", () => {
+    const result = routeTurnModel({
+      models: [model("claude", "anthropic", "claude-sonnet-4-6")],
+      message: "Read this PDF",
+      requiredMedia: ["pdf"],
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(result.modelConfigName).toBe("claude");
+    expect(result.mediaError).toBeUndefined();
+  });
+
+  it("blocks a PDF when the only model provider has no document path", () => {
+    const result = routeTurnModel({
+      models: [model("gpt", "openai", "gpt-5")],
+      message: "Read this PDF",
+      requiredMedia: ["pdf"],
+      allowedTools: ["memory_read"],
+      policy: "balanced",
+      rateResolver,
+    });
+    expect(result.modelConfigName).toBeNull();
+    expect(result.mediaError).toMatchObject({ code: "media_unsupported_by_app", missing: ["pdf"] });
   });
 
   it("prefers the last cached model when candidates are otherwise close", () => {

@@ -16,6 +16,9 @@ export const MEMORY_MAINTENANCE_EXCLUDED_NAMESPACES: readonly string[] = [...new
   "app-lifecycle",
   "sessions",
   "chat_archive",
+  // Measured provider telemetry, not user knowledge. Exclude it from recall,
+  // listing, embedding backfill, and maintenance cleanup.
+  "model-performance",
 ])];
 
 const EXCLUDED_NAMESPACE_SET = new Set<string>(MEMORY_MAINTENANCE_EXCLUDED_NAMESPACES);

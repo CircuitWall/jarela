@@ -33,6 +33,24 @@ function baseInput(overrides: Partial<ModelEditorFormInput> = {}): ModelEditorFo
 }
 
 describe("buildModelEditorPayload — required fields", () => {
+  it("normalizes workload tags and drops auto-only namespaces", () => {
+    const r = buildModelEditorPayload(baseInput({ tags: "workload:coding, Local, speed:fast, coding" }));
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.payload.params.tags).toEqual(["workload:coding", "local", "coding"]);
+  });
+
+  it("rejects a tag list that normalizes to nothing", () => {
+    const r = buildModelEditorPayload(baseInput({ tags: "Not Valid!, speed:fast" }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/Tags must be/);
+  });
+
+  it("emits an empty tag list when the field is cleared so saved tags are removed", () => {
+    const r = buildModelEditorPayload(baseInput({ tags: "" }));
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.payload.params.tags).toEqual([]);
+  });
+
   it("rejects empty name", () => {
     const r = buildModelEditorPayload(baseInput({ name: "  " }));
     expect(r.ok).toBe(false);

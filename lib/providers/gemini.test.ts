@@ -55,6 +55,28 @@ describe("geminiProvider thought signatures", () => {
     }));
   });
 
+  it("sends the resolved media resolution and native inline media", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+
+    await geminiProvider.invoke!(
+      "gemini-3-pro",
+      [{ role: "user", content: [{ type: "file", name: "r.pdf", media_type: "application/pdf", data: "JVBERi0=" }] }],
+      { api_key: "AIza-test", gemini_media_resolution: "high" },
+      [],
+    );
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      generationConfig?: { mediaResolution?: string };
+      contents?: Array<{ parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }> }>;
+    };
+    expect(body.generationConfig?.mediaResolution).toBe("high");
+    expect(body.contents?.[0]?.parts?.[0]?.inlineData).toMatchObject({
+      mimeType: "application/pdf", data: "JVBERi0=",
+    });
+  });
+
   it("keeps snake_case thought signatures from non-streaming function calls", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
       candidates: [{

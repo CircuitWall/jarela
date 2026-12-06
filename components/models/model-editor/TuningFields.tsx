@@ -129,6 +129,22 @@ export function HostedWebSearchField({ form }: { form: ModelEditorForm }) {
   );
 }
 
+export function WorkloadTagsField({ form }: { form: ModelEditorForm }) {
+  return (
+    <Field label="Workload tags">
+      <TextInput
+        value={form.tags}
+        onChange={(e) => form.setTags(e.target.value)}
+        placeholder="workload:coding, workload:complex-reasoning, local"
+      />
+      <span className="text-[10px] text-fg-faint mt-0.5 block">
+        Comma-separated preference tags. Capability and measured speed tags are automatic;
+        workload defaults are seeded when a known model is selected. User tags win over defaults.
+      </span>
+    </Field>
+  );
+}
+
 export function ExtraHeadersField({ form }: { form: ModelEditorForm }) {
   return (
     <Field label="Extra headers (JSON, optional)">

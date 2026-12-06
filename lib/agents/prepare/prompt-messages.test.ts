@@ -44,6 +44,9 @@ describe("assemblePromptMessages", () => {
       user("the original request"),
       user("↻ Auto-retry: continue where you stopped."),
     ]);
+    // The nudge follows the turn; media materialization must still use the
+    // original request, not the appended nudge.
+    expect(result.currentTurnIndex).toBe(0);
   });
 
   it("rejects a turn with no user text instead of calling the model", () => {
@@ -55,13 +58,41 @@ describe("assemblePromptMessages", () => {
       .toThrow(/no user content/i);
   });
 
-  it("counts only text parts, so an image-only turn is rejected", () => {
-    expect(promptTurnText([{ type: "image_ref", media_type: "image/png", name: "a.png", sha256: "x", size: 1 }])).toBe("");
-    expect(() => assemblePromptMessages({
+  it("accepts an image-only turn and marks it as the current turn", () => {
+    const image = { type: "image_ref" as const, media_type: "image/png", name: "a.png", sha256: "x", size: 1 };
+    expect(promptTurnText([image])).toBe("");
+
+    const result = assemblePromptMessages({
       hotHistory: [],
       includeHot: false,
-      currentContent: [{ type: "image_ref", media_type: "image/png", name: "a.png", sha256: "x", size: 1 }],
-    })).toThrow(EmptyPromptError);
+      currentContent: [image],
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.currentTurnIndex).toBe(0);
+  });
+
+  it("does not duplicate an image-only turn already present in history", () => {
+    const image = { type: "image_ref" as const, media_type: "image/png", name: "a.png", sha256: "x", size: 1 };
+    const result = assemblePromptMessages({
+      hotHistory: [{ role: "user", content: [image] }],
+      includeHot: true,
+      currentContent: [image],
+    });
+    expect(result.messages).toHaveLength(1);
+    expect(result.currentTurnSource).toBe("history");
+    expect(result.currentTurnIndex).toBe(0);
+  });
+
+  it("injects a new image even when its text matches the prior turn", () => {
+    const prior = { type: "image_ref" as const, media_type: "image/png", name: "a.png", sha256: "a", size: 1 };
+    const next = { type: "image_ref" as const, media_type: "image/png", name: "b.png", sha256: "b", size: 1 };
+    const result = assemblePromptMessages({
+      hotHistory: [{ role: "user", content: [{ type: "text", text: "look" }, prior] }],
+      includeHot: true,
+      currentContent: [{ type: "text", text: "look" }, next],
+    });
+    expect(result.messages).toHaveLength(2);
+    expect(result.currentTurnIndex).toBe(1);
   });
 
   it("keeps text that accompanies an attachment", () => {

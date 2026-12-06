@@ -41,6 +41,7 @@ schemas, or response envelopes from generic REST examples.
 | --- | --- |
 | Route modules | `app/api/v1/<resource>/route.ts`, `app/api/v1/<resource>/[id]/route.ts` |
 | Media model discovery | [voice/models/route.ts](./v1/voice/models/route.ts) (unified Gemini + OpenRouter STT/TTS capability catalog), [voice/openrouter/models/route.ts](./v1/voice/openrouter/models/route.ts) (provider-specific cached catalog), and [images/models/route.ts](./v1/images/models/route.ts) (curated Google + discovered OpenRouter image models) |
+| Model catalog | [providers/[provider]/models/route.ts](./v1/providers/[provider]/models/route.ts) (capabilities plus the optional display media profile; live facts authoritative, observed facts display-only) |
 | Response builders | [responses.ts](../../lib/api/responses.ts), [errors.ts](../../lib/api/errors.ts) |
 | Route helpers | [route-helpers.ts](./v1/route-helpers.ts) (`readJsonBody` with route-specific error text, `timed`/`timedAsync` Server-Timing); route-family helpers such as [security/pin-route.ts](./v1/security/pin-route.ts) and [packages/route-support.ts](./v1/packages/route-support.ts) (ADR-0145) |
 | Serializers | [serializers.ts](../../lib/api/serializers.ts) |

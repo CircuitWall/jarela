@@ -1,5 +1,5 @@
 import type { IntegrationStatus, ModelConfig } from "@/api/types";
-import { modelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
+import { modelCapabilities, type ModelCapabilities } from "@/lib/providers/model-profile";
 
 function providerLikelySupportsEmbeddings(provider: string): boolean {
   return new Set(["openai", "gemini", "github-copilot", "mock"]).has(provider.toLowerCase());

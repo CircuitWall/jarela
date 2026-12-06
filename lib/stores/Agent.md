@@ -103,6 +103,13 @@ is the guard any API route or model tool calls before `getMemory`, and
 sensitive namespace calls `getMemory` on it. A new sensitive namespace goes in
 `SENSITIVE_MEMORY_NAMESPACES` and inherits all of this.
 
+Internal telemetry stored in `memory_store` is not secret but is not user
+memory either. `model-performance.ts` keeps measured speed samples under the
+`model-performance` namespace; that namespace is excluded from
+`listMemory`/recall, embedding backfill, and maintenance cleanup. Any new
+internal namespace needs the same exclusions rather than relying on a prefix
+or an encryption flag.
+
 ### 4. Decode tolerant JSON only where a fallback is sanctioned
 
 Use [app-settings-json.ts](./app-settings-json.ts) /
@@ -214,7 +221,7 @@ and review of the owning store's schema.
 
 | Concern | Stores |
 | --- | --- |
-| Agents/configs | `agent-configs.ts`, `model-config.ts`, `agent-advertisements.ts`, `agent-dreams.ts`, `builtin-tools.ts`, `task-assignments.ts`, `user-profile.ts`, `access.ts` |
+| Agents/configs | `agent-configs.ts`, `model-config.ts`, `model-performance.ts` (measured speed samples in `memory_store`), `agent-advertisements.ts`, `agent-dreams.ts`, `builtin-tools.ts`, `task-assignments.ts`, `user-profile.ts`, `access.ts` |
 | Credentials/secrets | `credentials.ts`, `integrations.ts`, `integration_meta.ts`, `integration-health.ts` (observed verified/invalid state in the `integration_health` KV namespace), `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
 | Shared helpers | `sql.ts` (bound statement + tolerant JSON column helpers), `reaction-shared.ts`, `delegate-sessions.ts` (Claude, Codex and Copilot delegate sessions) |
 | Settings | `app-settings.ts`, `app-settings-json.ts`, `harnesses.ts`, `model-metadata.ts`, `pricing.ts`, `change-tracker.ts` |
@@ -228,7 +235,7 @@ and review of the owning store's schema.
 
 `model-metadata.ts` exposes `observedCapabilityFacts(provider, modelId, rows?)`
 as the only source of persisted capability facts. Pass its `facts` to
-`resolveModelCapabilities` in [lib/providers/capabilities.ts](../providers/capabilities.ts);
+`resolveModelCapabilities` in [lib/providers/model-profile.ts](../providers/model-profile.ts);
 keep provider-alias canonicalization in `canonicalMetadataProvider`, not in the
 resolver. Name new canonical resolution helpers in this guide and cover them
 with focused tests.

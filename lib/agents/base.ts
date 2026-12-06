@@ -1,5 +1,6 @@
 import type { RouteDecisionMetadata } from "@/api/types";
 import type { DelegationBudget } from "@/lib/agents/delegation-budget";
+import type { MediaKind } from "@/lib/agents/media";
 
 export interface StreamFilters {
   include_tools?: boolean;
@@ -25,6 +26,10 @@ export interface AgentRunConfig {
   }>;
   model_config_name: string | null;
   route_decision?: RouteDecisionMetadata | null;
+  /** Index of the user turn carrying this request, after retry nudges are appended. */
+  current_turn_index?: number;
+  /** Native media the current turn requires; the stream-time gate re-checks them. */
+  required_media?: readonly MediaKind[];
   /** Budget-derived output ceiling, used as `max_tokens` when the config sets none. */
   output_reserve_tokens?: number;
   /** Effective hard input-context ceiling for this run, after model and strategy limits. */

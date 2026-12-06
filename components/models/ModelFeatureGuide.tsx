@@ -4,7 +4,7 @@ import { Database, Eye, FileText, Globe, MessageSquare, Mic, Wrench } from "luci
 import type { IntegrationStatus, ModelConfig } from "@/api/types";
 import { CapBadges } from "./CapBadges";
 import { computeFeatureReadiness } from "@/lib/ui/feature-readiness";
-import type { ModelCapabilities } from "@/lib/providers/capabilities";
+import type { ModelCapabilities } from "@/lib/providers/model-profile";
 
 function FeatureCard({
   title,

@@ -195,4 +195,16 @@ describe("truncateLargestMessagesWithinBudget", () => {
     expect(total).toBeLessThanOrEqual(120);
     expect(out[1].content).toContain("[truncated for context budget]");
   });
+
+  it("preserves attachment refs when truncating a multipart message", () => {
+    const content = JSON.stringify([
+      { type: "text", text: "x".repeat(2_000) },
+      { type: "image_ref", media_type: "image/png", name: "screenshot.png", sha256: "abc", size: 10 },
+    ]);
+    const out = truncateLargestMessagesWithinBudget([msg(content)], 60);
+    const parsed = JSON.parse(out[0].content) as Array<{ type: string; name?: string; text?: string }>;
+
+    expect(parsed.find((part) => part.type === "image_ref")).toMatchObject({ name: "screenshot.png" });
+    expect(parsed.some((part) => part.text?.includes("[truncated for context budget]"))).toBe(true);
+  });
 });

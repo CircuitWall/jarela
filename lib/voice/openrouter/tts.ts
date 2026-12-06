@@ -29,24 +29,36 @@ export async function openrouterTts(
   const masked = maskOutboundText(opts.text, { speakable: true });
   const style = opts.style?.trim();
   const maskedStyle = style ? maskOutboundText(style, { speakable: true }) : undefined;
-  const body = {
-    model: opts.model,
-    input: masked,
-    voice: opts.voice,
-    response_format: opts.format,
-    ...(maskedStyle ? { instructions: maskedStyle } : {}),
+  const synthesize = (format: VoiceTtsFormat): Promise<Response> => {
+    const body = {
+      model: opts.model,
+      input: masked,
+      voice: opts.voice,
+      response_format: format,
+      ...(maskedStyle ? { instructions: maskedStyle } : {}),
+    };
+    return fetch(ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${opts.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: timeoutSignal(getConfig().voiceTimeoutMs),
+    });
   };
 
-  const res = await fetch(ENDPOINT, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${opts.apiKey}`,
-    },
-    body: JSON.stringify(body),
-    signal: timeoutSignal(getConfig().voiceTimeoutMs),
-  });
-  if (!res.ok) throw await errorFromResponse(res, "OpenRouter TTS", [opts.apiKey, opts.text, masked]);
+  let format = opts.format;
+  let res = await synthesize(format);
+  if (!res.ok) {
+    const firstError = await errorFromResponse(res, "OpenRouter TTS", [opts.apiKey, opts.text, masked]);
+    if (!isFormatRejection(res.status, firstError.message)) throw firstError;
+    // Some models advertise only one playable container. Retry with the other
+    // one instead of failing every spoken reply after a default mismatch.
+    format = format === "mp3" ? "wav" : "mp3";
+    res = await synthesize(format);
+    if (!res.ok) throw await errorFromResponse(res, "OpenRouter TTS", [opts.apiKey, opts.text, masked]);
+  }
 
   const mime = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (!PLAYABLE_MIME.has(mime)) {
@@ -55,6 +67,11 @@ export async function openrouterTts(
   const audio = Buffer.from(await res.arrayBuffer());
   if (audio.length === 0) throw new Error("OpenRouter TTS returned no audio");
   return { audio, mime: mime as "audio/mpeg" | "audio/wav" };
+}
+
+function isFormatRejection(status: number, message: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  return /response[_\s-]*format|audio[\s_-]*format|\bformat\b.*(?:mp3|wav)|(?:mp3|wav).*(?:not supported|unsupported)/i.test(message);
 }
 
 async function errorFromResponse(res: Response, label: string, secrets: string[]): Promise<Error> {

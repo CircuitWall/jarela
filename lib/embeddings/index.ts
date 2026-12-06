@@ -32,8 +32,10 @@ import { LocalModelNotReadyError } from "./local-model";
 
 // Sensitive namespaces (ADR-0005) are never surfaced via recall: their
 // values are encrypted at rest, and credentials should not reach agent
-// context via semantic search regardless.
-const EXCLUDED_NS = [...SENSITIVE_MEMORY_NAMESPACES];
+// context via semantic search regardless. Internal telemetry (measured model
+// speed) is excluded too: it is not user knowledge and should not be embedded,
+// recalled, or returned by maintenance scans.
+const EXCLUDED_NS = [...SENSITIVE_MEMORY_NAMESPACES, "model-performance"];
 const EXCLUDED_NS_PLACEHOLDERS = EXCLUDED_NS.map(() => "?").join(",");
 
 interface EmbeddingClient {
@@ -53,11 +55,13 @@ function clientFromConfig(cfg: ModelConfigRow | null): EmbeddingClient | null {
   // the chat model_id was used (e.g. "gpt-4o", "claude-..."). Override via
   // params.embedding_model_id.
   const overridden = (params as Record<string, unknown>).embedding_model_id;
-  const modelId = typeof overridden === "string" && overridden
-    ? overridden
-    : isChatModelId(cfg.model_id)
-      ? "text-embedding-3-small"
-      : cfg.model_id;
+  const explicit = typeof overridden === "string" && overridden ? overridden : null;
+  // OpenRouter ids are namespaced chat model ids (`vendor/model`). The shared
+  // compatibility adapter exposes embed() for every OpenAI-compatible
+  // provider, but sending a chat id to /embeddings silently fails. Only use
+  // an OpenRouter config when the user explicitly selected an embedding model.
+  if (cfg.provider === "openrouter" && !explicit) return null;
+  const modelId = explicit ?? (isChatModelId(cfg.model_id) ? "text-embedding-3-small" : cfg.model_id);
   return { modelId, signature: `${cfg.provider}:${modelId}`, embed: (texts) => provider.embed!(modelId, texts, params) };
 }
 

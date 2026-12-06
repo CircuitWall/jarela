@@ -1,6 +1,10 @@
-export const IMAGE_MAX_EDGE_PX = 1568;
-export const IMAGE_PASSTHROUGH_BYTES = 512 * 1024;
-export const IMAGE_JPEG_QUALITY = 0.85;
+// Keep one canonical high-quality source; providers receive their own
+// downscaled derivative at request time. 4096 is above the native limits of
+// current Claude/OpenAI/Gemini image inputs, so detail is not discarded at
+// ingest for a provider that could use it.
+export const IMAGE_MAX_EDGE_PX = 4096;
+export const IMAGE_PASSTHROUGH_BYTES = 2 * 1024 * 1024;
+export const IMAGE_JPEG_QUALITY = 0.9;
 
 export interface DecodedImage {
   width: number;
