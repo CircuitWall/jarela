@@ -304,7 +304,7 @@ describe("listOpenRouterModels", () => {
 
   it("throws a sanitized status-only error on a non-ok response", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
-      error: { message: "invalid key sk-or-v1-LEAKED-IN-BODY" },
+      error: { message: "invalid key sk-or-v1-LEAKED-IN-BODY" }, // jarela-secret-ok
     }, 429));
 
     let error: unknown;
@@ -315,12 +315,12 @@ describe("listOpenRouterModels", () => {
     }
 
     expect(String(error)).toBe("Error: OpenRouter catalog error: 429");
-    expect(String(error)).not.toContain("sk-or-v1-LEAKED-IN-BODY");
+    expect(String(error)).not.toContain("sk-or-v1-LEAKED-IN-BODY"); // jarela-secret-ok
   });
 
   it("rejects a malformed catalog body without echoing it", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
-      data: [{ id: 42, secret: "sk-or-v1-LEAKED-IN-BODY" }],
+      data: [{ id: 42, secret: "sk-or-v1-LEAKED-IN-BODY" }], // jarela-secret-ok
     }));
 
     let error: unknown;
@@ -331,7 +331,7 @@ describe("listOpenRouterModels", () => {
     }
 
     expect(String(error)).toBe("Error: OpenRouter catalog error: invalid response");
-    expect(String(error)).not.toContain("sk-or-v1-LEAKED-IN-BODY");
+    expect(String(error)).not.toContain("sk-or-v1-LEAKED-IN-BODY"); // jarela-secret-ok
   });
 });
 
