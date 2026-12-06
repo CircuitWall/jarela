@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useChatSubmitHandlers } from "./useChatSubmitHandlers";
 import type { ChatQueueApi } from "./useChatQueue";
-import type { AgentConfig, ContentPart, PendingAction } from "@/api/types";
+import type { AgentConfig, ContentPart, ModelConfig, PendingAction } from "@/api/types";
 
 const action: PendingAction = {
   id: "proposal-example", agent_id: "agent-example", kind: "ask_choice",
@@ -16,6 +16,7 @@ function setup(
   ready: boolean,
   attachments: ContentPart[] = [{ type: "text", text: "Unrelated composer attachment" }],
   agentConfig: AgentConfig | null = null,
+  models: ModelConfig[] = [],
 ) {
   const queue: ChatQueueApi = {
     queue: [], queueRef: { current: [] }, drainQueueRef: { current: vi.fn() },
@@ -25,7 +26,7 @@ function setup(
     agentId: action.agent_id, queue, attachments,
     setAttachments: vi.fn(), launchRun: vi.fn().mockResolvedValue(undefined),
     steerRun: vi.fn(), stopStreaming: vi.fn(), streaming: !ready,
-    onCompact: vi.fn(), pendingAutoSpeakRef: { current: false }, agentConfig,
+    onCompact: vi.fn(), pendingAutoSpeakRef: { current: false }, agentConfig, models,
   };
   const hook = renderHook(() => useChatSubmitHandlers(params));
   return { ...hook, params, queue };
@@ -51,6 +52,34 @@ describe("chat steering", () => {
 
     expect(queue.prepend).toHaveBeenCalledWith("Focus on the API.", []);
     expect(params.stopStreaming).toHaveBeenCalledOnce();
+  });
+});
+
+describe("media preflight", () => {
+  it("keeps attachments and does not launch when the explicit model cannot read the image", async () => {
+    const image = { type: "image" as const, media_type: "image/png", data: "abcd" };
+    const model = {
+      name: "text-only",
+      provider: "deepseek",
+      model_id: "deepseek-v4-pro",
+      media: {
+        image: { native: false, maxEdgePx: 2048, maxVisualTokens: 1_000, tokenizer: "openai_tiles" },
+      },
+      capabilities: {
+        vision: false, tools: true, streaming: true, json_mode: true, web_search: false, audio: false, files: false,
+      },
+    } as unknown as ModelConfig;
+    const { result, params } = setup(
+      true,
+      [image],
+      { model_config_name: "text-only" } as AgentConfig,
+      [model],
+    );
+
+    await act(() => result.current.handleSubmit("Describe this"));
+
+    expect(params.launchRun).not.toHaveBeenCalled();
+    expect(params.setAttachments).not.toHaveBeenCalled();
   });
 });
 

@@ -35,11 +35,12 @@ resized version — refs stay content-addressed by the shrunk bytes.
 
 Defaults:
 
-- **Longest edge**: 1600 px. Below every provider's downsample grid;
-  comfortably above their per-tile boundaries; a good compromise for
-  screenshots and photos alike.
-- **JPEG quality**: 85 with `mozjpeg` on. Best-in-class encoder for
-  photographic content at that quality level.
+- **Longest edge**: 4096 px. This is a canonical source above every
+  current provider's downsample grid (Anthropic 2576, OpenAI 2048,
+  Gemini 3072). The adapter or provider performs the final
+  per-model resize; ingest no longer discards detail the provider
+  could have used.
+- **JPEG quality**: 90 with `mozjpeg` on.
 - **Passthrough floor**: 64 KB. Below that the encoder round-trip
   costs more than it saves.
 - **Alpha preservation**: PNGs with `hasAlpha=true` stay as PNG (JPEG
@@ -49,6 +50,10 @@ Defaults:
 - **SVG / GIF**: passthrough, always. Vector graphics can't be
   meaningfully resized in raster; still-frame re-encoding a GIF would
   drop animation.
+- **Display thumbnail**: images whose longest edge exceeds 512 px also
+  get a content-addressed `thumbnail_name` derivative. UI previews use
+  it; the model and `view_attachment` use the canonical `name`. The GC
+  treats both as message references.
 
 The pipeline also:
 

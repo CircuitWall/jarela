@@ -15,6 +15,7 @@ process.on("exit", () => {
 const embedSpy = vi.fn();
 const localEmbedSpy = vi.fn();
 let resolveEmbedClient = true;
+let defaultModelConfig = { provider: "openai", model_id: "text-embedding-3-small", params: "{}" };
 
 vi.mock("@/lib/providers", () => ({
   getProvider: () => ({
@@ -29,10 +30,7 @@ vi.mock("./local", () => ({
 
 vi.mock("@/lib/stores/model-config", () => ({
   getModelConfig: () => null,
-  getDefaultModelConfig: () =>
-    resolveEmbedClient
-      ? { provider: "openai", model_id: "text-embedding-3-small", params: "{}" }
-      : null,
+  getDefaultModelConfig: () => (resolveEmbedClient ? defaultModelConfig : null),
   // resolveEmbeddingClient falls back to scanning all configured models when
   // the default can't embed. These tests mock the default directly, so an
   // empty list is the right shape — no fallback row should ever match.
@@ -53,6 +51,7 @@ beforeEach(() => {
   localEmbedSpy.mockReset();
   _resetEmbeddingCache();
   resolveEmbedClient = true;
+  defaultModelConfig = { provider: "openai", model_id: "text-embedding-3-small", params: "{}" };
   delete process.env.EMBEDDING_MODEL_CONFIG;
   setLocalEmbeddingsEnabled(false);
 });
@@ -72,6 +71,16 @@ describe("embedBestEffort", () => {
     expect(r.failed).toBe(0);
     expect(r.terminal).toEqual([false, false, false]);
     expect(embedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not use an OpenRouter chat config as an embedding fallback", async () => {
+    defaultModelConfig = { provider: "openrouter", model_id: "anthropic/claude-sonnet-4.5", params: "{}" };
+
+    const r = await embedBestEffort(["semantic search"]);
+
+    expect(r.vectors).toEqual([null]);
+    expect(r.error).toBe("no embedding provider configured");
+    expect(embedSpy).not.toHaveBeenCalled();
   });
 
   it("retries on transient errors then succeeds", async () => {

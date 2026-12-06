@@ -33,6 +33,15 @@ it("decrypts sensitive values for the typed stores that own them, but never list
   expect(listMemory()).toEqual([]);
 });
 
+it("hides measured model performance from unfiltered memory reads and search", async () => {
+  putMemory("model-performance", "openai:gpt-5", "synthetic speed sample");
+  putMemory("facts", "visible", "synthetic visible");
+
+  expect(listMemory().map((r) => r.namespace)).toEqual(["facts"]);
+  expect(listMemory(undefined, "speed").map((r) => r.namespace)).toEqual([]);
+  expect((await searchMemoryRows(undefined, "speed", 5)).map((r) => r.namespace)).toEqual([]);
+});
+
 it.each(["integrations", "github-copilot-auth", "tool-secrets", "agent-advertisements"])(
   "refuses to list or search the %s namespace and hides its rows from unfiltered reads", async (namespace) => {
     getDb().prepare(`INSERT INTO memory_store(namespace,key,value,created_at,updated_at)

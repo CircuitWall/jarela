@@ -56,6 +56,32 @@ describe("toBaseMessages", () => {
     expect(imageBlock?.image_url?.url).toContain(png.toString("base64"));
   });
 
+  it("materializes the explicit current turn even when a retry nudge follows it", async () => {
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const ref = await spillImagePart({ type: "image", media_type: "image/png", data: png.toString("base64") });
+
+    const messages = await toBaseMessages([
+      { role: "user", content: [{ type: "text", text: "here's a screenshot" }, ref] },
+      { role: "assistant", content: "noted" },
+      { role: "user", content: [{ type: "text", text: "↻ Auto-retry: continue" }] },
+    ], undefined, { currentTurnIndex: 0 });
+
+    const blocks = (messages[0] as HumanMessage).content as Array<{ type: string; image_url?: { url: string } }>;
+    expect(blocks.find((block) => block.type === "image_url")?.image_url?.url).toContain(png.toString("base64"));
+  });
+
+  it("applies the model's image detail hint to the provider block", async () => {
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const ref = await spillImagePart({ type: "image", media_type: "image/png", data: png.toString("base64") });
+
+    const messages = await toBaseMessages([
+      { role: "user", content: [{ type: "text", text: "look" }, ref] },
+    ], undefined, { imageDetail: "high" });
+
+    const blocks = (messages[0] as HumanMessage).content as Array<{ type: string; image_url?: { detail?: string } }>;
+    expect(blocks.find((block) => block.type === "image_url")?.image_url?.detail).toBe("high");
+  });
+
   it("re-reads a text file_ref for the newest message but collapses an older occurrence to a placeholder", async () => {
     const ref = await spillFileBuffer(Buffer.from("console.log(1)"), "text/plain", "snippet.txt");
 
@@ -70,6 +96,31 @@ describe("toBaseMessages", () => {
 
     const newestBlocks = (messages[1] as HumanMessage).content as Array<{ type: string; text?: string }>;
     expect(newestBlocks.some((b) => b.text?.includes("console.log(1)"))).toBe(true);
+  });
+
+  it("emits a native document block for the current PDF when the provider supports it", async () => {
+    const ref = await spillFileBuffer(Buffer.from("%PDF-fake"), "application/pdf", "report.pdf");
+    const messages = await toBaseMessages([
+      { role: "user", content: [{ type: "text", text: "read this" }, ref] },
+    ], undefined, { provider: "anthropic", providerParams: {} });
+
+    const blocks = (messages[0] as HumanMessage).content as Array<{ type: string; media_type?: string; data?: string }>;
+    const file = blocks.find((block) => block.type === "file");
+    expect(file).toMatchObject({ media_type: "application/pdf" });
+    expect(file?.data).toBe(Buffer.from("%PDF-fake").toString("base64"));
+  });
+
+  it("keeps the PDF placeholder when the provider has no document path", async () => {
+    const ref = await spillFileBuffer(Buffer.from("%PDF-fake"), "application/pdf", "report.pdf");
+    const messages = await toBaseMessages([
+      { role: "user", content: [{ type: "text", text: "read this" }, ref] },
+    ], undefined, { provider: "openai", providerParams: {} });
+
+    const content = ((messages[0] as HumanMessage).content as Array<{ type: string; text?: string }>)
+      .map((block) => block.text ?? "")
+      .join("\n");
+    expect(content).toContain("report.pdf");
+    expect(content).not.toContain("%PDF-fake");
   });
 
   it("never inlines a non-text file_ref's bytes, even for the newest message", async () => {

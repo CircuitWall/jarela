@@ -4,6 +4,7 @@ import type { BaseMessage } from "@langchain/core/messages";
 import { getProvider } from "@/lib/providers";
 import { ProviderAuthError, isAuthErrorMessage, isRetryableProviderStreamError } from "@/lib/providers/errors";
 import { getModelParams, resolveRunnableModelConfig, upsertModelConfig } from "@/lib/stores/model-config";
+import { recordModelSpeed } from "@/lib/stores/model-performance";
 import { getAllToolsAsync } from "@/lib/tools";
 import { JarelaChatModel } from "@/lib/providers/jarela-chat-model";
 import { SqliteMemoryStore } from "@/lib/stores/langgraph-store";
@@ -20,7 +21,8 @@ import { StreamRehydrator } from "@/lib/redaction/stream-rehydrate";
 import { wrapToolsForRehydrate } from "@/lib/redaction/wrap-tools";
 import { wrapToolsForCredentialRouting } from "@/lib/tools/security/wrap-credentials";
 import { errorMessage } from "@/lib/utils/error";
-import { modelCapabilities } from "@/lib/providers/capabilities";
+import { manualModelProfileLayer, resolveModelProfile } from "@/lib/providers/model-profile";
+import { analyzeTurnMedia, appSupportsMedia, checkMediaCompatibility, modelProfileForConfig } from "@/lib/agents/media";
 import { getKnownContextLength } from "@/lib/providers/known-context-windows";
 import { isDelegationBudget, reserveDelegationCost, settleDelegationCost, type DelegationBudget, type DelegationCostReservation } from "@/lib/agents/delegation-budget";
 import { CACHE_CREATION_INPUT_RATE_MULTIPLIER, estimateProviderCostUsd, getPricingTables, modelRatesFor, type ProviderRates } from "@/lib/stores/pricing";
@@ -50,18 +52,40 @@ function maxInferenceCostUsd(rates: Pick<ProviderRates, "inputPer1M" | "outputPe
 
 // ADR-0090: only the newest message re-reads `image_ref`/`file_ref` bytes from disk;
 // older occurrences collapse to a placeholder that points at `view_attachment`.
-function olderImagePlaceholder(name: string, media_type: string): string {
-  return `[image attachment: ${name} (${media_type}) — attached earlier in this conversation and no longer shown here. `
-    + `Call view_attachment({name: "${name}", media_type: "${media_type}"}) to get its URL again; you will not regain visual access to its pixels.]`;
+function refDetails(part: { sha256?: string; size?: number }): string {
+  return [
+    part.sha256 ? `sha256=${part.sha256}` : "",
+    typeof part.size === "number" ? `${part.size} bytes` : "",
+  ].filter(Boolean).join("; ");
 }
 
-function olderFilePlaceholder(name: string, filename: string, media_type: string): string {
-  return `[file attachment: ${filename} (${name}, ${media_type}) — attached earlier in this conversation and no longer inlined here. `
-    + `Call view_attachment({name: "${name}", media_type: "${media_type}"}) to read its contents again.]`;
+function olderImagePlaceholder(part: Extract<ContentPart, { type: "image_ref" }>): string {
+  const details = refDetails(part);
+  return `[image attachment: ${part.name} (${part.media_type}${details ? `; ${details}` : ""}) — attached earlier in this conversation and no longer shown here. `
+    + `Call view_attachment({name: "${part.name}", media_type: "${part.media_type}"}) to get its URL again; you will not regain visual access to its pixels.]`;
 }
 
-export async function toBaseMessages(messages: ChatMessage[], systemPrompt?: string, options?: { includeImages?: boolean }): Promise<BaseMessage[]> {
+function olderFilePlaceholder(part: Extract<ContentPart, { type: "file_ref" }>): string {
+  const details = refDetails(part);
+  return `[file attachment: ${part.filename} (${part.name}, ${part.media_type}${details ? `; ${details}` : ""}) — attached earlier in this conversation and no longer inlined here. `
+    + `Call view_attachment({name: "${part.name}", media_type: "${part.media_type}"}) to read its contents again.]`;
+}
+
+export async function toBaseMessages(
+  messages: ChatMessage[],
+  systemPrompt?: string,
+  options?: {
+    includeImages?: boolean;
+    currentTurnIndex?: number;
+    imageDetail?: "low" | "high" | "auto";
+    provider?: string;
+    providerParams?: ProviderParams;
+  },
+): Promise<BaseMessage[]> {
   const out: BaseMessage[] = systemPrompt ? [new SystemMessage(systemPrompt)] : [];
+  // The current turn is explicit. A retry nudge may follow it, so "last
+  // message" would demote the turn's media to the older placeholder path.
+  const currentTurnIndex = options?.currentTurnIndex ?? messages.length - 1;
   for (const [i, m] of messages.entries()) {
     if (typeof m.content === "string") {
       out.push(m.role === "user" ? new HumanMessage(m.content) : new AIMessage(m.content));
@@ -75,7 +99,14 @@ export async function toBaseMessages(messages: ChatMessage[], systemPrompt?: str
     // Images become OpenAI-style `image_url` blocks; files fall back to text for text-only models.
     const blocks: ContentBlock[] = [];
     for (const part of m.content) {
-      const block = await contentPartBlock(part, i === messages.length - 1, options?.includeImages !== false);
+      const block = await contentPartBlock(
+        part,
+        i === currentTurnIndex,
+        options?.includeImages !== false,
+        options?.imageDetail,
+        options?.provider,
+        options?.providerParams,
+      );
       if (block) blocks.push(block);
     }
     // LangChain's block-union type rejects this dynamic shape; each ChatModel maps it to its provider's API.
@@ -87,46 +118,87 @@ export async function toBaseMessages(messages: ChatMessage[], systemPrompt?: str
 type ContentBlock = Record<string, unknown>;
 
 const textBlock = (text: string): ContentBlock => ({ type: "text", text });
-const imageBlock = (mediaType: string, base64: string): ContentBlock => ({ type: "image_url", image_url: { url: `data:${mediaType};base64,${base64}` } });
+const imageBlock = (
+  mediaType: string,
+  base64: string,
+  detail?: "low" | "high" | "auto",
+): ContentBlock => ({
+  type: "image_url",
+  image_url: { url: `data:${mediaType};base64,${base64}`, ...(detail ? { detail } : {}) },
+});
 const isTextyMediaType = (mediaType: string): boolean => mediaType.startsWith("text/") || mediaType === "application/json";
 
-async function contentPartBlock(part: ContentPart, isLatest: boolean, includeImages: boolean): Promise<ContentBlock | null> {
+async function contentPartBlock(
+  part: ContentPart,
+  isLatest: boolean,
+  includeImages: boolean,
+  imageDetail?: "low" | "high" | "auto",
+  provider?: string,
+  providerParams?: ProviderParams,
+): Promise<ContentBlock | null> {
   switch (part.type) {
     case "text":
       return part.text ? textBlock(part.text) : null;
     case "image":
       return includeImages
-        ? imageBlock(part.media_type, part.data)
+        ? imageBlock(part.media_type, part.data, part.detail ?? imageDetail)
         : textBlock(`[image attachment omitted: ${part.media_type}]`);
     case "image_ref":
       if (!includeImages) return textBlock(`[image attachment omitted: ${part.media_type}]`);
-      if (!isLatest) return textBlock(olderImagePlaceholder(part.name, part.media_type));
-      return imageRefBlock(part);
-    case "file":
+      if (!isLatest) return textBlock(olderImagePlaceholder(part));
+      return imageRefBlock(part, part.detail ?? imageDetail);
+    case "file": {
+      const kind = analyzeTurnMedia([part]).kinds[0];
+      if (isLatest && kind && appSupportsMedia(kind, provider, providerParams)) {
+        return nativeFileBlock(part.name, part.media_type, part.data);
+      }
       return textBlock(isTextyMediaType(part.media_type)
         ? `[Attached file: ${part.name}]\n${part.data}`
         : `[Attached file: ${part.name} (${part.media_type})]`);
-    case "file_ref":
-      if (!isLatest) return textBlock(olderFilePlaceholder(part.name, part.filename, part.media_type));
+    }
+    case "file_ref": {
+      if (!isLatest) return textBlock(olderFilePlaceholder(part));
+      const kind = analyzeTurnMedia([part]).kinds[0];
+      if (kind && appSupportsMedia(kind, provider, providerParams)) {
+        return nativeFileRefBlock(part);
+      }
       if (!isTextyMediaType(part.media_type)) {
         return textBlock(`[Attached file: ${part.filename} (${part.media_type}); retained ref ${part.name}. `
           + `Call view_attachment({name: "${part.name}", media_type: "${part.media_type}"}) to retrieve it.]`);
       }
       return fileRefBlock(part);
+    }
     default:
       return null;
   }
 }
 
 // The base64 lives only in the outbound request, never in the DB or checkpoints.
-async function imageRefBlock(part: Extract<ContentPart, { type: "image_ref" }>): Promise<ContentBlock> {
+async function imageRefBlock(
+  part: Extract<ContentPart, { type: "image_ref" }>,
+  detail?: "low" | "high" | "auto",
+): Promise<ContentBlock> {
   try {
     const buf = await readImageRef({ media_type: part.media_type, name: part.name });
-    return imageBlock(part.media_type, buf.toString("base64"));
+    return imageBlock(part.media_type, buf.toString("base64"), detail);
   } catch (err) {
     // Pruned or moved file: give the model a coherent placeholder and log it.
     console.warn(`[llm] image_ref ${part.name} unreadable, substituting text:`, errorMessage(err));
     return textBlock(`[image attachment unavailable: ${part.media_type}]`);
+  }
+}
+
+function nativeFileBlock(name: string, mediaType: string, data: string): ContentBlock {
+  return { type: "file", name, media_type: mediaType, data };
+}
+
+async function nativeFileRefBlock(part: Extract<ContentPart, { type: "file_ref" }>): Promise<ContentBlock> {
+  try {
+    const buf = await readFileRef({ name: part.name });
+    return nativeFileBlock(part.filename, part.media_type, buf.toString("base64"));
+  } catch (err) {
+    console.warn(`[llm] file_ref ${part.name} unreadable for native media:`, errorMessage(err));
+    return textBlock(`[Attached file: ${part.filename} (${part.media_type}), unavailable]`);
   }
 }
 
@@ -209,12 +281,24 @@ async function prepareInference(threadId: string, cfg: RunnableModelConfig, opti
   };
 
   const provider = getProvider(cfg.provider);
-  const includeImages = modelCapabilities(cfg.provider, cfg.model_id).vision;
+  // Manual model_family/media overrides (model config params) win over the
+  // static heuristic for this runtime decision. Full turn-level media gating
+  // lands with the media plan; this keeps the explicit override path live.
+  const baseProfile = resolveModelProfile(cfg.provider, cfg.model_id);
+  const manualMedia = manualModelProfileLayer(params, baseProfile);
+  const imageProfile = resolveModelProfile(cfg.provider, cfg.model_id, manualMedia).media.image;
+  const includeImages = imageProfile?.native === true;
+  const imageDetail = imageProfile?.openaiDetail;
+  // Gemini receives resolution as a generation-config field, not a per-part
+  // hint, so carry the resolved profile fact into the provider params.
+  if (imageProfile?.geminiResolution && params.gemini_media_resolution === undefined) {
+    params.gemini_media_resolution = imageProfile.geminiResolution;
+  }
   const toolPolicy = runCfg?.allowed_tools?.length ? { allow: runCfg.allowed_tools } : options?.tool_policy;
   // Credential routing wraps OUTSIDE rehydration so its AsyncLocalStorage frame exists before the proxy delegates.
   const tools = wrapToolsForCredentialRouting(wrapToolsForRehydrate(await getAllToolsAsync(toolPolicy)), runCfg?.tool_credentials ?? {});
   const isDelegatedRun = (runCfg?.delegation?.depth ?? 0) > 0;
-  const model = new JarelaChatModel({ provider, modelId: cfg.model_id, params, maxRetries: isDelegatedRun ? 0 : undefined });
+  const model = new JarelaChatModel({ provider, modelId: cfg.model_id, params, maxRetries: isDelegatedRun ? 0 : undefined, onSpeed: recordModelSpeed });
   const store = new SqliteMemoryStore();
   const checkpointer = getCheckpointer();
 
@@ -229,7 +313,7 @@ async function prepareInference(threadId: string, cfg: RunnableModelConfig, opti
     }
   }
 
-  return { baseParams, strategyOutputCap, params, includeImages, tools, isDelegatedRun, model, store, checkpointer };
+  return { baseParams, strategyOutputCap, params, includeImages, imageDetail, tools, isDelegatedRun, model, store, checkpointer };
 }
 
 function createInferenceBudget(
@@ -431,7 +515,30 @@ async function* streamWithConfigImpl(threadId: string, messages: ChatMessage[], 
     yield { type: "error", data: { message: "No model configured. Add a model in the Models panel.", code: "no_model" } };
     return;
   }
-  const { baseParams, strategyOutputCap, params, includeImages, tools, isDelegatedRun,
+  // Re-check at the model that will actually stream. The prepared config can
+  // be deleted, disabled, or edited between preparation and this call.
+  const currentTurnIndex = runCfg?.current_turn_index ?? messages.length - 1;
+  const requiredMedia = runCfg?.required_media
+    ?? analyzeTurnMedia(messages[currentTurnIndex]?.content ?? "").kinds;
+  const gateParams = getModelParams(cfg);
+  const compatibility = checkMediaCompatibility(
+    modelProfileForConfig(cfg.provider, cfg.model_id, gateParams),
+    requiredMedia,
+    `${cfg.provider}/${cfg.model_id}`,
+    cfg.provider,
+    gateParams,
+  );
+  if (compatibility.status !== "ok") {
+    yield {
+      type: "error",
+      data: {
+        message: compatibility.message ?? "The selected model cannot handle this turn's media.",
+        code: compatibility.code ?? "media_model_incompatible",
+      },
+    };
+    return;
+  }
+  const { baseParams, strategyOutputCap, params, includeImages, imageDetail, tools, isDelegatedRun,
     model, store, checkpointer } = await prepareInference(threadId, cfg, options);
   const { delegationBudget, activeInference, settleInferenceReservation, preModelHook } =
     createInferenceBudget(threadId, cfg, params, runCfg, signal, isDelegatedRun);
@@ -441,7 +548,15 @@ async function* streamWithConfigImpl(threadId: string, messages: ChatMessage[], 
 
   try {
     const agentStream = await agent.stream(
-      { messages: await toBaseMessages(messages, runCfg?.system_prompt, { includeImages }) },
+      {
+        messages: await toBaseMessages(messages, runCfg?.system_prompt, {
+          includeImages,
+          currentTurnIndex,
+          imageDetail,
+          provider: cfg.provider,
+          providerParams: params,
+        }),
+      },
       {
         streamMode: ["messages", "updates", "custom"],
         configurable: {

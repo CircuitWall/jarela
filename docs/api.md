@@ -145,7 +145,11 @@ references are deleted immediately rather than waiting for the retention GC.
 
 Submit a run. Returns `202 { accepted, thread_id, queue_position }` after the
 user message and assistant draft are committed; output is streamed via the GET
-on the same path.
+on the same path. Current-turn media is checked at routing, preparation, and
+the actual stream model. A failed check is reported in the SSE `error` event
+with one of `media_model_incompatible`, `media_capability_unknown`, or
+`media_unsupported_by_app`; the provider is never called and automatic routing
+does not fall back to an unfiltered model.
 
 ### `GET /api/v1/threads/[thread_id]/run`
 
@@ -590,6 +594,14 @@ provider for up to 10 minutes; add `?fresh=1` to bypass that server cache.
 `POST` to the same route accepts `{ "params": { ... } }` for credentials or
 endpoint settings not yet saved in the model config. These responses are not
 cached.
+
+Each model row includes the seven capability booleans and an optional `media`
+profile (image detail/limits, native PDF/audio/video support). It may also carry
+measured `speed` stats (TTFT and output-tokens-per-second percentiles), derived
+`speed_tags`, `capability_tags`, and default `workload` tags. The media/speed/tag
+fields are display and selection hints; they are not persisted into model config
+params except for user workload tags. Unknown or missing live facts remain
+`unknown` rather than being guessed false.
 
 - **Source:** [`app/api/v1/providers/[provider]/models/route.ts`](../app/api/v1/providers/[provider]/models/route.ts)
 

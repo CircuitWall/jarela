@@ -1,6 +1,6 @@
 "use client";
 import { Braces, Eye, FileText, Globe, Mic, Wrench, Zap, type LucideIcon } from "lucide-react";
-import { modelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
+import { modelCapabilities, type ModelCapabilities } from "@/lib/providers/model-profile";
 
 type CapKey = keyof ModelCapabilities;
 

@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { api } from "@/api/client";
 import type { AgentConfig, ContentPart, Message, PendingAction } from "@/api/types";
+import { useModels } from "@/hooks/useModels";
 import { useSSE } from "@/hooks/useSSE";
 import { useMessageFilters } from "@/hooks/useMessageFilters";
 import { clearFirstRunChatKickoff, useAppContext } from "@/contexts/AppContext";
@@ -47,6 +48,7 @@ export function ChatView({ threadId, agentId, sessionLoading, sessionError, onMe
   const { state, dispatch } = useAppContext();
   const hideInternalOperations = useIsFirstRunThread(threadId);
   const [attachments, setAttachments] = useState<ContentPart[]>([]);
+  const { models } = useModels();
   const { controlsRef, controlsHeight } = useComposerOverlay();
 
   const [compacting, setCompacting] = useState(false);
@@ -92,6 +94,7 @@ export function ChatView({ threadId, agentId, sessionLoading, sessionError, onMe
     onCompact: handleCompact,
     pendingAutoSpeakRef,
     agentConfig,
+    models,
   });
   const { retryWithHiddenPrevious } = useRetryWithHiddenPrevious({ thread, threadId, agentId, handleRetryMessage });
 

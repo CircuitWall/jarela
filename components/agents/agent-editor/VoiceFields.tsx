@@ -185,7 +185,10 @@ function TextToSpeechPicker({ form, catalog, disabled }: {
   useEffect(() => {
     if (!form.voiceEnabled || form.voiceTtsEngine !== "openrouter") return;
     if (!selectedOpenRouter || selectedOpenRouter.voices.length === 0) return;
-    if (!selectedOpenRouter.voices.some((voice) => voice.id === form.voiceOpenrouterVoice)) {
+    // Only seed an empty selection. A saved/custom voice missing from the
+    // discovered catalog stays selectable through withSavedOption(); replacing
+    // it here silently changed the agent on the next save.
+    if (!form.voiceOpenrouterVoice) {
       form.setVoiceOpenrouterVoice(selectedOpenRouter.voices[0].id);
     }
   }, [form, form.voiceEnabled, form.voiceTtsEngine, form.voiceOpenrouterVoice, selectedOpenRouter]);

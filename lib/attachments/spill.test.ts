@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 const TMP_ROOT = mkdtempSync(join(tmpdir(), "jarela-spill-"));
 process.env.JARELA_DB_DIR = TMP_ROOT;
 
-const { spillFileBuffer, spillAttachments, spillImagePart, readImageRef, readFileRef } = await import("./spill");
+const { spillFileBuffer, spillAttachments, spillImageBuffer, spillImagePart, readImageRef, readFileRef } = await import("./spill");
 const { FILES_DIR } = await import("@/lib/files");
 
 const PNG_BYTES = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
@@ -40,6 +40,24 @@ describe("spillImagePart", () => {
   it("maps unknown mime types to .bin", async () => {
     const ref = await spillImagePart({ type: "image", media_type: "image/x-weird", data: PNG_B64 });
     expect(ref.name.endsWith(".bin")).toBe(true);
+  });
+
+  it("stores a display thumbnail separately from the canonical image", async () => {
+    const sharp = (await import("sharp")).default;
+    const jpeg = await sharp({
+      create: { width: 1000, height: 800, channels: 3, background: { r: 20, g: 120, b: 200 } },
+    }).jpeg({ quality: 90 }).toBuffer();
+
+    const ref = await spillImageBuffer(jpeg, "image/jpeg");
+
+    expect(ref.width).toBe(1000);
+    expect(ref.height).toBe(800);
+    expect(ref.thumbnail_name).toBeTruthy();
+    expect(ref.thumbnail_name).not.toBe(ref.name);
+    expect(existsSync(join(FILES_DIR, ref.name))).toBe(true);
+    expect(existsSync(join(FILES_DIR, ref.thumbnail_name!))).toBe(true);
+    const thumbMeta = await sharp(join(FILES_DIR, ref.thumbnail_name!)).metadata();
+    expect(Math.max(thumbMeta.width ?? 0, thumbMeta.height ?? 0)).toBeLessThanOrEqual(512);
   });
 });
 

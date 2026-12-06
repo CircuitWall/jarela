@@ -537,6 +537,53 @@ describe("prepareThreadRun transient retry", () => {
     expect(pingCount).toBe(1);
   });
 
+  it("preserves current-turn media and the current index across a transient retry", async () => {
+    upsertModelConfig("default", "openai", "gpt-4o-mini", { api_key: "sk-test" }, true);
+    upsertAgentConfig({
+      id: "agent-retry-media",
+      name: "Retry Media Agent",
+      identity: "helper",
+      instructions: "Be helpful.",
+      tools: [],
+      model_config_name: null,
+    });
+    const thread = createThread("agent-retry-media");
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64");
+
+    streamWithConfigMock
+      .mockImplementationOnce(() => chunks(
+        { type: "error", data: { code: "rate_limited", message: "429 retry after 1 second" } },
+      ))
+      .mockImplementationOnce(() => chunks({
+        type: "done",
+        data: {
+          message_id: "done-media",
+          usage: { input_tokens: 1, output_tokens: 1, source: "estimate" },
+          provider: "openai",
+          model_id: "gpt-4o-mini",
+          model_config_name: "default",
+        },
+      }));
+
+    const prepared = await prepareThreadRun({
+      thread_id: thread.thread_id,
+      message: "Look at this",
+      attachments: [{ type: "image", media_type: "image/png", data: png }],
+      context_profile: { include_hot: true, include_warm: false, include_facts: false, include_recall: false },
+    });
+    const collected = await collectStream(prepared.stream);
+    expect(collected.terminal).toBe("done");
+    expect(streamWithConfigMock).toHaveBeenCalledTimes(2);
+
+    const secondMessages = streamWithConfigMock.mock.calls[1][1] as Array<{ role: string; content: unknown }>;
+    const current = secondMessages[0]?.content as Array<{ type: string }>;
+    expect(current.some((part) => part.type === "image_ref")).toBe(true);
+    const options = streamWithConfigMock.mock.calls[1][2] as {
+      agent_run_config?: { current_turn_index?: number; required_media?: string[] };
+    };
+    expect(options.agent_run_config).toMatchObject({ current_turn_index: 0, required_media: ["image"] });
+  });
+
   it("keeps attachment refs and their first-turn interpretation in later history", async () => {
     upsertModelConfig("default", "openai", "gpt-4o-mini", { api_key: "sk-test" }, true);
     upsertAgentConfig({

@@ -5,7 +5,7 @@
   "adrRequired": true,
   "adr": "docs/adr/0147-openrouter-provider.md",
   "integration": [
-    "npx vitest run lib/providers/openrouter.test.ts lib/providers/capabilities.test.ts lib/providers/known-context-windows.test.ts lib/providers/tool-limit.test.ts lib/health/probes.test.ts app/api/v1/providers components/tools/provider-grouping.test.tsx --pool=vmForks"
+    "npx vitest run lib/providers/openrouter.test.ts lib/providers/model-profile-compat.test.ts lib/providers/known-context-windows.test.ts lib/providers/tool-limit.test.ts lib/health/probes.test.ts app/api/v1/providers components/tools/provider-grouping.test.tsx --pool=vmForks"
   ],
   "decisions": [
     {
@@ -20,7 +20,7 @@
     },
     {
       "decision": "Namespaced OpenRouter model IDs delegate to upstream vendor capability and limit heuristics; unknown vendors remain conservative and live catalog facts override the static layer.",
-      "evidence": "lib/providers/capabilities.test.ts and lib/providers/known-context-windows.test.ts cover anthropic/openai/google/deepseek IDs, unknown vendors, and :free/:batch variants.",
+      "evidence": "lib/providers/model-profile-compat.test.ts and lib/providers/known-context-windows.test.ts cover anthropic/openai/google/deepseek IDs, unknown vendors, and :free/:batch variants.",
       "owner": "providers"
     },
     {
@@ -56,8 +56,8 @@
       "owns": [
         "lib/providers/Agent.md",
         "lib/providers/builtins.ts",
-        "lib/providers/capabilities.test.ts",
-        "lib/providers/capabilities.ts",
+        "lib/providers/model-profile-compat.test.ts",
+        "lib/providers/model-profile.ts",
         "lib/providers/credentials.ts",
         "lib/providers/known-context-windows.test.ts",
         "lib/providers/known-context-windows.ts",
@@ -84,7 +84,7 @@
         },
         {
           "name": "modelCapabilities",
-          "file": "lib/providers/capabilities.ts",
+          "file": "lib/providers/model-profile.ts",
           "symbol": "modelCapabilities",
           "semantics": "Static capability heuristic for a saved provider/model pair; OpenRouter namespaced IDs delegate to upstream vendor heuristics and unknown vendors stay conservative."
         },
@@ -97,7 +97,7 @@
       ],
       "consumes": [],
       "validation": [
-        "npx vitest run lib/providers/openrouter.test.ts lib/providers/capabilities.test.ts lib/providers/known-context-windows.test.ts lib/providers/tool-limit.test.ts lib/providers/openai.test.ts --pool=vmForks"
+        "npx vitest run lib/providers/openrouter.test.ts lib/providers/model-profile-compat.test.ts lib/providers/known-context-windows.test.ts lib/providers/tool-limit.test.ts lib/providers/openai.test.ts --pool=vmForks"
       ]
     },
     {

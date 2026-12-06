@@ -17,7 +17,6 @@ import { Logo } from "@/components/ui/Logo";
 import { VersionTag } from "@/components/ui/VersionTag";
 import { PoweredBy } from "@/components/ui/PoweredBy";
 import { WorkflowChecklist } from "@/components/ui/WorkflowChecklist";
-import { agentGradient as gradientFor } from "@/components/ui/agentGradient";
 
 const PROGRESS_PHASES = new Set<unknown>(["impact_radius", "adoption", "complete"]);
 const CHECKLIST_STATUSES = new Set<unknown>(["pending", "checking", "done", "needs_attention", "skipped"]);

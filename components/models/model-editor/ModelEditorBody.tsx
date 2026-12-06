@@ -10,7 +10,7 @@ import { ConfigNameField, ProviderField } from "./IdentitySection";
 import { ModelIdSection } from "./ModelIdSection";
 import { CredentialSection, rebindCredentialAfterCreate } from "./CredentialSection";
 import { ConnectionFields } from "./ConnectionFields";
-import { ContextWindowField, ExtraHeadersField, HostedWebSearchField, TemperatureMaxTokensRow, ToolLimitsFields } from "./TuningFields";
+import { ContextWindowField, ExtraHeadersField, HostedWebSearchField, TemperatureMaxTokensRow, ToolLimitsFields, WorkloadTagsField } from "./TuningFields";
 import { GitHubCopilotAuth } from "./GitHubCopilotAuth";
 import { ProbeBanner } from "./ProbeAndFooter";
 import { ShrinkConfirmDialog } from "./ShrinkConfirmDialog";
@@ -35,6 +35,7 @@ function AdvancedFieldsSection({ form }: { form: ModelEditorForm }) {
           <ContextWindowField form={form} />
           <ToolLimitsFields form={form} />
           <HostedWebSearchField form={form} />
+          <WorkloadTagsField form={form} />
           <ExtraHeadersField form={form} />
         </div>
       )}

@@ -58,8 +58,11 @@ backends vs browser), not provider conditionals spread through routes and UI.
 6. **OpenRouter TTS.** Post `model`, `input`, `voice`, `response_format`, and
    (when supplied) `instructions` to `/api/v1/audio/speech`. Mask text before
    sending. Return the upstream `audio/mpeg` / `audio/wav` content type; wrap or
-   reject raw PCM. Browser synthesis remains client-side, and the existing
-   Gemini fallback is preserved when a device cannot synthesize.
+   reject raw PCM. If the model rejects the requested playable container, retry
+   once with the other container (`mp3` ↔ `wav`); the OpenRouter engine's
+   declared default is `wav` because the default speech model advertises it.
+   Browser synthesis remains client-side, and the existing Gemini fallback is
+   preserved when a device cannot synthesize.
 7. **Credentials.** Resolve through the shared
    `resolveProviderApiKey("openrouter", …)` path (params → integration →
    `OPENROUTER_API_KEY`); never send a key to the browser and never add it to

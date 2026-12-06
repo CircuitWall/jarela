@@ -105,6 +105,25 @@ describe("VoiceFields OpenRouter catalogs", () => {
     await waitFor(() => expect(f.setVoiceTtsFormat).toHaveBeenCalledWith("wav"));
   });
 
+  it("keeps a saved OpenRouter voice instead of replacing it with the first catalog voice", async () => {
+    const f = form({ voiceOpenrouterVoice: "Zephyr" });
+    render(
+      <AppProvider>
+        <VoiceFields
+          form={f}
+          models={[]}
+          integrations={[]}
+          selectedModel={undefined}
+          onClose={vi.fn()}
+        />
+      </AppProvider>,
+    );
+
+    expect(await screen.findByRole("option", { name: "Zephyr (saved)" })).toBeTruthy();
+    await waitFor(() => expect(catalogs.voiceModels).toHaveBeenCalledWith("tts"));
+    expect(f.setVoiceOpenrouterVoice).not.toHaveBeenCalled();
+  });
+
   it("keeps the saved model selectable when discovery omits it", async () => {
     catalogs.voiceModels.mockResolvedValue({
       models: [{ provider: "gemini", id: "gemini-2.5-flash", label: "Flash (fast, multilingual)", voices: [], formats: [] }],

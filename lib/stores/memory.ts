@@ -83,7 +83,9 @@ export function assertMemoryExposable(namespace: string): void {
 
 export function listMemory(namespace?: string, search?: string, limit = 50): MemoryRow[] {
   if (namespace) assertMemoryExposable(namespace);
-  const hidden = [...SENSITIVE_MEMORY_NAMESPACES];
+  // Internal telemetry is not user memory. Keep it out of the general list
+  // even though it is not secret and therefore not in SENSITIVE_MEMORY_NAMESPACES.
+  const hidden = [...SENSITIVE_MEMORY_NAMESPACES, "model-performance"];
   let sql = `${MEM_COLS_SQL} WHERE namespace NOT IN (${hidden.map(() => "?").join(",")}) AND NOT(namespace=? AND (key=? OR key LIKE ?))`;
   const params: (string | number)[] = [...hidden, "app-settings", "agent-advertisement-policy", "agent-advertisement-usage%"];
   if (namespace) { sql += " AND namespace=?"; params.push(namespace); }

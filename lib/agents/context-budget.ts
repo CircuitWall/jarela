@@ -1,5 +1,7 @@
 import type { MessageRow } from "@/lib/stores/threads";
+import type { ContentPart } from "@/lib/tools/runtime/types";
 import { transcriptText } from "@/lib/agents/conversation-summary";
+import { parseStoredMessageContent } from "@/api/message-content";
 
 export type ContextTier = "hot" | "warm" | "facts";
 
@@ -187,18 +189,52 @@ export function truncateLargestMessagesWithinBudget(messages: readonly MessageRo
     const needed = total - tokenBudget;
     const nextTokens = Math.max(1, cur - needed);
     const nextChars = Math.max(8, nextTokens * 4 - 32);
-    const raw = transcriptText(out[idx].content).replace(/\s+/g, " ").trim();
     const suffix = " [truncated for context budget]";
-    const clipped = raw.length > nextChars
-      ? `${raw.slice(0, Math.max(1, nextChars)).trimEnd()}${suffix}`
-      : raw;
+    const clipped = clipStoredContent(out[idx].content, nextChars, suffix);
+    if (clipped === out[idx].content) break;
+    const nextTokenCount = estimateTokens(transcriptText(clipped));
+    // Media refs keep their placeholder cost even with no text left; stop
+    // rather than spin when the floor is reached.
+    if (nextTokenCount >= cur) break;
 
     out[idx] = { ...out[idx], content: clipped };
-    tokens[idx] = estimateTokens(clipped);
+    tokens[idx] = nextTokenCount;
     total = tokens.reduce((a, b) => a + b, 0);
   }
 
   return out;
+}
+
+// Truncation must not flatten a ContentPart[] row and erase its attachment
+// refs. Shrink text parts to the remaining character budget; keep media/file
+// parts (and their ref names) intact.
+function clipStoredContent(raw: string, nextChars: number, suffix: string): string {
+  const parsed = parseStoredMessageContent(raw);
+  if (typeof parsed === "string") {
+    const text = parsed.replace(/\s+/g, " ").trim();
+    return text.length > nextChars
+      ? `${text.slice(0, Math.max(1, nextChars)).trimEnd()}${suffix}`
+      : parsed;
+  }
+  let remaining = nextChars;
+  let truncated = false;
+  const out: ContentPart[] = [];
+  for (const part of parsed) {
+    if (part.type !== "text") {
+      out.push(part);
+      continue;
+    }
+    if (remaining <= 0) {
+      truncated = true;
+      continue;
+    }
+    const text = part.text.slice(0, remaining);
+    remaining -= text.length;
+    if (text.length < part.text.length) truncated = true;
+    if (text) out.push({ ...part, text });
+  }
+  if (truncated) out.push({ type: "text", text: suffix.trim() });
+  return JSON.stringify(out);
 }
 
 export function formatContextBudgetSummary(budget: ContextBudget): string {

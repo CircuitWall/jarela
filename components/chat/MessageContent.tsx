@@ -504,7 +504,7 @@ export function ContentPartView({ part, onInAppLink, unverifiedLinks, sourceMani
   }
   if (part.type === "image") return <ClickableImage src={`data:${part.media_type};base64,${part.data}`} />;
   // ADR-0065 — ref-based images and files are served from /api/v1/files/[name].
-  if (part.type === "image_ref") return <ClickableImage src={filesUrl(part.name)} />;
+  if (part.type === "image_ref") return <ClickableImage src={filesUrl(part.thumbnail_name ?? part.name)} />;
   if (part.type === "file_ref") return <AttachmentLink href={filesUrl(part.name)} filename={part.filename} />;
   // Audio/video attachments (e.g. bridge voice notes) play inline; others link out.
   const dataUrl = `data:${part.media_type};base64,${part.data}`;

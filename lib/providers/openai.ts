@@ -58,15 +58,44 @@ export function openaiTokenLimitParams(
     : { max_tokens: params.max_tokens };
 }
 
+function isLocalBaseURL(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the key for a compat provider without letting the OpenAI SDK fall
+ * back to process.env.OPENAI_API_KEY. That fallback would send OpenAI's key to
+ * whichever baseURL the compat provider configured (OpenRouter, DeepSeek, a
+ * Gemini compat endpoint). Local endpoints may run without auth, so a sentinel
+ * is used there; every remote provider must have its own key.
+ */
+export function requireCompatApiKey(
+  providerName: string,
+  params: ProviderParams,
+  baseURL?: string,
+): string {
+  const key = resolveProviderApiKey(providerName, params);
+  if (key) return key;
+  if (isLocalBaseURL(baseURL)) return "local-no-key";
+  throw new Error(`${providerName}: API key not configured.`);
+}
+
 function makeClient(
   params: ProviderParams,
   baseURL?: string,
   extraHeaders?: Record<string, string>,
   providerName: string = "openai",
 ): OpenAI {
+  const resolvedBaseURL = params.base_url ?? baseURL;
   return new OpenAI({
-    apiKey: resolveProviderApiKey(providerName, params),
-    baseURL: params.base_url ?? baseURL,
+    apiKey: requireCompatApiKey(providerName, params, resolvedBaseURL),
+    baseURL: resolvedBaseURL,
     defaultHeaders: { ...params.extra_headers, ...extraHeaders },
     maxRetries: 0,
   });
@@ -105,7 +134,10 @@ function toOpenAIContent(
     if (part.type === "image") {
       return {
         type: "image_url",
-        image_url: { url: `data:${part.media_type};base64,${part.data}` },
+        image_url: {
+          url: `data:${part.media_type};base64,${part.data}`,
+          ...(part.detail ? { detail: part.detail } : {}),
+        },
       };
     }
     if (part.type === "image_ref") {

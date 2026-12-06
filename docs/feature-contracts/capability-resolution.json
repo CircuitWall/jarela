@@ -5,7 +5,7 @@
   "adrRequired": false,
   "adr": null,
   "integration": [
-    "npx vitest run lib/providers/capabilities.test.ts lib/stores/model-metadata.test.ts app/api/v1/providers --pool=vmForks"
+    "npx vitest run lib/providers/model-profile-compat.test.ts lib/stores/model-metadata.test.ts app/api/v1/providers --pool=vmForks"
   ],
   "decisions": [
     {
@@ -29,14 +29,14 @@
       "guide": "lib/providers/Agent.md",
       "owns": [
         "lib/providers/Agent.md",
-        "lib/providers/capabilities.ts",
-        "lib/providers/capabilities.test.ts",
+        "lib/providers/model-profile-compat.test.ts",
+        "lib/providers/model-profile.ts",
         "lib/providers/types.ts"
       ],
       "provides": [
         {
           "name": "ModelCapabilities",
-          "file": "lib/providers/capabilities.ts",
+          "file": "lib/providers/model-profile.ts",
           "symbol": "ModelCapabilities",
           "semantics": "Canonical seven-flag shape consumed by stores, catalog routes, and UI badges."
         },
@@ -47,20 +47,20 @@
         },
         {
           "name": "CAPABILITY_KEYS",
-          "file": "lib/providers/capabilities.ts",
+          "file": "lib/providers/model-profile.ts",
           "symbol": "CAPABILITY_KEYS",
           "semantics": "Runtime tuple of every capability key in ModelCapabilities order; the single source for iteration and schemas."
         },
         {
           "name": "resolveModelCapabilities",
-          "file": "lib/providers/capabilities.ts",
+          "file": "lib/providers/model-profile.ts",
           "symbol": "resolveModelCapabilities",
           "semantics": "Starts from the static heuristic and applies layers in order; later defined booleans win, undefined keys are ignored, and the result is a fresh object."
         }
       ],
       "consumes": [],
       "validation": [
-        "npx vitest run lib/providers/capabilities.test.ts"
+        "npx vitest run lib/providers/model-profile-compat.test.ts"
       ]
     },
     {

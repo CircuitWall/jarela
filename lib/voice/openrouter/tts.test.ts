@@ -131,6 +131,20 @@ describe("openrouterTts", () => {
     await expect(openrouterTts(options())).rejects.toThrow(/no audio/);
   });
 
+  it("retries with the other playable format when the model rejects the requested container", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: { message: "response_format mp3 is not supported" } }, 400))
+      .mockResolvedValueOnce(audioResponse([7], "audio/wav"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await openrouterTts(options());
+
+    expect(result.mime).toBe("audio/wav");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).response_format).toBe("mp3");
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string).response_format).toBe("wav");
+  });
+
   it.each([401, 429, 500])("sanitizes a %i provider failure without the key or text", async (status) => {
     stubFetch(jsonResponse({ error: { message: `failed ${API_KEY} for ${TEXT}` } }, status));
 

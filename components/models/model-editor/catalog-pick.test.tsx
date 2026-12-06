@@ -15,6 +15,7 @@ function formStub(overrides: Partial<ModelEditorForm> = {}): ModelEditorForm {
     setAutoMaxTokens: vi.fn(),
     setContextWindowTokens: vi.fn(),
     setAutoContextWindowTokens: vi.fn(),
+    setTags: vi.fn(),
     setShowCatalog: vi.fn(),
     ...overrides,
   } as unknown as ModelEditorForm;
@@ -49,5 +50,22 @@ describe("applyCatalogPick", () => {
     expect(form.setAutoContextWindowTokens).toHaveBeenCalledWith(null);
     expect(form.setAutoMaxTokens).toHaveBeenCalledWith(null);
     expect(form.setMaxTokens).not.toHaveBeenCalled();
+  });
+
+  it("resets workload tags when the picked model changes", () => {
+    const form = formStub();
+    applyCatalogPick(
+      { ...model, default_tags: ["workload:simple-chat", "workload:factual"] } as CatalogModel,
+      form,
+    );
+
+    expect(form.setTags).toHaveBeenCalledWith("workload:simple-chat, workload:factual");
+  });
+
+  it("keeps tags when the same catalog row is re-picked", () => {
+    const form = formStub({ modelId: model.id });
+    applyCatalogPick(model, form);
+
+    expect(form.setTags).not.toHaveBeenCalled();
   });
 });

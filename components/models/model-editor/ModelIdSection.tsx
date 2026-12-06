@@ -101,11 +101,15 @@ function CatalogRow({ model, form }: { model: CatalogModel; form: ModelEditorFor
 }
 
 export function applyCatalogPick(model: CatalogModel, form: ModelEditorForm) {
+  const modelChanged = model.id !== form.modelId;
   form.setModelId(model.id);
   if (!form.nameTouched && !form.isEdit) form.setName(model.id);
   // Show catalog sizing but never persist it: a stamped number would stop following provider limit changes.
   form.setAutoContextWindowTokens(model.context_length ? String(model.context_length) : null);
   form.setAutoMaxTokens(model.max_output_tokens ? String(model.max_output_tokens) : null);
+  // Workload tags belong to the model, not the editor session. Keep them from
+  // leaking from the previously selected model into the new one.
+  if (modelChanged) form.setTags((model.default_tags ?? []).join(", "));
   form.setShowCatalog(false);
 }
 

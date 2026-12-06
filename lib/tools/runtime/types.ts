@@ -5,17 +5,21 @@ export type ToolDef = StructuredToolInterface;
 // ADR-0065
 export type ContentPart =
   | { type: "text"; text: string }
-  | { type: "image"; media_type: string; data: string }
+  | { type: "image"; media_type: string; data: string; detail?: "low" | "high" | "auto" }
   | {
       type: "image_ref";
       media_type: string;
       name: string;
-  path?: string;
+      /** Small display-only derivative; the model reads the canonical `name`. */
+      thumbnail_name?: string;
+      path?: string;
       filename?: string;
       sha256?: string;
       width?: number;
       height?: number;
       size?: number;
+      /** Provider hint applied by the adapter, not persisted as a user choice. */
+      detail?: "low" | "high" | "auto";
     }
   | { type: "file"; name: string; media_type: string; data: string }
   | {

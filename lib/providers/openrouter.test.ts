@@ -192,7 +192,7 @@ describe("listOpenRouterModels", () => {
     ]);
     expect(models.every((model) => model.hosted_on === "openrouter")).toBe(true);
 
-    expect(models.find((model) => model.id === "anthropic/claude-sonnet-4.5")).toEqual({
+    expect(models.find((model) => model.id === "anthropic/claude-sonnet-4.5")).toMatchObject({
       id: "anthropic/claude-sonnet-4.5",
       context_length: 200_000,
       max_output_tokens: 64_000,
@@ -205,6 +205,11 @@ describe("listOpenRouterModels", () => {
         web_search: false,
         audio: false,
         files: true,
+      },
+      media: {
+        image: { native: true },
+        pdf: { native: true },
+        audio: { native: false },
       },
     });
 
@@ -227,7 +232,7 @@ describe("listOpenRouterModels", () => {
 
     // Text-only vendor row: no vision/files/audio, and no JSON mode because
     // only `tools` is advertised.
-    expect(models.find((model) => model.id === "meta-llama/llama-3.3-70b-instruct")).toEqual({
+    expect(models.find((model) => model.id === "meta-llama/llama-3.3-70b-instruct")).toMatchObject({
       id: "meta-llama/llama-3.3-70b-instruct",
       context_length: 131_072,
       max_output_tokens: 16_384,

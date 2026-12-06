@@ -33,7 +33,10 @@ export const TTS_ENGINE_INFO: Record<TtsEngine, TtsEngineInfo> = {
     kind: "server",
     defaultModel: "google/gemini-2.5-flash-tts",
     defaultVoice: "Kore",
-    defaultFormat: "mp3",
+    // The default OpenRouter speech model advertises pcm/wav, not mp3. The
+    // adapter retries the other playable format on a format rejection, but the
+    // declared default should match the working pair.
+    defaultFormat: "wav",
   },
   browser: { label: "Browser voices", kind: "browser" },
 };
@@ -69,8 +72,4 @@ export function resolveReplyTtsEngine(
 ): TtsEngine {
   if (isTtsEngine(explicit)) return explicit;
   return sttEngine === "browser" || sttEngine === "whisper" ? "browser" : "gemini";
-}
-
-export function replyTtsEngineLabel(engine: TtsEngine): string {
-  return TTS_ENGINE_INFO[engine].label;
 }

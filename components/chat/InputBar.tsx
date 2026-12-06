@@ -458,7 +458,9 @@ function AttachmentPreviews({ attachments, removeAttachment }: {
   return (
     <div className="flex flex-wrap gap-2 mb-2">
       {attachments.map((a, i) => {
-        const imageSrc = a.type === "image" ? `data:${a.media_type};base64,${a.data}` : a.type === "image_ref" ? `/api/v1/files/${encodeURIComponent(a.name)}` : null;
+        const imageSrc = a.type === "image"
+          ? `data:${a.media_type};base64,${a.data}`
+          : a.type === "image_ref" ? `/api/v1/files/${encodeURIComponent(a.thumbnail_name ?? a.name)}` : null;
         // Content-derived key: index keys flashed the wrong preview into a survivor's slot.
         return (
           <div key={attachmentKey(a, i)} className="relative group shrink-0">

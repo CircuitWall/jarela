@@ -90,6 +90,26 @@ do not infer APIs from generic LangGraph examples.
   turn and records the decision; [effective-model.ts](./effective-model.ts)
   applies overrides. Pinned beats agent override, which beats heuristic, which
   beats fallback. Do not duplicate model selection in a node or tool.
+- Candidate filtering/scoring resolves the unified model profile, including the
+  model config's typed `params.model_family`/`params.media` manual layer, and
+  prefers measured `speed` plus the effective workload tags passed by
+  [run-thread.ts](./run-thread.ts). Do not re-derive capabilities or speed from
+  the model name inside a route.
+- Current-turn media is a hard requirement, analyzed only from the current
+  content in [media/analyze.ts](./media/analyze.ts). The router filters
+  candidates through [media/compatibility.ts](./media/compatibility.ts), and
+  [run-thread.ts](./run-thread.ts) re-checks the final pinned/override/default
+  model before streaming. [llm.ts](./llm.ts) re-checks the config resolved by
+  name at stream time. Known-incompatible, unknown, and app-unsupported media
+  fail with typed codes (`media_model_incompatible`,
+  `media_capability_unknown`, `media_unsupported_by_app`); automatic routing
+  never falls back to an unfiltered model. Older history placeholders do not
+  create a media requirement. The current turn index is explicit
+  (`assemblePromptMessages().currentTurnIndex`), so a retry nudge appended after
+  the turn does not demote its images. Current-turn media is charged to the
+  input budget from stored image dimensions and the model's visual-token cap;
+  native PDF/audio/video are emitted only where the provider has a tested path
+  (Anthropic PDF, Gemini PDF/audio/video).
 - Context has one budget owner: [context-budget.ts](./context-budget.ts) manages
   the hot, warm, and facts tiers and spill. Compaction and summaries supply
   context, not authority. No unbounded history or full-table scan in the turn
@@ -221,6 +241,7 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
 - Co-located Vitest tests use `*.test.ts` and `vi` (not jest). Give each file a
   temporary `JARELA_DB_DIR`; mock provider and tool boundaries.
 - Unit: [model-router.test.ts](./model-router.test.ts),
+  [media/media.test.ts](./media/media.test.ts),
   [context-budget.test.ts](./context-budget.test.ts),
   [context-boundary.test.ts](./context-boundary.test.ts),
   [run-queue.test.ts](./run-queue.test.ts),
@@ -249,7 +270,13 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
       global config elsewhere in the turn.
 - [ ] Every chunk type is consumed correctly; terminal, heartbeat, and
       `reset_text` rules are preserved.
-- [ ] Context budget and history window are applied; no unbounded history.
+- [ ] Context budget and history window are applied; no unbounded history, and
+      truncation preserves attachment refs instead of flattening media rows.
+- [ ] Current-turn media is analyzed from current content only; the router, run
+      preparation, and the actual stream model all pass the same compatibility
+      gate; incompatible/unknown/app-unsupported media fails with a typed code;
+      older placeholders do not force vision; retry nudges preserve the explicit
+      current-turn index and its media refs.
 - [ ] Retry and abort behavior is tested; no writes are replayed.
 - [ ] Prompt registry, eval, and dump output are updated for prompt changes.
 - [ ] New chunk types or event shapes update collectors and tests.

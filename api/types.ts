@@ -1,5 +1,6 @@
 import type { UsageProfile } from "@/lib/agents/usage-profile";
-import type { ModelCapabilities } from "@/lib/providers/capabilities";
+import type { ModelCapabilities, MediaInputProfile, ManualModelFamily, ManualMediaProfile } from "@/lib/providers/model-profile";
+import type { ModelSpeedStats } from "@/lib/providers/model-speed";
 import type { ModelMetadata } from "@/lib/stores/model-metadata";
 import type { SttEngine } from "@/lib/voice/stt/types";
 import type { TtsEngine, VoiceTtsFormat } from "@/lib/voice/tts/engine";
@@ -377,6 +378,13 @@ type CredentialConnectionParams = {
 
 export interface ModelConfig extends Timestamps {
   capabilities?: ModelCapabilities;
+  media?: MediaInputProfile;
+  speed?: ModelSpeedStats | null;
+  speed_tags?: string[];
+  tags?: string[];
+  default_tags?: string[];
+  capability_tags?: string[];
+  tags_source?: "user" | "default";
   model_metadata?: ModelMetadata;
   name: string;
   provider: "openai" | "anthropic" | "github-copilot" | string;
@@ -386,6 +394,9 @@ export interface ModelConfig extends Timestamps {
     max_tokens?: number;
     context_window_tokens?: number;
     openai_web_search?: boolean;
+    model_family?: ManualModelFamily;
+    media?: ManualMediaProfile;
+    tags?: string[];
     context_tier_proportions?: Partial<Record<ContextTier, number>>;
     context_tier_priority?: [ContextTier, ContextTier, ContextTier];
   };
@@ -1055,6 +1066,11 @@ export interface CatalogModel {
   max_output_tokens: number | null;
   hosted_on: string | null;
   capabilities: ModelCapabilities;
+  media?: MediaInputProfile;
+  speed?: ModelSpeedStats | null;
+  speed_tags?: string[];
+  default_tags?: string[];
+  capability_tags?: string[];
 }
 
 export type { ContentPart, MessageContent } from "@/lib/tools/runtime/types";

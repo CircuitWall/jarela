@@ -93,7 +93,6 @@ vi.mock("@/lib/tools/security/wrap-credentials", () => ({
 vi.mock("@/lib/utils/error", () => ({
   errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),
 }));
-vi.mock("@/lib/providers/capabilities", () => ({ modelCapabilities: () => ({ vision: false }) }));
 vi.mock("@/lib/stores/pricing", () => ({
   CACHE_CREATION_INPUT_RATE_MULTIPLIER: 1.25,
   getPricingTables: () => ({}),
