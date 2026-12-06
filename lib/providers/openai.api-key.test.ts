@@ -15,7 +15,7 @@ afterEach(() => {
 
 describe("requireCompatApiKey", () => {
   it("never falls back to the OpenAI environment key for another provider", () => {
-    vi.stubEnv("OPENAI_API_KEY", "sk-openai-should-not-leak");
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai-should-not-leak"); // jarela-secret-ok
     mocks.resolveProviderApiKey.mockReturnValue(undefined);
 
     expect(() => requireCompatApiKey("openrouter", {}, "https://openrouter.ai/api/v1"))
