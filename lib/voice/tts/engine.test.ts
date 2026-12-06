@@ -7,7 +7,6 @@ import {
   isTtsEngine,
   normalizeTtsEngine,
   normalizeTtsFormat,
-  replyTtsEngineLabel,
   resolveReplyTtsEngine,
 } from "./engine";
 
@@ -61,7 +60,7 @@ describe("tts engine vocabulary", () => {
         kind: "server",
         defaultModel: "google/gemini-2.5-flash-tts",
         defaultVoice: "Kore",
-        defaultFormat: "mp3",
+        defaultFormat: "wav",
       },
       browser: { label: "Browser voices", kind: "browser" },
     });
@@ -71,7 +70,6 @@ describe("tts engine vocabulary", () => {
     for (const engine of TTS_ENGINES) {
       expect(isTtsEngine(engine)).toBe(true);
       expect(normalizeTtsEngine(engine)).toBe(engine);
-      expect(replyTtsEngineLabel(engine)).toBe(TTS_ENGINE_INFO[engine].label);
     }
     expect(isTtsEngine("Gemini")).toBe(false);
     expect(isTtsEngine(undefined)).toBe(false);

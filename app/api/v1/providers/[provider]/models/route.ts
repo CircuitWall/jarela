@@ -5,7 +5,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getProvider } from "@/lib/providers";
-import { resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
+import { mediaProfileForCapabilities, modelThinksByDefault, resolveModelCapabilities, type ModelCapabilities, type MediaInputProfile } from "@/lib/providers/model-profile";
+import { deriveSpeedTags, type ModelSpeedStats } from "@/lib/providers/model-speed";
+import { buildModelTagSet } from "@/lib/providers/model-tags";
+import { getModelSpeed } from "@/lib/stores/model-performance";
 import { listModelConfigs, getModelParams } from "@/lib/stores/model-config";
 import type { ProviderCatalogModel, ProviderParams } from "@/lib/providers/types";
 import { validateBody, errorJson, cachedJson, noStoreJson } from "@/lib/api/responses";
@@ -20,6 +23,11 @@ interface CatalogModel {
   max_output_tokens: number | null;
   hosted_on: string | null;
   capabilities: ModelCapabilities;
+  media?: MediaInputProfile;
+  speed?: ModelSpeedStats | null;
+  speed_tags?: string[];
+  default_tags?: string[];
+  capability_tags?: string[];
 }
 
 type Params = { params: Promise<{ provider: string }> };
@@ -79,9 +87,28 @@ function withModelMetadata(provider: string, models: CatalogModel[]): CatalogMod
   const metadata = listModelMetadata(provider);
   return models.map((model) => {
     const observed = observedCapabilityFacts(provider, model.id, metadata);
+    const capabilities = resolveModelCapabilities(provider, model.id, model.capabilities, observed.facts);
+    const media = model.media ?? mediaProfileForCapabilities(provider, model.id, capabilities);
+    const speed = getModelSpeed(provider, model.id);
+    // Tag derivation must use the same resolved profile the row displays;
+    // re-resolving the static profile here made capability tags contradict
+    // live/observed capabilities (for example an image tag on a text model).
+    const tags = buildModelTagSet({
+      provider,
+      modelId: model.id,
+      speed,
+      capabilities,
+      media,
+      thinkingByDefault: modelThinksByDefault(provider, model.id),
+    });
     return {
       ...model,
-      capabilities: resolveModelCapabilities(provider, model.id, model.capabilities, observed.facts),
+      capabilities,
+      media,
+      speed,
+      speed_tags: deriveSpeedTags(speed),
+      default_tags: tags.defaults,
+      capability_tags: tags.capability,
       model_metadata: observed.metadata,
     };
   });

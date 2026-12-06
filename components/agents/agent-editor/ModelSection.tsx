@@ -1,6 +1,6 @@
 import type { ModelConfig } from "@/api/types";
 import { isModelEnabled } from "@/lib/agents/effective-model";
-import { isProviderClassified, modelSupportsImages } from "@/lib/providers/capabilities";
+import { isProviderClassified, modelSupportsImages } from "@/lib/providers/model-profile";
 import { CapBadges } from "@/components/models/CapBadges";
 import { ProviderLogo } from "@/components/models/ProviderLogo";
 import { Notice } from "@/components/ui/Notice";

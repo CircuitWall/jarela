@@ -48,7 +48,6 @@ vi.mock("@/lib/redaction/wrap-tools", () => ({ wrapToolsForRehydrate: (tools: un
 vi.mock("@/lib/tools/security/wrap-credentials", () => ({
   wrapToolsForCredentialRouting: (tools: unknown[]) => tools,
 }));
-vi.mock("@/lib/providers/capabilities", () => ({ modelCapabilities: () => ({ vision: false }) }));
 vi.mock("@/lib/stores/pricing", () => ({ CACHE_CREATION_INPUT_RATE_MULTIPLIER: 1.25 }));
 
 const { streamWithConfig } = await import("./llm");
@@ -66,6 +65,37 @@ beforeEach(() => {
   state.failure = null;
   state.order = [];
   state.upsert.mockReset();
+});
+
+it("rejects current-turn media at stream time when the resolved config cannot represent it", async () => {
+  const chunks: StreamChunk[] = [];
+  for await (const chunk of streamWithConfig(
+    "fixture-thread",
+    [{
+      role: "user",
+      content: [
+        { type: "text", text: "look" },
+        { type: "image", media_type: "image/png", data: "abcd" },
+      ],
+    }],
+    {
+      agent_run_config: {
+        system_prompt: "",
+        allowed_tools: [],
+        model_config_name: "fixture",
+        current_turn_index: 0,
+        required_media: ["image"],
+      },
+    },
+  )) {
+    chunks.push(chunk);
+  }
+
+  expect(chunks).toEqual([{
+    type: "error",
+    data: { code: "media_capability_unknown", message: expect.stringContaining("capability is unknown") },
+  }]);
+  expect(state.order).toEqual([]);
 });
 
 it("resets checkpoints before invocation and projects tool calls before results with paragraph separation", async () => {

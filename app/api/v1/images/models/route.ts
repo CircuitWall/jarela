@@ -51,6 +51,8 @@ export async function GET(req: NextRequest) {
     models: [...GOOGLE_IMAGE_MODELS, ...openrouter],
     ...(error ? { error } : {}),
   };
-  cached = { data, fetchedAt: now };
+  // Never cache a partial catalog caused by a transient provider failure; the
+  // next request should retry instead of serving Google-only rows for 10 min.
+  if (!error) cached = { data, fetchedAt: now };
   return cachedJson(data, 300, 600);
 }

@@ -20,11 +20,11 @@ function fakeDecoder(width: number, height: number, encodedBytes: number | null)
 }
 
 describe("downscaleImageFile", () => {
-  it("shrinks a large phone photo to a 1568px JPEG and keeps the base name", async () => {
+  it("keeps a large phone photo at the canonical cap and keeps the base name", async () => {
     const { decode, encodeJpeg, close } = fakeDecoder(4032, 3024, 210_000);
     const out = await downscaleImageFile(photo("IMG_0001.jpeg", "image/jpeg", 4_000_000), decode);
 
-    expect(encodeJpeg).toHaveBeenCalledWith(IMAGE_MAX_EDGE_PX, 1176, IMAGE_JPEG_QUALITY);
+    expect(encodeJpeg).toHaveBeenCalledWith(4032, 3024, IMAGE_JPEG_QUALITY);
     expect(out).toMatchObject({ name: "IMG_0001.jpg", type: "image/jpeg", size: 210_000 });
     expect(close).toHaveBeenCalled();
   });
@@ -67,7 +67,7 @@ describe("downscaleImageFile", () => {
   });
 
   it("falls back to the original file when decoding or encoding fails", async () => {
-    const original = photo("broken.jpg", "image/jpeg", 2_000_000);
+    const original = photo("broken.jpg", "image/jpeg", 3_000_000);
     const failing: DecodeImage = async () => { throw new Error("unsupported"); };
     expect(await downscaleImageFile(original, failing)).toBe(original);
 
@@ -79,7 +79,7 @@ describe("downscaleImageFile", () => {
 
 describe("fitWithin", () => {
   it("caps the longest edge for portrait and landscape and never upscales", () => {
-    expect(fitWithin(3024, 4032)).toEqual({ width: 1176, height: IMAGE_MAX_EDGE_PX });
+    expect(fitWithin(3024, 4032)).toEqual({ width: 3024, height: 4032 });
     expect(fitWithin(640, 480)).toEqual({ width: 640, height: 480 });
     expect(fitWithin(10_000, 1)).toEqual({ width: IMAGE_MAX_EDGE_PX, height: 1 });
   });

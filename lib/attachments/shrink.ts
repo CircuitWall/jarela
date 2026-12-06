@@ -31,8 +31,8 @@ function passthrough(input: Buffer, mediaType: string, width = 0, height = 0): S
 }
 
 export async function shrinkImage(input: Buffer, mediaType: string, opts: ShrinkOpts = {}): Promise<ShrinkResult> {
-  const maxEdge = opts.maxEdge ?? 1600;
-  const jpegQuality = opts.jpegQuality ?? 85;
+  const maxEdge = opts.maxEdge ?? 4096;
+  const jpegQuality = opts.jpegQuality ?? 90;
   const minBytesToTouch = opts.minBytesToTouch ?? 64 * 1024;
   const mt = mediaType.toLowerCase();
 

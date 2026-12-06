@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeFeatureReadiness } from "./feature-readiness";
 import type { IntegrationStatus, ModelConfig } from "@/api/types";
-import { modelCapabilities } from "@/lib/providers/capabilities";
+import { modelCapabilities } from "@/lib/providers/model-profile";
 
 function model(provider: string, model_id: string): ModelConfig {
   return {

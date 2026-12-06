@@ -4,6 +4,7 @@ import type { ChatGenerationChunk } from "@langchain/core/outputs";
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import { z } from "zod";
 import { JarelaChatModel } from "./jarela-chat-model";
+import type { ModelSpeedSample } from "./model-speed";
 import { resetConfigCache } from "@/lib/env/config";
 import type { ModelProvider, OpenAITool, ProviderStreamEvent } from "./types";
 
@@ -34,6 +35,50 @@ function makeTool(index: number): DynamicStructuredTool {
 afterEach(() => {
   delete process.env.JARELA_PROVIDER_TOOL_LIMIT;
   resetConfigCache();
+});
+
+describe("JarelaChatModel — multimodal content", () => {
+  it("preserves a native document block for the provider adapter", async () => {
+    let received: unknown;
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke(_modelId, messages) {
+        received = messages;
+        yield { type: "stop", reason: "stop" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {}, boundTools: [] });
+    const content = [{ type: "file", name: "r.pdf", media_type: "application/pdf", data: "JVBERi0=" }];
+    const stream = await model.stream([new HumanMessage({ content: content as unknown as string })]);
+    for await (const _chunk of stream) { /* drain */ }
+
+    const messages = received as Array<{ content: Array<{ type: string; name?: string }> }>;
+    expect(messages[0].content.find((part) => part.type === "file")).toMatchObject({ name: "r.pdf" });
+  });
+
+  it("preserves an OpenAI image detail hint into the provider message", async () => {
+    let received: unknown;
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke(_modelId, messages) {
+        received = messages;
+        yield { type: "stop", reason: "stop" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {}, boundTools: [] });
+    const content = [{
+      type: "image_url",
+      image_url: { url: "data:image/png;base64,AAAA", detail: "high" },
+    }];
+    // LangChain's block-union type rejects the dynamic literal; the model maps it below.
+    const stream = await model.stream([new HumanMessage({ content: content as unknown as string })]);
+    for await (const _chunk of stream) { /* drain */ }
+
+    const messages = received as Array<{ content: Array<{ type: string; detail?: string }> }>;
+    expect(messages[0].content.find((part) => part.type === "image")?.detail).toBe("high");
+  });
 });
 
 describe("JarelaChatModel — abort signal forwarding", () => {
@@ -87,6 +132,30 @@ async function collectChunks(
   }
   return out;
 }
+
+describe("JarelaChatModel — measured speed", () => {
+  it("reports one sample with provider-reported output tokens", async () => {
+    const samples: ModelSpeedSample[] = [];
+    const provider = makeProvider([
+      { type: "text", delta: "hello" },
+      { type: "usage", output_tokens: 12, input_tokens: 3 },
+      { type: "stop", reason: "stop" },
+    ], undefined, "speed-test");
+    const model = new JarelaChatModel({
+      provider,
+      modelId: "m",
+      params: {},
+      boundTools: [makeTool(1)],
+      onSpeed: (sample) => samples.push(sample),
+    });
+    await collectChunks(model, "hello");
+
+    expect(samples).toHaveLength(1);
+    expect(samples[0]).toMatchObject({ provider: "speed-test", modelId: "m", outputTokens: 12 });
+    expect(samples[0]?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(samples[0]?.ttftMs).not.toBeNull();
+  });
+});
 
 describe("JarelaChatModel — empty stream handling", () => {
   it("preserves argument-free calls whose provider emits no JSON fragments", async () => {

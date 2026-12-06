@@ -53,7 +53,10 @@ to the legacy inference for compatibility. Gemini returns WAV audio; OpenRouter
 returns MPEG or WAV audio; raw PCM is not playable by the client and must be
 wrapped or rejected. The route returns the upstream content type and byte
 length, and the client buffers the body into an `<audio>` element, so both MP3
-and WAV work.
+and WAV work. If a discovered OpenRouter speech model rejects the requested
+container, the adapter retries once with the other playable container; the
+engine's declared default is WAV because the default speech model advertises
+PCM/WAV rather than MP3.
 
 Browser synthesis is client-only. If the device cannot synthesize, the client
 keeps the existing Gemini server fallback rather than failing the reply.

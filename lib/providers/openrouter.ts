@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { makeOpenAICompatProvider } from "./openai";
 import { resolveProviderApiKey } from "./credentials";
+import { STANDARD_IMAGE_PROFILE, modelMediaProfile, type MediaInputProfile } from "./model-profile";
 import type { ModelProvider, ProviderCatalogModel, ProviderParams } from "./types";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
@@ -38,6 +39,15 @@ function toCatalogModel(model: OpenRouterModel): ProviderCatalogModel {
   const inputModalities = model.architecture?.input_modalities ?? [];
   const supportedParameters = model.supported_parameters ?? [];
   const supports = (value: string) => supportedParameters.includes(value);
+  const modality = (value: string): true | false | "unknown" =>
+    model.architecture?.input_modalities ? inputModalities.includes(value) : "unknown";
+  const knownMedia = modelMediaProfile("openrouter", model.id);
+  const media: MediaInputProfile = {
+    image: { ...(knownMedia.image ?? STANDARD_IMAGE_PROFILE), native: modality("image") },
+    pdf: { ...(knownMedia.pdf ?? {}), native: modality("file") },
+    audio: { ...(knownMedia.audio ?? {}), native: modality("audio") },
+    video: { ...(knownMedia.video ?? {}), native: modality("video") },
+  };
   return {
     id: model.id,
     context_length: model.context_length ?? null,
@@ -52,6 +62,7 @@ function toCatalogModel(model: OpenRouterModel): ProviderCatalogModel {
       audio: inputModalities.includes("audio"),
       files: inputModalities.includes("file"),
     },
+    media,
   };
 }
 

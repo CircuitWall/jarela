@@ -79,7 +79,7 @@ content, and mid-stream failures are explicit cases in adapter tests.
 | New provider | Adapter module beside [builtins.ts](./builtins.ts), static registration there, runtime access through [index.ts](./index.ts) (rate-limited and redacted), catalog/limits/capability coverage, [docs/index.md](../../docs/index.md) provider list (include the exact provider id token, e.g. `openrouter`; `npm run review:module` checks it), co-located tests |
 | New stream event | [types.ts](./types.ts) union, every adapter that can emit it, collectors/consumers, event-shape tests |
 | New credential path | [credentials.ts](./credentials.ts), [provider-integrations.ts](./provider-integrations.ts), probe definition, doc-safety test |
-| New model/limit | [known-context-windows.ts](./known-context-windows.ts), [capabilities.ts](./capabilities.ts), pricing snapshot when cost-visible |
+| New model/limit | [known-context-windows.ts](./known-context-windows.ts), [model-profile.ts](./model-profile.ts), [thinking.ts](./thinking.ts), pricing snapshot when cost-visible |
 | Retry/rate-limit change | [errors.ts](./errors.ts), [rate-limit.ts](./rate-limit.ts), stream and non-stream tests |
 
 ## Standard patterns
@@ -112,38 +112,73 @@ payloads in an error message.
 
 ### 4. Declare capabilities and limits
 
-`modelCapabilities(provider, modelId)` in [capabilities.ts](./capabilities.ts)
-is the static, best-effort heuristic. `resolveModelCapabilities(provider,
-modelId, ...layers)` is the single resolver: it starts from that heuristic and
-applies each layer in order. For every key in `CAPABILITY_KEYS` (the exact key
-set of `ModelCapabilities`), a defined boolean overrides the previous value;
-`undefined` or a missing key leaves the prior value untouched. The resolver
-returns a fresh object and never mutates the heuristic result or a caller's
-layer. Callers layer live provider facts and observed metadata over the static
-heuristic, least authoritative first, so the later (more authoritative) source
-wins.
+[model-profile.ts](./model-profile.ts) is the single model-id → profile resolver.
+`normalizeModelRef(provider, modelId)` canonicalizes provider aliases, strips
+OpenRouter `~`/`:variant` suffixes, maps known OpenRouter vendors and Copilot
+families to an upstream family, and canonicalizes dotted versions.
+`staticModelProfile(ref)` matches one ordered family rule; `resolveModelProfile()`
+layers live facts and an explicit typed `params.media` override on top. The
+profile carries both the seven legacy booleans and detailed media facts
+(image detail/limits, native PDF/audio/video, tokenizer family). Its
+`confidence` mirrors the normalized ref (`exact`, `inferred`, `unknown`); an
+absent media entry means unsupported for an exact/inferred family but stays
+`unknown` for an unidentified model. OpenAI consumes `image.detail`; Gemini
+native consumes `mediaResolution` from the resolved profile; Anthropic uses
+the canonical image size. PDF/audio/video native blocks are provider-specific:
+Anthropic PDF documents, Gemini inline data (not its OpenAI-compatible mode).
 
-[types.ts](./types.ts) types `ProviderCatalogModel.capabilities` as
-`ModelCapabilities`, the canonical shape. Catalog and UI badges must render
-`resolveModelCapabilities(...)` output rather than ad-hoc model-id string
-checks; string heuristics drift from provider claims. `listModels()` returns
-`ProviderCatalogModel` rows when a live catalog exists. Known context and
-output limits come from [known-context-windows.ts](./known-context-windows.ts)
-via `getKnownModelLimits()`, `getKnownContextLength()`, and
+`modelCapabilities()` and `modelMediaProfile()` are compatibility wrappers over
+the same profile. `resolveModelCapabilities()` keeps the legacy boolean-layer
+resolver. For every key in `CAPABILITY_KEYS`, a defined boolean overrides the
+previous value; `undefined` or a missing key leaves the prior value untouched.
+The resolver returns a fresh object and never mutates the static profile.
+
+Aggregators normalize rather than invent a family: OpenRouter known vendors
+delegate to the upstream family; unknown vendors stay `unknown` but a live
+`input_modalities` fact can authorize native support with conservative detail.
+Copilot ids resolve by family, but Copilot's live `supports.vision/tool_calls/
+streaming` overrides the upstream default (its o-series is text-only). Live
+facts are authoritative for native booleans; observed metadata is display-only
+and never enters routing/gating (ADR-0107). Missing live fields stay `unknown`,
+not false. Unknown models require an explicit opt-in before native media is sent.
+
+Agent-led names resolve through aliases: a bare `opus-5-5` or dotted
+`xyz.opus-5.5` maps to the Claude family with an `inferred` confidence marker.
+When the name still cannot be resolved, `model_configs.params.model_family`
+(`claude`, `gpt`, `gemini`, `deepseek`, `text`) and `params.media` provide an
+explicit manual layer through `manualModelProfileLayer()`. The manual layer has
+the highest precedence and remains subject to the runtime media gate; it is
+stored in the existing encrypted params JSON, not a new column.
+
+Speed and strength are separate axes. [model-speed.ts](./model-speed.ts)
+summarizes measured TTFT/output-tokens-per-second samples from
+[JarelaChatModel](./jarela-chat-model.ts) and derives `speed:*`/`latency:*`
+tags; never infer speed from `mini`/`fast`/model size. [model-tags.ts](./model-tags.ts)
+derives capability tags and seeds editable `workload:*` tags. User tags win
+over defaults; `cap:`/`speed:`/`latency:` are auto-only. The effective tag set
+is exposed by the catalog and saved-model responses; measured samples live in
+the `model-performance` memory_store namespace.
+
+[types.ts](./types.ts) types `ProviderCatalogModel.capabilities` and the
+optional `media` profile. Catalog and UI badges must render the resolved output
+rather than ad-hoc model-id string checks. Known context and output limits come
+from [known-context-windows.ts](./known-context-windows.ts) via
+`getKnownModelLimits()`, `getKnownContextLength()`, and
 `getKnownMaxOutputTokens()`. Unknown models must fall back safely rather than
 claim unsupported capabilities.
 
-OpenRouter model ids are namespaced (`vendor/model[:variant]`). Both
-[capabilities.ts](./capabilities.ts) and
+OpenRouter model ids are namespaced (`vendor/model[:variant]`).
+[model-profile.ts](./model-profile.ts) and
 [known-context-windows.ts](./known-context-windows.ts) strip a leading `~` and
 `:free` / `:batch` / other variant suffixes, then delegate known vendors
 (`anthropic`, `openai`, `google` → `gemini`, `deepseek`) to the upstream
-heuristic or static table; Claude dotted versions are canonicalized
+profile or static table; Claude dotted versions are canonicalized
 (`claude-sonnet-4.6` → `claude-sonnet-4-6`). Unknown vendors stay conservative
 (vision off, tools on, no web search) and unknown limits return null, so the
 live catalog layer remains authoritative. [openrouter.ts](./openrouter.ts)
 maps its public `/models` rows into `ProviderCatalogModel` rows, including
-input/output modalities.
+input/output modalities and a tri-state media profile. A missing live field is
+`unknown`, not false.
 
 Tool-definition and bind limits resolve in [tool-limit.ts](./tool-limit.ts):
 `getEffectiveModelToolLimits(providerName, params)` combines the global
@@ -193,7 +228,7 @@ code must use it; constructing an adapter directly bypasses both protections.
 | Adapters | [anthropic.ts](./anthropic.ts), [openai.ts](./openai.ts), [gemini.ts](./gemini.ts), [deepseek.ts](./deepseek.ts), [openrouter.ts](./openrouter.ts), [github-copilot.ts](./github-copilot.ts), [langchain.ts](./langchain.ts), [external.ts](./external.ts), [mock.ts](./mock.ts) |
 | Contract and registry | [types.ts](./types.ts), [registry.ts](./registry.ts), [index.ts](./index.ts), [builtins.ts](./builtins.ts) |
 | Credentials and errors | [credentials.ts](./credentials.ts), [provider-integration-map.ts](./provider-integration-map.ts), [provider-integrations.ts](./provider-integrations.ts), [errors.ts](./errors.ts), [rate-limit.ts](./rate-limit.ts) |
-| Capabilities and limits | [capabilities.ts](./capabilities.ts), [known-context-windows.ts](./known-context-windows.ts) |
+| Capabilities and limits | [model-profile.ts](./model-profile.ts), [thinking.ts](./thinking.ts), [known-context-windows.ts](./known-context-windows.ts) |
 | Streaming and tools | [streaming.ts](./streaming.ts), [tool-arguments.ts](./tool-arguments.ts), [tool-limit.ts](./tool-limit.ts), [jarela-chat-model.ts](./jarela-chat-model.ts) |
 | External template | [template-external.cjs.example](./template-external.cjs.example) |
 
@@ -217,7 +252,8 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
   [openai.test.ts](./openai.test.ts).
 - Error classification: [errors.test.ts](./errors.test.ts); rate limiting:
   [rate-limit.test.ts](./rate-limit.test.ts).
-- Capabilities and limits: [capabilities.test.ts](./capabilities.test.ts),
+- Capabilities and limits: [model-profile.test.ts](./model-profile.test.ts),
+  [model-profile-compat.test.ts](./model-profile-compat.test.ts),
   [known-context-windows.test.ts](./known-context-windows.test.ts).
 - Registry, external-plugin compatibility, and redaction/rate-limit wrapping:
   [index.test.ts](./index.test.ts), [registry.test.ts](./registry.test.ts),
@@ -239,8 +275,15 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
 - [ ] Message and content-part conversion is complete.
 - [ ] Auth, rate-limit, transient, and permanent failures are classified.
 - [ ] The stream yields deltas/fragments progressively and ends with one `stop`.
-- [ ] Capabilities resolve through `resolveModelCapabilities()` and known
-      limits are accurate; unknown models fall back.
+- [ ] Capabilities and media resolve through the unified `ModelProfile`
+      registry (`resolveModelCapabilities()` / `resolveModelProfile()`); known
+      limits are accurate; aggregator live facts override native booleans and
+      unknown models stay tri-state/conservative.
+- [ ] Observed metadata never enters routing/gating; it is display-only
+      (ADR-0107). Speed tags come from measured samples, not model names;
+      workload tags are user-editable and separate from capability tags.
+- [ ] The `media` profile is optional on the `@public` provider types; external
+      plugins without it keep compiling.
 - [ ] Tool definition caps and bind budgets resolve through
       `getEffectiveModelToolLimits()`; no adapter-local limit rule.
 - [ ] Credentials resolve in params → integration → env order.

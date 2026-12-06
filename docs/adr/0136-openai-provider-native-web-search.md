@@ -92,7 +92,7 @@ path and records the Responses transport as a separate future decision.
 - `lib/providers/jarela-chat-model.test.ts`: citations become one
   `jarela-references` fence, deduplicated by URL, and suppressed on tool-call
   turns.
-- `lib/providers/capabilities.test.ts`: GPT-6.x advertises web search; other
+- `lib/providers/model-profile.test.ts`: GPT-6.x advertises web search; other
   OpenAI families do not.
 - `app/api/v1/providers/[provider]/models/route.test.ts`: live OpenAI catalog
   rows report `web_search` for advertising models and `false` for others.

@@ -22,12 +22,12 @@ afterAll(async () => {
 describe("collectFileRefNames", () => {
   it("finds message refs and nested tool result refs", () => {
     const names = collectFileRefNames([
-      { type: "image_ref", name: "image.png" },
+      { type: "image_ref", name: "image.png", thumbnail_name: "thumb.jpg" },
       { payload: JSON.stringify({ result_ref: { name: "tool.json" } }) },
       "generated: ![x](/api/v1/files/generated-image.png)",
       { type: "text", text: "hello" },
     ]);
-    expect([...names].sort()).toEqual(["generated-image.png", "image.png", "tool.json"]);
+    expect([...names].sort()).toEqual(["generated-image.png", "image.png", "thumb.jpg", "tool.json"]);
   });
 
   it("collects managed metadata refs but ignores external filesystem paths", () => {

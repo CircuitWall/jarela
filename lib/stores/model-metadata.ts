@@ -2,7 +2,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { withDbTransaction } from "@/lib/db/transaction";
 import { queryAll, runSql } from "./sql";
-import { CAPABILITY_KEYS, resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/capabilities";
+import { CAPABILITY_KEYS, resolveModelCapabilities, type ModelCapabilities } from "@/lib/providers/model-profile";
 
 export const capabilityKeySchema = z.enum(CAPABILITY_KEYS);
 const provenance = {

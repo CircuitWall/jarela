@@ -1,0 +1,383 @@
+{
+  "schemaVersion": 1,
+  "feature": "media-model-profile",
+  "title": "Unify model-id capability mapping with detailed media profiles",
+  "adrRequired": true,
+  "adr": "docs/adr/0150-unified-model-profiles.md",
+  "integration": [
+    "npx vitest run lib/providers/model-profile.test.ts lib/providers/model-tags.test.ts lib/providers/model-speed.test.ts lib/providers/model-profile-compat.test.ts lib/providers/openrouter.test.ts lib/providers/jarela-chat-model.test.ts lib/providers/gemini.test.ts lib/stores/model-performance.test.ts app/api/v1/providers app/api/v1/models lib/attachments lib/agents/media lib/agents/llm.test.ts lib/agents/llm.stream-stages.test.ts lib/agents/model-router.test.ts lib/agents/prepare/prompt-messages.test.ts lib/agents/run-thread.retry.test.ts lib/agents/run-thread.stages.test.ts components/chat/useChatSubmitHandlers.test.tsx --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "One client-safe model-profile resolver replaces the per-capability regex maps; legacy boolean capabilities are derived wrappers over the same profile.",
+      "evidence": "lib/providers/model-profile.test.ts covers normalization, family rules, media profiles, and CAPABILITY_KEYS parity; lib/providers/model-profile-compat.test.ts covers the boolean-layer resolver and provider classification.",
+      "owner": "providers"
+    },
+    {
+      "decision": "OpenRouter and Copilot are normalization layers, not model families: known vendors resolve upstream, aggregator live facts override native booleans, and missing live fields stay unknown.",
+      "evidence": "model-profile.test.ts covers OpenRouter known/unknown vendors, Copilot family mapping, and live-layer overrides; openrouter.test.ts covers live modality mapping.",
+      "owner": "providers"
+    },
+    {
+      "decision": "Image detail uses provider-specific fields (OpenAI detail, Gemini media resolution); OpenAI Chat Completions does not claim the Responses-only original tier.",
+      "evidence": "model-profile.test.ts asserts separate openaiDetail/geminiResolution fields and no shared enum.",
+      "owner": "providers"
+    },
+    {
+      "decision": "Observed metadata is display-only and never enters the routing/gating profile; catalog media is a derived display shape from static + live facts.",
+      "evidence": "The catalog route and saved-model response derive media from resolved capabilities; resolveModelProfile receives only static/live/override layers.",
+      "owner": "api"
+    },
+    {
+      "decision": "Agent-led aliases (opus-5-5, xyz.opus-5.5) resolve to a family with an inferred confidence marker; unresolved names can use an explicit params.model_family/params.media manual layer.",
+      "evidence": "model-profile.test.ts covers bare/dotted alias inference, confidence, manual family presets, manual media overrides, and invalid-family rejection.",
+      "owner": "providers"
+    },
+    {
+      "decision": "Speed and strength are separate axes: speed tags derive from measured TTFT/output tokens-per-second samples, while workload tags are user-editable defaults/eval labels.",
+      "evidence": "model-speed.test.ts covers percentile/tag derivation; model-tags.test.ts covers capability/default/user/effective tags; model-performance.test.ts covers rolling samples.",
+      "owner": "providers"
+    },
+    {
+      "decision": "Speed samples are recorded per provider call from JarelaChatModel and stored in the existing memory_store namespace; no schema migration is required.",
+      "evidence": "jarela-chat-model.test.ts asserts a measured sample with provider-reported output tokens; model-performance.test.ts covers persistence and keying.",
+      "owner": "stores"
+    },
+    {
+      "decision": "The public provider types gain only an optional media profile, preserving external plugin compatibility.",
+      "evidence": "ProviderCatalogModel.media is optional; existing openrouter/catalog tests compile and pass.",
+      "owner": "providers"
+    },
+    {
+      "decision": "OpenAI-compatible adapters resolve their own credential or fail before constructing the SDK; the OpenAI SDK's OPENAI_API_KEY fallback is unreachable, and local endpoints get a sentinel key.",
+      "evidence": "openai.api-key.test.ts asserts a missing OpenRouter key never falls through to OPENAI_API_KEY.",
+      "owner": "providers"
+    },
+    {
+      "decision": "Current-turn media is analyzed only from current content and gated at routing, run preparation, and the actual stream model; older placeholders do not force vision, and incompatible/unknown media never falls back to text silently.",
+      "evidence": "media.test.ts covers analyze/compatibility; model-router.test.ts covers typed no-candidate errors; run-thread.stages.test.ts covers pinned/override/default rejection; llm.stream-stages.test.ts covers stream-time drift.",
+      "owner": "agents"
+    },
+    {
+      "decision": "The current turn index is explicit through prompt assembly and retry nudges, and retries carry resolved current content including spilled media refs.",
+      "evidence": "prompt-messages.test.ts covers image-only turns, duplicates, and nudge indices; llm.test.ts covers explicit current-turn image materialization.",
+      "owner": "agents"
+    },
+    {
+      "decision": "Images are stored as a canonical 4096px source with a 512px display thumbnail; provider adapters apply model detail/resolution hints at request time instead of discarding detail at ingest.",
+      "evidence": "downscale-image.test.ts and shrink.test.ts cover the canonical cap; spill.test.ts covers the separate thumbnail; llm.test.ts and jarela-chat-model.test.ts cover image detail propagation.",
+      "owner": "agents"
+    },
+    {
+      "decision": "The app supports native PDF for Anthropic and native PDF/audio/video for Gemini (not its OpenAI-compatible mode); other provider/kind pairs stay blocked rather than dropping bytes.",
+      "evidence": "media.test.ts and model-router.test.ts cover provider-aware support and the Gemini compat-mode block; llm.test.ts covers native document blocks and the placeholder fallback.",
+      "owner": "agents"
+    },
+    {
+      "decision": "Current-turn media is charged to the input budget with an estimate based on stored image dimensions and the model's visual-token cap; non-image native media uses conservative per-kind defaults.",
+      "evidence": "media.test.ts covers capped image and audio estimates; run-thread preparation carries the estimate into the output ceiling and context snapshot.",
+      "owner": "agents"
+    }
+  ],
+  "shared": [
+    "api/types.ts",
+    "app/api/Agent.md",
+    "docs/adr/0066-shrink-image-attachments-at-ingest.md",
+    "docs/adr/0136-openai-provider-native-web-search.md",
+    "docs/adr/0148-openrouter-voice-engines.md",
+    "docs/adr/0150-unified-model-profiles.md",
+    "docs/api.md",
+    "docs/feature-contracts/capability-resolution.json",
+    "docs/feature-contracts/media-model-profile.json",
+    "docs/feature-contracts/openai-native-web-search.json",
+    "docs/feature-contracts/openrouter-provider.json",
+    "lib/attachments/downscale-image.test.ts",
+    "lib/attachments/downscale-image.ts",
+    "lib/attachments/shrink.test.ts",
+    "lib/attachments/shrink.ts",
+    "lib/attachments/spill-gc.test.ts",
+    "lib/attachments/spill-gc.ts",
+    "lib/attachments/spill.test.ts",
+    "lib/attachments/spill.ts",
+    "lib/memory/contract.ts",
+    "lib/models/editor-payload.test.ts",
+    "lib/models/editor-payload.ts",
+    "lib/pricing/model-updates.ts",
+    "lib/providers/capabilities.test.ts",
+    "lib/providers/capabilities.ts",
+    "lib/tools/runtime/types.ts"
+  ],
+  "modules": [
+    {
+      "id": "providers",
+      "guide": "lib/providers/Agent.md",
+      "owns": [
+        "lib/providers/Agent.md",
+        "lib/providers/gemini.test.ts",
+        "lib/providers/gemini.ts",
+        "lib/providers/jarela-chat-model.test.ts",
+        "lib/providers/jarela-chat-model.ts",
+        "lib/providers/model-profile-compat.test.ts",
+        "lib/providers/model-profile.test.ts",
+        "lib/providers/model-profile.ts",
+        "lib/providers/thinking.ts",
+        "lib/providers/model-speed.test.ts",
+        "lib/providers/model-speed.ts",
+        "lib/providers/model-tags.test.ts",
+        "lib/providers/model-tags.ts",
+        "lib/providers/openai.api-key.test.ts",
+        "lib/providers/openai.ts",
+        "lib/providers/openrouter.test.ts",
+        "lib/providers/openrouter.ts",
+        "lib/providers/types.ts"
+      ],
+      "provides": [
+        {
+          "name": "modelProfile",
+          "file": "lib/providers/model-profile.ts",
+          "symbol": "resolveModelProfile",
+          "semantics": "Normalizes a provider/model id, resolves one ordered family rule, and deep-merges capability/media layers; unknown models stay tri-state/conservative."
+        },
+        {
+          "name": "modelMediaProfile",
+          "file": "lib/providers/model-profile.ts",
+          "symbol": "modelMediaProfile",
+          "semantics": "The media slice of the unified profile: image detail/limits, native PDF/audio/video, and tokenizer family."
+        },
+        {
+          "name": "modelSpeed",
+          "file": "lib/providers/model-speed.ts",
+          "symbol": "summarizeSpeed",
+          "semantics": "Summarizes measured TTFT and output tokens/second and derives speed/latency tags; never infers speed from the model name."
+        },
+        {
+          "name": "modelTags",
+          "file": "lib/providers/model-tags.ts",
+          "symbol": "buildModelTagSet",
+          "semantics": "Separates derived capability/speed tags from editable workload tags; user tags win over defaults, auto-only namespaces cannot be user-asserted."
+        },
+        {
+          "name": "legacyCapabilities",
+          "file": "lib/providers/model-profile.ts",
+          "symbol": "modelCapabilities",
+          "semantics": "Boolean projection of the unified profile; resolveModelCapabilities keeps the ordered boolean-layer API for catalog/observed facts."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/providers/model-profile.test.ts lib/providers/model-profile-compat.test.ts lib/providers/openrouter.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/Agent.md",
+        "lib/stores/memory.test.ts",
+        "lib/stores/memory.ts",
+        "lib/stores/model-metadata.test.ts",
+        "lib/stores/model-metadata.ts",
+        "lib/stores/model-performance.test.ts",
+        "lib/stores/model-performance.ts"
+      ],
+      "provides": [
+        {
+          "name": "modelSpeedStore",
+          "file": "lib/stores/model-performance.ts",
+          "symbol": "recordModelSpeed",
+          "semantics": "Records rolling per-provider-call speed samples in the memory_store namespace and returns summarized TTFT/throughput stats; invalid samples are ignored."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "modelSpeed"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/stores/model-performance.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/images/models/route.ts",
+        "app/api/v1/models/model-response.test.ts",
+        "app/api/v1/models/model-response.ts",
+        "app/api/v1/providers/[provider]/models/route.test.ts",
+        "app/api/v1/providers/[provider]/models/route.ts"
+      ],
+      "provides": [
+        {
+          "name": "catalogMedia",
+          "file": "app/api/v1/providers/[provider]/models/route.ts",
+          "symbol": "GET",
+          "semantics": "Catalog rows carry a media profile: live provider facts when supplied, otherwise a display profile derived from the resolved capabilities."
+        },
+        {
+          "name": "savedModelMedia",
+          "file": "app/api/v1/models/model-response.ts",
+          "symbol": "modelConfigToResponse",
+          "semantics": "Saved-model responses include the same display media profile without persisting it into model params."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "modelProfile"
+        },
+        {
+          "module": "providers",
+          "name": "modelMediaProfile"
+        },
+        {
+          "module": "providers",
+          "name": "modelSpeed"
+        },
+        {
+          "module": "providers",
+          "name": "modelTags"
+        },
+        {
+          "module": "stores",
+          "name": "modelSpeedStore"
+        },
+        {
+          "module": "providers",
+          "name": "legacyCapabilities"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/providers app/api/v1/models --pool=vmForks"
+      ]
+    },
+    {
+      "id": "agents",
+      "guide": "lib/agents/Agent.md",
+      "owns": [
+        "lib/agents/Agent.md",
+        "lib/agents/agent-turn.ts",
+        "lib/agents/base.ts",
+        "lib/agents/context-budget.test.ts",
+        "lib/agents/context-budget.ts",
+        "lib/agents/llm.delegation-budget.test.ts",
+        "lib/agents/llm.stream-stages.test.ts",
+        "lib/agents/llm.test.ts",
+        "lib/agents/llm.ts",
+        "lib/agents/media/analyze.ts",
+        "lib/agents/media/client-preflight.test.ts",
+        "lib/agents/media/client-preflight.ts",
+        "lib/agents/media/compatibility.ts",
+        "lib/agents/media/index.ts",
+        "lib/agents/media/media.test.ts",
+        "lib/agents/model-router.test.ts",
+        "lib/agents/model-router.ts",
+        "lib/agents/prepare/prompt-messages.test.ts",
+        "lib/agents/prepare/prompt-messages.ts",
+        "lib/agents/run-retry.ts",
+        "lib/agents/run-thread.retry.test.ts",
+        "lib/agents/run-thread.stages.test.ts",
+        "lib/agents/run-thread.ts"
+      ],
+      "provides": [
+        {
+          "name": "turnMediaGate",
+          "file": "lib/agents/media/compatibility.ts",
+          "symbol": "checkMediaCompatibility",
+          "semantics": "Blocks current-turn media when the model profile is known-incompatible, unknown without an explicit opt-in, or app-unsupported; the router and both runtime gates share it."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "modelProfile"
+        },
+        {
+          "module": "stores",
+          "name": "modelSpeedStore"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/agents/media lib/agents/llm.test.ts lib/agents/llm.stream-stages.test.ts lib/agents/model-router.test.ts lib/agents/prepare/prompt-messages.test.ts lib/agents/run-thread.retry.test.ts lib/agents/run-thread.stages.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/Agent.md",
+        "components/agents/AgentsPanel.tsx",
+        "components/agents/agent-editor/AdvancedSection.tsx",
+        "components/agents/agent-editor/ModelSection.tsx",
+        "components/agents/agent-editor/VoiceFields.test.tsx",
+        "components/agents/agent-editor/VoiceFields.tsx",
+        "components/bridges/BridgeEditor.tsx",
+        "components/chat/ChatView.tsx",
+        "components/chat/InputBar.tsx",
+        "components/chat/MessageBubble.tsx",
+        "components/chat/MessageContent.tsx",
+        "components/chat/useChatSubmitHandlers.test.tsx",
+        "components/chat/useChatSubmitHandlers.ts",
+        "components/skills/SkillRunner.tsx",
+        "components/ui/BootScreen.tsx",
+        "components/models/CapBadges.tsx",
+        "components/models/ModelEditor.tsx",
+        "components/models/ModelFeatureGuide.tsx",
+        "components/models/model-editor/ModelEditorBody.tsx",
+        "components/models/model-editor/ModelIdSection.tsx",
+        "components/models/model-editor/TuningFields.tsx",
+        "components/models/model-editor/catalog-pick.test.tsx",
+        "components/models/model-editor/form-state.ts",
+        "components/models/model-editor/save-helpers.ts",
+        "lib/ui/feature-readiness.test.ts",
+        "lib/ui/feature-readiness.ts"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "modelTags"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/models/editor-payload.test.ts components/models/model-editor --pool=vmForks"
+      ]
+    },
+    {
+      "id": "embeddings",
+      "guide": "lib/embeddings/Agent.md",
+      "owns": [
+        "lib/embeddings/Agent.md",
+        "lib/embeddings/index.test.ts",
+        "lib/embeddings/index.ts"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "providers",
+          "name": "legacyCapabilities"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/embeddings/index.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "voice",
+      "guide": "lib/voice/Agent.md",
+      "owns": [
+        "lib/voice/Agent.md",
+        "lib/voice/openrouter/tts.test.ts",
+        "lib/voice/openrouter/tts.ts",
+        "lib/voice/tts/engine.test.ts",
+        "lib/voice/tts/engine.ts"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/voice/tts/engine.test.ts lib/voice/openrouter/tts.test.ts --pool=vmForks"
+      ]
+    }
+  ]
+}

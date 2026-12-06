@@ -5,7 +5,7 @@
   "adrRequired": true,
   "adr": "docs/adr/0136-openai-provider-native-web-search.md",
   "integration": [
-    "npx vitest run lib/providers/openai.test.ts lib/providers/jarela-chat-model.test.ts lib/providers/capabilities.test.ts lib/stores/model-metadata.test.ts app/api/v1/providers --pool=vmForks"
+    "npx vitest run lib/providers/openai.test.ts lib/providers/jarela-chat-model.test.ts lib/providers/model-profile-compat.test.ts lib/stores/model-metadata.test.ts app/api/v1/providers --pool=vmForks"
   ],
   "shared": [
     "api/types.ts",
@@ -20,8 +20,8 @@
       "guide": "lib/providers/Agent.md",
       "owns": [
         "lib/providers/Agent.md",
-        "lib/providers/capabilities.ts",
-        "lib/providers/capabilities.test.ts",
+        "lib/providers/model-profile.ts",
+        "lib/providers/model-profile-compat.test.ts",
         "lib/providers/jarela-chat-model.ts",
         "lib/providers/jarela-chat-model.test.ts",
         "lib/providers/openai.ts",
@@ -45,14 +45,14 @@
         },
         {
           "name": "modelCapabilities",
-          "file": "lib/providers/capabilities.ts",
+          "file": "lib/providers/model-profile.ts",
           "symbol": "modelCapabilities",
           "semantics": "Static capability heuristic for a saved provider/model pair; returns all seven flags and never throws for an unknown model."
         }
       ],
       "consumes": [],
       "validation": [
-        "npx vitest run lib/providers/openai.test.ts lib/providers/jarela-chat-model.test.ts lib/providers/capabilities.test.ts"
+        "npx vitest run lib/providers/openai.test.ts lib/providers/jarela-chat-model.test.ts lib/providers/model-profile-compat.test.ts"
       ]
     },
     {

@@ -32,7 +32,9 @@ import { getPricingTables, modelRatesFor, estimateProviderCostUsd } from "@/lib/
 import { computeContextBudget, DEFAULT_CONTEXT_WINDOW_TOKENS, effectiveContextWindowTokens, estimateTokens } from "@/lib/agents/context-budget";
 import { applyTokenBudgetRatio, getUsageStrategyProfile, resolveUsageStrategy, shouldAutoRecall } from "@/lib/agents/usage-strategy";
 import { getKnownContextLength, getKnownMaxOutputTokens } from "@/lib/providers/known-context-windows";
-import { thinkingReductionParams } from "@/lib/providers/capabilities";
+import { thinkingReductionParams } from "@/lib/providers/thinking";
+import { buildModelTagSet } from "@/lib/providers/model-tags";
+import { getModelSpeed } from "@/lib/stores/model-performance";
 import { routeTurnModel, type RouteDecisionMetadata } from "@/lib/agents/model-router";
 import { resolveTurnToolLimits } from "@/lib/agents/tool-limits";
 import { buildCombinedManifest, extractDeclaredReferences, mergeDeclaredReferences, type CitationVerdict, type SourceManifestEntry } from "@/lib/agents/citation-checker";
@@ -41,6 +43,13 @@ import { allowedToolNamesFromPermissionMap, applyAgentPermissionsToCatalog, getA
 import { transientRetryStream, stallRetryStream, isWriteLikeToolName, unwrapInvokedToolName, looksLikeStall } from "@/lib/agents/run-retry";
 import { resolveDetector } from "@/lib/agents/hallucination-classifier";
 import { SELF_CONFIG_TOOLS, bindTurnTools } from "@/lib/agents/turn-tools";
+import {
+  analyzeTurnMedia,
+  checkMediaCompatibility,
+  estimateTurnMediaTokens,
+  modelProfileForConfig,
+  type TurnMediaAnalysis,
+} from "@/lib/agents/media";
 export { transientRetryDelayMs, MAX_RATE_LIMIT_RETRY_AFTER_MS, rateLimitRetryDelayMs, shouldRetryTransientError, isWriteLikeToolName, unwrapInvokedToolName, toolCallSignature, buildRetryContextSummary, buildActionEvidenceRetryNudge, buildFabricationNudge, retryTextOverlapRatio, looksLikeStall } from "@/lib/agents/run-retry";
 
 export type { ThreadRunRequest } from "@/lib/agents/prepare";
@@ -267,19 +276,6 @@ function getLatestRoutingObservation(threadId: string): RouteDecisionMetadata | 
 // Maximum `delegate_to_agent` chain depth; deeper calls refuse with `depth_exceeded`.
 export const MAX_DELEGATION_DEPTH = 2;
 
-const isImagePart = (p: unknown) => !!p && typeof p === "object" && "type" in p
-  && ((p as { type?: unknown }).type === "image" || (p as { type?: unknown }).type === "image_ref");
-
-function contentHasImage(content: string | ContentPart[]): boolean {
-  if (typeof content !== "string") return content.some(isImagePart);
-  if (!content.startsWith("[")) return false;
-  try {
-    const parsed = JSON.parse(content) as unknown;
-    return Array.isArray(parsed) && parsed.some(isImagePart);
-  } catch {
-    return false;
-  }
-}
 
 export function snapshotThreadModelConfigName(thread_id: string): string | null {
   const thread = getThread(thread_id);
@@ -326,7 +322,7 @@ interface TurnInput {
   content: string | ContentPart[];
   idleMsBeforeTurn: number | null;
   autoBoundaryScope: HistoryScope;
-  hasImageContext: boolean;
+  media: TurnMediaAnalysis;
 }
 
 interface TurnBoundary {
@@ -345,6 +341,8 @@ interface TurnModel {
   autoRecallEnabled: boolean;
   autoFactsEnabled: boolean;
   routePolicy: NonNullable<ThreadRunRequest["_router_policy_override"]>;
+  /** Estimated current-turn media tokens charged to the input budget. */
+  mediaTokens: number;
 }
 
 interface ConfiguredTurnModel {
@@ -411,9 +409,10 @@ async function persistTurnInput(req: ThreadRunRequest, admission: TurnAdmission)
     }
   }
 
-  const hasImageContext = contentHasImage(content)
-    || getMessagesPage(req.thread_id, agentCfg.history_limit ?? 50).messages.some((m) => contentHasImage(m.content));
-  return { content, idleMsBeforeTurn, autoBoundaryScope, hasImageContext };
+  // Only the current turn's own content creates media requirements. Older
+  // history is already represented by text placeholders and must not force a
+  // vision model on a follow-up.
+  return { content, idleMsBeforeTurn, autoBoundaryScope, media: analyzeTurnMedia(content) };
 }
 
 // Past the hot-turn count, prepare a topic-aware warm summary in the background;
@@ -459,20 +458,33 @@ function resolveTurnBoundary(req: ThreadRunRequest, admission: TurnAdmission): T
 function routeWithHeuristic(req: ThreadRunRequest, admission: TurnAdmission, input: TurnInput, boundary: TurnBoundary, policy: TurnModel["routePolicy"]) {
   const pricingTables = getPricingTables();
   return routeTurnModel({
-    models: listEnabledModelConfigs().map((cfg) => ({
-      name: cfg.name,
-      provider: cfg.provider,
-      model_id: cfg.model_id,
-      params: getModelParams(cfg),
-      credential_id: cfg.credential_id ?? null,
-      is_default: cfg.is_default === 1,
-      enabled: true,
-      created_at: cfg.created_at,
-      updated_at: cfg.updated_at,
-    })),
+    models: listEnabledModelConfigs().map((cfg) => {
+      const params = getModelParams(cfg);
+      const speed = getModelSpeed(cfg.provider, cfg.model_id);
+      const tags = buildModelTagSet({
+        provider: cfg.provider,
+        modelId: cfg.model_id,
+        userTags: params.tags,
+        speed,
+      });
+      return {
+        name: cfg.name,
+        provider: cfg.provider,
+        model_id: cfg.model_id,
+        params,
+        tags: tags.effective,
+        speed,
+        credential_id: cfg.credential_id ?? null,
+        is_default: cfg.is_default === 1,
+        enabled: true,
+        created_at: cfg.created_at,
+        updated_at: cfg.updated_at,
+      };
+    }),
     message: admission.trimmed,
     attachments: req.attachments,
-    hasImageContext: input.hasImageContext,
+    requiredMedia: input.media.kinds,
+    mediaAnalysis: input.media,
     allowedTools: admission.requestedAllowedTools,
     requiredHotContextTokens: boundary.requiredHotContextTokens,
     contextTierProportions: boundary.agentTierProportions,
@@ -508,6 +520,15 @@ function resolveTurnModel(req: ThreadRunRequest, admission: TurnAdmission, input
   const routePolicy = req._router_policy_override ?? usageProfile.routerPolicy ?? getConfig().modelRouterPolicy;
   if (!modelConfigName && useRouter) {
     const routed = routeWithHeuristic(req, admission, input, boundary, routePolicy);
+    if (routed.mediaError) {
+      const kinds = routed.mediaError.missing.join(", ");
+      const message = routed.mediaError.code === "media_unsupported_by_app"
+        ? `This turn includes ${kinds} input, but Jarela cannot send that media type natively yet. Remove the attachment or attach a text extract/transcript.`
+        : routed.mediaError.code === "media_capability_unknown"
+          ? `This turn includes ${kinds} input, but no enabled model has a known ${kinds} capability. Choose a model with a known capability or set model_family/media in its config.`
+          : `This turn includes ${kinds} input, but no enabled model supports it. Choose a model with the required media capability or remove the attachment.`;
+      throw new RunThreadError(422, message, routed.mediaError.code);
+    }
     if (routed.modelConfigName) {
       modelConfigName = routed.modelConfigName;
       routeDecision = {
@@ -532,7 +553,27 @@ function resolveTurnModel(req: ThreadRunRequest, admission: TurnAdmission, input
     retry_count,
   };
   const modelCfg = modelConfigName ? getModelConfig(modelConfigName) : null;
-  return { modelConfigName, routeDecision, modelCfg, usageStrategy, usageProfile, autoRecallEnabled, autoFactsEnabled, routePolicy };
+  // Pinned, agent-override, and default paths bypass the router's candidate
+  // filter, so the compatibility gate must run on the final chosen config.
+  const selectedProfile = modelCfg
+    ? modelProfileForConfig(modelCfg.provider, modelCfg.model_id, getModelParams(modelCfg))
+    : null;
+  if (modelCfg && selectedProfile) {
+    const label = `${modelCfg.provider}/${modelCfg.model_id}`;
+    const modelParams = getModelParams(modelCfg);
+    const compatibility = checkMediaCompatibility(
+      selectedProfile,
+      input.media.kinds,
+      label,
+      modelCfg.provider,
+      modelParams,
+    );
+    if (compatibility.status !== "ok") {
+      throw new RunThreadError(422, compatibility.message ?? "The selected model cannot handle this turn's media.", compatibility.code ?? "media_model_incompatible");
+    }
+  }
+  const mediaTokens = selectedProfile ? estimateTurnMediaTokens(input.media, selectedProfile) : 0;
+  return { modelConfigName, routeDecision, modelCfg, usageStrategy, usageProfile, autoRecallEnabled, autoFactsEnabled, routePolicy, mediaTokens };
 }
 
 function resolveTurnTools(req: ThreadRunRequest, admission: TurnAdmission, model: TurnModel, modelParams: ProviderParams) {
@@ -578,11 +619,12 @@ function configureTurnModel(
   const configuredContextWindow = effectiveContextWindowTokens(tierProviderParams.context_window_tokens, knownContextWindow)
     ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   // Attachment turns can consume substantial context, so use the model's configured window.
-  const runContextWindow = req.attachments?.length
+  // `input.media` survives retries even when the original attachment array does not.
+  const runContextWindow = input.media.hasAttachments
     ? configuredContextWindow
     : applyTokenBudgetRatio(configuredContextWindow, usageProfile.contextWindowRatio);
   // The user message and prompt overhead shrink the room left for output.
-  const inputTokenEstimate = estimateTokens(promptTurnText(input.content));
+  const inputTokenEstimate = estimateTokens(promptTurnText(input.content)) + model.mediaTokens;
   const { overheadTokens: outputBudgetOverhead } = computeContextBudget({ context_window_tokens: configuredContextWindow, max_tokens: 256 });
   const contextOutputCeiling = Math.max(1, configuredContextWindow - inputTokenEstimate - outputBudgetOverhead);
   const fallbackOutputReserve = computeContextBudget({ context_window_tokens: configuredContextWindow }).outputReserveTokens;
@@ -654,7 +696,7 @@ async function prepareTurnHistory(
     && input.autoBoundaryScope !== "bridge"
     && (getThread(req.thread_id)?.hot_since_seq ?? null) === null
     && pendingCompactionBoundarySeq(req.thread_id) === null
-    && isHotContextNearBudget(historyWindow.tierUsage.hot_tokens, historyWindow.budget.tierBudgets.hot)
+    && isHotContextNearBudget(historyWindow.tierUsage.hot_tokens + model.mediaTokens, historyWindow.budget.tierBudgets.hot)
     && historyWindow.hotSinceSeqCandidate !== null
   ) {
     kickBoundaryCompaction(req.thread_id, historyWindow.hotSinceSeqCandidate);
@@ -745,7 +787,7 @@ function assembleTurnMessages(req: ThreadRunRequest, historyWindow: TurnHistory,
   if (assembled.recoveredFromEmptyWindow) {
     console.warn(`[prompt] thread=${req.thread_id} history requested but did not carry the current turn; injected it`);
   }
-  return assembled.messages;
+  return assembled;
 }
 
 function createPreparedTurn(
@@ -764,7 +806,9 @@ function createPreparedTurn(
   const { rawRecallCtx, profile, sourceManifest } = context;
   const ownsSignalDelivery = !req._system_signal_batch;
   const signalDelivery = claimTurnSignals(req, agentCfg.id);
-  req = { ...req, _system_signal_batch: signalDelivery };
+  // Retry wrappers receive this request. Carry the resolved current content
+  // (including spilled media refs), not just the original text prompt.
+  req = { ...req, _system_signal_batch: signalDelivery, _current_turn_content: input.content };
   const systemPrompt = buildSystemPrompt({
     agentCfg,
     trimmedMessage: trimmed,
@@ -789,8 +833,10 @@ function createPreparedTurn(
     toolPermissionMap,
   });
 
-  const streamOpts = buildTurnStreamOptions(req, agentCfg, model, configured, historyWindow, systemPrompt);
-  const finalHistory = assembleTurnMessages(req, historyWindow, context.includeHot, input.content);
+  const finalPrompt = assembleTurnMessages(req, historyWindow, context.includeHot, input.content);
+  const streamOpts = buildTurnStreamOptions(
+    req, agentCfg, model, configured, historyWindow, systemPrompt, input, finalPrompt.currentTurnIndex,
+  );
 
   // Per-attempt controller chained from the caller's signal, so a stall retry cancels the abandoned call (ADR-0089).
   const attemptAbort = new AbortController();
@@ -798,7 +844,7 @@ function createPreparedTurn(
     if (req.signal.aborted) attemptAbort.abort(req.signal.reason);
     else req.signal.addEventListener("abort", () => attemptAbort.abort(req.signal!.reason), { once: true });
   }
-  const rawStream = streamWithConfig(req.thread_id, finalHistory, streamOpts, attemptAbort.signal);
+  const rawStream = streamWithConfig(req.thread_id, finalPrompt.messages, streamOpts, attemptAbort.signal);
   // Seed retries with the effective router policy, or they revert to the global one.
   const retrySeedReq: ThreadRunRequest = req._router_policy_override === undefined ? { ...req, _router_policy_override: routePolicy } : req;
   const transientRetriesLeft = Math.min(
@@ -818,7 +864,7 @@ function createPreparedTurn(
     thread_id: req.thread_id,
     context_snapshot: {
       context_window_tokens: budget.contextWindowTokens,
-      hot_tokens: profile?.include_hot === false ? 0 : tierUsage.hot_tokens,
+      hot_tokens: (profile?.include_hot === false ? 0 : tierUsage.hot_tokens) + model.mediaTokens,
       warm_tokens: profile?.include_warm === false ? 0 : tierUsage.warm_tokens,
       facts_tokens: profile?.include_facts === false ? 0 : tierUsage.facts_tokens,
       overhead_tokens: estimateTokens(systemPrompt),
@@ -841,6 +887,8 @@ function buildTurnStreamOptions(
   configured: ConfiguredTurnModel,
   historyWindow: TurnHistory,
   systemPrompt: string,
+  input: TurnInput,
+  currentTurnIndex: number,
 ): StreamOptions {
   const delegationDepth = req._delegation_depth ?? 0;
   const delegationAncestors = req._delegation_ancestors ?? [];
@@ -861,6 +909,8 @@ function buildTurnStreamOptions(
       })),
       model_config_name: model.modelConfigName,
       route_decision: model.routeDecision,
+      current_turn_index: currentTurnIndex,
+      required_media: input.media.kinds,
       output_reserve_tokens: historyWindow.budget.outputReserveTokens,
       context_window_tokens: configured.runContextWindow,
       max_output_tokens: configured.outputTokenCap,

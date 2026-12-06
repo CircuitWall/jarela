@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { getConfig } from "@/lib/env/config";
 import { getProvider } from "@/lib/providers";
-import { modelCapabilities } from "@/lib/providers/capabilities";
+import { modelCapabilities } from "@/lib/providers/model-profile";
 import { getDefaultModelConfig, getModelConfig, getModelParams } from "@/lib/stores/model-config";
 import { capabilityKeySchema, listModelMetadata, saveModelMetadata, listProviderFeatures, saveProviderFeatures, type ModelMetadata, type ProviderFeature } from "@/lib/stores/model-metadata";
 import { readResponseTextCapped } from "@/lib/utils/http-json";

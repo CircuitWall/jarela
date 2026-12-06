@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { CAPABILITY_KEYS, modelCapabilities, modelSupportsImages, isProviderClassified, modelThinksByDefault, resolveModelCapabilities, thinkingReductionParams } from "./capabilities";
+import { CAPABILITY_KEYS, modelCapabilities, modelSupportsImages, isProviderClassified, modelThinksByDefault, resolveModelCapabilities } from "./model-profile";
+import { thinkingReductionParams } from "./thinking";
 
 describe("thinking controls", () => {
   it("flags default-thinking models per provider", () => {

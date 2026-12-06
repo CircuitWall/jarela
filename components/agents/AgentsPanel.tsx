@@ -16,7 +16,6 @@ import { useAppContext } from "@/contexts/AppContext";
 
 import { confirmAction } from "@/lib/ui/confirm";
 import { errorMessage } from "@/lib/utils/error";
-import { agentGradient } from "@/components/ui/agentGradient";
 
 export function AgentsPanel() {
   const { agents, loading, error, refresh, create, update, remove, duplicate } = useAgents();

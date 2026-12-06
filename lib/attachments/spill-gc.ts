@@ -84,6 +84,9 @@ export function collectFileRefNames(value: unknown, out: Set<string> = new Set()
   if ((type === "image_ref" || type === "file_ref") && typeof obj.name === "string" && isSafeFileName(obj.name)) {
     out.add(obj.name);
   }
+  if (type === "image_ref" && typeof obj.thumbnail_name === "string" && isSafeFileName(obj.thumbnail_name)) {
+    out.add(obj.thumbnail_name);
+  }
   const resultRef = obj.result_ref;
   if (resultRef && typeof resultRef === "object") {
     const name = (resultRef as Record<string, unknown>).name;

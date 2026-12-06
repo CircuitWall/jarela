@@ -4,7 +4,6 @@ import { InlineMessage } from "@/components/ui/InlineMessage";
 import { Field } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { useState } from "react";
-import { api } from "@/api/client";
 import type { Skill } from "@/api/types";
 import { errorMessage } from "@/lib/utils/error";
 import { fieldClass, useAgentChoice } from "./runner-shared";

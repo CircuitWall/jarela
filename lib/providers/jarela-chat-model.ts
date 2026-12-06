@@ -17,6 +17,7 @@ import type { ContentPart, InvokeMessage, OpenAITool, ToolCallRef, ToolParamSche
 import { maskInvokeMessages } from "@/lib/redaction/mask-messages";
 import { getEffectiveModelToolLimits } from "./tool-limit";
 import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-arguments";
+import type { ModelSpeedSample } from "./model-speed";
 
 interface Fields {
   provider: ModelProvider;
@@ -24,6 +25,7 @@ interface Fields {
   params: ProviderParams;
   boundTools?: StructuredToolInterface[];
   maxRetries?: number;
+  onSpeed?: (sample: ModelSpeedSample) => void;
 }
 
 export class JarelaChatModel extends BaseChatModel {
@@ -35,6 +37,7 @@ export class JarelaChatModel extends BaseChatModel {
   private _params: ProviderParams;
   private _boundTools: StructuredToolInterface[];
   private _maxRetries?: number;
+  private _onSpeed?: (sample: ModelSpeedSample) => void;
 
   constructor(fields: Fields) {
     super({ maxRetries: fields.maxRetries });
@@ -43,6 +46,7 @@ export class JarelaChatModel extends BaseChatModel {
     this._params = fields.params;
     this._boundTools = fields.boundTools ?? [];
     this._maxRetries = fields.maxRetries;
+    this._onSpeed = fields.onSpeed;
   }
 
   _llmType(): string {
@@ -57,6 +61,7 @@ export class JarelaChatModel extends BaseChatModel {
       params: this._params,
       boundTools: tools,
       maxRetries: this._maxRetries,
+      onSpeed: this._onSpeed,
     });
   }
 
@@ -180,55 +185,66 @@ export class JarelaChatModel extends BaseChatModel {
     let pendingToolCalls: AIMessageChunk | null = null;
     let stopReason: "stop" | "tool_use" | "length" | undefined;
     const citations = new Map<string, { label: string; href: string }>();
-    for await (const event of this._provider.streamInvoke(this._modelId, invokeMessages, this._params, openaiTools, signal)) {
-      if (event.type === "text") {
-        emittedAny = true;
-        await runManager?.handleLLMNewToken(event.delta);
-        yield new ChatGenerationChunk({
-          message: new AIMessageChunk({ content: event.delta }),
-          text: event.delta,
-        });
-      } else if (event.type === "thinking") {
-        emittedAny = true;
-        yield emptyChunk({ reasoning_content: event.delta });
-      } else if (event.type === "citation") {
-        // Feed provider citations through the existing references side channel.
-        if (this._collectCitation(event, citations)) emittedAny = true;
-      } else if (event.type === "tool_call_chunk") {
-        emittedAny = true;
-        sawToolCallChunk = true;
-        // Provider-specific metadata (e.g. Gemini `thoughtSignature`) rides
-        // on the same AIMessageChunk via `additional_kwargs` keyed by tool
-        // call id. LangChain's chunk-concat merges additional_kwargs across
-        // chunks, so the final AIMessage sees every id→meta mapping.
-        const providerMeta = event.provider_meta;
-        const additionalKwargs = providerMeta && event.id
-          ? { provider_tool_call_meta: { [event.id]: providerMeta } }
-          : undefined;
-        const toolChunk = new AIMessageChunk({
-          content: "",
-          tool_call_chunks: [{
-            index: event.index,
-            id: event.id,
-            name: event.name,
-            args: event.args_delta,
-            type: "tool_call_chunk" as const,
-          }],
-          ...(additionalKwargs ? { additional_kwargs: additionalKwargs } : {}),
-        });
-        // LangChain repairs incomplete JSON by dropping unfinished fields.
-        // Hold every call until the complete model step passes strict parsing.
-        pendingToolCalls = pendingToolCalls ? pendingToolCalls.concat(toolChunk) : toolChunk;
-        // Tool arguments can take a long time to stream (large JSON payloads
-        // in particular). Keep the run idle watchdog informed without sending
-        // partial calls into LangGraph, where they could be repaired or run.
-        yield emptyChunk();
-      } else if (event.type === "stop") {
-        stopReason = event.reason;
-      } else if (event.type === "usage") {
-        emittedAny = true;
-        yield this._usageChunk(event);
+    const startedAt = Date.now();
+    let firstChunkAt: number | null = null;
+    let outputTokens = 0;
+    try {
+      for await (const event of this._provider.streamInvoke(this._modelId, invokeMessages, this._params, openaiTools, signal)) {
+        if (event.type === "text") {
+          emittedAny = true;
+          firstChunkAt ??= Date.now();
+          await runManager?.handleLLMNewToken(event.delta);
+          yield new ChatGenerationChunk({
+            message: new AIMessageChunk({ content: event.delta }),
+            text: event.delta,
+          });
+        } else if (event.type === "thinking") {
+          emittedAny = true;
+          firstChunkAt ??= Date.now();
+          yield emptyChunk({ reasoning_content: event.delta });
+        } else if (event.type === "citation") {
+          // Feed provider citations through the existing references side channel.
+          if (this._collectCitation(event, citations)) emittedAny = true;
+        } else if (event.type === "tool_call_chunk") {
+          emittedAny = true;
+          firstChunkAt ??= Date.now();
+          sawToolCallChunk = true;
+          // Provider-specific metadata (e.g. Gemini `thoughtSignature`) rides
+          // on the same AIMessageChunk via `additional_kwargs` keyed by tool
+          // call id. LangChain's chunk-concat merges additional_kwargs across
+          // chunks, so the final AIMessage sees every id→meta mapping.
+          const providerMeta = event.provider_meta;
+          const additionalKwargs = providerMeta && event.id
+            ? { provider_tool_call_meta: { [event.id]: providerMeta } }
+            : undefined;
+          const toolChunk = new AIMessageChunk({
+            content: "",
+            tool_call_chunks: [{
+              index: event.index,
+              id: event.id,
+              name: event.name,
+              args: event.args_delta,
+              type: "tool_call_chunk" as const,
+            }],
+            ...(additionalKwargs ? { additional_kwargs: additionalKwargs } : {}),
+          });
+          // LangChain repairs incomplete JSON by dropping unfinished fields.
+          // Hold every call until the complete model step passes strict parsing.
+          pendingToolCalls = pendingToolCalls ? pendingToolCalls.concat(toolChunk) : toolChunk;
+          // Tool arguments can take a long time to stream (large JSON payloads
+          // in particular). Keep the run idle watchdog informed without sending
+          // partial calls into LangGraph, where they could be repaired or run.
+          yield emptyChunk();
+        } else if (event.type === "stop") {
+          stopReason = event.reason;
+        } else if (event.type === "usage") {
+          emittedAny = true;
+          if (typeof event.output_tokens === "number" && event.output_tokens > 0) outputTokens = event.output_tokens;
+          yield this._usageChunk(event);
+        }
       }
+    } finally {
+      this._reportSpeed(startedAt, firstChunkAt, outputTokens);
     }
     // Provider ended the stream without emitting any text, thinking, or tool
     // call chunks. Without this guard, LangChain's BaseChatModel consumer sees
@@ -279,6 +295,27 @@ export class JarelaChatModel extends BaseChatModel {
     // the user — otherwise they see a cut-off response with no explanation.
     if (stopReason === "length") {
       yield emptyChunk({ stop_reason: "length" });
+    }
+  }
+
+  private _reportSpeed(startedAt: number, firstChunkAt: number | null, outputTokens: number): void {
+    if (!this._onSpeed || outputTokens <= 0) return;
+    const completedAt = Date.now();
+    const durationMs = completedAt - startedAt;
+    if (durationMs <= 0) return;
+    const ttftMs = firstChunkAt === null ? null : Math.max(0, firstChunkAt - startedAt);
+    const generationMs = firstChunkAt === null ? null : Math.max(0, completedAt - firstChunkAt);
+    try {
+      this._onSpeed({
+        provider: this._provider.name,
+        modelId: this._modelId,
+        ttftMs,
+        durationMs,
+        generationMs,
+        outputTokens,
+      });
+    } catch {
+      // Speed telemetry must never break a stream.
     }
   }
 
@@ -376,12 +413,14 @@ function lcContentToInvoke(content: BaseMessage["content"]): string | ContentPar
     if (b.type === "text" && typeof b.text === "string") {
       parts.push({ type: "text", text: b.text });
     } else if (b.type === "image_url") {
-      // OpenAI-style: { type: "image_url", image_url: { url: "data:image/png;base64,..." } }
-      const url = (b.image_url as { url?: string } | string | undefined);
+      // OpenAI-style: { type: "image_url", image_url: { url: "data:image/png;base64,...", detail } }
+      const url = (b.image_url as { url?: string; detail?: unknown } | string | undefined);
       const dataUrl = typeof url === "string" ? url : url?.url;
+      const rawDetail = typeof url === "string" ? undefined : url?.detail;
+      const detail = rawDetail === "low" || rawDetail === "high" || rawDetail === "auto" ? rawDetail : undefined;
       if (dataUrl?.startsWith("data:")) {
         const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-        if (m) parts.push({ type: "image", media_type: m[1], data: m[2] });
+        if (m) parts.push({ type: "image", media_type: m[1], data: m[2], ...(detail ? { detail } : {}) });
       }
     } else if (b.type === "image") {
       // Anthropic-style: { type: "image", source: { type: "base64", media_type, data } }
@@ -389,6 +428,16 @@ function lcContentToInvoke(content: BaseMessage["content"]): string | ContentPar
       if (src?.media_type && src.data) {
         parts.push({ type: "image", media_type: src.media_type, data: src.data });
       }
+    } else if (b.type === "file" || b.type === "document") {
+      // Native document/audio/video block: Jarela's internal `file` part is
+      // translated by the provider adapter (Anthropic document, Gemini inlineData).
+      const src = b.source as { media_type?: string; data?: string } | undefined;
+      const mediaType = typeof b.media_type === "string" ? b.media_type : src?.media_type;
+      const data = typeof b.data === "string" ? b.data : src?.data;
+      const name = typeof b.name === "string" ? b.name
+        : typeof b.filename === "string" ? b.filename
+          : typeof b.title === "string" ? b.title : "attachment";
+      if (mediaType && data) parts.push({ type: "file", name, media_type: mediaType, data });
     }
   }
   // If we ended up with only text blocks, collapse to a string so providers

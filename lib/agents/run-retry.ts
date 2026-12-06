@@ -122,6 +122,7 @@ export async function* transientRetryStream(
 
   const retry = await prepareRetry({
     ...originalReq,
+    attachments: undefined,
     _transient_retries_left: retriesLeft - 1,
     _skip_persist_message: true,
     _current_turn_content: originalReq._current_turn_content ?? originalReq.message,
@@ -495,6 +496,9 @@ export async function* workflowStepRetryStream(
     _retry_count: (originalReq._retry_count ?? 0) + 1,
     _skip_persist_message: true,
     _history_append_message: nudgeWithContext,
+    // A workflow retry must keep the original user turn (and its media) in
+    // context, not only the synthetic nudge.
+    _current_turn_content: originalReq._current_turn_content ?? originalReq.message,
   });
   for await (const chunk of next.stream) yield withoutPartialAudit(chunk);
 }

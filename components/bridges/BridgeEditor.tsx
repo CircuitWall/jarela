@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "@/api/client";
 import type { AgentConfig, Bridge, BridgeChat, BridgeLiveStatus, BridgeModuleInfo, BridgePatch, BridgeRoute, BridgeRoutePatch, ModelConfig } from "@/api/types";
 import { useBridgeIgnores, useBridgeRoutes } from "@/hooks/useBridges";
-import { modelSupportsImages, isProviderClassified } from "@/lib/providers/capabilities";
+import { modelSupportsImages, isProviderClassified } from "@/lib/providers/model-profile";
 import { resolveAgentModel } from "@/lib/agents/effective-model";
 import { formatRelativeOrDate } from "@/lib/utils/time";
 import { pushErrorToast } from "@/lib/ui/error-report";
