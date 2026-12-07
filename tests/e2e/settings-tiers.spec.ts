@@ -7,30 +7,52 @@ import {
   waitForAppReady,
 } from "./helpers";
 
-// Coverage for the Settings tier contract: normal sub-tabs are available in
-// Essential mode, advanced sub-tabs only in Full mode, and a deep link to a
-// hidden advanced tab in Essential is gated instead of mounting its panel.
-// Each mode gets its own describe so the seeded experience mode never leaks
-// across contexts.
+// Settings keeps the four everyday tabs. Full mode adds the advanced
+// destinations to the main navigation's Advanced group; each opens its panel
+// in the Settings surface without the everyday tab strip.
 
 const NORMAL_TABS = ["Credentials", "Models", "Appearance", "Logs"] as const;
-const ADVANCED_TABS = ["Harnesses", "Privacy & security", "Networking", "Environment variables"] as const;
+const ADVANCED_ITEMS = [
+  "Harnesses",
+  "Privacy & security",
+  "Networking",
+  "Environment variables",
+] as const;
 
 async function openMenu(page: import("@playwright/test").Page) {
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
-  if (!(await navigation.isVisible())) await page.getByRole("button", { name: "Menu", exact: true }).click();
+  if (!(await navigation.isVisible())) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+  }
   await expect(navigation).toBeVisible();
+  return navigation;
 }
 
 async function openSettings(page: import("@playwright/test").Page) {
-  await openMenu(page);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const settingsTabs = page.getByRole("tablist", { name: "Settings sub-section" });
-  await expect(settingsTabs).toBeVisible();
-  return settingsTabs;
+  const navigation = await openMenu(page);
+  await navigation.getByRole("button", { name: "Settings", exact: true }).click();
+  const tabs = page.getByRole("tablist", { name: "Settings sub-section" });
+  await expect(tabs).toBeVisible();
+  return { navigation, tabs };
 }
 
-test.describe("Settings tiers in Essential mode", () => {
+async function openAdvancedGroup(page: import("@playwright/test").Page) {
+  const navigation = await openMenu(page);
+  await navigation.locator("summary").filter({ hasText: "Advanced" }).click();
+  return navigation;
+}
+
+async function openAdvancedItem(page: import("@playwright/test").Page, label: string) {
+  const navigation = await openAdvancedGroup(page);
+  await navigation.getByRole("button", { name: label, exact: true }).click();
+  await expect(page).toHaveURL(/tab=settings&item=/);
+}
+
+function workspace(page: import("@playwright/test").Page) {
+  return page.getByTestId("workspace-content");
+}
+
+test.describe("Everyday Settings in Essential mode", () => {
   test.beforeEach(async ({ request, page }) => {
     await seedMockAgent(request);
     await dismissOverlayBanners(page);
@@ -40,15 +62,15 @@ test.describe("Settings tiers in Essential mode", () => {
     await waitForAppReady(page);
   });
 
-  test("Settings strip shows only the normal sub-tabs in order", async ({ page }) => {
-    const settingsTabs = await openSettings(page);
+  test("Settings shows the four everyday tabs and no Advanced group", async ({ page }) => {
+    const { navigation, tabs } = await openSettings(page);
 
-    await expect(settingsTabs.getByRole("tab")).toHaveText([...NORMAL_TABS]);
-    await expect(settingsTabs.getByText("Advanced", { exact: true })).toHaveCount(0);
+    await expect(tabs.getByRole("tab")).toHaveText([...NORMAL_TABS]);
+    await expect(navigation.locator("summary").filter({ hasText: "Advanced" })).toHaveCount(0);
 
-    // Advanced tabs stay hidden until Full mode is enabled.
-    for (const label of ADVANCED_TABS) {
-      await expect(settingsTabs.getByRole("tab", { name: label, exact: true })).toHaveCount(0);
+    for (const label of ADVANCED_ITEMS) {
+      await expect(tabs.getByRole("tab", { name: label, exact: true })).toHaveCount(0);
+      await expect(navigation.getByRole("button", { name: label, exact: true })).toHaveCount(0);
     }
   });
 
@@ -56,34 +78,31 @@ test.describe("Settings tiers in Essential mode", () => {
     await page.goto("/?tab=settings&item=privacy");
     await waitForAppReady(page);
 
-    const settingsTabs = page.getByRole("tablist", { name: "Settings sub-section" });
+    const tabs = page.getByRole("tablist", { name: "Settings sub-section" });
     const gate = page.getByRole("status").filter({
-      hasText: "Privacy & security is available in Full mode.",
+      hasText: "Privacy & security is available in Full mode from the Advanced menu.",
     });
 
-    // The hidden requested tab must not mount its panel; the strip falls back
-    // to Credentials while the gate explains the Full-mode requirement.
-    await expect(gate).toHaveText("Privacy & security is available in Full mode.");
+    await expect(gate).toHaveText(
+      "Privacy & security is available in Full mode from the Advanced menu.",
+    );
     await expect(
-      settingsTabs.getByRole("tab", { name: "Credentials", exact: true }),
+      tabs.getByRole("tab", { name: "Credentials", exact: true }),
     ).toHaveAttribute("aria-selected", "true");
     await expect(
-      settingsTabs.getByRole("tab", { name: "Privacy & security", exact: true }),
+      tabs.getByRole("tab", { name: "Privacy & security", exact: true }),
     ).toHaveCount(0);
 
     await page.getByRole("button", { name: "Switch to Full mode", exact: true }).click();
 
-    // Switching mode reveals the requested tab selected and clears the gate.
-    const privacyTab = settingsTabs.getByRole("tab", { name: "Privacy & security", exact: true });
-    await expect(privacyTab).toBeVisible();
-    await expect(privacyTab).toHaveAttribute("aria-selected", "true");
-    await expect(gate).toHaveCount(0);
+    await expect(workspace(page).getByText("Privacy & security", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Settings sub-section" })).toHaveCount(0);
   });
 
   test("Logs stays available and selectable in Essential mode", async ({ page }) => {
-    const settingsTabs = await openSettings(page);
+    const { tabs } = await openSettings(page);
 
-    const logsTab = settingsTabs.getByRole("tab", { name: "Logs", exact: true });
+    const logsTab = tabs.getByRole("tab", { name: "Logs", exact: true });
     await expect(logsTab).toBeVisible();
     await logsTab.click();
     await expect(logsTab).toHaveAttribute("aria-selected", "true");
@@ -94,7 +113,7 @@ test.describe("Settings tiers in Essential mode", () => {
   }) => {
     // Deliberate compatibility escape hatch: the pre-consolidation
     // ?tab=credentials&item=network route must keep working even though
-    // Networking is otherwise Full-only under Settings.
+    // Networking is otherwise Full-only under the Advanced menu.
     await page.goto("/?tab=credentials&item=network");
     await waitForAppReady(page);
 
@@ -104,7 +123,7 @@ test.describe("Settings tiers in Essential mode", () => {
   });
 });
 
-test.describe("Settings tiers in Full mode", () => {
+test.describe("Advanced Settings in Full mode", () => {
   test.beforeEach(async ({ request, page }) => {
     await seedMockAgent(request);
     await dismissOverlayBanners(page);
@@ -114,15 +133,46 @@ test.describe("Settings tiers in Full mode", () => {
     await waitForAppReady(page);
   });
 
-  test("Settings strip shows normal then advanced sub-tabs in order", async ({ page }) => {
-    const settingsTabs = await openSettings(page);
+  test("Settings keeps the everyday tabs and the Advanced group lists destinations", async ({ page }) => {
+    const { navigation, tabs } = await openSettings(page);
+    await expect(tabs.getByRole("tab")).toHaveText([...NORMAL_TABS]);
+    for (const label of ADVANCED_ITEMS) {
+      await expect(tabs.getByRole("tab", { name: label, exact: true })).toHaveCount(0);
+    }
 
-    await expect(settingsTabs.getByRole("tab")).toHaveText([...NORMAL_TABS, ...ADVANCED_TABS]);
-    await expect(settingsTabs.getByText("Advanced", { exact: true })).toBeVisible();
+    await openMenu(page);
+    await navigation.locator("summary").filter({ hasText: "Advanced" }).click();
+    for (const label of ADVANCED_ITEMS) {
+      await expect(navigation.getByRole("button", { name: label, exact: true })).toBeVisible();
+    }
 
-    const privacyTab = settingsTabs.getByRole("tab", { name: "Privacy & security", exact: true });
-    await privacyTab.click();
-    await expect(privacyTab).toHaveAttribute("aria-selected", "true");
+    await navigation.getByRole("button", { name: "Privacy & security", exact: true }).click();
+    await expect(page).toHaveURL(/tab=settings&item=privacy/);
+    await expect(workspace(page).getByText("Privacy & security", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Settings sub-section" })).toHaveCount(0);
+  });
+
+  test("the Settings menu returns from an advanced destination", async ({ page }) => {
+    await openAdvancedItem(page, "Privacy & security");
+    await expect(page.getByRole("tablist", { name: "Settings sub-section" })).toHaveCount(0);
+
+    const navigation = await openMenu(page);
+    await navigation.getByRole("button", { name: "Settings", exact: true }).click();
+
+    const tabs = page.getByRole("tablist", { name: "Settings sub-section" });
+    await expect(tabs).toBeVisible();
+    await expect(page).toHaveURL(/item=credentials/);
+    await expect(
+      tabs.getByRole("tab", { name: "Credentials", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("legacy harness deep link opens the destination", async ({ page }) => {
+    await page.goto("/?tab=settings&item=harness");
+    await waitForAppReady(page);
+
+    await expect(page.getByRole("heading", { name: "Harnesses", exact: true })).toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Settings sub-section" })).toHaveCount(0);
   });
 });
 

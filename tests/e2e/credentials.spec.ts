@@ -33,28 +33,27 @@ async function openMenu(page: import("@playwright/test").Page) {
   await expect(navigation).toBeVisible();
 }
 
-test("Settings tab exposes Credentials + Networking sub-tabs in Full mode", async ({ page }) => {
-  // Credentials + Networking live as sub-tabs of the consolidated
-  // Settings surface; Networking is advanced-only, so this spec seeds
-  // Full experience mode in beforeEach. The old top-level "Credentials"
-  // menu button is gone; everything routes through Settings.
+test("Settings exposes Credentials, and Networking lives in the Advanced menu", async ({ page }) => {
+  // Settings keeps the everyday tabs; Networking is a Full-mode destination
+  // in the main navigation's Advanced group. This spec seeds Full mode in
+  // beforeEach, so the group is rendered.
   await openMenu(page);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const credentialsTab = page.getByRole("tab", { name: "Credentials", exact: true });
-  const networkingTab = page.getByRole("tab", { name: "Networking", exact: true });
-
   await expect(credentialsTab).toBeVisible();
-  await expect(networkingTab).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Networking", exact: true })).toHaveCount(0);
 
   // Open the Credentials sub-tab → CredentialsListPanel renders with its heading.
   await credentialsTab.click();
   await expect(credentialsTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { name: "Credentials" })).toBeVisible();
 
-  // Switch to Networking → NetworkPanel mounts with the "Network & environment" heading.
-  await networkingTab.click();
-  await expect(networkingTab).toHaveAttribute("aria-selected", "true");
+  // Networking opens from the main navigation's Advanced group.
+  await openMenu(page);
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  await navigation.locator("summary").filter({ hasText: "Advanced" }).click();
+  await navigation.getByRole("button", { name: "Networking", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Network & environment" })).toBeVisible();
 });
 

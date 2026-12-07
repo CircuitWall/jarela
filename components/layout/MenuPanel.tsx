@@ -1,7 +1,8 @@
 "use client";
 import { InlineMessage } from "@/components/ui/InlineMessage";
-import { BarChart3, Bot, Brain, Calendar, ChevronDown, Settings, User, Wrench, type LucideIcon } from "lucide-react";
+import { BarChart3, Bot, Brain, Calendar, ChevronDown, Cpu, Globe, ServerCog, Settings, ShieldCheck, User, Wrench, type LucideIcon } from "lucide-react";
 import { useAppContext, type Tab } from "@/contexts/AppContext";
+import { ADVANCED_SETTINGS_SUBS } from "@/components/settings/settings-subs";
 import { useSettingsAttention } from "@/hooks/useSettingsAttention";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { NotificationStatus } from "@/components/ui/NotificationStatus";
@@ -16,7 +17,7 @@ interface Props {
   activeTab: Tab;
   open?: boolean;
   onClose: () => void;
-  onSetTab: (tab: Tab) => void;
+  onSetTab: (tab: Tab, item?: string) => void;
   activeAgent?: (Pick<AgentConfig, "id" | "name" | "icon" | "identity" | "instructions"> & AgentCardSettings) | null;
   agentsLoading?: boolean;
   agentsError?: string | null;
@@ -25,6 +26,8 @@ interface Props {
 
 interface MenuItem {
   tab: Tab;
+  /** Settings sub-tab id for destinations that live inside the Settings panel. */
+  item?: string;
   label: string;
   description: string;
   icon: LucideIcon;
@@ -41,8 +44,22 @@ const PREFERENCES: MenuItem[] = [
   { tab: "profile", label: "Profile", description: "Your identity and preferences", icon: User },
   { tab: "settings", label: "Settings", description: "Configure the app, models, and credentials", icon: Settings },
 ];
+const ADVANCED_ICONS = {
+  harness: Cpu,
+  privacy: ShieldCheck,
+  networking: Globe,
+  environment: ServerCog,
+} satisfies Record<(typeof ADVANCED_SETTINGS_SUBS)[number]["id"], LucideIcon>;
+
 const ADVANCED: MenuItem[] = [
   { tab: "tools", label: "Capabilities", description: "Manage tools, integrations, and connections", icon: Wrench },
+  ...ADVANCED_SETTINGS_SUBS.map((sub) => ({
+    tab: "settings" as const,
+    item: sub.id,
+    label: sub.label,
+    description: sub.description,
+    icon: ADVANCED_ICONS[sub.id],
+  })),
 ];
 
 const MD_REMARK_PLUGINS = [remarkGfm];
@@ -83,23 +100,31 @@ export function MenuPanel({ activeTab, open = true, onClose, onSetTab, activeAge
   const isFullMode = state.experienceMode === "full";
   const attention = useSettingsAttention();
   const isDesktop = useSyncExternalStore(subscribeDesktop, desktopSnapshot, serverDesktopSnapshot);
+  const activeItem = state.selectedItem[activeTab] ?? null;
+  const settingsAdvancedActive =
+    activeTab === "settings" &&
+    ADVANCED.some((menuItem) => menuItem.tab === "settings" && menuItem.item === activeItem);
 
-  const renderItem = ({ tab, label, description, icon: Icon }: MenuItem) => {
-    const needsAttention = tab === "settings" && attention.any;
+  const renderItem = ({ tab, item, label, description, icon: Icon }: MenuItem) => {
+    const isSettingsRoot = tab === "settings" && item === undefined;
+    const isCurrent =
+      activeTab === tab &&
+      (item ? item === activeItem : !(tab === "settings" && settingsAdvancedActive));
+    const needsAttention = isSettingsRoot && attention.any;
     const reasons = [
       attention.models ? "no model configured" : null,
       attention.credentials ? "no credentials saved" : null,
     ].filter(Boolean).join(", ");
     return (
       <button
-        key={tab}
+        key={item ? `${tab}:${item}` : tab}
         type="button"
         aria-label={label}
-        aria-current={activeTab === tab ? "page" : undefined}
+        aria-current={isCurrent ? "page" : undefined}
         title={needsAttention ? `${label} - ${reasons}` : undefined}
-        onClick={() => { onSetTab(tab); onClose(); }}
+        onClick={() => { if (item) onSetTab(tab, item); else onSetTab(tab); onClose(); }}
         className={`control-tap flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
-          activeTab === tab
+          isCurrent
             ? "bg-accent/10 text-fg ring-1 ring-accent/30"
             : "text-fg-muted hover:bg-surface-3/60 hover:text-fg"
         }`}
@@ -188,7 +213,10 @@ export function MenuPanel({ activeTab, open = true, onClose, onSetTab, activeAge
           </div>
         </section>
         {isFullMode && (
-          <details open={ADVANCED.some((item) => item.tab === activeTab)} className="group border-t border-border/60 pt-2">
+          <details
+            open={ADVANCED.some((item) => item.tab === activeTab && (item.item ? item.item === activeItem : true))}
+            className="group border-t border-border/60 pt-2"
+          >
             <summary className="control-tap flex min-h-11 cursor-pointer list-none items-center justify-between rounded-xl px-3 text-[11px] font-semibold uppercase tracking-wide text-fg-faint hover:bg-surface-3/60 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
               Advanced
               <ChevronDown size={15} aria-hidden="true" className="-rotate-90 transition-transform group-open:rotate-0" />

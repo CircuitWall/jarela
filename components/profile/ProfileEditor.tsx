@@ -465,8 +465,8 @@ function ExperienceModeSettings() {
       <p className="text-[11px] text-fg-faint leading-snug">
         Choose how much configuration detail is shown in the app.
         Essential hides technical panels, advanced model controls, and the advanced settings tabs
-        (Harnesses, Privacy &amp; security, Networking, Environment variables). Full mode shows
-        them under the Advanced marker in Settings.
+        (Harnesses, Privacy &amp; security, Networking, Environment variables). Full mode adds
+        them to the main navigation&apos;s Advanced group.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {EXPERIENCE_MODES.map((option) => (

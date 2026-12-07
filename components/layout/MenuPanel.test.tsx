@@ -7,6 +7,7 @@ import type { Tab } from "@/contexts/AppContext";
 const mocks = vi.hoisted(() => ({
   mode: "full",
   attention: { any: false, models: false, credentials: false },
+  selectedItem: {} as Record<string, string | undefined>,
   listModels: vi.fn(),
 }));
 const activeAgent = {
@@ -24,7 +25,7 @@ const activeAgent = {
   never_reply: false,
 };
 vi.mock("@/contexts/AppContext", () => ({
-  useAppContext: () => ({ state: { experienceMode: mocks.mode } }),
+  useAppContext: () => ({ state: { experienceMode: mocks.mode, selectedItem: mocks.selectedItem } }),
 }));
 vi.mock("@/hooks/useSettingsAttention", () => ({
   useSettingsAttention: () => mocks.attention,
@@ -36,6 +37,7 @@ vi.mock("@/api/client", () => ({
 beforeEach(() => {
   mocks.mode = "full";
   mocks.attention = { any: false, models: false, credentials: false };
+  mocks.selectedItem = {};
   mocks.listModels.mockReset().mockResolvedValue([]);
   vi.stubGlobal("matchMedia", vi.fn(() => ({
     matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -213,6 +215,45 @@ describe("MenuPanel", () => {
     rerender(<MenuPanel activeTab="tools" onSetTab={vi.fn()} onClose={vi.fn()} />);
     expect(container.querySelector("details")?.open).toBe(true);
     expect(screen.getByRole("button", { name: "Capabilities" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("lists the advanced settings destinations in the Advanced group", () => {
+    const onSetTab = vi.fn();
+    render(<MenuPanel activeTab="settings" onSetTab={onSetTab} onClose={vi.fn()} />);
+    const navigation = screen.getByRole("navigation", { name: "Main navigation" });
+
+    fireEvent.click(screen.getByText("Advanced"));
+
+    for (const label of ["Harnesses", "Privacy & security", "Networking", "Environment variables"]) {
+      expect(within(navigation).getByRole("button", { name: label, exact: true })).toBeTruthy();
+    }
+
+    fireEvent.click(within(navigation).getByRole("button", { name: "Privacy & security", exact: true }));
+    expect(onSetTab).toHaveBeenCalledWith("settings", "privacy");
+  });
+
+  it("marks and opens the active advanced settings destination", () => {
+    mocks.selectedItem = { settings: "harness" };
+    render(<MenuPanel activeTab="settings" onSetTab={vi.fn()} onClose={vi.fn()} />);
+    const navigation = screen.getByRole("navigation", { name: "Main navigation" });
+
+    expect(navigation.querySelector("details")?.open).toBe(true);
+    expect(
+      within(navigation).getByRole("button", { name: "Harnesses", exact: true }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(
+      within(navigation).getByRole("button", { name: "Settings", exact: true }).getAttribute("aria-current"),
+    ).toBeNull();
+  });
+
+  it("hides the advanced settings destinations in Essential mode", () => {
+    mocks.mode = "essential";
+    render(<MenuPanel activeTab="settings" onSetTab={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.queryByText("Advanced")).toBeNull();
+    for (const label of ["Harnesses", "Privacy & security", "Networking", "Environment variables"]) {
+      expect(screen.queryByRole("button", { name: label, exact: true })).toBeNull();
+    }
   });
 
   it("keeps configuration attention visible and accessible", () => {

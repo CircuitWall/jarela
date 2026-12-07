@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 // Shared horizontal sub-tab strip. iOS-Safari-PWA contracts: tabs stay `shrink-0` so the strip
@@ -12,8 +12,6 @@ export interface SubTabItem<T extends string> {
   label: ReactNode;
   icon?: ReactNode;
   badge?: ReactNode;
-  /** Optional decorative label rendered immediately before this tab. */
-  groupStart?: string;
 }
 
 export interface SubTabBarProps<T extends string> {
@@ -110,33 +108,23 @@ export function SubTabBar<T extends string>({ tabs, active, onChange, ariaLabel 
           // Pin the accessible name to the text label so a transient badge can't change it.
           const ariaLabelText = typeof t.label === "string" ? t.label : undefined;
           return (
-            <Fragment key={t.id}>
-              {t.groupStart && (
-                <span
-                  aria-hidden="true"
-                  className="flex shrink-0 items-center gap-2 self-center text-[10px] font-semibold uppercase tracking-wide text-fg-faint"
-                >
-                  <span className="h-4 w-px bg-border" />
-                  {t.groupStart}
-                </span>
-              )}
-              <button
-                role="tab"
-                type="button"
-                aria-selected={selected}
-                aria-label={ariaLabelText}
-                tabIndex={tabbable ? 0 : -1}
-                onClick={() => onChange(t.id)}
-                className={`control-tap touch-manipulation shrink-0 inline-flex items-center gap-1.5 py-2.5 text-sm whitespace-nowrap border-b-2 -mb-px transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
-                  selected
-                    ? "border-[var(--accent)] text-[var(--text-primary)] font-medium"
-                    : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
-              >
-                {t.icon && <span className="text-fg-subtle">{t.icon}</span>}
-                <span>{t.label}</span>
-                {t.badge}
-              </button>
-            </Fragment>
+            <button
+              key={t.id}
+              role="tab"
+              type="button"
+              aria-selected={selected}
+              aria-label={ariaLabelText}
+              tabIndex={tabbable ? 0 : -1}
+              onClick={() => onChange(t.id)}
+              className={`control-tap touch-manipulation shrink-0 inline-flex items-center gap-1.5 py-2.5 text-sm whitespace-nowrap border-b-2 -mb-px transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
+                selected
+                  ? "border-[var(--accent)] text-[var(--text-primary)] font-medium"
+                  : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
+            >
+              {t.icon && <span className="text-fg-subtle">{t.icon}</span>}
+              <span>{t.label}</span>
+              {t.badge}
+            </button>
           );
         })}
       </div>

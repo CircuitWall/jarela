@@ -27,8 +27,9 @@ test.beforeEach(async ({ request, page }) => {
   // permission == "denied"). Dismiss both before navigation so tests can
   // interact with the UI without flakiness.
   await dismissOverlayBanners(page);
-  // Seed Full experience mode so the Settings panel renders its advanced
-  // tier (Harnesses / Privacy & security / Networking / Environment variables).
+  // Seed Full experience mode so the main navigation renders its Advanced
+  // group (Capabilities plus Harnesses, Privacy & security, Networking, and
+  // Environment variables).
   await enableFullExperienceMode(page);
   await page.goto("/");
   await expect(page.getByPlaceholder("Message…")).toBeVisible({ timeout: 15_000 });
@@ -89,25 +90,28 @@ test("menu groups destinations and Capabilities hosts sub-tabs", async ({ page }
   await expect(page.locator("summary").getByText("Documents")).toBeVisible();
 });
 
-test("Settings panel shows normal then advanced sub-tabs in Full mode", async ({ page }) => {
+test("Settings keeps the everyday tabs and Full mode lists advanced destinations", async ({ page }) => {
   await openMenu(page);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 
-  // Full experience mode (seeded in beforeEach) renders the normal tier
-  // followed by the advanced tier, in contract order.
   const settingsTabs = page.getByRole("tablist", { name: "Settings sub-section" });
   await expect(settingsTabs.getByRole("tab")).toHaveText([
     "Credentials",
     "Models",
     "Appearance",
     "Logs",
-    "Harnesses",
-    "Privacy & security",
-    "Networking",
-    "Environment variables",
   ]);
 
-  // "Test runs" was the pre-rename label; Harnesses replaced it and lives in Settings.
+  // Full experience mode (seeded in beforeEach) adds the advanced
+  // destinations to the main navigation's Advanced group.
+  await openMenu(page);
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  await navigation.locator("summary").filter({ hasText: "Advanced" }).click();
+  for (const label of ["Harnesses", "Privacy & security", "Networking", "Environment variables"]) {
+    await expect(navigation.getByRole("button", { name: label, exact: true })).toBeVisible();
+  }
+
+  // "Test runs" was the pre-rename label; Harnesses replaced it.
   await expect(settingsTabs.getByRole("tab", { name: "Test runs", exact: true })).toHaveCount(0);
 });
 

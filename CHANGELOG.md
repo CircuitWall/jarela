@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- settings: Mark the advanced tab group in Full mode
+- settings: Move advanced settings into the main navigation's Advanced group in Full mode
 
 ### Fixed
 
