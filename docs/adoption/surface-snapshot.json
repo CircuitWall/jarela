@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "3.14.1",
+  "version": "3.15.0",
   "prompts": {
     "static.agent-advertisement": {
       "source": "lib/agents/advertisement-prompt.ts",
@@ -4562,7 +4562,7 @@
       }
     },
     "generate_image": {
-      "description": "Generate one or more images from a text prompt using Google's Gemini image models (default: gemini-2.5-flash-image) or Imagen. Returns local URLs the assistant should embed in its reply via markdown `![alt](url)`. Requires the Google integration (api_key) to be configured.",
+      "description": "Generate one or more images from a text prompt. Google models (Gemini image, Imagen) use the Google integration; OpenRouter models use the OpenRouter integration. The provider comes from the `provider` argument, else a namespaced `model` id, else the global Tools image setting. There is no automatic failover. Returns local URLs the assistant should embed in its reply via markdown `![alt](url)`.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4570,18 +4570,26 @@
             "type": "string",
             "description": "Detailed description of the image to generate."
           },
+          "provider": {
+            "description": "Optional backend. Defaults to the provider inferred from `model`, then the global Tools image setting, then `google`.",
+            "type": "string",
+            "enum": [
+              "google",
+              "openrouter"
+            ]
+          },
           "model": {
-            "description": "Optional Google model id. Defaults to `gemini-2.5-flash-image`. Use an `imagen-*` model (e.g. `imagen-3.0-generate-002`) for higher-fidelity stills.",
+            "description": "Optional model id. Google: `gemini-2.5-flash-image` (default) or an `imagen-*` model. OpenRouter: a namespaced id such as `google/gemini-2.5-flash-image`.",
             "type": "string"
           },
           "count": {
-            "description": "Number of images to generate. Only honored by Imagen models; Gemini models always return 1.",
+            "description": "Number of images to generate. Honored by Imagen and most OpenRouter models; Gemini image models always return 1.",
             "type": "integer",
             "minimum": 1,
             "maximum": 4
           },
           "aspect_ratio": {
-            "description": "Aspect ratio. Only honored by Imagen models; ignored by Gemini image models.",
+            "description": "Aspect ratio. Honored by Imagen and OpenRouter models; ignored by Gemini image models.",
             "type": "string",
             "enum": [
               "1:1",
@@ -4613,7 +4621,7 @@
       }
     },
     "generate_voice": {
-      "description": "Synthesize speech with Google's Gemini TTS using the agent's configured voice, and return a local audio URL the assistant must embed via the returned `markdown`. Use the `style` arg to steer tone/emotion (e.g. 'Say cheerfully', 'Whisper conspiratorially'). For dialogues, pass up to 2 `speakers` (with explicit voice names per speaker) and prefix each line in `text` with `Name: `. Requires the Google integration (api_key). The voice and model are picked by the user in the agent's settings and cannot be overridden here.",
+      "description": "Synthesize speech with the agent's configured TTS engine (Gemini or OpenRouter) and return a local audio URL the assistant must embed via the returned `markdown`. Use the `style` arg to steer tone/emotion (e.g. 'Say cheerfully', 'Whisper conspiratorially'). For dialogues, pass up to 2 `speakers` (with explicit voice names per speaker) and prefix each line in `text` with `Name: `; multi-speaker dialogues are supported only by Gemini TTS. Requires the matching credential: the Google AI integration (api_key) for Gemini or the OpenRouter integration (api_key) for OpenRouter. The engine, voice, model, and format are picked by the user in the agent's settings and cannot be overridden here.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -4627,7 +4635,7 @@
             "type": "string"
           },
           "speakers": {
-            "description": "Optional 2-speaker setup for dialogues. When set, the agent's default voice is ignored and each line in `text` should start with one of the speaker `name`s followed by ': '. Use this only when composing a scripted dialogue with two distinct characters.",
+            "description": "Optional 2-speaker setup for dialogues, supported only by Gemini TTS. When set, the agent's default voice is ignored and each line in `text` should start with one of the speaker `name`s followed by ': '. Use this only when composing a scripted dialogue with two distinct characters.",
             "minItems": 2,
             "maxItems": 2,
             "type": "array",
