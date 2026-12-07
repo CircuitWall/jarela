@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -69,6 +69,8 @@ it("shows only the normal sub-tabs, in order, with Credentials selected in Essen
 
   expect(tabLabels()).toEqual(["Credentials", "Models", "Appearance", "Logs"]);
   expect(selectedTabLabels()).toEqual(["Credentials"]);
+  const tablist = screen.getByRole("tablist", { name: "Settings sub-section" });
+  expect(within(tablist).queryByText("Advanced")).toBeNull();
 });
 
 it("shows every sub-tab in tier order in Full mode", () => {
@@ -85,6 +87,8 @@ it("shows every sub-tab in tier order in Full mode", () => {
     "Networking",
     "Environment variables",
   ]);
+  const tablist = screen.getByRole("tablist", { name: "Settings sub-section" });
+  expect(within(tablist).getByText("Advanced").getAttribute("aria-hidden")).toBe("true");
 });
 
 it("gates an advanced tab requested in Essential mode without mounting it", () => {
