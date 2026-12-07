@@ -96,6 +96,14 @@ Chosen: **(C) console patch + SSE feed**.
 * Heartbeat interval (25s) is below typical proxy idle timeouts (~30–60s) but high enough that the SSE stream isn't noisy.
 * Test surface: 14 unit tests cover capture, redaction, ring/seq/subscriber semantics, idempotent install. The console patch is shared global state, so tests use `_resetLogSink()` between cases to clear the ring.
 
+### 2026-12-07 amendment — Settings placement
+
+The Logs panel is now an everyday Settings sub-tab (**Settings > Logs**) rather
+than an Advanced-tier tab. The logging architecture, SSE transport, ring buffer,
+and redaction decision above are unchanged. The "Mounts as an Advanced-tier tab"
+placement sentence is superseded; the panel remains available in both experience
+modes.
+
 ## Cross-references
 
 ADR-0009 (proxy story — same `X-Accel-Buffering: no` header pattern). The chat run-stream SSE in `app/api/v1/threads/[thread_id]/run/route.ts` (same heartbeat / cancel cleanup pattern). The dispatch log (then lib/tools/dispatch.ts) and the validator log (then lib/agents/output-validator/telemetry.ts) both wrote to console and became visible in the panel via the patch; both modules were dropped in 0fec7499d and have no replacement.

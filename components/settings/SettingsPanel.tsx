@@ -1,6 +1,7 @@
 "use client";
 import { Button } from "@/components/ui/Button";
-import { Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck } from "lucide-react";
+import { Notice } from "@/components/ui/Notice";
+import { Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck, Wrench } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/api/client";
 import { useAppContext } from "@/contexts/AppContext";
@@ -22,16 +23,19 @@ import { SettingsCard, SettingsGroup } from "@/components/ui/SettingsCard";
 import { confirmAction } from "@/lib/ui/confirm";
 
 // Consolidated home for former top-level tabs; legacy ?tab= deep links still resolve.
-// Sub-tabs are ordered by how often operators need them.
+// Normal sub-tabs cover day-to-day configuration; advanced ones exist only in Full mode.
 const SUBS = [
-  { id: "credentials", label: "Credentials", icon: <Key size={13} />, Panel: CredentialsListPanel },
-  { id: "models", label: "Models", icon: <Cpu size={13} />, Panel: ModelsPanel },
-  { id: "harness", label: "Harnesses", icon: <Cpu size={13} />, Panel: HarnessPanel, advancedOnly: true },
-  { id: "privacy", label: "Privacy & security", icon: <ShieldCheck size={13} />, Panel: PrivacySecurityPanel },
-  { id: "appearance", label: "Appearance", icon: <Palette size={13} />, Panel: AppearancePanel },
-  { id: "networking", label: "Networking", icon: <Globe size={13} />, Panel: NetworkPanel },
-  { id: "environment", label: "Environment", icon: <ServerCog size={13} />, Panel: EnvVarsPanel, advancedOnly: true },
-  { id: "logs", label: "Logs", icon: <ScrollText size={13} />, Panel: LogsPanel, advancedOnly: true },
+  { id: "credentials", label: "Credentials", icon: <Key size={13} />, Panel: CredentialsListPanel, tier: "normal" },
+  { id: "models", label: "Models", icon: <Cpu size={13} />, Panel: ModelsPanel, tier: "normal" },
+  { id: "appearance", label: "Appearance", icon: <Palette size={13} />, Panel: AppearancePanel, tier: "normal" },
+  { id: "logs", label: "Logs", icon: <ScrollText size={13} />, Panel: LogsPanel, tier: "normal" },
+  { id: "harness", label: "Harnesses", icon: <Wrench size={13} />, Panel: HarnessPanel, tier: "advanced" },
+  { id: "privacy", label: "Privacy & security", icon: <ShieldCheck size={13} />, Panel: PrivacySecurityPanel, tier: "advanced" },
+  // Full-mode-only here; the legacy ?tab=credentials&item=network route stays
+  // reachable in every mode as a compatibility escape hatch for allowed-site
+  // revocation and proxy configuration.
+  { id: "networking", label: "Networking", icon: <Globe size={13} />, Panel: NetworkPanel, tier: "advanced" },
+  { id: "environment", label: "Environment variables", icon: <ServerCog size={13} />, Panel: EnvVarsPanel, tier: "advanced" },
 ] as const;
 
 type Sub = (typeof SUBS)[number]["id"];
@@ -53,13 +57,18 @@ function parseSub(raw: string | undefined): Sub {
 export function SettingsPanel() {
   const { state, dispatch } = useAppContext();
   const isFullMode = state.experienceMode === "full";
-  const active = parseSub(state.selectedItem.settings);
+  const requested = parseSub(state.selectedItem.settings);
   const attention = useSettingsAttention();
 
   const setSub = (s: Sub) =>
     dispatch({ type: "SET_SELECTION", tab: "settings", itemId: s });
 
-  const visibleSubs = SUBS.filter((s) => isFullMode || !("advancedOnly" in s));
+  const visibleSubs = SUBS.filter((s) => s.tier === "normal" || isFullMode);
+  const requestedVisible = visibleSubs.some((s) => s.id === requested);
+  // Keep the hidden request in `selectedItem.settings`; switching to Full mode then
+  // reveals and selects it instead of auto-switching here.
+  const active: Sub = requestedVisible ? requested : "credentials";
+  const gated = requestedVisible ? null : SUBS.find((s) => s.id === requested);
 
   const needsAttention = (id: Sub): boolean =>
     (id === "credentials" && attention.credentials) ||
@@ -83,7 +92,24 @@ export function SettingsPanel() {
         onChange={setSub}
       />
       <div className="flex-1 min-h-0 overflow-hidden">
-        {SUBS.filter((s) => s.id === active).map(({ id, Panel }) => <Panel key={id} />)}
+        {gated ? (
+          <div className="workspace-gutter py-3">
+            <Notice>
+              <div className="flex flex-wrap items-center gap-2">
+                <span role="status">{gated.label} is available in Full mode.</span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => dispatch({ type: "SET_EXPERIENCE_MODE", mode: "full" })}
+                >
+                  Switch to Full mode
+                </Button>
+              </div>
+            </Notice>
+          </div>
+        ) : (
+          SUBS.filter((s) => s.id === active).map(({ id, Panel }) => <Panel key={id} />)
+        )}
       </div>
     </div>
   );

@@ -33,10 +33,11 @@ async function openMenu(page: import("@playwright/test").Page) {
   await expect(navigation).toBeVisible();
 }
 
-test("Settings tab exposes Credentials + Networking sub-tabs", async ({ page }) => {
-  // Credentials + Networking now live as sub-tabs of the consolidated
-  // Settings surface (v1.9.3). The old top-level "Credentials" menu
-  // button is gone; everything routes through Settings.
+test("Settings tab exposes Credentials + Networking sub-tabs in Full mode", async ({ page }) => {
+  // Credentials + Networking live as sub-tabs of the consolidated
+  // Settings surface; Networking is advanced-only, so this spec seeds
+  // Full experience mode in beforeEach. The old top-level "Credentials"
+  // menu button is gone; everything routes through Settings.
   await openMenu(page);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 

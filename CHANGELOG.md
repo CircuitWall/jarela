@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- settings: Group everyday and advanced sub-tabs, with advanced tabs shown in Full mode
+
 ## [3.14.1] - 2026-12-04
 
 ### Fixed

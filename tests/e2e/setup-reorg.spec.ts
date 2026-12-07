@@ -1,5 +1,10 @@
 import { test, expect } from "./fixtures";
-import { dismissOverlayBanners, seedMockAgent, waitForAppReady } from "./helpers";
+import {
+  dismissOverlayBanners,
+  enableFullExperienceMode,
+  seedMockAgent,
+  waitForAppReady,
+} from "./helpers";
 
 // Coverage for the menu reorganization (common vs. advanced tabs +
 // new "Tools" entry), the per-agent persona in the Identity editor, and
@@ -22,11 +27,9 @@ test.beforeEach(async ({ request, page }) => {
   // permission == "denied"). Dismiss both before navigation so tests can
   // interact with the UI without flakiness.
   await dismissOverlayBanners(page);
-  await page.addInitScript(() => {
-    // Seed advanced experience mode so the Settings sub-tabs flagged
-    // advancedOnly (Test runs / Logs / Environment) render in tests.
-    try { localStorage.setItem("jarela.experience.mode", "full"); } catch { /* sandbox */ }
-  });
+  // Seed Full experience mode so the Settings panel renders its advanced
+  // tier (Harnesses / Privacy & security / Networking / Environment variables).
+  await enableFullExperienceMode(page);
   await page.goto("/");
   await expect(page.getByPlaceholder("Message…")).toBeVisible({ timeout: 15_000 });
   await waitForAppReady(page);
@@ -86,20 +89,26 @@ test("menu groups destinations and Capabilities hosts sub-tabs", async ({ page }
   await expect(page.locator("summary").getByText("Documents")).toBeVisible();
 });
 
-test("Settings panel exposes advanced sub-tabs when experience mode is full", async ({ page }) => {
+test("Settings panel shows normal then advanced sub-tabs in Full mode", async ({ page }) => {
   await openMenu(page);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 
-  // Always-visible sub-tabs.
-  for (const label of ["Credentials", "Models", "Privacy & security", "Appearance", "Networking"]) {
-    await expect(page.getByRole("tab", { name: label, exact: true })).toBeVisible();
-  }
-  // Full experience mode (seeded in beforeEach) reveals these advanced-only tabs.
-  for (const label of ["Logs", "Environment"]) {
-    await expect(page.getByRole("tab", { name: label, exact: true })).toBeVisible();
-  }
-  // Test runs / Harnesses moved to Agents panel.
-  await expect(page.getByRole("tab", { name: "Test runs", exact: true })).toHaveCount(0);
+  // Full experience mode (seeded in beforeEach) renders the normal tier
+  // followed by the advanced tier, in contract order.
+  const settingsTabs = page.getByRole("tablist", { name: "Settings sub-section" });
+  await expect(settingsTabs.getByRole("tab")).toHaveText([
+    "Credentials",
+    "Models",
+    "Appearance",
+    "Logs",
+    "Harnesses",
+    "Privacy & security",
+    "Networking",
+    "Environment variables",
+  ]);
+
+  // "Test runs" was the pre-rename label; Harnesses replaced it and lives in Settings.
+  await expect(settingsTabs.getByRole("tab", { name: "Test runs", exact: true })).toHaveCount(0);
 });
 
 test("legacy Documents URLs open the unified Knowledge search", async ({ page }) => {
