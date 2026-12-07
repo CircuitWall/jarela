@@ -132,3 +132,13 @@ export async function enableFullExperienceMode(page: Page): Promise<void> {
     }
   });
 }
+
+export async function enableEssentialExperienceMode(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem("jarela.experience.mode", "essential");
+    } catch {
+      /* sandboxed origin */
+    }
+  });
+}

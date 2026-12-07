@@ -322,19 +322,19 @@ The Agents view lists configured agents with a short summary of each instruction
 
 ## Configure your profile
 
-Profile settings hold the identity and context shared with agents, along with persona filters and the Essential or Full experience mode. Optional location sharing and Tailscale access controls are also managed here.
+Profile settings hold the identity and context shared with agents, along with persona filters and the Essential or Full experience mode. The same mode picker is also under **Settings > Appearance > Workspace mode**. Optional location sharing and Tailscale access controls are also managed here.
 
 ![Jarela Profile settings](assets/operations-profile.png)
 
-## Advanced settings
+## Settings
 
-Advanced settings are grouped into tabs for **Credentials**, **Models**, **Privacy & security**, **Appearance**, and **Networking**. Choose the relevant tab to review provider access, model configuration, privacy controls, visual preferences, or network exposure.
+Settings groups everyday tabs — **Credentials**, **Models**, **Appearance**, and **Logs** — and advanced tabs that Full experience mode adds — **Harnesses**, **Privacy & security**, **Networking**, and **Environment variables**. Choose the relevant tab to review provider access, model configuration, visual preferences, run logs, harness policy, privacy controls, network exposure, or runtime environment overrides.
 
-![Jarela advanced settings with credential and settings categories](assets/operations-advanced-settings.png)
+Switch to Full mode in **Profile > Experience mode** or **Settings > Appearance > Workspace mode**. Essential keeps the four everyday tabs; Full mode reveals the advanced tabs after them.
 
 ### Skill execution consent policy (Unreleased)
 
-In **Advanced settings > Privacy & security > Skill execution**, choose:
+In **Settings > Privacy & security > Skill execution** (switch to Full experience mode first), choose:
 
 - **Blocked**: refuse skill scripts.
 - **Ask each time** (default): require consent for each invocation.

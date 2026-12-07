@@ -65,8 +65,8 @@ export function AppearancePanel() {
   ];
 
   const modeOptions: CardOption<ExperienceMode>[] = [
-    { value: "essential", label: "Essential", description: "Day-to-day surfaces only. Hides Memory, Bridges, Harness, Logs, Defaults from the menu." },
-    { value: "full",      label: "Full",      description: "Everything visible: engine-room tabs, power-user settings, all advanced sub-tabs." },
+    { value: "essential", label: "Essential", description: "Day-to-day surfaces only. Hides Knowledge, Automations, Usage, Capabilities, and the advanced settings tabs." },
+    { value: "full",      label: "Full",      description: "Everything visible: engine-room tabs, power-user settings, and all advanced settings tabs." },
   ];
 
   const hasBrandAccent = brandAccentColor !== null;

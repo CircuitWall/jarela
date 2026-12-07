@@ -47,7 +47,7 @@ export function EnvVarsPanel() {
   return (
     <div className="workspace-gutter flex flex-col h-full min-h-0 py-4 gap-3">
       <div className="flex items-center gap-2 flex-wrap">
-        <h2 className="text-sm font-medium text-fg">Runtime settings</h2>
+        <h2 className="text-sm font-medium text-fg">Environment variables</h2>
         <span className="text-[10px] text-fg-faint">{rows.length} settings</span>
         <div className="flex-1" />
         <Checkbox checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)}>

@@ -464,7 +464,7 @@ function ExperienceModeSettings() {
       </div>
       <p className="text-[11px] text-fg-faint leading-snug">
         Choose how much configuration detail is shown in the app.
-        Essential hides technical panels and advanced model controls.
+        Essential hides technical panels, advanced model controls, and the advanced settings tabs.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {EXPERIENCE_MODES.map((option) => (
