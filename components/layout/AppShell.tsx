@@ -20,6 +20,7 @@ import { BridgesPanel } from "@/components/bridges/BridgesPanel";
 import { LogsPanel } from "@/components/logs/LogsPanel";
 import { EnvVarsPanel } from "@/components/env/EnvVarsPanel";
 import { SettingsPanel } from "@/components/settings/SettingsPanel";
+import { isAdvancedSettingsSub } from "@/components/settings/settings-subs";
 import { UnifiedMemoryPanel } from "@/components/memory/UnifiedMemoryPanel";
 import { HeaderActivity } from "@/components/ui/HeaderActivity";
 import { TopStatusBanners } from "@/components/ui/TopStatusBanners";
@@ -160,7 +161,16 @@ export function AppShell() {
         agentsError={agentsError}
         onUpdateAgent={updateAgent}
         onClose={() => setShowMenu(false)}
-        onSetTab={(tab) => dispatch({ type: "SET_TAB", tab })}
+        onSetTab={(tab, item) => {
+          dispatch({ type: "SET_TAB", tab });
+          if (item !== undefined) {
+            dispatch({ type: "SET_SELECTION", tab, itemId: item });
+          } else if (tab === "settings" && isAdvancedSettingsSub(state.selectedItem.settings)) {
+            // Settings is the everyday surface; an advanced destination is
+            // reached from the Advanced menu instead.
+            dispatch({ type: "SET_SELECTION", tab: "settings", itemId: "credentials" });
+          }
+        }}
       />
     </div>
   );

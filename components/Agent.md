@@ -294,7 +294,7 @@ Common mappings:
 | [dashboard/](./dashboard/), [documents/](./documents/), [memory/](./memory/) | Domain panels and data controllers |
 | [credentials/](./credentials/), [integrations/](./integrations/), [mcp/](./mcp/) | Credential and integration surfaces |
 | [skills/](./skills/), [proposals/](./proposals/), [scheduled-tasks/](./scheduled-tasks/), [triggers/](./triggers/) | Workflow and automation surfaces |
-| [setup/](./setup/), [profile/](./profile/), [settings/](./settings/), [env/](./env/) | Onboarding and settings; [SettingsPanel.tsx](./settings/SettingsPanel.tsx) declares an explicit normal/advanced tier per sub-tab, renders advanced tabs under an **Advanced** group marker only in Full mode, and gates a hidden requested tab instead of mounting its panel. Validation: [SettingsPanel.test.tsx](./settings/SettingsPanel.test.tsx) and [settings-tiers.spec.ts](../tests/e2e/settings-tiers.spec.ts) |
+| [setup/](./setup/), [profile/](./profile/), [settings/](./settings/), [env/](./env/) | Onboarding and settings; [SettingsPanel.tsx](./settings/SettingsPanel.tsx) renders the four everyday tabs, while Full mode exposes [settings-subs.ts](./settings/settings-subs.ts) advanced destinations in the main navigation's Advanced group and routes them to the same panel. Validation: [SettingsPanel.test.tsx](./settings/SettingsPanel.test.tsx), [MenuPanel.test.tsx](./layout/MenuPanel.test.tsx), and [settings-tiers.spec.ts](../tests/e2e/settings-tiers.spec.ts) |
 | [harness/](./harness/), [bridges/](./bridges/), [logs/](./logs/) | Runtime and integration surfaces; the bridges panel and editor share connection state through [StatusPill.tsx](./bridges/StatusPill.tsx) |
 
 Naming: PascalCase `.tsx` for components, lowercase modules for helpers,

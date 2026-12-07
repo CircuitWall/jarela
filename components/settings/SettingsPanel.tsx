@@ -1,8 +1,8 @@
 "use client";
 import { Button } from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Notice";
-import { Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck, Wrench } from "lucide-react";
-import { useState } from "react";
+import { ChevronRight, Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck, Wrench } from "lucide-react";
+import { useState, type ComponentType, type ReactNode } from "react";
 import { api } from "@/api/client";
 import { useAppContext } from "@/contexts/AppContext";
 import { CredentialsListPanel } from "@/components/credentials/CredentialsPanel";
@@ -19,28 +19,55 @@ import { useSettingsAttention } from "@/hooks/useSettingsAttention";
 import { SubTabBar, type SubTabItem } from "@/components/ui/SubTabBar";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { SettingsCard, SettingsGroup } from "@/components/ui/SettingsCard";
+import {
+  ADVANCED_SETTINGS_SUBS,
+  NORMAL_SETTINGS_SUBS,
+  isAdvancedSettingsSub,
+  type AdvancedSettingsSubId,
+  type NormalSettingsSubId,
+  type SettingsSubId,
+} from "./settings-subs";
 
 import { confirmAction } from "@/lib/ui/confirm";
 
-// Consolidated home for former top-level tabs; legacy ?tab= deep links still resolve.
-// Normal sub-tabs cover day-to-day configuration; advanced ones exist only in Full mode.
-const SUBS = [
-  { id: "credentials", label: "Credentials", icon: <Key size={13} />, Panel: CredentialsListPanel, tier: "normal" },
-  { id: "models", label: "Models", icon: <Cpu size={13} />, Panel: ModelsPanel, tier: "normal" },
-  { id: "appearance", label: "Appearance", icon: <Palette size={13} />, Panel: AppearancePanel, tier: "normal" },
-  { id: "logs", label: "Logs", icon: <ScrollText size={13} />, Panel: LogsPanel, tier: "normal" },
-  { id: "harness", label: "Harnesses", icon: <Wrench size={13} />, Panel: HarnessPanel, tier: "advanced" },
-  { id: "privacy", label: "Privacy & security", icon: <ShieldCheck size={13} />, Panel: PrivacySecurityPanel, tier: "advanced" },
-  // Full-mode-only here; the legacy ?tab=credentials&item=network route stays
-  // reachable in every mode as a compatibility escape hatch for allowed-site
-  // revocation and proxy configuration.
-  { id: "networking", label: "Networking", icon: <Globe size={13} />, Panel: NetworkPanel, tier: "advanced" },
-  { id: "environment", label: "Environment variables", icon: <ServerCog size={13} />, Panel: EnvVarsPanel, tier: "advanced" },
-] as const;
+const NORMAL_PANELS: Record<NormalSettingsSubId, ComponentType> = {
+  credentials: CredentialsListPanel,
+  models: ModelsPanel,
+  appearance: AppearancePanel,
+  logs: LogsPanel,
+};
 
-type Sub = (typeof SUBS)[number]["id"];
+const ADVANCED_PANELS: Record<AdvancedSettingsSubId, ComponentType> = {
+  harness: HarnessPanel,
+  privacy: PrivacySecurityPanel,
+  networking: NetworkPanel,
+  environment: EnvVarsPanel,
+};
 
-const VALID = new Set<string>(SUBS.map((s) => s.id));
+const NORMAL_ICONS: Record<NormalSettingsSubId, ReactNode> = {
+  credentials: <Key size={13} />,
+  models: <Cpu size={13} />,
+  appearance: <Palette size={13} />,
+  logs: <ScrollText size={13} />,
+};
+
+const ADVANCED_ICONS: Record<AdvancedSettingsSubId, ReactNode> = {
+  harness: <Wrench size={13} />,
+  privacy: <ShieldCheck size={13} />,
+  networking: <Globe size={13} />,
+  environment: <ServerCog size={13} />,
+};
+
+const ADVANCED_BY_ID = Object.fromEntries(
+  ADVANCED_SETTINGS_SUBS.map((sub) => [sub.id, sub]),
+) as Record<AdvancedSettingsSubId, (typeof ADVANCED_SETTINGS_SUBS)[number]>;
+
+type Sub = SettingsSubId;
+
+const VALID = new Set<string>([
+  ...NORMAL_SETTINGS_SUBS.map((s) => s.id),
+  ...ADVANCED_SETTINGS_SUBS.map((s) => s.id),
+]);
 
 // Pre-reorder sub-tab ids keep resolving for old deep links and saved selections.
 const LEGACY_SUBS: Record<string, Sub> = {
@@ -60,58 +87,91 @@ export function SettingsPanel() {
   const requested = parseSub(state.selectedItem.settings);
   const attention = useSettingsAttention();
 
-  const setSub = (s: Sub) =>
+  const setSub = (s: NormalSettingsSubId) =>
     dispatch({ type: "SET_SELECTION", tab: "settings", itemId: s });
 
-  const visibleSubs = SUBS.filter((s) => s.tier === "normal" || isFullMode);
-  const requestedVisible = visibleSubs.some((s) => s.id === requested);
-  // Keep the hidden request in `selectedItem.settings`; switching to Full mode then
-  // reveals and selects it instead of auto-switching here.
-  const active: Sub = requestedVisible ? requested : "credentials";
-  const gated = requestedVisible ? null : SUBS.find((s) => s.id === requested);
-
-  const needsAttention = (id: Sub): boolean =>
+  const needsAttention = (id: NormalSettingsSubId): boolean =>
     (id === "credentials" && attention.credentials) ||
     (id === "models" && attention.models);
 
-  const firstAdvancedId = visibleSubs.find((s) => s.tier === "advanced")?.id;
-  const tabItems: SubTabItem<Sub>[] = visibleSubs.map((s) => ({
+  const normalTabItems: SubTabItem<NormalSettingsSubId>[] = NORMAL_SETTINGS_SUBS.map((s) => ({
     id: s.id,
     label: s.label,
-    icon: s.icon,
-    groupStart: s.id === firstAdvancedId ? "Advanced" : undefined,
+    icon: NORMAL_ICONS[s.id],
     badge: needsAttention(s.id) ? (
       <StatusDot tone="danger" size="xs" label="Needs setup" title="Needs setup" />
     ) : undefined,
   }));
 
+  if (isAdvancedSettingsSub(requested)) {
+    const advanced = ADVANCED_BY_ID[requested];
+    const AdvancedPanel = ADVANCED_PANELS[requested];
+
+    if (!isFullMode) {
+      return (
+        <div className="workspace-panel flex h-full min-h-0 flex-col">
+          <SubTabBar
+            ariaLabel="Settings sub-section"
+            tabs={normalTabItems}
+            active="credentials"
+            onChange={setSub}
+          />
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <div className="workspace-gutter py-3">
+              <Notice>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span role="status">
+                    {advanced.label} is available in Full mode from the Advanced menu.
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => dispatch({ type: "SET_EXPERIENCE_MODE", mode: "full" })}
+                  >
+                    Switch to Full mode
+                  </Button>
+                </div>
+              </Notice>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="workspace-panel flex h-full min-h-0 flex-col">
+        <div className="workspace-gutter flex shrink-0 items-center gap-1.5 border-b border-border py-2">
+          <Button variant="ghost" size="sm" onClick={() => setSub("credentials")}>
+            Settings
+          </Button>
+          <ChevronRight size={12} className="text-fg-faint" aria-hidden />
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-fg">
+            {ADVANCED_ICONS[requested]}
+            {advanced.label}
+          </span>
+        </div>
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <AdvancedPanel />
+        </div>
+      </div>
+    );
+  }
+
+  const activeNormal: NormalSettingsSubId = NORMAL_SETTINGS_SUBS.some((s) => s.id === requested)
+    ? (requested as NormalSettingsSubId)
+    : "credentials";
+  const NormalPanel = NORMAL_PANELS[activeNormal];
+
   return (
     <div className="workspace-panel flex h-full min-h-0 flex-col">
       <SubTabBar
         ariaLabel="Settings sub-section"
-        tabs={tabItems}
-        active={active}
+        tabs={normalTabItems}
+        active={activeNormal}
         onChange={setSub}
       />
       <div className="flex-1 min-h-0 overflow-hidden">
-        {gated ? (
-          <div className="workspace-gutter py-3">
-            <Notice>
-              <div className="flex flex-wrap items-center gap-2">
-                <span role="status">{gated.label} is available in Full mode.</span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => dispatch({ type: "SET_EXPERIENCE_MODE", mode: "full" })}
-                >
-                  Switch to Full mode
-                </Button>
-              </div>
-            </Notice>
-          </div>
-        ) : (
-          SUBS.filter((s) => s.id === active).map(({ id, Panel }) => <Panel key={id} />)
-        )}
+        <NormalPanel />
       </div>
     </div>
   );

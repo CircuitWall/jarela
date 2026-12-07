@@ -328,13 +328,13 @@ Profile settings hold the identity and context shared with agents, along with pe
 
 ## Settings
 
-Settings groups everyday tabs — **Credentials**, **Models**, **Appearance**, and **Logs** — and advanced tabs that Full experience mode adds — **Harnesses**, **Privacy & security**, **Networking**, and **Environment variables**. Choose the relevant tab to review provider access, model configuration, visual preferences, run logs, harness policy, privacy controls, network exposure, or runtime environment overrides.
+Settings groups the everyday tabs — **Credentials**, **Models**, **Appearance**, and **Logs**. Full experience mode adds an **Advanced** group to the main navigation with **Harnesses**, **Privacy & security**, **Networking**, and **Environment variables**; each opens its panel in Settings. Choose the relevant destination to review provider access, model configuration, visual preferences, run logs, harness policy, privacy controls, network exposure, or runtime environment overrides.
 
-Switch to Full mode in **Profile > Experience mode** or **Settings > Appearance > Workspace mode**. Essential keeps the four everyday tabs; Full mode reveals the advanced tabs after an **Advanced** marker.
+Switch to Full mode in **Profile > Experience mode** or **Settings > Appearance > Workspace mode**. Essential keeps the four everyday tabs and hides the Advanced group.
 
 ### Skill execution consent policy (Unreleased)
 
-In **Settings > Privacy & security > Skill execution** (switch to Full experience mode first), choose:
+In **Advanced > Privacy & security > Skill execution** (switch to Full experience mode first), choose:
 
 - **Blocked**: refuse skill scripts.
 - **Ask each time** (default): require consent for each invocation.
