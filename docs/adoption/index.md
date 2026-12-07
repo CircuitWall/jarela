@@ -17,6 +17,31 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.15.0
+
+From 3.14.1 · 2026-12-07
+
+### Tools
+
+- `generate_image` — changed; description changed; params added: `provider`; params changed: `aspect_ratio`, `count`, `model`
+- `generate_voice` — changed; description changed; params changed: `speakers`
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- feat(settings): split everyday and advanced sub-tabs
+- fix(tests): add secret-scan markers to synthetic fixtures
+- feat(models): add unified media profiles and model-change gate
+- feat(image): add openrouter image backends and global default
+- test(voice): align editor tests with unified voice pickers
+- feat(voice): merge provider audio catalogs
+- feat(voice): add openrouter audio model selects
+- fix(voice): expose playback errors in chat
+- feat(openrouter): add provider and voice engine support
+
 ## 3.14.1
 
 From 3.14.0 · 2026-12-04

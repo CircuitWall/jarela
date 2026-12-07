@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.15.0] - 2026-12-07
+
+### Added
+
+- openrouter: Add provider and voice engine support
+- voice: Add openrouter audio model selects
+- voice: Merge provider audio catalogs
+- image: Add openrouter image backends and global default
+- models: Add unified media profiles and model-change gate
+- settings: Split everyday and advanced sub-tabs
+
+### Fixed
+
+- voice: Expose playback errors in chat
+- tests: Add secret-scan markers to synthetic fixtures
+
+### Changed
+
+- voice: Align editor tests with unified voice pickers
+
 ### Changed
 
 - settings: Group everyday and advanced sub-tabs, with advanced tabs shown in Full mode

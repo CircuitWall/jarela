@@ -10573,6 +10573,58 @@
       ],
       "prompts": [],
       "tools": []
+    },
+    {
+      "version": "3.15.0",
+      "previous_version": "3.14.1",
+      "date": "2026-12-07",
+      "hints": [],
+      "commits": [
+        "feat(settings): split everyday and advanced sub-tabs",
+        "fix(tests): add secret-scan markers to synthetic fixtures",
+        "feat(models): add unified media profiles and model-change gate",
+        "feat(image): add openrouter image backends and global default",
+        "test(voice): align editor tests with unified voice pickers",
+        "feat(voice): merge provider audio catalogs",
+        "feat(voice): add openrouter audio model selects",
+        "fix(voice): expose playback errors in chat",
+        "feat(openrouter): add provider and voice engine support"
+      ],
+      "prompts": [],
+      "tools": [
+        {
+          "name": "generate_image",
+          "change": "changed",
+          "description_changed": true,
+          "description": "Generate one or more images from a text prompt. Google models (Gemini image, Imagen) use the Google integration; OpenRouter models use the OpenRouter integration. The provider comes from the `provider` argument, else a namespaced `model` id, else the global Tools image setting. There is no automatic failover. Returns local URLs the assistant should embed in its reply via markdown `![alt](url)`.",
+          "previous_description": "Generate one or more images from a text prompt using Google's Gemini image models (default: gemini-2.5-flash-image) or Imagen. Returns local URLs the assistant should embed in its reply via markdown `![alt](url)`. Requires the Google integration (api_key) to be configured.",
+          "params_added": [
+            "provider"
+          ],
+          "params_removed": [],
+          "params_changed": [
+            "aspect_ratio",
+            "count",
+            "model"
+          ],
+          "required_added": [],
+          "required_removed": []
+        },
+        {
+          "name": "generate_voice",
+          "change": "changed",
+          "description_changed": true,
+          "description": "Synthesize speech with the agent's configured TTS engine (Gemini or OpenRouter) and return a local audio URL the assistant must embed via the returned `markdown`. Use the `style` arg to steer tone/emotion (e.g. 'Say cheerfully', 'Whisper conspiratorially'). For dialogues, pass up to 2 `speakers` (with explicit voice names per speaker) and prefix each line in `text` with `Name: `; multi-speaker dialogues are supported only by Gemini TTS. Requires the matching credential: the Google AI integration (api_key) for Gemini or the OpenRouter integration (api_key) for OpenRouter. The engine, voice, mo…",
+          "previous_description": "Synthesize speech with Google's Gemini TTS using the agent's configured voice, and return a local audio URL the assistant must embed via the returned `markdown`. Use the `style` arg to steer tone/emotion (e.g. 'Say cheerfully', 'Whisper conspiratorially'). For dialogues, pass up to 2 `speakers` (with explicit voice names per speaker) and prefix each line in `text` with `Name: `. Requires the Google integration (api_key). The voice and model are picked by the user in the agent's settings and cannot be overridden here.",
+          "params_added": [],
+          "params_removed": [],
+          "params_changed": [
+            "speakers"
+          ],
+          "required_added": [],
+          "required_removed": []
+        }
+      ]
     }
   ]
 }
