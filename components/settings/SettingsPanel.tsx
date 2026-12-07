@@ -74,10 +74,12 @@ export function SettingsPanel() {
     (id === "credentials" && attention.credentials) ||
     (id === "models" && attention.models);
 
+  const firstAdvancedId = visibleSubs.find((s) => s.tier === "advanced")?.id;
   const tabItems: SubTabItem<Sub>[] = visibleSubs.map((s) => ({
     id: s.id,
     label: s.label,
     icon: s.icon,
+    groupStart: s.id === firstAdvancedId ? "Advanced" : undefined,
     badge: needsAttention(s.id) ? (
       <StatusDot tone="danger" size="xs" label="Needs setup" title="Needs setup" />
     ) : undefined,

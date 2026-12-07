@@ -44,6 +44,7 @@ test.describe("Settings tiers in Essential mode", () => {
     const settingsTabs = await openSettings(page);
 
     await expect(settingsTabs.getByRole("tab")).toHaveText([...NORMAL_TABS]);
+    await expect(settingsTabs.getByText("Advanced", { exact: true })).toHaveCount(0);
 
     // Advanced tabs stay hidden until Full mode is enabled.
     for (const label of ADVANCED_TABS) {
@@ -117,9 +118,45 @@ test.describe("Settings tiers in Full mode", () => {
     const settingsTabs = await openSettings(page);
 
     await expect(settingsTabs.getByRole("tab")).toHaveText([...NORMAL_TABS, ...ADVANCED_TABS]);
+    await expect(settingsTabs.getByText("Advanced", { exact: true })).toBeVisible();
 
     const privacyTab = settingsTabs.getByRole("tab", { name: "Privacy & security", exact: true });
     await privacyTab.click();
     await expect(privacyTab).toHaveAttribute("aria-selected", "true");
   });
+});
+
+test("top status banners do not cover the Settings sub-tab strip", async ({ page, request }) => {
+  await seedMockAgent(request);
+  // Force a deterministic top banner: a running/installed build-id mismatch
+  // renders BuildMismatchBanner regardless of the host's keychain state.
+  await page.route("**/api/v1/health", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "ok",
+        agents: [],
+        crypto: { source: "keychain" },
+        build_id: "running-build",
+        commit: "test",
+        installed_at: null,
+        process_started_at: null,
+        installed_build_id: "installed-build",
+      }),
+    });
+  });
+  await page.goto("/?tab=settings");
+  await waitForAppReady(page);
+
+  const banner = page.getByTestId("top-status-banners");
+  await expect(page.getByText("Stale build:")).toBeVisible();
+
+  const bannerBox = await banner.boundingBox();
+  const tabsBox = await page
+    .getByRole("tablist", { name: "Settings sub-section" })
+    .boundingBox();
+  expect(bannerBox).not.toBeNull();
+  expect(tabsBox).not.toBeNull();
+  expect(tabsBox!.y).toBeGreaterThanOrEqual(bannerBox!.y + bannerBox!.height - 1);
 });

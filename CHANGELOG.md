@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- settings: Mark the advanced tab group in Full mode
+
+### Fixed
+
+- ui: Keep top status banners clear of workspace sub-tabs and panel headers
+
 ## [3.15.0] - 2026-12-07
 
 ### Added

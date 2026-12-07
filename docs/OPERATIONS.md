@@ -330,7 +330,7 @@ Profile settings hold the identity and context shared with agents, along with pe
 
 Settings groups everyday tabs — **Credentials**, **Models**, **Appearance**, and **Logs** — and advanced tabs that Full experience mode adds — **Harnesses**, **Privacy & security**, **Networking**, and **Environment variables**. Choose the relevant tab to review provider access, model configuration, visual preferences, run logs, harness policy, privacy controls, network exposure, or runtime environment overrides.
 
-Switch to Full mode in **Profile > Experience mode** or **Settings > Appearance > Workspace mode**. Essential keeps the four everyday tabs; Full mode reveals the advanced tabs after them.
+Switch to Full mode in **Profile > Experience mode** or **Settings > Appearance > Workspace mode**. Essential keeps the four everyday tabs; Full mode reveals the advanced tabs after an **Advanced** marker.
 
 ### Skill execution consent policy (Unreleased)
 

@@ -117,7 +117,7 @@ export function AppShell() {
         <div
           className="shrink-0"
           aria-hidden
-          style={{ height: "calc(3rem + var(--app-safe-top))" }}
+          style={{ height: "calc(3rem + var(--app-safe-top) + var(--top-status-banner-height, 0px))" }}
         />
       )}
       <TopStatusBanners />

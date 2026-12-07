@@ -446,8 +446,8 @@ function TailscaleServe() {
 }
 
 const EXPERIENCE_MODES = [
-  { mode: "essential", label: "Essential", hint: "Cleaner layout, fewer technical controls" },
-  { mode: "full", label: "Full", hint: "Per-function controls and full tuning" },
+  { mode: "essential", label: "Essential", hint: "Everyday settings; advanced tabs hidden" },
+  { mode: "full", label: "Full", hint: "All settings, including the advanced group" },
 ] as const;
 
 function ExperienceModeSettings() {
@@ -464,7 +464,9 @@ function ExperienceModeSettings() {
       </div>
       <p className="text-[11px] text-fg-faint leading-snug">
         Choose how much configuration detail is shown in the app.
-        Essential hides technical panels, advanced model controls, and the advanced settings tabs.
+        Essential hides technical panels, advanced model controls, and the advanced settings tabs
+        (Harnesses, Privacy &amp; security, Networking, Environment variables). Full mode shows
+        them under the Advanced marker in Settings.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {EXPERIENCE_MODES.map((option) => (
