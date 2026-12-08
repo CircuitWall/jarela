@@ -49,6 +49,14 @@ authority. Those remain user decisions.
    manually from `AGENTS.md` and the relevant ADRs, and record the missing
    guide in the retrospective; an empty `modules` list is not coverage.
 
+   **Optional design discussion.** If the request's terms map to more than one
+   existing mechanism, or the change has user-visible taxonomy or interface
+   consequences, run the bounded phase in
+   [`docs/CHIEF_OF_STAFF.md`](../../../docs/CHIEF_OF_STAFF.md#design-discussion-optional)
+   before writing briefs: two or three read-only specialists, one independent
+   round, one cross-critique, one frozen decision log, and the lead decides.
+   Skip it for an unambiguous change; it is not a default step.
+
 2. **Freeze interfaces.** Write or land the shared types/contracts first. A
    later interface change is a contract change, not a silent edit by a module
    subagent. Include provided and consumed interfaces in each packet.
