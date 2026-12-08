@@ -82,6 +82,14 @@ status (and QR, when pairing). Adapters push `disconnected`, `connected`, or
 `error`; pairing-only channels add `pairing`. Auth cleanup, when needed,
 belongs to the module's `removeAuth`.
 
+The WhatsApp adapter carries a temporary pairing shim: Baileys 7.0.0–7.1.1
+does not handle WhatsApp's `companion_reg_refresh` notification (sent after a
+QR scan), so the phone reports "Couldn't link device". [whatsapp.ts](./whatsapp.ts)
+rotates the adv secret, acks, and re-renders the current QR ref; it renders
+every later QR with the live secret and registers its own listener only when
+Baileys has not. Remove the shim once a Baileys release handles the
+notification (detected by `listenerCount` on the raw socket).
+
 ## Anti-patterns
 
 - Throwing out of an adapter event callback; it can tear down the platform

@@ -4,6 +4,7 @@
  * echoes are suppressed by sent-id tracking. Group updates become synthetic events.
  */
 
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   bumpRouteLastSeenTs,
@@ -36,6 +37,14 @@ type WASocket = {
   groupFetchAllParticipating?: () => Promise<Record<string, { id: string; subject?: string }>>;
   onWhatsApp?: (...jids: string[]) => Promise<Array<{ jid?: string; exists?: boolean; lid?: string }>>;
   updateMediaMessage?: (msg: unknown) => Promise<unknown>;
+  /** Raw-socket emitter; pairing notifications reach it before Baileys' own handlers. */
+  ws?: {
+    on: (event: string, handler: (node: unknown) => void) => void;
+    listenerCount?: (event: string) => number;
+  };
+  /** The live creds object the socket reads; rotating it here persists via saveCreds. */
+  authState?: { creds?: { advSecretKey?: string; me?: { id?: string } | null } };
+  sendNode?: (node: unknown) => Promise<unknown>;
 };
 
 interface UnsafeBaileys {
@@ -115,6 +124,8 @@ export class WhatsAppBridgeAdapter extends BaseBridgeAdapter {
   /** Synthetic event signature → last seen ms, in insertion (= recency) order. */
   private syntheticEventSeen = new Map<string, number>();
   private suppressSyntheticUntilTs = 0;
+  /** Raw pairing QR last emitted by Baileys, re-rendered when the adv secret rotates. */
+  private lastPairingQr: string | null = null;
 
   async start(): Promise<void> {
     if (this.sock) return;
@@ -166,15 +177,99 @@ export class WhatsAppBridgeAdapter extends BaseBridgeAdapter {
       "group-participants.update": (p) => this.handleGroupParticipants(p),
     };
     for (const [event, handler] of Object.entries(handlers)) sock.ev.on(event, handler);
+    this.watchCompanionRegRefresh(sock, qrcode, saveCreds);
+  }
+
+  /**
+   * WhatsApp retires an unpaired companion's registration material with a
+   * `companion_reg_refresh` notification right after a QR scan. Baileys
+   * 7.0.0–7.1.1 neither acks it (the generic ack reads `creds.me.id`, unset
+   * before pairing) nor rotates the adv secret the QR advertises, so the phone
+   * reports "Couldn't link device" and `pair-success` never arrives. Rotate the
+   * secret, ack, and re-render the same ref; once a Baileys release registers
+   * its own listener, this one is not added.
+   */
+  private watchCompanionRegRefresh(
+    sock: WASocket,
+    qrcode: QrCode,
+    saveCreds: () => Promise<void>,
+  ): void {
+    const ws = sock.ws;
+    const event = "CB:notification,type:companion_reg_refresh";
+    if (!ws?.on || ws.listenerCount?.(event)) return;
+    ws.on(event, (node) => {
+      void this.handleCompanionRegRefresh(sock, qrcode, saveCreds, node).catch((err) => {
+        console.warn(`[bridge ${this.bridge_id}] companion registration refresh failed:`, errorMessage(err));
+      });
+    });
+  }
+
+  private async handleCompanionRegRefresh(
+    sock: WASocket,
+    qrcode: QrCode,
+    saveCreds: () => Promise<void>,
+    raw: unknown,
+  ): Promise<void> {
+    const node = (raw ?? {}) as {
+      attrs?: { id?: string; from?: string; type?: string };
+      content?: unknown;
+    };
+    const children = Array.isArray(node.content)
+      ? node.content.map((child) => (child as { tag?: string } | null)?.tag)
+      : [];
+    // WA Web accepts either child and rejects the notification without one.
+    if (!children.includes("companion_reg_refresh") && !children.includes("pair-device-rotate-qr")) return;
+
+    const creds = sock.authState?.creds;
+    // A registered (or pending) pairing is verified against its existing adv
+    // secret; re-minting it would break the session instead of refreshing one.
+    if (!creds || creds.me) return;
+
+    await this.ackNotification(sock, node.attrs);
+    // Same construction as initAuthCreds: 32 CSPRNG bytes, base64. The socket
+    // holds this same creds object, so later QRs and the saved auth agree.
+    creds.advSecretKey = randomBytes(32).toString("base64");
+    await saveCreds();
+
+    if (!this.lastPairingQr) return;
+    // Re-render the ref already on screen without consuming a server ref: a
+    // fresh ref would drain the pool and end the flow with a timeout.
+    const payload = withQrAdvSecret(this.lastPairingQr, creds.advSecretKey);
+    let qr_data_url = payload;
+    try {
+      qr_data_url = await qrcode.toDataURL(payload);
+    } catch { /* keep raw QR */ }
+    this.pushStatus({ status: "pairing", qr_data_url, error: null });
+  }
+
+  private async ackNotification(
+    sock: WASocket,
+    attrs: { id?: string; from?: string; type?: string } | undefined,
+  ): Promise<void> {
+    if (!sock.sendNode || !attrs?.id || !attrs.from) return;
+    try {
+      await sock.sendNode({
+        tag: "ack",
+        attrs: { id: attrs.id, to: attrs.from, class: "notification", type: attrs.type },
+      });
+    } catch (err) {
+      console.warn(`[bridge ${this.bridge_id}] failed to ack companion_reg_refresh:`, errorMessage(err));
+    }
   }
 
   private async handleConnectionUpdate(sock: WASocket, baileys: UnsafeBaileys, qrcode: QrCode, update: unknown) {
     const u = (update ?? {}) as { connection?: string; qr?: string; lastDisconnect?: LastDisconnect };
     if (u.qr) {
+      this.lastPairingQr = u.qr;
+      // Baileys 7.0.0 captures advSecretKey when pair-device arrives, so a QR
+      // emitted after a companion_reg_refresh still advertises the retired
+      // secret; render every QR with the current one.
+      const advSecret = sock.authState?.creds?.advSecretKey;
+      const payload = advSecret ? withQrAdvSecret(u.qr, advSecret) : u.qr;
       // QR encoding failure falls back to the raw string, which the UI can render.
-      let qr_data_url = u.qr;
+      let qr_data_url = payload;
       try {
-        qr_data_url = await qrcode.toDataURL(u.qr);
+        qr_data_url = await qrcode.toDataURL(payload);
       } catch { /* keep raw QR */ }
       this.pushStatus({ status: "pairing", qr_data_url, error: null });
     }
@@ -371,6 +466,7 @@ export class WhatsAppBridgeAdapter extends BaseBridgeAdapter {
     this.recvIds.clear();
     this.syntheticEventSeen.clear();
     this.suppressSyntheticUntilTs = 0;
+    this.lastPairingQr = null;
     if (!sock) return;
     try {
       // `end()` closes the socket and keeps creds; logout() would wipe server-side auth.
@@ -847,6 +943,20 @@ export function unwrapMessage(msg: WAMessageContent | undefined, depth = 0): WAM
 /** Digits only: WhatsApp ids are country code + number without separators. */
 export function normalizePhoneDigits(input: string): string {
   return input.replace(/\D+/g, "");
+}
+
+/**
+ * Rewrite a Baileys pairing QR (`https://wa.me/settings/linked_devices#ref,
+ * noise,identity,adv,platform`) with a rotated adv secret, keeping the ref and
+ * keys so the code on screen stays scannable without spending another ref.
+ */
+export function withQrAdvSecret(qr: string, advSecret: string): string {
+  const hash = qr.indexOf("#");
+  if (hash < 0) return qr;
+  const fields = qr.slice(hash + 1).split(",");
+  if (fields.length < 5) return qr;
+  fields[3] = advSecret;
+  return `${qr.slice(0, hash + 1)}${fields.join(",")}`;
 }
 
 /**
