@@ -42,6 +42,57 @@ This repository adds one local trigger on top: a change that spans two or
 more modules uses the loop even when it would otherwise be a direct, watched
 change (see [AGENTS.md](../AGENTS.md)).
 
+## Design discussion (optional)
+
+A bounded pre-brief phase for requests whose meaning is not yet settled. It is
+not a default step and not a wrapper around the loop: the run that motivated it
+spent roughly 500k subagent tokens on a small UI change, so the trigger is
+narrow on purpose.
+
+**Trigger.** Run it only when at least one holds:
+
+- the request's terminology maps to more than one existing mechanism (for
+  example, "normal/advanced settings" had three incompatible referents across
+  code, docs, and history); or
+- the change has user-visible taxonomy or interface consequences (what is
+  hidden, renamed, gated, or removed from the UI).
+
+Skip it for an unambiguous single-module change, and whenever the brief can be
+written without first making a decision.
+
+**Shape.** Everything is capped:
+
+- **Specialists:** two or three, read-only, each with a distinct angle (for
+  example information architecture, implementation, docs and contracts). No
+  specialist implements, edits, commits, or pushes.
+- **One independent analysis round:** each specialist works without seeing the
+  others' output.
+- **One cross-critique round:** each specialist critiques the lead's tentative
+  decisions, not an open-ended brainstorm.
+- **One frozen decision log:** the lead records each decision, the evidence for
+  it, and any disagreement it overrode. Reopening a frozen decision is a scope
+  change.
+
+**Rules.**
+
+- **The lead decides.** The discussion does not grant approval, widen scope,
+  change the target, or move anything across the
+  [escalation boundary](#escalation-boundary); those stay with the user.
+- **Evidence.** Each specialist claim cites `file:line` and marks what it did
+  not verify. An unverified claim is a hypothesis, not a decision input.
+- **Implementation is unchanged.** The decision log feeds the
+  [brief](#the-loop); it does not replace it. Failing-first tests and review of
+  observed evidence apply as usual.
+- **Cost is recorded.** The [retrospective](#framework-retrospective) states
+  how many specialists and rounds ran and the approximate token cost, so the
+  trigger stays honest.
+
+The first run (PR #1132, tracked in #1133) surfaced decisions a direct brief
+would likely have missed: three referents for one term, a hidden panel mounted
+without a selected tab, the only UI for PIN/redaction and allowed-site
+revocation sitting behind the hidden group, a one-consumer API the
+cross-critique rejected, and a deep-link bypass that needed explicit scope.
+
 ## Why the pattern exists
 
 Delegation fails in predictable ways that ordinary completion reporting misses:
@@ -67,6 +118,9 @@ judgement.
 ## The loop
 
 Brief → dispatch → supervise → verify → adapt → record → retrospect.
+
+An optional [design discussion](#design-discussion-optional) can precede the
+brief when its trigger is met.
 
 - **Brief:** objective, context, expected output, scope, forbidden actions,
   and acceptance criteria a command can prove; `delegation_brief` preflights
@@ -313,6 +367,9 @@ lesson — use a writable skill repo or the agent's instruction.
   supplied.
 - The fixtures are the conformance oracle for any native implementation: a
   port is accepted only when the same cases produce the same verdicts.
+- A design discussion starts only when its trigger holds, stays within the
+  specialist and round caps, ends in one frozen decision log, and leaves
+  approval, scope, and implementation rules to the lead and the normal loop.
 - A retrospective ends in a scoped framework improvement, a doctrine change,
   or a recorded no-finding; a no-finding names what was checked. An
   improvement cites the run evidence, the check that now covers it, and its
