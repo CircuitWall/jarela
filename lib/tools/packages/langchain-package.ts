@@ -57,7 +57,12 @@ export function registerLangChainPackage<TAuth>(spec: LangChainPackageSpec<TAuth
 
   const { integrationId, setAuthResolver, resolveAuthFromEnv, mapStoreFields, resolveStoreAuth, notConfiguredError } = spec.auth;
 
-  const resolveAuth = async (): Promise<AuthValue<TAuth>> => {
+  // Stay synchronous unless a package supplies an async `resolveStoreAuth`
+  // and the saved credential actually needs it. Some published packages
+  // (github-langchain, jira-align-langchain) call the resolver without
+  // `await`, so a Promise there is read as `{ token: undefined }` and the
+  // request goes out as `Bearer undefined`.
+  const resolveAuth = (): AuthValue<TAuth> | Promise<AuthValue<TAuth>> => {
     // Env first — deployment-level config wins over per-user secrets in DB.
     const fromEnv = resolveAuthFromEnv();
     if (!isErr(fromEnv)) return fromEnv;
@@ -66,8 +71,9 @@ export function registerLangChainPackage<TAuth>(spec: LangChainPackageSpec<TAuth
       const mapped = mapStoreFields(saved);
       if (mapped !== null) return mapped;
       if (resolveStoreAuth) {
-        const fromStore = await resolveStoreAuth(saved);
-        if (fromStore !== null) return fromStore;
+        return resolveStoreAuth(saved).then(
+          (fromStore): AuthValue<TAuth> => fromStore ?? { error: notConfiguredError },
+        );
       }
     }
     return { error: notConfiguredError };

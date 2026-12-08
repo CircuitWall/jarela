@@ -103,7 +103,12 @@ wrapper or a manual abort loop.
 Use [langchain-package.ts](./packages/langchain-package.ts) with read, write,
 and execute buckets. It also wires the optional auth bridge (environment first,
 then the encrypted integration store, then a not-configured error) and
-dependency declarations. Declare binaries/packages with `DependencySpec` so the
+dependency declarations. The resolver it registers must stay synchronous
+unless the package supplies an async `resolveStoreAuth` and the saved credential needs it: published
+packages such as `github-langchain` and `jira-align-langchain` call the
+resolver without `await`, and a Promise there becomes `Bearer undefined`
+(#1139). Test auth wiring against the real package, loaded the way the host
+loads it (`require`, the CJS build). Declare binaries/packages with `DependencySpec` so the
 catalog marks the tool unavailable instead of failing mid-call (ADR-0121).
 
 Deleting a manifest through

@@ -178,6 +178,90 @@ describe("registerLangChainPackage", () => {
     }
   });
 
+  describe("registered resolver stays synchronous when it can (sync-only packages)", () => {
+    // github-langchain and jira-align-langchain call the resolver without
+    // `await`; a Promise there becomes `Bearer undefined` (issue #1139).
+    type Creds = { token: string };
+    type Integrations = {
+      __setIntegrationRawForTest: (n: string, v: Record<string, string> | undefined) => void;
+    };
+    const register = (
+      name: string,
+      auth: {
+        env?: () => Creds | { error: string };
+        map?: (raw: Record<string, string>) => Creds | null;
+        store?: (raw: Record<string, string>) => Promise<Creds | { error: string } | null>;
+      },
+    ) => {
+      let captured: (() => unknown) | null = null;
+      registerLangChainPackage<Creds>({
+        category: "Web",
+        tools: { read: [mkTool(name)] },
+        auth: {
+          integrationId: "github",
+          setAuthResolver: (fn) => { captured = fn; },
+          resolveAuthFromEnv: auth.env ?? (() => ({ error: "env empty" })),
+          mapStoreFields: auth.map ?? ((raw) => (raw.token ? { token: raw.token } : null)),
+          ...(auth.store ? { resolveStoreAuth: auth.store } : {}),
+          notConfiguredError: "must configure github",
+        },
+      });
+      return captured as unknown as () => unknown;
+    };
+
+    it("returns the env credential directly, not a Promise", () => {
+      const resolver = register("syncenv", { env: () => ({ token: "env-token" }) });
+      expect(resolver()).toEqual({ token: "env-token" });
+    });
+
+    it("returns a mapped saved credential directly, not a Promise", async () => {
+      const integrations = (await import("@/lib/stores/integrations")) as unknown as Integrations;
+      integrations.__setIntegrationRawForTest("github", { token: "ghp_saved" });
+      try {
+        const resolver = register("syncsaved", {});
+        const result = resolver();
+        expect(result).not.toBeInstanceOf(Promise);
+        expect(result).toEqual({ token: "ghp_saved" });
+      } finally {
+        integrations.__setIntegrationRawForTest("github", undefined);
+      }
+    });
+
+    it("returns the not-configured error directly when nothing is saved", () => {
+      const resolver = register("syncnone", {});
+      const result = resolver();
+      expect(result).not.toBeInstanceOf(Promise);
+      expect(result).toEqual({ error: "must configure github" });
+    });
+
+    it("does not call resolveStoreAuth when the sync mapping already matched", async () => {
+      const integrations = (await import("@/lib/stores/integrations")) as unknown as Integrations;
+      integrations.__setIntegrationRawForTest("github", { token: "ghp_saved" });
+      const store = vi.fn(async () => ({ token: "oauth" }));
+      try {
+        const resolver = register("syncskipstore", { store });
+        expect(resolver()).toEqual({ token: "ghp_saved" });
+        expect(store).not.toHaveBeenCalled();
+      } finally {
+        integrations.__setIntegrationRawForTest("github", undefined);
+      }
+    });
+
+    it("still resolves async store auth, and falls back to not-configured on null", async () => {
+      const integrations = (await import("@/lib/stores/integrations")) as unknown as Integrations;
+      integrations.__setIntegrationRawForTest("github", { refresh_token: "rt" });
+      try {
+        const oauth = register("asyncstore", { store: async () => ({ token: "oauth-token" }) });
+        expect(await oauth()).toEqual({ token: "oauth-token" });
+
+        const none = register("asyncnull", { store: async () => null });
+        expect(await none()).toEqual({ error: "must configure github" });
+      } finally {
+        integrations.__setIntegrationRawForTest("github", undefined);
+      }
+    });
+  });
+
   it("propagates a resolveStoreAuth error instead of the not-configured message", async () => {
     const integrations = (await import("@/lib/stores/integrations")) as unknown as {
       __setIntegrationRawForTest: (n: string, v: Record<string, string> | undefined) => void;
