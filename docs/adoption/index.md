@@ -17,6 +17,23 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.15.1
+
+From 3.15.0 · 2026-12-08
+
+### Tools
+
+No tool description or schema changes.
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- feat(settings): add advanced settings to the main menu
+- feat(settings): add an advanced tab group marker
+
 ## 3.15.0
 
 From 3.14.1 · 2026-12-07

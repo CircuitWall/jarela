@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.15.1] - 2026-12-08
+
+### Added
+
+- settings: Add an advanced tab group marker
+- settings: Add advanced settings to the main menu
+
 ### Changed
 
 - settings: Move advanced settings into the main navigation's Advanced group in Full mode

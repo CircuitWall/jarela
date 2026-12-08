@@ -10625,6 +10625,18 @@
           "required_removed": []
         }
       ]
+    },
+    {
+      "version": "3.15.1",
+      "previous_version": "3.15.0",
+      "date": "2026-12-08",
+      "hints": [],
+      "commits": [
+        "feat(settings): add advanced settings to the main menu",
+        "feat(settings): add an advanced tab group marker"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
