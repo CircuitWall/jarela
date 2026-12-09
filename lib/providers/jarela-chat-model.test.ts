@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { HumanMessage, AIMessageChunk } from "@langchain/core/messages";
 import type { ChatGenerationChunk } from "@langchain/core/outputs";
 import { DynamicStructuredTool } from "@langchain/core/tools";
@@ -134,26 +134,48 @@ async function collectChunks(
 }
 
 describe("JarelaChatModel — measured speed", () => {
-  it("reports one sample with provider-reported output tokens", async () => {
-    const samples: ModelSpeedSample[] = [];
+  function speedModel(samples: ModelSpeedSample[]): JarelaChatModel {
     const provider = makeProvider([
       { type: "text", delta: "hello" },
       { type: "usage", output_tokens: 12, input_tokens: 3 },
       { type: "stop", reason: "stop" },
     ], undefined, "speed-test");
-    const model = new JarelaChatModel({
+    return new JarelaChatModel({
       provider,
       modelId: "m",
       params: {},
       boundTools: [makeTool(1)],
       onSpeed: (sample) => samples.push(sample),
     });
-    await collectChunks(model, "hello");
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // An in-memory stream can finish inside one real millisecond, which the
+  // model correctly treats as unmeasurable; drive the clock so the test does
+  // not depend on runner speed.
+  it("reports one sample with provider-reported output tokens", async () => {
+    const samples: ModelSpeedSample[] = [];
+    let now = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 5));
+
+    await collectChunks(speedModel(samples), "hello");
 
     expect(samples).toHaveLength(1);
     expect(samples[0]).toMatchObject({ provider: "speed-test", modelId: "m", outputTokens: 12 });
-    expect(samples[0]?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(samples[0]?.durationMs).toBeGreaterThan(0);
     expect(samples[0]?.ttftMs).not.toBeNull();
+  });
+
+  it("reports no sample when the call completes in zero measurable time", async () => {
+    const samples: ModelSpeedSample[] = [];
+    vi.spyOn(Date, "now").mockReturnValue(1_000);
+
+    await collectChunks(speedModel(samples), "hello");
+
+    expect(samples).toEqual([]);
   });
 });
 
