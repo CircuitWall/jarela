@@ -113,9 +113,12 @@ coalesce messages themselves.
   the input budget)`, four characters per token, floor 512 tokens).
 - Flush claims the group by deleting its rows first (at-most-once), re-resolves
   the route, merges texts with a blank line and concatenates attachments, then
-  runs one normal turn. A group whose bridge is missing/disabled or whose
-  route/agent was removed is deleted and logged. An enabled bridge with no
-  registered adapter retries every 60 s (bounded) and keeps its rows.
+  runs one normal turn. The turn is queued without the 5-minute background
+  expiry that unbatched observer turns get, because the rows are already gone
+  and an expiry would discard the whole window. A group whose bridge is
+  missing/disabled or whose route/agent was removed is deleted and logged. An
+  enabled bridge with no registered adapter retries every 60 s (bounded) and
+  keeps its rows.
 - [runtime.ts](./runtime.ts) registers adapters on wire and unregisters them on
   stop; after `adapter.start()` it calls `resumeBridgeBatches`, which prunes
   rows older than seven days and schedules every persisted group (overdue

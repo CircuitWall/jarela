@@ -351,6 +351,63 @@ describe("bridge dispatcher batching", () => {
     expect(bridgeEvent?.push_name).toBe("New");
   });
 
+  it("does not let a flushed batch expire in the background queue", async () => {
+    // Observer (silent) routes run in the background lane, whose 5-minute
+    // expiry would discard the already-claimed group after its window.
+    mocks.resolveRoute.mockReturnValue(makeRoute({ silent_mode: 1 }));
+    mocks.listBridgeBatchMessages.mockReturnValue([makeRow(), makeRow({ id: "row-2", text: "more" })]);
+    mocks.deleteBridgeBatchGroup.mockReturnValue(2);
+    dispatcher.registerBridgeAdapter(adapter);
+
+    await dispatcher.handleInboundMessage(adapter, makeMessage());
+    await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+    const turnArg = mocks.runAgentTurn.mock.calls[0][0] as { queue_lane?: string; queue_expires_at?: number };
+    expect(turnArg.queue_lane).toBe("background");
+    expect(turnArg.queue_expires_at).toBeUndefined();
+  });
+
+  it("logs a failed turn after the claim without throwing out of the timer", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.listBridgeBatchMessages.mockReturnValue([makeRow()]);
+    mocks.deleteBridgeBatchGroup.mockReturnValue(1);
+    mocks.runAgentTurn.mockRejectedValue(new Error("model exploded"));
+    dispatcher.registerBridgeAdapter(adapter);
+
+    await dispatcher.handleInboundMessage(adapter, makeMessage());
+    await vi.advanceTimersByTimeAsync(WINDOW_MS);
+
+    expect(mocks.deleteBridgeBatchGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.finalizeAutomationActivity).toHaveBeenCalledWith(
+      "activity-1",
+      expect.objectContaining({ disposition: "failed" }),
+    );
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("batch flush failed"), "model exploded");
+  });
+
+  it("gives up after 30 retries, keeps the rows, and re-arms on resume", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const group = makeGroup();
+    mocks.listBridgeBatchMessages.mockReturnValue([makeRow()]);
+    mocks.listOpenBridgeBatchGroups.mockReturnValue([group]);
+    mocks.deleteBridgeBatchGroup.mockReturnValue(1);
+
+    await dispatcher.handleInboundMessage(adapter, makeMessage());
+    await vi.advanceTimersByTimeAsync(WINDOW_MS + 30 * 60_000);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("gave up after 30 retries"));
+    expect(mocks.deleteBridgeBatchGroup).not.toHaveBeenCalled();
+
+    // No further timers fire once it gave up.
+    const callsBefore = mocks.listBridgeBatchMessages.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(mocks.listBridgeBatchMessages.mock.calls.length).toBe(callsBefore);
+
+    dispatcher.registerBridgeAdapter(adapter);
+    await dispatcher.resumeBridgeBatches("b1");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.runAgentTurn).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["missing", null],
     ["disabled", makeBridge({ enabled: 0 })],
