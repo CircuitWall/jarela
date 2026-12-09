@@ -80,37 +80,9 @@ jobs:
         run: npm run security:audit
 
       - name: Audit full dependency graph
-        run: |
-          set -euo pipefail
-          # Advisories with no upstream fix yet are allowlisted here, explicitly
-          # and by id, so the gate still fails on anything new. Each entry is a
-          # dated risk acceptance — remove it once the GHSA shows a patched
-          # version and re-run `npm audit` to confirm it's gone.
-          #   node-tar advisories (high, optional source-build fallback via
-          #     @appthreat/sqlite3 -> node-gyp; node-gyp requires tar ^7.5.7
-          #     and the fixes are tar >=8.0.0) — reviewed 2026-12-04, no
-          #     in-range fix. GHSA-9hmx-4f52-v64x and GHSA-xm6h-2993-3ch9
-          #     joined the reviewed set on 2026-12-04. The production gate
-          #     accepts only this optional chain; see
-          #     scripts/audit-production.mjs.
-          allowed="GHSA-3wwj-8j6r-q339 GHSA-4pf9-5fpx-xmr6 GHSA-7c32-79xj-j3jp GHSA-9hmx-4f52-v64x GHSA-ffhw-4r4q-5cwv GHSA-gvrf-jx37-rjv5 GHSA-hqgx-p3r3-2cfg GHSA-jmj2-9c5q-vw73 GHSA-mhqm-9wj8-w7r4 GHSA-mpg7-vg3p-wc3m GHSA-p96f-8xj2-g85p GHSA-ph3c-p786-j4rp GHSA-qv2w-fc3h-pm27 GHSA-rgjp-p5j7-w36x GHSA-wpwg-r92p-fjjh GHSA-xm6h-2993-3ch9"
-          report="$(npm audit --audit-level=moderate --json || true)"
-          unexpected="$(echo "$report" | jq -r --arg allowed "$allowed" '
-            ($allowed | split(" ")) as $allow
-            | [.vulnerabilities[].via[]?
-               | select(type == "object" and (.severity as $s | ["moderate","high","critical"] | index($s)))
-               | .url // "" | capture("advisories/(?<id>GHSA-[a-zA-Z0-9-]+)").id]
-            | unique
-            | map(select(. as $id | ($allow | index($id)) == null))
-            | .[]
-          ')"
-          if [ -n "$unexpected" ]; then
-            echo "npm audit found advisories outside the allowlist:" >&2
-            echo "$unexpected" >&2
-            echo "$report" | jq .
-            exit 1
-          fi
-          echo "Only allowlisted advisories present (or none): $allowed"
+        # Same gate CI runs on the release PR (scripts/audit-full.mjs); the
+        # reviewed exceptions live in ALLOWED_ADVISORIES, not in this workflow.
+        run: npm run security:audit:full
 
       - name: Verify npm package signatures
         run: npm audit signatures

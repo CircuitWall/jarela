@@ -628,7 +628,15 @@ inspection. The initial version does not expose a UI dead-letter replay button.
   optional `@appthreat/sqlite3 -> node-gyp -> tar` source-build fallback in
   [audit-production.mjs](../scripts/audit-production.mjs); any other high or
   critical advisory fails, and the exception fails closed if the chain stops
-  being optional or gains another dependent.
+  being optional or gains another dependent; it has been dormant since
+  node-gyp 13.2 moved to the patched tar 8.
+- `npm run security:audit:full` ([audit-full.mjs](../scripts/audit-full.mjs))
+  audits the whole graph, dev dependencies included, at moderate and above. CI
+  runs it on dependency changes and on the automated release PR, and the
+  release workflow runs the same script, so a new advisory fails the release PR
+  before it merges and the version is tagged. An advisory is accepted only by
+  GHSA id in `ALLOWED_ADVISORIES`, with a reason and review date, and only when
+  it has no upstream fix; the list is empty today.
 - After Next.js changes, read the matching guide under `node_modules/next/dist/docs/`,
   then run `npm run build`, `npm run security:routes`, and `npm run test:package`.
 - After provider or LangChain changes, run the model-router, provider, MCP/tool,
