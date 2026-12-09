@@ -1,11 +1,12 @@
 "use client";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Button } from "@/components/ui/Button";
+import { Select } from "@/components/ui/Select";
 import { ArrowLeft, Camera, Check, Plus, QrCode, RefreshCw, Search, Trash2, Users, VolumeX } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "@/api/client";
-import type { AgentConfig, Bridge, BridgeChat, BridgeLiveStatus, BridgeModuleInfo, BridgePatch, BridgeRoute, BridgeRoutePatch, ModelConfig } from "@/api/types";
-import { useBridgeIgnores, useBridgeRoutes } from "@/hooks/useBridges";
+import type { AgentConfig, Bridge, BridgeBatchGroup, BridgeChat, BridgeLiveStatus, BridgeModuleInfo, BridgePatch, BridgeRoute, BridgeRoutePatch, ModelConfig } from "@/api/types";
+import { useBridgeBatches, useBridgeIgnores, useBridgeRoutes } from "@/hooks/useBridges";
 import { modelSupportsImages, isProviderClassified } from "@/lib/providers/model-profile";
 import { resolveAgentModel } from "@/lib/agents/effective-model";
 import { formatRelativeOrDate } from "@/lib/utils/time";
@@ -207,6 +208,8 @@ function ChatName({ chat }: { chat: BridgeChat }) {
 
 function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeModuleInfo }) {
   const c = useBridgeRouteDraft({ bridge_id, module });
+  // One poller for the whole bridge; each row renders only its own route's groups.
+  const { groups } = useBridgeBatches(bridge_id);
 
   return (
     <Card
@@ -235,7 +238,7 @@ function RouteTable({ bridge_id, module }: { bridge_id: string; module: BridgeMo
         </p>
       )}
 
-      {c.routes.map((r) => <RouteRow key={r.id} route={r} c={c} />)}
+      {c.routes.map((r) => <RouteRow key={r.id} route={r} c={c} groups={groups} />)}
     </Card>
   );
 }
@@ -246,6 +249,44 @@ const REPLY_TRIGGER_HINTS: Record<BridgeRoute["respond_to"], string> = {
   user: "You send a message yourself (e.g. expand-my-draft assistant). The agent stays quiet on others'.",
   device: "The paired user speaks through their own device or companion chat. The agent answers them directly, not in the user's voice.",
 };
+
+// Batch window presets in milliseconds (`0` disables batching server-side).
+const BATCH_WINDOW_OPTIONS = [
+  { value: 0, label: "Off" },
+  { value: 30_000, label: "30 seconds" },
+  { value: 60_000, label: "1 minute" },
+  { value: 300_000, label: "5 minutes" },
+  { value: 900_000, label: "15 minutes" },
+  { value: 1_800_000, label: "30 minutes" },
+  { value: 3_600_000, label: "1 hour" },
+  { value: 21_600_000, label: "6 hours" },
+  { value: 86_400_000, label: "24 hours" },
+] as const;
+
+const BATCH_WINDOW_PRESETS: ReadonlySet<number> = new Set(BATCH_WINDOW_OPTIONS.map((option) => option.value));
+
+const BATCH_WINDOW_UNITS: ReadonlyArray<readonly [number, string]> = [
+  [86_400_000, "day"],
+  [3_600_000, "hour"],
+  [60_000, "minute"],
+  [1_000, "second"],
+];
+
+// Describe an arbitrary stored window so a value outside the presets is never silently lost.
+function formatBatchWindow(ms: number): string {
+  if (ms <= 0) return "off";
+  const parts: string[] = [];
+  let remaining = Math.round(ms);
+  for (const [size, unit] of BATCH_WINDOW_UNITS) {
+    const count = Math.floor(remaining / size);
+    if (count > 0) {
+      parts.push(`${count} ${unit}${count === 1 ? "" : "s"}`);
+      remaining -= count * size;
+    }
+  }
+  if (remaining > 0) parts.push(`${remaining} ms`);
+  return parts.join(" ");
+}
 
 function visionTitle(v: VisionState) {
   if (v.supported) return `Vision-capable model (${v.modelLabel}) — reads images & stickers.`;
@@ -258,7 +299,7 @@ function visionTone(v: VisionState) {
   return v.classified ? "text-amber-600 dark:text-amber-400" : "text-fg-faint";
 }
 
-function RouteRow({ route, c }: { route: BridgeRoute; c: RouteDraftController }) {
+function RouteRow({ route, c, groups }: { route: BridgeRoute; c: RouteDraftController; groups: BridgeBatchGroup[] }) {
   const { agents, agentVisionState: visionForAgent } = c;
   const chatName = c.chats.find((chat) => chat.remote_jid === route.remote_jid)?.name ?? null;
   // Prefer the user-set label, then the live chat name, then the opaque remote identifier.
@@ -266,6 +307,19 @@ function RouteRow({ route, c }: { route: BridgeRoute; c: RouteDraftController })
   const isCatchAll = route.remote_jid === "*";
   const agent = agents.find((x) => x.id === route.agent_id) ?? null;
   const agentVision = agent ? visionForAgent(agent) : null;
+
+  const routeGroups = groups.filter((group) => group.route_id === route.id);
+  const heldCount = routeGroups.reduce((sum, group) => sum + group.count, 0);
+  const heldTokens = routeGroups.reduce((sum, group) => sum + group.estimated_tokens, 0);
+  const earliestFlush = routeGroups.length > 0
+    ? Math.min(...routeGroups.map((group) => Date.parse(group.flush_at)))
+    : NaN;
+  const nextFlush = Number.isFinite(earliestFlush)
+    ? new Date(earliestFlush).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : null;
+  const estimate = routeGroups.length > 0 && nextFlush
+    ? `Holding ${heldCount} message(s) from ${routeGroups.length} sender batch(es) ≈ ${heldTokens.toLocaleString()} tokens · next flush ${nextFlush}`
+    : null;
 
   async function patch(update: BridgeRoutePatch, title: string, action: string) {
     try { await c.update(route.id, update); }
@@ -340,6 +394,54 @@ function RouteRow({ route, c }: { route: BridgeRoute; c: RouteDraftController })
           <option value="user">Me</option>
           <option value="device">Device / companion chat</option>
         </select>
+      </div>
+      <div className="mt-1 px-0.5">
+        <div className="flex items-center gap-2">
+          <span className="flex-1 text-[11px] text-fg-muted font-medium">Batch window</span>
+          <Select
+            size="sm"
+            full={false}
+            aria-label="Batch window"
+            value={String(route.batch_window_ms)}
+            onChange={(e) => void patch(
+              { batch_window_ms: Number(e.target.value) },
+              "Couldn't change batch window",
+              "route.changeBatchWindow",
+            )}
+            className="shrink-0"
+          >
+            {!BATCH_WINDOW_PRESETS.has(route.batch_window_ms) && (
+              <option value={String(route.batch_window_ms)}>
+                Custom ({formatBatchWindow(route.batch_window_ms)})
+              </option>
+            )}
+            {BATCH_WINDOW_OPTIONS.map((option) => (
+              <option key={option.value} value={String(option.value)}>{option.label}</option>
+            ))}
+          </Select>
+        </div>
+        <p className="mt-1 text-[10px] text-fg-faint leading-snug">
+          {route.batch_window_ms > 0 ? (
+            <>
+              <span className="text-fg-subtle">Fewer agent turns</span> — each sender&apos;s messages
+              are held and answered once per window instead of one per message. Replies arrive up to
+              the window late. Capped at ≈{route.batch_cap_tokens.toLocaleString()} tokens per sender
+              batch (half the agent model&apos;s input budget, max 8k) — a long window cannot crowd
+              out the conversation.
+            </>
+          ) : (
+            <>
+              Every message runs its own agent turn right away. Choose a window to hold each
+              sender&apos;s messages and answer them once per window instead — fewer turns, but
+              replies arrive up to the window late.
+            </>
+          )}
+        </p>
+        {estimate ? (
+          <p className="mt-1 text-[10px] text-fg-subtle">{estimate}</p>
+        ) : route.batch_window_ms > 0 ? (
+          <p className="mt-1 text-[10px] text-fg-faint">Nothing held right now.</p>
+        ) : null}
       </div>
     </div>
   );

@@ -1002,6 +1002,14 @@ and attachment guidance.
   UI/API capabilities when the channel needs a connection flow that the
   descriptor cannot express.
 
+Batching is a route setting, not an adapter concern ([ADR-0151](./adr/0151-bridge-route-batching.md)).
+A route with `batch_window_ms` holds each sender's messages for a fixed window
+and runs one dispatcher turn per window; held messages persist in SQLite and
+resume after a restart. Adapters keep delivering one message at a time and must
+not buffer inbound messages themselves. Groups are capped by the route agent
+model's input budget (at most 8,000 estimated tokens) and split rather than
+truncated. The bridge editor shows the derived cap and the live held size.
+
 Bridge remote IDs are opaque channel identifiers. The current route store and
 wire contract retain the legacy `remote_jid` field name for compatibility, so
 adapters should place their native chat ID there without relying on WhatsApp

@@ -6,21 +6,30 @@ const store = vi.hoisted(() => ({
   getBridge: vi.fn(), listRoutes: vi.fn(), createRoute: vi.fn(), getRoute: vi.fn(), updateRoute: vi.fn(),
 }));
 const agentConfigs = vi.hoisted(() => ({ getAgentConfig: vi.fn(() => ({ id: "agent" })) }));
+const modelConfig = vi.hoisted(() => ({ resolveRunnableModelConfig: vi.fn(), getModelParams: vi.fn() }));
+const batchPolicy = vi.hoisted(() => ({
+  bridgeBatchCapTokens: vi.fn(() => 8000),
+  estimateBridgeBatchTokens: vi.fn((chars: number) => Math.ceil(chars / 4)),
+  BRIDGE_BATCH_MAX_WINDOW_MS: 86_400_000,
+}));
 
 vi.mock("@/lib/stores/bridges", () => store);
 vi.mock("@/lib/stores/agent-configs", () => agentConfigs);
+vi.mock("@/lib/stores/model-config", () => modelConfig);
+vi.mock("@/lib/bridges/batch-policy", () => batchPolicy);
 
 import { GET, POST } from "./route";
 import { PATCH } from "./[route_id]/route";
 
 const row: BridgeRouteRow = {
   id: "route", bridge_id: "bridge", remote_jid: "*", agent_id: "agent",
-  label: null, silent_mode: 1, respond_to: "counterpart", last_seen_ts: 123,
+  label: null, silent_mode: 1, respond_to: "counterpart", batch_window_ms: 0, last_seen_ts: 123,
   created_at: "2026-10-31T00:00:00Z", updated_at: "2026-10-31T01:00:00Z",
 };
 const expected = {
   id: row.id, bridge_id: row.bridge_id, remote_jid: row.remote_jid, agent_id: row.agent_id,
   label: null, silent_mode: true, respond_to: "counterpart",
+  batch_window_ms: 0, batch_cap_tokens: 8000,
   created_at: row.created_at, updated_at: row.updated_at,
 };
 const context = () => ({ params: Promise.resolve({ id: "bridge", route_id: "route" }) });
@@ -36,6 +45,11 @@ beforeEach(() => {
   store.getRoute.mockReturnValue(row);
   store.updateRoute.mockReturnValue(row);
   agentConfigs.getAgentConfig.mockReturnValue({ id: "agent" });
+  modelConfig.resolveRunnableModelConfig.mockReturnValue({
+    name: "default", provider: "anthropic", model_id: "claude", params: "{}",
+  });
+  modelConfig.getModelParams.mockReturnValue({});
+  batchPolicy.bridgeBatchCapTokens.mockReturnValue(8000);
 });
 
 it("keeps list, create and patch response fields identical and the watermark private", async () => {
@@ -97,4 +111,53 @@ it("maps a duplicate-chat UNIQUE violation on create and patch to the same 409",
   expect([create.status, patch.status]).toEqual([409, 409]);
   await expect(create.json()).resolves.toEqual({ error: "That chat is already routed." });
   await expect(patch.json()).resolves.toEqual({ error: "That chat is already routed." });
+});
+
+it("derives batch_cap_tokens from the route agent's resolved runnable model", async () => {
+  const list = await GET(new NextRequest("http://localhost/api/v1/bridges/bridge/routes"), context());
+  expect(list.status).toBe(200);
+  await expect(list.json()).resolves.toEqual([expected]);
+  expect(batchPolicy.bridgeBatchCapTokens).toHaveBeenCalledWith({
+    provider: "anthropic", model_id: "claude", params: {},
+  });
+});
+
+it("falls back to the null-model cap when the route agent is missing", async () => {
+  agentConfigs.getAgentConfig.mockReturnValue(null);
+  const list = await GET(new NextRequest("http://localhost/api/v1/bridges/bridge/routes"), context());
+  expect(list.status).toBe(200);
+  await expect(list.json()).resolves.toEqual([expected]);
+  expect(batchPolicy.bridgeBatchCapTokens).toHaveBeenCalledWith(null);
+});
+
+it("accepts a batch window on create and patch and forwards it to the store", async () => {
+  const batchedRow: BridgeRouteRow = { ...row, batch_window_ms: 3_600_000 };
+  store.createRoute.mockReturnValue(batchedRow);
+  store.updateRoute.mockReturnValue(batchedRow);
+  const create = await POST(
+    request("POST", { remote_jid: "*", agent_id: "agent", batch_window_ms: 3_600_000 }),
+    context(),
+  );
+  const patch = await PATCH(request("PATCH", { batch_window_ms: 3_600_000 }), context());
+  expect([create.status, patch.status]).toEqual([201, 200]);
+  expect(store.createRoute).toHaveBeenCalledWith(
+    expect.objectContaining({ batch_window_ms: 3_600_000 }),
+  );
+  expect(store.updateRoute).toHaveBeenCalledWith(
+    "route",
+    expect.objectContaining({ batch_window_ms: 3_600_000 }),
+  );
+  await expect(create.json()).resolves.toEqual({ ...expected, batch_window_ms: 3_600_000 });
+  await expect(patch.json()).resolves.toEqual({ ...expected, batch_window_ms: 3_600_000 });
+});
+
+it.each([-1, 1.5, 86_400_001])("rejects an invalid batch window %s on create and patch", async (value) => {
+  const create = await POST(
+    request("POST", { remote_jid: "*", agent_id: "agent", batch_window_ms: value }),
+    context(),
+  );
+  const patch = await PATCH(request("PATCH", { batch_window_ms: value }), context());
+  expect([create.status, patch.status]).toEqual([400, 400]);
+  expect(store.createRoute).not.toHaveBeenCalled();
+  expect(store.updateRoute).not.toHaveBeenCalled();
 });

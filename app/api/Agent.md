@@ -49,6 +49,11 @@ schemas, or response envelopes from generic REST examples.
 | Client contract | [client.ts](../../api/client.ts), [types.ts](../../api/types.ts) |
 | Public docs | [docs/api.md](../../docs/api.md) |
 
+Bridge route responses derive `batch_cap_tokens` in
+[route-support.ts](./v1/bridges/[id]/routes/route-support.ts); the live pending
+sender-batch summary is served by
+[batches/route.ts](./v1/bridges/[id]/batches/route.ts) (ADR-0151).
+
 ## Status, headers, and transport contract
 
 - Use the shared builders: `createdResponse` for 201, an empty `Response` for

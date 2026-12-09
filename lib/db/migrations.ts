@@ -179,6 +179,48 @@ const SCHEMA_MIGRATIONS: readonly Migration[] = [{
     }
     db.exec("UPDATE agent_configs SET voice_tts_engine='browser' WHERE voice_stt_engine IN ('browser','whisper')");
   },
+}, {
+  // ADR-0151. Batching is per route: a window of 0 disables it. Held messages
+  // persist so an hour-scale window survives restarts; a group is identified
+  // by (bridge_id, remote_jid, batch_key, flush_at). Applied after the
+  // ADR-0141 rebuild (which copies a fixed column list), and guarded so a
+  // re-run neither re-alters the table nor recreates the table/indexes.
+  id: "3.16.0-bridge-route-batching",
+  apply(db) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info('bridge_routes')").all();
+    if (!columns.some((column) => column.name === "batch_window_ms")) {
+      db.exec("ALTER TABLE bridge_routes ADD COLUMN batch_window_ms INTEGER NOT NULL DEFAULT 0");
+    }
+    const table = db.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='bridge_batch_messages'",
+    ).get();
+    if (!table) {
+      db.exec(`CREATE TABLE bridge_batch_messages (
+  id              TEXT PRIMARY KEY,
+  bridge_id       TEXT NOT NULL,
+  remote_jid      TEXT NOT NULL,
+  route_id        TEXT,
+  batch_key       TEXT NOT NULL,
+  role            TEXT NOT NULL,
+  sender_jid      TEXT,
+  sender_name     TEXT,
+  push_name       TEXT,
+  chat_name       TEXT,
+  is_group        INTEGER NOT NULL DEFAULT 0,
+  participant_jid TEXT,
+  text            TEXT NOT NULL,
+  attachments     TEXT,
+  message_id      TEXT,
+  source_timestamp TEXT,
+  received_at     TEXT NOT NULL,
+  flush_at        TEXT NOT NULL
+)`);
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_batch_messages_due ON bridge_batch_messages(flush_at)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_batch_messages_group ON bridge_batch_messages(bridge_id, remote_jid, batch_key, flush_at)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_batch_messages_route ON bridge_batch_messages(route_id)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_batch_messages_received ON bridge_batch_messages(received_at)");
+  },
 }];
 // Encryption commits as its own migration, separate from credential
 // reshaping below. Reshaping reads already-encrypted `memory_store` rows

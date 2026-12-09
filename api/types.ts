@@ -1277,14 +1277,35 @@ export interface BridgeRouteIn {
   /** Hard guard: the agent runs but no reply is sent; overrides `respond_to`. */
   silent_mode?: boolean;
   respond_to?: "user" | "counterpart" | "device";
+  /** Hold each sender's messages for this long and run one turn per window; 0 = immediate. */
+  batch_window_ms?: number;
 }
 
 export interface BridgeRoute extends Required<BridgeRouteIn>, Timestamps {
   id: string;
   bridge_id: string;
+  /** Derived server-side from the route agent's effective model; the per-sender-batch token cap. */
+  batch_cap_tokens: number;
 }
 
 export type BridgeRoutePatch = Partial<BridgeRouteIn>;
+
+/** One sender's pending batch on a batching route, as shown in the bridge editor. */
+export interface BridgeBatchGroup {
+  bridge_id: string;
+  route_id: string | null;
+  remote_jid: string;
+  sender_name: string | null;
+  count: number;
+  chars: number;
+  estimated_tokens: number;
+  first_received_at: string;
+  flush_at: string;
+}
+
+export interface BridgeBatchesResponse {
+  groups: BridgeBatchGroup[];
+}
 
 export interface BridgeChat {
   remote_jid: string;

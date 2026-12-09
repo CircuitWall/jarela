@@ -36,7 +36,7 @@ describe("versioned database migrations", () => {
   it("initializes a fresh database and records the baseline", () => {
     const db = database();
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
     expect(db.prepare("SELECT last_seq FROM message_seq_allocator WHERE id=1").get()).toEqual({ last_seq: 0 });
     expect(db.prepare("SELECT * FROM agent_configs").all()).toEqual([]);
   });
@@ -57,10 +57,13 @@ describe("versioned database migrations", () => {
       // normalised statement so the assertion is about schema, not formatting.
       sql: typeof row.sql === "string" ? row.sql.replace(/\s+/g, " ").trim() : row.sql,
     }));
-    // ADR-0141 evolves bridge_routes past the frozen 3.0 fixture; the rebuilt
-    // definition and its preserved rows are asserted in the focused test below.
-    expect(schema(fresh).filter((row) => row.name !== "bridge_routes"))
-      .toEqual(schema(release).filter((row) => row.name !== "bridge_routes"));
+    // ADR-0141 evolves bridge_routes past the frozen 3.0 fixture; ADR-0151
+    // adds bridge_batch_messages and its indexes. Both are asserted in the
+    // focused tests below.
+    const comparable = (rows: ReturnType<typeof schema>) => rows.filter(
+      (row) => row.name !== "bridge_routes" && row.tbl_name !== "bridge_batch_messages",
+    );
+    expect(comparable(schema(fresh))).toEqual(comparable(schema(release)));
     expect(String(schema(release).find((row) => row.name === "bridge_routes")?.sql))
       .toMatch(/UNIQUE\s*\(\s*agent_id\s*\)/i);
     expect(String(schema(fresh).find((row) => row.name === "bridge_routes")?.sql))
@@ -115,6 +118,66 @@ describe("versioned database migrations", () => {
     expect(db.prepare("SELECT COUNT(*) AS count FROM bridge_routes").get()).toEqual({ count: 2 });
   });
 
+  it("adds per-route batching storage on a fresh database and stays idempotent", () => {
+    const db = database();
+    runMigrations(db);
+
+    expect(db.prepare("SELECT name FROM pragma_table_info('bridge_routes')").all().map((row) => row.name))
+      .toContain("batch_window_ms");
+    expect(db.prepare("SELECT name FROM pragma_table_info('bridge_batch_messages')").all().map((row) => row.name))
+      .toEqual([
+        "id", "bridge_id", "remote_jid", "route_id", "batch_key", "role",
+        "sender_jid", "sender_name", "push_name", "chat_name", "is_group",
+        "participant_jid", "text", "attachments", "message_id",
+        "source_timestamp", "received_at", "flush_at",
+      ]);
+    expect(db.prepare(
+      "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='bridge_batch_messages' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    ).all()).toEqual([
+      { name: "idx_bridge_batch_messages_due" },
+      { name: "idx_bridge_batch_messages_group" },
+      { name: "idx_bridge_batch_messages_received" },
+      { name: "idx_bridge_batch_messages_route" },
+    ]);
+
+    const snapshot = () => ({
+      migrations: db.prepare("SELECT id, applied_at FROM jarela_migrations ORDER BY id").all(),
+      schema: db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name").all(),
+    });
+    const before = snapshot();
+    runMigrations(db);
+    expect(snapshot()).toEqual(before);
+
+    // A removed completion marker must re-run the guards without duplicating
+    // the column, table, or indexes.
+    db.prepare("DELETE FROM jarela_migrations WHERE id='3.16.0-bridge-route-batching'").run();
+    runMigrations(db);
+    expect(snapshot().schema).toEqual(before.schema);
+  });
+
+  it("upgrades a 3.0 database with batching storage", () => {
+    const db = database();
+    db.exec(releaseSchema);
+    db.prepare(
+      "INSERT INTO bridge_routes (id, bridge_id, remote_jid, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run("route", "bridge", "chat", "agent", "created", "updated");
+
+    runMigrations(db);
+
+    expect(db.prepare("SELECT batch_window_ms FROM bridge_routes WHERE id='route'").get())
+      .toEqual({ batch_window_ms: 0 });
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='bridge_batch_messages'").get())
+      .toEqual({ name: "bridge_batch_messages" });
+    expect(db.prepare(
+      "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='bridge_batch_messages' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    ).all()).toEqual([
+      { name: "idx_bridge_batch_messages_due" },
+      { name: "idx_bridge_batch_messages_group" },
+      { name: "idx_bridge_batch_messages_received" },
+      { name: "idx_bridge_batch_messages_route" },
+    ]);
+  });
+
   it("accepts a 3.0 database and preserves existing rows", () => {
     const db = database();
     db.exec(releaseSchema);
@@ -125,7 +188,7 @@ describe("versioned database migrations", () => {
     expect(prepare.mock.calls.filter(([sql]) => sql === "SELECT name FROM sqlite_schema WHERE type='index'")).toHaveLength(1);
     prepare.mockRestore();
     expect(db.prepare("SELECT thread_id, agent_id FROM threads").all()).toEqual([{ thread_id: "thread", agent_id: "agent" }]);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
   });
 
   it("backfills disabled_at from the last update and stays idempotent", () => {
@@ -232,7 +295,7 @@ describe("versioned database migrations", () => {
     spy.mockRestore();
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='threads'").get()).toBeUndefined();
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
   });
 
   it("runs deferred encrypted data migration once, after the key is available", () => {
@@ -242,9 +305,9 @@ describe("versioned database migrations", () => {
     db.prepare("INSERT INTO model_configs (name, provider, model_id, params, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run("old-model", "test", "model", JSON.stringify({ api_key: "test-key", temperature: 0.5 }), "date", "date");
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations").all()).toHaveLength(8);
+    expect(db.prepare("SELECT id FROM jarela_migrations").all()).toHaveLength(9);
     runDeferredDataMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toHaveLength(10);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toHaveLength(11);
     const config = db.prepare("SELECT credential_id, params FROM model_configs WHERE name='old-model'").get();
     expect(config?.credential_id).toBe("model-test");
     expect(JSON.parse(decryptIfNeeded(String(config?.params)))).toEqual({ temperature: 0.5 });
@@ -296,6 +359,7 @@ describe("versioned database migrations", () => {
       { id: "3.0.0-baseline" },
       { id: "3.0.0-deferred-crypto" },
       { id: "3.12.1-bridge-multi-route" },
+      { id: "3.16.0-bridge-route-batching" },
       { id: "3.5.8-message-full-text" },
       { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },
@@ -326,6 +390,7 @@ describe("versioned database migrations", () => {
       { id: "3.0.0-baseline" },
       { id: "3.0.0-deferred-crypto" },
       { id: "3.12.1-bridge-multi-route" },
+      { id: "3.16.0-bridge-route-batching" },
       { id: "3.5.8-message-full-text" },
       { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },

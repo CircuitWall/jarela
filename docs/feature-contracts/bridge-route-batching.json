@@ -1,0 +1,262 @@
+{
+  "schemaVersion": 1,
+  "feature": "bridge-route-batching",
+  "title": "Per-route bridge inbound batching with persisted fixed windows",
+  "adrRequired": true,
+  "adr": "docs/adr/0151-bridge-route-batching.md",
+  "integration": [
+    "npx vitest run lib/db/versioned-migrations.test.ts lib/stores/bridges.test.ts lib/stores/bridge-batches.test.ts lib/bridges/dispatcher.test.ts lib/bridges/dispatcher.batch.test.ts lib/bridges/batch-policy.test.ts \"app/api/v1/bridges/[id]/routes/route.test.ts\" \"app/api/v1/bridges/[id]/batches/route.test.ts\" lib/api/serializers.test.ts components/bridges/BridgeEditor.test.tsx hooks/useBridges.test.ts --pool=vmForks",
+    "npx tsc --noEmit"
+  ],
+  "decisions": [
+    {
+      "decision": "Batching is route-scoped and dispatcher-owned; adapters keep delivering one message at a time.",
+      "evidence": "Adapters cannot resolve routes, and the setting is per route (ADR-0151). The dispatcher already resolves the route before any thread, memory write, or run.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Batches group by bridge, chat, sender identity, and message role, and use a fixed window from the first buffered message.",
+      "evidence": "The maintainer asked for automatic grouping by channel/sender. Same-sender groups keep prompt attribution exact; a fixed window keeps an hourly digest bounded and predictable.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Pending messages persist in bridge_batch_messages and flush claims rows before running the turn.",
+      "evidence": "An hour-scale window must survive restarts; claim-before-run gives at-most-once semantics, matching the previous in-memory behavior and avoiding replayed side-effecting turns.",
+      "owner": "lead"
+    },
+    {
+      "decision": "A batch is capped at 200 messages or min(8,000 tokens, half the agent model input budget), splitting rather than truncating.",
+      "evidence": "The UX must show an estimated size and guarantee a long window cannot crowd out the agent's context budget; a token cap derived from the effective model is the enforceable guard.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Route and bridge deletion cascade to buffered messages; groups older than seven days are pruned on resume.",
+      "evidence": "Deleting a route must not leave hidden turns scheduled, and an app that stays closed past the retention window must not replay stale chats.",
+      "owner": "stores"
+    }
+  ],
+  "shared": [
+    "api/types.ts",
+    "api/client.ts",
+    "docs/adr/0151-bridge-route-batching.md",
+    "docs/feature-contracts/bridge-route-batching.json",
+    "docs/EXTENDING.md"
+  ],
+  "modules": [
+    {
+      "id": "db",
+      "guide": "lib/db/Agent.md",
+      "owns": [
+        "lib/db/migrations.ts",
+        "lib/db/versioned-migrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "bridgeBatchSchema",
+          "file": "lib/db/migrations.ts",
+          "symbol": "SCHEMA_MIGRATIONS",
+          "semantics": "Versioned idempotent migration adds bridge_routes.batch_window_ms (INTEGER NOT NULL DEFAULT 0) and creates bridge_batch_messages with due (flush_at), group (bridge_id, remote_jid, batch_key, flush_at), route (route_id), and received (received_at) indexes; fresh, 3.0-upgrade, and re-run paths are covered."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/db/versioned-migrations.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/bridges.ts",
+        "lib/stores/bridges.test.ts",
+        "lib/stores/bridge-batches.ts",
+        "lib/stores/bridge-batches.test.ts",
+        "lib/stores/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "BridgeRouteRow",
+          "file": "lib/stores/bridges.ts",
+          "symbol": "BridgeRouteRow",
+          "semantics": "Adds batch_window_ms to the row and create/update route paths; deletion of a route or bridge also removes its buffered batch rows in the same transaction."
+        },
+        {
+          "name": "enqueueBridgeBatchMessage",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "enqueueBridgeBatchMessage",
+          "signature": "enqueueBridgeBatchMessage(input: EnqueueBridgeBatchInput): EnqueueBridgeBatchResult",
+          "semantics": "Inside one transaction, joins the open group for (bridge, chat, batch key) when flush_at is in the future and the message/cap limits allow, otherwise inserts under a new fixed-window group; returns the group's flush_at and totals."
+        },
+        {
+          "name": "listOpenBridgeBatchGroups",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "listOpenBridgeBatchGroups",
+          "semantics": "Returns grouped pending batches ordered by flush_at, with count, characters, first received, and route id; optionally scoped to one bridge."
+        },
+        {
+          "name": "listBridgeBatchMessages",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "listBridgeBatchMessages",
+          "semantics": "Returns one group's rows in arrival order for the dispatcher to merge."
+        },
+        {
+          "name": "deleteBridgeBatchGroup",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "deleteBridgeBatchGroup",
+          "semantics": "Claims one group by deleting exactly its rows; returns the deleted count."
+        },
+        {
+          "name": "deleteBridgeBatchesForRoute",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "deleteBridgeBatchesForRoute",
+          "semantics": "Removes every buffered row for a route; called by deleteRoute inside its transaction."
+        },
+        {
+          "name": "deleteBridgeBatchesForBridge",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "deleteBridgeBatchesForBridge",
+          "semantics": "Removes every buffered row for a bridge; called by deleteBridge inside its transaction."
+        },
+        {
+          "name": "pruneBridgeBatchMessages",
+          "file": "lib/stores/bridge-batches.ts",
+          "symbol": "pruneBridgeBatchMessages",
+          "semantics": "Deletes rows received before the given ISO cutoff; the seven-day retention rule is applied by the dispatcher on resume."
+        }
+      ],
+      "consumes": [
+        { "module": "db", "name": "bridgeBatchSchema" }
+      ],
+      "validation": [
+        "npx vitest run lib/stores/bridges.test.ts lib/stores/bridge-batches.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "bridges",
+      "guide": "lib/bridges/Agent.md",
+      "owns": [
+        "lib/bridges/batch-policy.ts",
+        "lib/bridges/batch-policy.test.ts",
+        "lib/bridges/dispatcher.ts",
+        "lib/bridges/dispatcher.test.ts",
+        "lib/bridges/dispatcher.batch.test.ts",
+        "lib/bridges/runtime.ts",
+        "lib/bridges/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "BRIDGE_BATCH_MAX_WINDOW_MS",
+          "file": "lib/bridges/batch-policy.ts",
+          "symbol": "BRIDGE_BATCH_MAX_WINDOW_MS",
+          "semantics": "The API's maximum accepted batch window: 24 hours."
+        },
+        {
+          "name": "bridgeBatchCapTokens",
+          "file": "lib/bridges/batch-policy.ts",
+          "symbol": "bridgeBatchCapTokens",
+          "signature": "bridgeBatchCapTokens(model: { provider: string; model_id: string; params: object } | null): number",
+          "semantics": "Returns min(8,000, floor(effective input budget / 2)), never below 512, from the resolved model's decoded params; a null/unresolvable model returns 8,000. The dispatch cap and the route editor's displayed cap use the same value."
+        },
+        {
+          "name": "bridgeBatchMaxChars",
+          "file": "lib/bridges/batch-policy.ts",
+          "symbol": "bridgeBatchMaxChars",
+          "semantics": "Takes the same resolved model shape and returns bridgeBatchCapTokens × 4 characters, used by the dispatcher when splitting groups."
+        },
+        {
+          "name": "estimateBridgeBatchTokens",
+          "file": "lib/bridges/batch-policy.ts",
+          "symbol": "estimateBridgeBatchTokens",
+          "semantics": "Estimated tokens for a character count (ceil(chars / 4)), used by the live summary endpoint."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "BridgeRouteRow" },
+        { "module": "stores", "name": "enqueueBridgeBatchMessage" },
+        { "module": "stores", "name": "listOpenBridgeBatchGroups" },
+        { "module": "stores", "name": "listBridgeBatchMessages" },
+        { "module": "stores", "name": "deleteBridgeBatchGroup" },
+        { "module": "stores", "name": "pruneBridgeBatchMessages" }
+      ],
+      "validation": [
+        "npx vitest run lib/bridges/dispatcher.test.ts lib/bridges/dispatcher.batch.test.ts lib/bridges/batch-policy.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/bridges/[id]/routes/route.ts",
+        "app/api/v1/bridges/[id]/routes/route.test.ts",
+        "app/api/v1/bridges/[id]/routes/[route_id]/route.ts",
+        "app/api/v1/bridges/[id]/routes/route-support.ts",
+        "app/api/v1/bridges/[id]/batches/route.ts",
+        "app/api/v1/bridges/[id]/batches/route.test.ts",
+        "app/api/Agent.md",
+        "lib/api/serializers.ts",
+        "lib/api/serializers.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "serializeBridgeRoute",
+          "file": "app/api/v1/bridges/[id]/routes/route-support.ts",
+          "symbol": "serializeBridgeRoute",
+          "signature": "serializeBridgeRoute(row: BridgeRouteRow): BridgeRoute",
+          "semantics": "Builds the route response from the stored row plus the derived batch_cap_tokens, resolved from the row agent's runnable model in the model store; batch_cap_tokens is never stored."
+        },
+        {
+          "name": "bridgeBatchesRoute",
+          "file": "app/api/v1/bridges/[id]/batches/route.ts",
+          "symbol": "GET",
+          "semantics": "Returns { groups } of pending sender batches for a running or stopped bridge; 404 for an unknown bridge; each group carries count, characters, estimated_tokens, first_received_at, and flush_at."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "BridgeRouteRow" },
+        { "module": "stores", "name": "listOpenBridgeBatchGroups" },
+        { "module": "bridges", "name": "BRIDGE_BATCH_MAX_WINDOW_MS" },
+        { "module": "bridges", "name": "bridgeBatchCapTokens" },
+        { "module": "bridges", "name": "estimateBridgeBatchTokens" }
+      ],
+      "validation": [
+        "npx vitest run \"app/api/v1/bridges/[id]/routes/route.test.ts\" \"app/api/v1/bridges/[id]/batches/route.test.ts\" lib/api/serializers.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "hooks",
+      "guide": "hooks/Agent.md",
+      "owns": [
+        "hooks/useBridges.ts",
+        "hooks/useBridges.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "useBridgeBatches",
+          "file": "hooks/useBridges.ts",
+          "symbol": "useBridgeBatches",
+          "signature": "useBridgeBatches(bridge_id: string | null, intervalMs?: number): { groups: BridgeBatchGroup[]; refresh: () => Promise<void> }",
+          "semantics": "Polls the live batch summary while enabled, supersedes stale responses, and clears its timer on unmount or bridge change; disabled/null returns no groups and no requests."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run hooks/useBridges.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/bridges/BridgeEditor.tsx",
+        "components/bridges/BridgeEditor.test.tsx"
+      ],
+      "provides": [],
+      "consumes": [
+        { "module": "hooks", "name": "useBridgeBatches" }
+      ],
+      "validation": [
+        "npx vitest run components/bridges/BridgeEditor.test.tsx --pool=vmForks"
+      ]
+    }
+  ]
+}

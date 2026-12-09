@@ -10,6 +10,7 @@ import type {
   AgentConfigIn,
   AllowedSiteStatus,
   Bridge,
+  BridgeBatchesResponse,
   BridgeChat,
   BridgeChatsResponse,
   BridgeIgnore,
@@ -1113,6 +1114,10 @@ export const api = {
       list: (bridge_id: string) => request<BridgeIgnore[]>(`${bridgePath(bridge_id)}/ignores`),
       add: (bridge_id: string, data: BridgeIgnoreIn) => post<BridgeIgnore>(`${bridgePath(bridge_id)}/ignores`, data),
       remove: (bridge_id: string, remote_jid: string) => del(`${bridgePath(bridge_id)}/ignores/${enc(remote_jid)}`),
+    },
+
+    batches: {
+      list: (bridge_id: string) => request<BridgeBatchesResponse>(`${bridgePath(bridge_id)}/batches`),
     },
   },
 

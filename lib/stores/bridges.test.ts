@@ -7,7 +7,33 @@ const tmpRoot = mkdtempSync(join(tmpdir(), "jarela-test-bridges-"));
 process.env.JARELA_DB_DIR = tmpRoot;
 
 const store = await import("./bridges");
+const batches = await import("./bridge-batches");
 const { getDb } = await import("@/lib/db");
+
+function enqueueBatch(overrides: Partial<Parameters<typeof batches.enqueueBridgeBatchMessage>[0]> = {}) {
+  return batches.enqueueBridgeBatchMessage({
+    bridge_id: "missing-bridge",
+    remote_jid: "chat@s.whatsapp.net",
+    route_id: null,
+    batch_key: "sender@s.whatsapp.net:user",
+    role: "user",
+    sender_jid: "sender@s.whatsapp.net",
+    sender_name: "Sender",
+    push_name: "Sender",
+    chat_name: "Chat",
+    is_group: true,
+    participant_jid: null,
+    text: "hello",
+    attachments: null,
+    message_id: null,
+    source_timestamp: null,
+    window_ms: 60_000,
+    max_messages: 200,
+    max_chars: 10_000,
+    now_ms: 1_000_000,
+    ...overrides,
+  });
+}
 
 afterAll(() => {
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* */ }
@@ -16,7 +42,7 @@ afterAll(() => {
 describe("bridges store", () => {
   beforeEach(() => {
     const db = getDb();
-    db.exec("DELETE FROM bridge_routes; DELETE FROM bridge_ignores; DELETE FROM bridges;");
+    db.exec("DELETE FROM bridge_batch_messages; DELETE FROM bridge_routes; DELETE FROM bridge_ignores; DELETE FROM bridges;");
   });
 
   it("keeps each chat's watermark monotonic and isolated from other chats", () => {
@@ -103,5 +129,58 @@ describe("bridges store", () => {
     const route = store.createRoute({ bridge_id: b.id, remote_jid: "x@s.whatsapp.net", agent_id: "agent-8" });
     expect(route.respond_to).toBe("counterpart");
     expect(store.getRoute(route.id)?.respond_to).toBe("counterpart");
+  });
+
+  it("round-trips the batch window through createRoute and updateRoute", () => {
+    const b = store.createBridge({ kind: "whatsapp", name: "WA" });
+    const immediate = store.createRoute({ bridge_id: b.id, remote_jid: "a@s.whatsapp.net", agent_id: "agent-9" });
+    expect(immediate.batch_window_ms).toBe(0);
+    expect(store.getRoute(immediate.id)?.batch_window_ms).toBe(0);
+
+    const batched = store.createRoute({
+      bridge_id: b.id,
+      remote_jid: "b@s.whatsapp.net",
+      agent_id: "agent-9",
+      batch_window_ms: 3_600_000,
+    });
+    expect(batched.batch_window_ms).toBe(3_600_000);
+    expect(store.getRoute(batched.id)?.batch_window_ms).toBe(3_600_000);
+    expect(store.findRoute(b.id, "b@s.whatsapp.net")?.batch_window_ms).toBe(3_600_000);
+
+    expect(store.updateRoute(batched.id, { batch_window_ms: 60_000 })).toMatchObject({ batch_window_ms: 60_000 });
+    expect(store.getRoute(batched.id)?.batch_window_ms).toBe(60_000);
+    expect(store.updateRoute(batched.id, { label: "B" })).toMatchObject({ batch_window_ms: 60_000, label: "B" });
+    expect(store.updateRoute(batched.id, { batch_window_ms: 0 })).toMatchObject({ batch_window_ms: 0 });
+    expect(store.getRoute(batched.id)?.batch_window_ms).toBe(0);
+  });
+
+  it("deletes a route together with only that route's buffered messages", () => {
+    const b = store.createBridge({ kind: "whatsapp", name: "WA" });
+    const kept = store.createRoute({ bridge_id: b.id, remote_jid: "kept@s.whatsapp.net", agent_id: "agent-10" });
+    const doomed = store.createRoute({ bridge_id: b.id, remote_jid: "doomed@s.whatsapp.net", agent_id: "agent-10" });
+    enqueueBatch({ bridge_id: b.id, remote_jid: "kept@s.whatsapp.net", route_id: kept.id, batch_key: "kept" });
+    enqueueBatch({ bridge_id: b.id, remote_jid: "doomed@s.whatsapp.net", route_id: doomed.id, batch_key: "doomed" });
+
+    expect(store.deleteRoute(doomed.id)).toBe(true);
+    expect(store.deleteRoute(doomed.id)).toBe(false);
+
+    const groups = batches.listOpenBridgeBatchGroups();
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ route_id: kept.id, remote_jid: "kept@s.whatsapp.net", count: 1 });
+  });
+
+  it("deletes a bridge together with its buffered messages and not another bridge's", () => {
+    const one = store.createBridge({ kind: "whatsapp", name: "one" });
+    const two = store.createBridge({ kind: "whatsapp", name: "two" });
+    const routeOne = store.createRoute({ bridge_id: one.id, remote_jid: "*", agent_id: "agent-11" });
+    const routeTwo = store.createRoute({ bridge_id: two.id, remote_jid: "*", agent_id: "agent-12" });
+    enqueueBatch({ bridge_id: one.id, route_id: routeOne.id });
+    enqueueBatch({ bridge_id: two.id, route_id: routeTwo.id });
+
+    expect(store.deleteBridge(one.id)).toBe(true);
+
+    const groups = batches.listOpenBridgeBatchGroups();
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ bridge_id: two.id, route_id: routeTwo.id, count: 1 });
   });
 });

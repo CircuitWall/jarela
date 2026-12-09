@@ -12,6 +12,13 @@ const formatBridgePromptMock = vi.fn();
 const createAutomationActivityMock = vi.fn();
 const updateAutomationActivityMock = vi.fn();
 const finalizeAutomationActivityMock = vi.fn();
+const enqueueBridgeBatchMessageMock = vi.fn();
+const listBridgeBatchMessagesMock = vi.fn(() => []);
+const listOpenBridgeBatchGroupsMock = vi.fn(() => []);
+const deleteBridgeBatchGroupMock = vi.fn(() => 0);
+const pruneBridgeBatchMessagesMock = vi.fn(() => 0);
+const resolveRunnableModelConfigMock = vi.fn(() => null);
+const getModelParamsMock = vi.fn(() => ({}));
 
 vi.mock("./router", () => ({
   resolveRoute: (...args: unknown[]) => resolveRouteMock(...args),
@@ -41,6 +48,22 @@ vi.mock("@/lib/stores/automation-activity", () => ({
   createAutomationActivity: (...args: unknown[]) => createAutomationActivityMock(...args),
   updateAutomationActivity: (...args: unknown[]) => updateAutomationActivityMock(...args),
   finalizeAutomationActivity: (...args: unknown[]) => finalizeAutomationActivityMock(...args),
+}));
+
+// Dispatcher imports these at module load; keep the real SQLite-backed stores
+// out of this suite. Every route fixture below has batch_window_ms: 0, so the
+// immediate-turn behavior under test never touches them.
+vi.mock("@/lib/stores/bridge-batches", () => ({
+  enqueueBridgeBatchMessage: (...args: unknown[]) => enqueueBridgeBatchMessageMock(...args),
+  listBridgeBatchMessages: (...args: unknown[]) => listBridgeBatchMessagesMock(...args),
+  listOpenBridgeBatchGroups: (...args: unknown[]) => listOpenBridgeBatchGroupsMock(...args),
+  deleteBridgeBatchGroup: (...args: unknown[]) => deleteBridgeBatchGroupMock(...args),
+  pruneBridgeBatchMessages: (...args: unknown[]) => pruneBridgeBatchMessagesMock(...args),
+}));
+
+vi.mock("@/lib/stores/model-config", () => ({
+  resolveRunnableModelConfig: (...args: unknown[]) => resolveRunnableModelConfigMock(...args),
+  getModelParams: (...args: unknown[]) => getModelParamsMock(...args),
 }));
 
 vi.mock("./message-role", () => ({
@@ -102,6 +125,7 @@ describe("handleInboundMessage silent observer mode", () => {
       agent_id: "a1",
       silent_mode: 1,
       respond_to: "counterpart",
+      batch_window_ms: 0,
     });
     getAgentConfigMock.mockReturnValue({ id: "a1" });
     getBridgeMock.mockReturnValue({ id: "b1", kind: "whatsapp", name: "Family bridge" });
@@ -122,7 +146,7 @@ describe("handleInboundMessage silent observer mode", () => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       resolveRouteMock.mockReturnValue({
-        agent_id: "a1", silent_mode: 0, respond_to: "counterpart",
+        agent_id: "a1", silent_mode: 0, respond_to: "counterpart", batch_window_ms: 0,
       });
       const deferred = Promise.withResolvers<{
         assistantContent: string; skippedAssistant: boolean; aborted: boolean;
@@ -282,6 +306,7 @@ describe("handleInboundMessage silent observer mode", () => {
       agent_id: "a1",
       silent_mode: 0,
       respond_to: "counterpart",
+      batch_window_ms: 0,
     });
     runAgentTurnMock.mockResolvedValue({
       assistantContent: "Hello back",
@@ -320,6 +345,7 @@ describe("handleInboundMessage silent observer mode", () => {
       agent_id: "a1",
       silent_mode: 0,
       respond_to: "counterpart",
+      batch_window_ms: 0,
     });
     runAgentTurnMock.mockRejectedValue(new Error("Provider connection failed"));
     const adapter = makeAdapter();

@@ -6,7 +6,12 @@
 import { getBridge, listBridges, updateBridge } from "@/lib/stores/bridges";
 import { publish as publishNotification } from "@/lib/notifications/bus";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
-import { handleInboundMessage } from "./dispatcher";
+import {
+  handleInboundMessage,
+  registerBridgeAdapter,
+  resumeBridgeBatches,
+  unregisterBridgeAdapter,
+} from "./dispatcher";
 import { getBridgeModule } from "./registry";
 import type {
   BridgeAdapter,
@@ -41,6 +46,7 @@ export async function removeBridgeAuth(bridge_id: string): Promise<void> {
 }
 
 function wireAdapter(adapter: BridgeAdapter): void {
+  registerBridgeAdapter(adapter);
   adapter.onInboundMessage((msg) => handleInboundMessage(adapter, msg));
   adapter.onStatusChange((update) => {
     state.status.set(adapter.bridge_id, update);
@@ -73,14 +79,20 @@ export async function startBridge(bridge_id: string): Promise<void> {
     await adapter.start();
   } catch (err) {
     state.adapters.delete(bridge_id);
+    unregisterBridgeAdapter(bridge_id);
     updateBridge(bridge_id, { status: "error", last_error: errorMessage(err) });
     throw err;
   }
+  // Re-arm persisted batches only once the adapter can deliver their turns.
+  void resumeBridgeBatches(bridge_id).catch((err) => {
+    console.error(`[bridge ${bridge_id}] failed to resume buffered batches:`, errorMessage(err));
+  });
 }
 
 export async function stopBridge(bridge_id: string): Promise<void> {
   const adapter = state.adapters.get(bridge_id);
   state.adapters.delete(bridge_id);
+  unregisterBridgeAdapter(bridge_id);
   state.status.delete(bridge_id);
   if (adapter) {
     try { await adapter.stop(); }

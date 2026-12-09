@@ -117,6 +117,7 @@ export function bridgeRouteToResponse(r: BridgeRouteRow) {
     label: r.label,
     silent_mode: r.silent_mode === 1,
     respond_to: r.respond_to,
+    batch_window_ms: r.batch_window_ms,
     created_at: r.created_at,
     updated_at: r.updated_at,
   };
