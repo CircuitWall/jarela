@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-09
+
+### Added
+
+- settings: Add an advanced tab group marker
+- settings: Add advanced settings to the main menu
+- bridges: Add per-route inbound message batching
+
+### Fixed
+
+- tools: Keep the langchain auth resolver synchronous
+- bridges: Refresh the whatsapp pairing qr after a scan
+- bridges: Keep flushed batches from expiring in the queue
+- tests: Pin the clock in the measured-speed test
+- deps: Bump node-gyp to 13.2 and tar to 8.1
+- ci: Run one full audit in ci and the release gate
+
+### Changed
+
+- cos: Add a bounded design-discussion phase
+- bridges: Update webhook reply-target guidance for batching
+
 ### Changed
 
 - settings: Move advanced settings into the main navigation's Advanced group in Full mode
