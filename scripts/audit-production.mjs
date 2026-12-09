@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Production dependency audit (`npm audit --omit=dev --audit-level=high`) with one
-// reviewed exception: the 2026-12-02 tar advisories (fixed only in tar >=8, while
-// node-gyp@13 needs tar ^7) reach production solely via the optional
+// reviewed exception: tar advisories that reach production solely via the optional
 // @appthreat/sqlite3 -> node-gyp source-build fallback, which runs only when no
-// prebuilt binary exists and verifies Node headers against SHASUMS256.txt.
+// prebuilt binary exists and verifies Node headers against SHASUMS256.txt. The
+// exception has been dormant since 2026-12-09 (node-gyp 13.2 needs the patched
+// tar 8); it stays so a future advisory on this optional chain cannot block a release.
 // The exception self-invalidates: it holds only while the high/critical entries are
 // exactly tar -> node-gyp -> @appthreat/sqlite3 with no other dependents, and
 // tar/node-gyp stay optional in package-lock.json. Anything else fails the gate.
@@ -27,13 +28,18 @@ optional @appthreat/sqlite3 -> node-gyp -> tar build fallback. Exits 0 when no
 unaccepted high or critical vulnerability remains, 1 otherwise.`);
 }
 
-export function runProductionAudit(repoRoot = REPO_ROOT) {
+/** Run `npm audit <args>` in `repoRoot`; shared with scripts/audit-full.mjs. */
+export function runNpmAudit(auditArgs, repoRoot = REPO_ROOT) {
   const useCmd = process.platform === "win32";
   const executable = useCmd ? (process.env.ComSpec || "cmd.exe") : "npm";
-  const commandArgs = ["audit", "--omit=dev", "--audit-level=high", "--json"];
+  const commandArgs = ["audit", ...auditArgs];
   return spawnSync(executable, useCmd ? ["/d", "/s", "/c", "npm", ...commandArgs] : commandArgs, {
     cwd: repoRoot, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
   });
+}
+
+export function runProductionAudit(repoRoot = REPO_ROOT) {
+  return runNpmAudit(["--omit=dev", "--audit-level=high", "--json"], repoRoot);
 }
 
 export function parseAuditJson(stdout) {

@@ -261,7 +261,7 @@ jobs:
 
       - name: Dependency audit and version gates
         if: ${{ (needs.changes.outputs.deps == 'true' && needs.changes.outputs.release_meta_only != 'true') || (github.event_name == 'workflow_dispatch' && inputs.release_validation) }}
-        run: npm run security:audit && npm run security:link-preview
+        run: npm run security:audit && npm run security:audit:full && npm run security:link-preview
 
   build:
     name: Lint, typecheck, build
