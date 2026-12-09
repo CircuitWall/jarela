@@ -17,6 +17,32 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.16.0
+
+From 3.15.0 · 2026-12-09
+
+### Tools
+
+No tool description or schema changes.
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- fix(ci): run one full audit in ci and the release gate
+- fix(deps): bump node-gyp to 13.2 and tar to 8.1
+- fix(tests): pin the clock in the measured-speed test
+- fix(bridges): keep flushed batches from expiring in the queue
+- docs(bridges): update webhook reply-target guidance for batching
+- feat(bridges): add per-route inbound message batching
+- fix(bridges): refresh the whatsapp pairing qr after a scan
+- docs(cos): add a bounded design-discussion phase
+- fix(tools): keep the langchain auth resolver synchronous
+- feat(settings): add advanced settings to the main menu
+- feat(settings): add an advanced tab group marker
+
 ## 3.15.0
 
 From 3.14.1 · 2026-12-07

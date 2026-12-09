@@ -10625,6 +10625,27 @@
           "required_removed": []
         }
       ]
+    },
+    {
+      "version": "3.16.0",
+      "previous_version": "3.15.0",
+      "date": "2026-12-09",
+      "hints": [],
+      "commits": [
+        "fix(ci): run one full audit in ci and the release gate",
+        "fix(deps): bump node-gyp to 13.2 and tar to 8.1",
+        "fix(tests): pin the clock in the measured-speed test",
+        "fix(bridges): keep flushed batches from expiring in the queue",
+        "docs(bridges): update webhook reply-target guidance for batching",
+        "feat(bridges): add per-route inbound message batching",
+        "fix(bridges): refresh the whatsapp pairing qr after a scan",
+        "docs(cos): add a bounded design-discussion phase",
+        "fix(tools): keep the langchain auth resolver synchronous",
+        "feat(settings): add advanced settings to the main menu",
+        "feat(settings): add an advanced tab group marker"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
