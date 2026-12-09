@@ -269,7 +269,7 @@ async function flushBridgeBatchGroup(group: BridgeBatchGroupIdentity): Promise<v
     return;
   }
   scheduler.retries.delete(key);
-  await runInboundTurn(adapter, route, mergeBridgeBatchMessages(rows));
+  await runInboundTurn(adapter, route, mergeBridgeBatchMessages(rows), { batched: true });
 }
 
 /**
@@ -340,6 +340,7 @@ async function runInboundTurn(
   adapter: BridgeAdapter,
   route: BridgeRouteRow,
   msg: InboundMessage,
+  options: { batched?: boolean } = {},
 ): Promise<void> {
   const target = resolveDispatchTarget(adapter, route);
   if (!target) return;
@@ -404,7 +405,9 @@ async function runInboundTurn(
       history_bridge_key: bridgeConversation.key,
       silent,
       queue_lane: willReply ? "interactive" : "background",
-      queue_expires_at: willReply ? undefined : Date.now() + 5 * 60_000,
+      // A flushed batch was already claimed (its rows are gone) and has waited
+      // out its window; expiring it in the queue would discard every message.
+      queue_expires_at: willReply || options.batched ? undefined : Date.now() + 5 * 60_000,
       on_queue_state: (state) => {
         updateAutomationActivity(activity.msg_id, {
           state: state === "queued" ? "queued" : "checking",
