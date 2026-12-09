@@ -1053,6 +1053,15 @@ conversationally. A delivery without a reply URL sends nothing back. Full
 status table: [docs/api.md](./api.md); design:
 [ADR-0142](./adr/0142-webhook-bridge-replies.md).
 
+**Batching.** A route with `batch_window_ms > 0`
+([ADR-0151](./adr/0151-bridge-route-batching.md)) still accepts deliveries
+normally (the `202`/dedupe contract is unchanged), but one flushed group
+replies once to the **latest** delivery's reply target. Reply targets are held
+in memory and never persisted, so a restart during the window flushes without
+sending a reply. Leave the window off for reply-expecting webhook integrations
+that depend on a per-delivery callback, or when several devices use different
+reply URLs for the same event type.
+
 ### Message content and attachments
 
 Tools and providers exchange message content through `ContentPart` from

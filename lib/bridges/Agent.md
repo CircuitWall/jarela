@@ -121,6 +121,11 @@ coalesce messages themselves.
   rows older than seven days and schedules every persisted group (overdue
   groups fire immediately). Route/bridge deletion cascades to buffered rows in
   the store.
+- Callback-backed routes carry a caveat: the webhook adapter's reply target is
+  per delivery and in-memory (ADR-0142). A batched group replies once to the
+  latest target, and a restart during the window flushes without a reply. Leave
+  `batch_window_ms` at `0` for reply-expecting integrations that depend on a
+  per-delivery callback or use different targets for one event type.
 
 ## Anti-patterns
 
