@@ -5,14 +5,15 @@ import { getAgentConfig } from "@/lib/stores/agent-configs";
 import { errorMessage } from "@/lib/utils/error";
 import { validateBody, errorResponse } from "@/lib/api/responses";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
-import { bridgeRouteToResponse } from "@/lib/api/serializers";
+import { BRIDGE_BATCH_MAX_WINDOW_MS } from "@/lib/bridges/batch-policy";
+import { serializeBridgeRoute } from "./route-support";
 
 interface Params { params: Promise<{ id: string }> }
 
 export async function GET(_req: NextRequest, { params }: Params) {
   const { id } = await params;
   if (!getBridge(id)) return errorResponse(NOT_FOUND_ERRORS.LEGACY, 404);
-  return NextResponse.json(listRoutes(id).map(bridgeRouteToResponse));
+  return NextResponse.json(listRoutes(id).map((row) => serializeBridgeRoute(row)));
 }
 
 const RouteJidSchema = z.union([z.literal("*"), z.string().trim().min(3)]);
@@ -23,6 +24,7 @@ const CreateSchema = z.object({
   label: z.string().trim().max(120).optional().nullable(),
   silent_mode: z.boolean().optional(),
   respond_to: z.enum(["user", "counterpart", "device"]).optional(),
+  batch_window_ms: z.number().int().min(0).max(BRIDGE_BATCH_MAX_WINDOW_MS).optional(),
 });
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -41,8 +43,9 @@ export async function POST(req: NextRequest, { params }: Params) {
       label: parsed.label ?? null,
       silent_mode: parsed.silent_mode ?? false,
       respond_to: parsed.respond_to,
+      batch_window_ms: parsed.batch_window_ms,
     });
-    return NextResponse.json(bridgeRouteToResponse(row), { status: 201 });
+    return NextResponse.json(serializeBridgeRoute(row), { status: 201 });
   } catch (err) {
     if (/UNIQUE/.test(errorMessage(err))) return errorResponse("That chat is already routed.", 409);
     throw err;

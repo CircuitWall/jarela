@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { withDbTransaction } from "@/lib/db/transaction";
+import { deleteBridgeBatchesForBridge, deleteBridgeBatchesForRoute } from "./bridge-batches";
 import { queryAll, queryOne, runSql } from "./sql";
 
 export type BridgeKind = string;
@@ -28,6 +29,7 @@ export interface BridgeRouteRow {
   label: string | null;
   silent_mode: number;
   respond_to: "user" | "counterpart" | "device";
+  batch_window_ms: number;
   last_seen_ts: number | null;
   created_at: string;
   updated_at: string;
@@ -96,6 +98,7 @@ export function updateBridge(
 
 export function deleteBridge(id: string): boolean {
   return withDbTransaction(() => {
+    deleteBridgeBatchesForBridge(id);
     runSql("DELETE FROM bridge_routes WHERE bridge_id=?", id);
     runSql("DELETE FROM bridge_ignores WHERE bridge_id=?", id);
     return runSql("DELETE FROM bridges WHERE id=?", id) > 0;
@@ -121,25 +124,27 @@ export function createRoute(input: {
   label?: string | null;
   silent_mode?: boolean;
   respond_to?: "user" | "counterpart" | "device";
+  batch_window_ms?: number;
 }): BridgeRouteRow {
   const id = randomUUID();
   const t = now();
   const silent = input.silent_mode ? 1 : 0;
   const respondTo = input.respond_to ?? "counterpart";
+  const batchWindowMs = input.batch_window_ms ?? 0;
   runSql(
-    `INSERT INTO bridge_routes (id, bridge_id, remote_jid, agent_id, label, silent_mode, respond_to, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    id, input.bridge_id, input.remote_jid, input.agent_id, input.label ?? null, silent, respondTo, t, t,
+    `INSERT INTO bridge_routes (id, bridge_id, remote_jid, agent_id, label, silent_mode, respond_to, batch_window_ms, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id, input.bridge_id, input.remote_jid, input.agent_id, input.label ?? null, silent, respondTo, batchWindowMs, t, t,
   );
   return {
     id, bridge_id: input.bridge_id, remote_jid: input.remote_jid, agent_id: input.agent_id, label: input.label ?? null,
-    silent_mode: silent, respond_to: respondTo, last_seen_ts: null, created_at: t, updated_at: t,
+    silent_mode: silent, respond_to: respondTo, batch_window_ms: batchWindowMs, last_seen_ts: null, created_at: t, updated_at: t,
   };
 }
 
 export function updateRoute(
   id: string,
-  patch: Partial<Pick<BridgeRouteRow, "remote_jid" | "agent_id" | "label" | "respond_to">> & { silent_mode?: boolean },
+  patch: Partial<Pick<BridgeRouteRow, "remote_jid" | "agent_id" | "label" | "respond_to" | "batch_window_ms">> & { silent_mode?: boolean },
 ): BridgeRouteRow | null {
   const existing = getRoute(id);
   if (!existing) return null;
@@ -150,15 +155,22 @@ export function updateRoute(
     label: patch.label !== undefined ? patch.label : existing.label,
     silent_mode: patch.silent_mode !== undefined ? (patch.silent_mode ? 1 : 0) : existing.silent_mode,
     respond_to: patch.respond_to ?? existing.respond_to,
+    batch_window_ms: patch.batch_window_ms ?? existing.batch_window_ms,
     updated_at: now(),
   };
-  runSql("UPDATE bridge_routes SET remote_jid=?, agent_id=?, label=?, silent_mode=?, respond_to=?, updated_at=? WHERE id=?",
-    merged.remote_jid, merged.agent_id, merged.label, merged.silent_mode, merged.respond_to, merged.updated_at, id);
+  runSql(
+    "UPDATE bridge_routes SET remote_jid=?, agent_id=?, label=?, silent_mode=?, respond_to=?, batch_window_ms=?, updated_at=? WHERE id=?",
+    merged.remote_jid, merged.agent_id, merged.label, merged.silent_mode, merged.respond_to, merged.batch_window_ms,
+    merged.updated_at, id,
+  );
   return merged;
 }
 
 export function deleteRoute(id: string): boolean {
-  return runSql("DELETE FROM bridge_routes WHERE id=?", id) > 0;
+  return withDbTransaction(() => {
+    deleteBridgeBatchesForRoute(id);
+    return runSql("DELETE FROM bridge_routes WHERE id=?", id) > 0;
+  });
 }
 
 export function bumpRouteLastSeenTs(bridgeId: string, remoteJid: string, ts: number): void {

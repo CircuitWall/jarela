@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Bridge, BridgeModuleInfo, BridgeRoute } from "@/api/types";
+import type { Bridge, BridgeBatchGroup, BridgeModuleInfo, BridgeRoute } from "@/api/types";
 import { BridgeEditor } from "./BridgeEditor";
 
 const mocks = vi.hoisted(() => ({
   status: vi.fn(), pair: vi.fn(), chats: vi.fn(), lookup: vi.fn(),
   agents: vi.fn(), models: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(),
   addIgnore: vi.fn(), removeIgnore: vi.fn(), patch: vi.fn(), toggle: vi.fn(),
-  rename: vi.fn(), confirm: vi.fn(), toast: vi.fn(), routes: vi.fn(),
+  rename: vi.fn(), confirm: vi.fn(), toast: vi.fn(), routes: vi.fn(), batches: vi.fn(),
 }));
 vi.mock("@/api/client", () => ({
   api: {
@@ -19,6 +19,7 @@ vi.mock("@/api/client", () => ({
 vi.mock("@/hooks/useBridges", () => ({
   useBridgeRoutes: () => ({ routes: mocks.routes(), create: mocks.create, update: mocks.update, remove: mocks.remove }),
   useBridgeIgnores: () => ({ ignores: [], add: mocks.addIgnore, remove: mocks.removeIgnore }),
+  useBridgeBatches: () => ({ groups: mocks.batches(), refresh: vi.fn() }),
 }));
 vi.mock("@/lib/ui/confirm", () => ({ confirmAction: mocks.confirm }));
 vi.mock("@/lib/ui/error-report", () => ({ pushErrorToast: mocks.toast }));
@@ -44,9 +45,26 @@ const existingRoute: BridgeRoute = {
   label: null,
   silent_mode: false,
   respond_to: "counterpart",
+  batch_window_ms: 0,
+  batch_cap_tokens: 8000,
   created_at: "",
   updated_at: "",
 };
+
+function pendingBatch(overrides: Partial<BridgeBatchGroup> = {}): BridgeBatchGroup {
+  return {
+    bridge_id: bridge.id,
+    route_id: existingRoute.id,
+    remote_jid: existingRoute.remote_jid,
+    sender_name: "Synthetic sender",
+    count: 1,
+    chars: 40,
+    estimated_tokens: 10,
+    first_received_at: "2026-12-09T14:00:00.000Z",
+    flush_at: "2026-12-09T14:30:00.000Z",
+    ...overrides,
+  };
+}
 
 function renderEditor() {
   return render(<BridgeEditor bridge={bridge} module={moduleInfo} onBack={vi.fn()}
@@ -76,6 +94,7 @@ beforeEach(() => {
   mocks.agents.mockResolvedValue([{ id: "agent-1", name: "Synthetic listener", model_config_name: null }]);
   mocks.models.mockResolvedValue([]);
   mocks.routes.mockReturnValue([]);
+  mocks.batches.mockReturnValue([]);
   mocks.confirm.mockResolvedValue(true);
   mocks.pair.mockResolvedValue({});
   mocks.patch.mockResolvedValue({});
@@ -294,4 +313,75 @@ it("replaces the selection for chat channels", async () => {
     // The label is only auto-filled once; switching chats keeps the first name.
     label: "Chat A",
   }));
+});
+
+it("shows the batch window control off with per-message copy", async () => {
+  mocks.routes.mockReturnValue([existingRoute]);
+  renderEditor();
+  expect(await screen.findByText("synthetic-existing-chat")).toBeTruthy();
+
+  const batchWindow = screen.getByRole("combobox", { name: "Batch window" });
+  expect(batchWindow).toHaveProperty("value", "0");
+  expect(within(batchWindow).getByRole("option", { name: "Off" })).toBeTruthy();
+  expect(screen.getByText(/every message runs its own agent turn/i)).toBeTruthy();
+  expect(screen.queryByText("Nothing held right now.")).toBeNull();
+});
+
+it("persists the selected batch window through the route update", async () => {
+  mocks.routes.mockReturnValue([existingRoute]);
+  renderEditor();
+  const batchWindow = await screen.findByRole("combobox", { name: "Batch window" });
+
+  fireEvent.change(batchWindow, { target: { value: "3600000" } });
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(
+    existingRoute.id,
+    { batch_window_ms: 3_600_000 },
+  ));
+  expect(screen.queryByText("Nothing held right now.")).toBeNull();
+});
+
+it("explains the benefit, delay, and derived cap for an enabled window", async () => {
+  mocks.routes.mockReturnValue([{ ...existingRoute, batch_window_ms: 3_600_000 }]);
+  renderEditor();
+  const batchWindow = await screen.findByRole("combobox", { name: "Batch window" });
+  expect(batchWindow).toHaveProperty("value", "3600000");
+
+  const copy = screen.getByText(/each sender's messages are held and answered once per window/i);
+  expect(copy.textContent).toContain("Fewer agent turns");
+  expect(copy.textContent).toContain("Replies arrive up to the window late.");
+  // The cap is rendered through toLocaleString(), so derive the expected grouping the same way.
+  expect(copy.textContent).toContain(
+    `Capped at ≈${(8000).toLocaleString()} tokens per sender batch`,
+  );
+  expect(screen.getByText("Nothing held right now.")).toBeTruthy();
+});
+
+it("estimates held messages and the next flush from this route's batches only", async () => {
+  mocks.routes.mockReturnValue([{ ...existingRoute, batch_window_ms: 1_800_000 }]);
+  mocks.batches.mockReturnValue([
+    pendingBatch({ count: 2, estimated_tokens: 400, flush_at: "2026-12-09T15:30:00.000Z" }),
+    pendingBatch({ count: 1, estimated_tokens: 100, flush_at: "2026-12-09T14:05:00.000Z" }),
+    // Another route's group must not change this row's totals or flush time.
+    pendingBatch({ route_id: "route-other", count: 9, estimated_tokens: 9000, flush_at: "2026-12-09T13:00:00.000Z" }),
+  ]);
+  renderEditor();
+  const flush = new Date("2026-12-09T14:05:00.000Z")
+    .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  expect(await screen.findByText(
+    `Holding 3 message(s) from 2 sender batch(es) ≈ 500 tokens · next flush ${flush}`,
+  )).toBeTruthy();
+  expect(screen.queryByText("Nothing held right now.")).toBeNull();
+});
+
+it("preserves a stored window that is not a preset as a custom option", async () => {
+  mocks.routes.mockReturnValue([{ ...existingRoute, batch_window_ms: 90_000 }]);
+  renderEditor();
+  const batchWindow = await screen.findByRole("combobox", { name: "Batch window" });
+  expect(batchWindow).toHaveProperty("value", "90000");
+  expect(within(batchWindow).getByRole("option", { name: "Custom (1 minute 30 seconds)" })).toBeTruthy();
+  const copy = screen.getByText(/each sender's messages are held and answered once per window/i);
+  expect(copy.textContent).toContain(
+    `Capped at ≈${(8000).toLocaleString()} tokens per sender batch`,
+  );
 });

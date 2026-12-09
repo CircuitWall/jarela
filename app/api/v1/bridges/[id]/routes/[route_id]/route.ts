@@ -5,7 +5,8 @@ import { getAgentConfig } from "@/lib/stores/agent-configs";
 import { errorMessage } from "@/lib/utils/error";
 import { errorResponse } from "@/lib/api/responses";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
-import { bridgeRouteToResponse } from "@/lib/api/serializers";
+import { BRIDGE_BATCH_MAX_WINDOW_MS } from "@/lib/bridges/batch-policy";
+import { serializeBridgeRoute } from "../route-support";
 
 interface Params { params: Promise<{ id: string; route_id: string }> }
 
@@ -17,6 +18,7 @@ const PatchSchema = z.object({
   label: z.string().trim().max(120).nullable().optional(),
   silent_mode: z.boolean().optional(),
   respond_to: z.enum(["user", "counterpart", "device"]).optional(),
+  batch_window_ms: z.number().int().min(0).max(BRIDGE_BATCH_MAX_WINDOW_MS).optional(),
 });
 
 export async function PATCH(req: NextRequest, { params }: Params) {
@@ -32,7 +34,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   try {
     const updated = updateRoute(route_id, parsed.data);
     if (!updated) return errorResponse("update failed", 500);
-    return NextResponse.json(bridgeRouteToResponse(updated));
+    return NextResponse.json(serializeBridgeRoute(updated));
   } catch (err) {
     if (/UNIQUE/.test(errorMessage(err))) return errorResponse("That chat is already routed.", 409);
     throw err;

@@ -1,8 +1,9 @@
 "use client";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api/client";
 import type {
   Bridge,
+  BridgeBatchGroup,
   BridgeIn,
   BridgePatch,
   BridgeRoute,
@@ -95,4 +96,65 @@ export function useBridgeIgnores(bridge_id: string | null) {
   }, [bridge_id, setIgnores]);
 
   return unified({ ignores, loading, error }, { refresh, add, remove });
+}
+
+/**
+ * Live pending-batch summaries for one bridge. Fetches immediately, then polls
+ * every `intervalMs`; a null bridge disables polling and returns no groups.
+ * A failed background poll keeps the last known groups, and late responses for
+ * a previous bridge (or after unmount) are dropped.
+ */
+export function useBridgeBatches(bridge_id: string | null, intervalMs = 5_000) {
+  const [groups, setGroups] = useState<BridgeBatchGroup[]>([]);
+  const bridgeRef = useRef(bridge_id);
+  const requestIdRef = useRef(0);
+  // Latest bridge for `refresh`, which must stay identity-stable across changes.
+  bridgeRef.current = bridge_id;
+
+  const load = useCallback(async () => {
+    const id = bridgeRef.current;
+    if (!id) {
+      requestIdRef.current += 1;
+      setGroups((previous) => (previous.length === 0 ? previous : []));
+      return;
+    }
+    const requestId = ++requestIdRef.current;
+    try {
+      const response = await api.bridges.batches.list(id);
+      if (requestId === requestIdRef.current && bridgeRef.current === id) {
+        setGroups(response.groups);
+      }
+    } catch {
+      // Background polling: retain the last known groups and retry on the next tick.
+    }
+  }, []);
+
+  const refresh = useCallback(() => load(), [load]);
+
+  useEffect(() => {
+    if (!bridge_id) {
+      requestIdRef.current += 1;
+      setGroups((previous) => (previous.length === 0 ? previous : []));
+      return;
+    }
+    let polling = false;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        await refresh();
+      } finally {
+        polling = false;
+      }
+    };
+    void poll();
+    const timer = setInterval(() => { void poll(); }, intervalMs);
+    return () => {
+      clearInterval(timer);
+      // Any response still in flight for this bridge must not update state.
+      requestIdRef.current += 1;
+    };
+  }, [bridge_id, intervalMs, refresh]);
+
+  return { groups, refresh };
 }

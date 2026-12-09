@@ -90,6 +90,38 @@ every later QR with the live secret and registers its own listener only when
 Baileys has not. Remove the shim once a Baileys release handles the
 notification (detected by `listenerCount` on the raw socket).
 
+### 6. Route-owned batching (ADR-0151)
+
+A route may hold a sender's chat lines for a fixed window and run one turn
+instead of one turn per message. The setting is `bridge_routes.batch_window_ms`
+(`0` disables, API maximum [BRIDGE_BATCH_MAX_WINDOW_MS](./batch-policy.ts)).
+Batching is dispatcher-owned and persisted; adapters must never buffer or
+coalesce messages themselves.
+
+- [dispatcher.ts](./dispatcher.ts) resolves the route once in
+  `handleInboundMessage`. When `route.batch_window_ms > 0` and the message is a
+  chat line (`!msg.event`), it enqueues into `bridge_batch_messages` via
+  [lib/stores/bridge-batches.ts](../stores/bridge-batches.ts) and returns.
+  Platform event messages (group profile/participant updates) bypass batching.
+  A failed enqueue logs and falls through to the immediate turn so a message
+  is never lost.
+- Groups are keyed by bridge, chat, sender identity, and role
+  (`batch_key = "<sender>\u0000<role>"`). The window is fixed from the first
+  buffered message. Caps split groups rather than truncating: 200 messages and
+  `bridgeBatchMaxChars(model)`, derived by [batch-policy.ts](./batch-policy.ts)
+  from the route agent's runnable model input budget (`min(8,000 tokens, half
+  the input budget)`, four characters per token, floor 512 tokens).
+- Flush claims the group by deleting its rows first (at-most-once), re-resolves
+  the route, merges texts with a blank line and concatenates attachments, then
+  runs one normal turn. A group whose bridge is missing/disabled or whose
+  route/agent was removed is deleted and logged. An enabled bridge with no
+  registered adapter retries every 60 s (bounded) and keeps its rows.
+- [runtime.ts](./runtime.ts) registers adapters on wire and unregisters them on
+  stop; after `adapter.start()` it calls `resumeBridgeBatches`, which prunes
+  rows older than seven days and schedules every persisted group (overdue
+  groups fire immediately). Route/bridge deletion cascades to buffered rows in
+  the store.
+
 ## Anti-patterns
 
 - Throwing out of an adapter event callback; it can tear down the platform
@@ -99,6 +131,8 @@ notification (detected by `listenerCount` on the raw socket).
 - Adding a channel-specific branch to [dispatcher.ts](./dispatcher.ts) or
   [runtime.ts](./runtime.ts) instead of a module.
 - Bypassing `findRoute`, `silent_mode`, or the ignore list from a new send path.
+- Buffering or coalescing inbound messages inside an adapter; route-scoped
+  batching belongs to the dispatcher (ADR-0151).
 - Unbounded dedupe rings or chat caches.
 
 ## Testing
@@ -107,7 +141,13 @@ Adapter tests drive the real adapter with mocked platform modules and assert
 status transitions, inbound mapping, dedupe, route filtering, and chat listing.
 Route tests mock the store and runtime and assert the HTTP contract (status
 codes and body). Registry tests assert module metadata is serializable and kinds
-resolve. Run focused bridge tests with `--pool=vmForks` on Windows.
+resolve. Dispatcher tests use fake timers and mocked stores:
+[dispatcher.test.ts](./dispatcher.test.ts) covers the immediate turn path and
+[dispatcher.batch.test.ts](./dispatcher.batch.test.ts) covers enqueue fields,
+fixed-window flush and merge, claim-before-run, drop/retry rules, resume, event
+bypass, and sender-key grouping. [batch-policy.test.ts](./batch-policy.test.ts)
+covers the token/character caps. Run focused bridge tests with
+`--pool=vmForks` on Windows.
 
 ## Review checks
 
@@ -120,6 +160,9 @@ resolve. Run focused bridge tests with `--pool=vmForks` on Windows.
 - [ ] Every inbound message has a bounded `message_id` dedupe path.
 - [ ] Routing goes through `resolveRoute`; ignores and `silent_mode` are
       honored.
+- [ ] Batching stays dispatcher-owned: adapters deliver one message at a time,
+      platform events bypass it, flush claims rows before running, and
+      drop/retry rules match ADR-0151.
 - [ ] Adapter callbacks cannot throw into the platform event loop.
 - [ ] Callback-backed adapters validate reply URLs at the boundary, keep
       targets in memory, and never persist, log, or prompt them.

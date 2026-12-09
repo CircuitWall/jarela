@@ -207,14 +207,14 @@ describe("bridgeToResponse", () => {
 describe("bridgeRouteToResponse", () => {
   const row: BridgeRouteRow = {
     id: "route", bridge_id: "bridge", remote_jid: "*", agent_id: "agent", label: null,
-    silent_mode: 1, respond_to: "counterpart", last_seen_ts: 123,
+    silent_mode: 1, respond_to: "counterpart", batch_window_ms: 0, last_seen_ts: 123,
     created_at: "2026-10-31T00:00:00Z", updated_at: "2026-10-31T01:00:00Z",
   };
 
   it("preserves the complete public shape without exposing the catch-up watermark", () => {
     expect(bridgeRouteToResponse(row)).toEqual({
       id: row.id, bridge_id: row.bridge_id, remote_jid: row.remote_jid, agent_id: row.agent_id,
-      label: null, silent_mode: true, respond_to: "counterpart",
+      label: null, silent_mode: true, respond_to: "counterpart", batch_window_ms: 0,
       created_at: row.created_at, updated_at: row.updated_at,
     });
   });
