@@ -38,10 +38,12 @@ const WORKER_PATH_ENV = "JARELA_LOCAL_EMBEDDING_WORKER_PATH";
 const WORKER_PACKAGE_NAME = "@huggingface/transformers";
 const WORKER_CAPABILITY = "Local embeddings";
 const WORKER_REQUEST_TIMEOUT_MS = 5 * 60_000;
+let requestTimeoutMs = WORKER_REQUEST_TIMEOUT_MS;
 // A crashed worker (bad install, OOM, unloadable module) must not respawn on
 // every embedding call; back off briefly, then let the next call try again.
 const WORKER_FAILURE_COOLDOWN_MS = 60_000;
 const LOG_TAG = "[embeddings]";
+const STOPPED_MESSAGE = "local inference worker stopped";
 
 export type LocalEmbeddingTask = "query" | "passage";
 
@@ -71,6 +73,8 @@ interface LocalInferenceWorkerState {
   nextRequestId: number;
   /** Serializes calls so the worker holds at most one in-flight inference. */
   queue: Promise<void>;
+  /** Detached workers that were asked to stop and have not exited yet. */
+  retiring: Map<Worker, Promise<void>>;
   unavailableUntil: number;
   missingFileLogged: boolean;
 }
@@ -95,6 +99,7 @@ function workerState(): LocalInferenceWorkerState {
       pending: new Map(),
       nextRequestId: 0,
       queue: Promise.resolve(),
+      retiring: new Map(),
       unavailableUntil: 0,
       missingFileLogged: false,
     };
@@ -243,7 +248,35 @@ function failWorker(worker: Worker, error: Error): void {
   state.unavailableUntil = Date.now() + WORKER_FAILURE_COOLDOWN_MS;
   rejectPending(state, () => new LocalInferenceWorkerUnavailableError(`local inference worker failed: ${error.message}`));
   worker.removeAllListeners("message");
-  void worker.terminate().catch(() => undefined);
+}
+
+/**
+ * Detach a worker that may still be inside a native ONNX call and let it exit
+ * by itself. Never `worker.terminate()` a busy worker: onnxruntime-node throws
+ * a C++ `Napi::Error` from inside its own catch handler once the isolate is
+ * terminating, which aborts the whole server process (SIGABRT) and forces a
+ * restart that re-locks a PIN-wrapped master key. The worker finishes the batch
+ * in flight, skips the rest, and closes its port (see local-inference-worker.mjs).
+ * Resolves when the thread has exited.
+ */
+function retireWorker(worker: Worker): Promise<void> {
+  const state = workerState();
+  const existing = state.retiring.get(worker);
+  if (existing) return existing;
+  worker.unref();
+  const exited = new Promise<void>((resolve) => {
+    worker.once("exit", () => {
+      state.retiring.delete(worker);
+      resolve();
+    });
+  });
+  state.retiring.set(worker, exited);
+  try {
+    worker.postMessage({ type: "stop" });
+  } catch {
+    // The port already closed; the exit event follows.
+  }
+  return exited;
 }
 
 function workerErrorToError(payload: WorkerErrorPayload): Error {
@@ -299,9 +332,10 @@ function requestWorkerVectors(
   return new Promise<ArrayLike<number>>((resolve, reject) => {
     const timeout = setTimeout(() => {
       if (!state.pending.delete(id)) return;
-      reject(new Error(`local inference worker timed out after ${WORKER_REQUEST_TIMEOUT_MS / 60_000} minutes`));
+      reject(new Error(`local inference worker timed out after ${requestTimeoutMs / 60_000} minutes`));
       failWorker(worker, new Error("local inference worker timed out"));
-    }, WORKER_REQUEST_TIMEOUT_MS);
+      void retireWorker(worker);
+    }, requestTimeoutMs);
     timeout.unref?.();
     state.pending.set(id, { resolve, reject, timeout });
     worker.ref();
@@ -334,6 +368,11 @@ async function embedWithWorker(texts: string[], task: LocalEmbeddingTask): Promi
   if (Date.now() < state.unavailableUntil) {
     throw new LocalInferenceWorkerUnavailableError("local inference worker failed recently");
   }
+  // A retired worker still holds the model and its inference threads; do not
+  // load a second copy beside it. The caller falls back to in-process inference.
+  if (!state.worker && state.retiring.size > 0) {
+    throw new LocalInferenceWorkerUnavailableError("a previous local inference worker is still stopping");
+  }
   // The model root is resolved on the main thread so a missing model still
   // throws the transient ModelNotReadyError and starts the download.
   const worker = state.worker ?? spawnWorker(requireLocalModelRoot());
@@ -364,14 +403,34 @@ export async function embedLocally(texts: string[], task: LocalEmbeddingTask): P
   }
 }
 
-/** @internal — test-only: terminate the worker and reset per-process state. */
-export async function _stopLocalInferenceWorkerForTests(): Promise<void> {
+/**
+ * Stop the inference worker without terminating it: pending requests fail, the
+ * worker finishes the batch in flight and exits. Resolves once every worker
+ * this module started has exited. Called from the server shutdown sequence so
+ * `process.exit()` never tears a thread down in the middle of a native call.
+ */
+export async function stopLocalInferenceWorker(): Promise<void> {
   const state = workerState();
   const worker = state.worker;
   state.worker = null;
+  rejectPending(state, () => new Error(STOPPED_MESSAGE));
+  if (worker) {
+    worker.removeAllListeners("message");
+    void retireWorker(worker);
+  }
+  await Promise.all(state.retiring.values());
+}
+
+/** @internal — test-only: shorten the request timeout (null restores the default). */
+export function _setRequestTimeoutForTests(ms: number | null): void {
+  requestTimeoutMs = ms ?? WORKER_REQUEST_TIMEOUT_MS;
+}
+
+/** @internal — test-only: stop the worker and reset per-process state. */
+export async function _stopLocalInferenceWorkerForTests(): Promise<void> {
+  const state = workerState();
   state.queue = Promise.resolve();
   state.unavailableUntil = 0;
   state.missingFileLogged = false;
-  rejectPending(state, () => new Error("local inference worker stopped for tests"));
-  if (worker) await worker.terminate().catch(() => undefined);
+  await stopLocalInferenceWorker();
 }
