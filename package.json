@@ -86,6 +86,7 @@
     "scripts/release-docs.mjs",
     "scripts/run-workspace-script-if-present.mjs",
     "scripts/check-npm-package.mjs",
+    "scripts/npm-package-rules.mjs",
     "scripts/prune-npm-source-maps.mjs",
     "scripts/install-to-system.sh",
     "scripts/install-to-system.ps1",

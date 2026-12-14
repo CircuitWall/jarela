@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findExcludedStandaloneFiles } from "./npm-package-rules.mjs";
 
 function run(command, args, options = {}) {
   const useCmdForNpm = process.platform === "win32" && command === "npm";
@@ -93,14 +94,7 @@ try {
     throw new Error(`npm tarball is ${pack.size} bytes; maximum supported size is ${maxTarballSize} bytes. Largest entries: ${largestFiles}`);
   }
 
-  const excludedStandaloneFiles = pack.files
-    .map(({ path }) => path)
-    .filter((path) => path.startsWith(".next/standalone/") && (
-      path.endsWith(".map") ||
-      path.endsWith(".wasm") ||
-      path.startsWith(".next/standalone/node_modules/onnxruntime-node/") ||
-      path.startsWith(".next/standalone/node_modules/onnxruntime-web/")
-    ));
+  const excludedStandaloneFiles = findExcludedStandaloneFiles(pack.files.map(({ path }) => path));
   if (excludedStandaloneFiles.length > 0) {
     throw new Error(`npm tarball contains excluded standalone assets: ${excludedStandaloneFiles.join(", ")}`);
   }
