@@ -20,7 +20,7 @@ contract. Application code never calls SQLite directly.
 Application (lib/stores, lib/agents)
   ↓ typed store methods
 Synchronous writer (node:sqlite DatabaseSync)
-  + optional read-only worker pool (@appthreat/sqlite3)
+  + read-only worker pool and maintenance writer (node:sqlite workers, sqlite-worker-pool.ts)
   ↓
 SQLite WAL files under $JARELA_DB_DIR
 ```
@@ -61,8 +61,12 @@ Keep writes and small reads on the synchronous writer. When a read can grow with
 user data (message history, chunks, transcripts), add a separately named
 `...Async` store method that uses `readAppRows` from
 [read-pool.ts](./read-pool.ts); never expose a value-or-Promise union. The pool
-uses four read-only WAL readers — close it with `closeReadPool()` during
-shutdown and isolated tests. Async readers see committed WAL snapshots only;
+uses four read-only WAL readers on `node:sqlite` worker threads — close it with
+`closeReadPool()` during shutdown and isolated tests. **One SQLite build per
+process** ([ADR-0152](../../docs/adr/0152-one-sqlite-build-per-process.md)):
+never open the app database through another SQLite library (an addon or WASM
+build); two copies lose each other's POSIX locks and surface `SQLITE_CORRUPT`.
+A test fails on such an import. Async readers see committed WAL snapshots only;
 read-after-write work stays on the writer.
 
 ### Statements and encryption
