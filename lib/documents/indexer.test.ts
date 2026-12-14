@@ -474,3 +474,145 @@ describe("indexer ingestion denylist", () => {
     expect(isSkippedFileName(name)).toBe(expected);
   });
 });
+
+// ADR-0153: slices saved one by one, and a seven-day retry window for old terminal failures.
+describe("embedding slices and the retry window (ADR-0153)", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const INFRA_ERROR = 'TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string';
+  const EMPTY_TEXT = "cannot embed empty text with the local model";
+  let documentId = "";
+  let chunkNo = 0;
+
+  function seedChunk(text: string, failure?: { agoMs: number; error: string }): string {
+    const id = `slice-chunk-${chunkNo++}`;
+    getDb().prepare(
+      `INSERT INTO document_chunks (id, document_id, chunk_index, text, start_offset, end_offset, embed_failed_at, embed_error)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
+    ).run(
+      id, documentId, chunkNo, text, text.length,
+      failure ? new Date(Date.now() - failure.agoMs).toISOString() : null,
+      failure ? failure.error : null,
+    );
+    return id;
+  }
+
+  function row(id: string): { embedded: boolean; failedAt: string | null; error: string | null } {
+    const r = getDb().prepare("SELECT embedding, embed_failed_at, embed_error FROM document_chunks WHERE id=?")
+      .get(id) as { embedding: unknown; embed_failed_at: string | null; embed_error: string | null };
+    return { embedded: r.embedding !== null, failedAt: r.embed_failed_at, error: r.embed_error };
+  }
+
+  const savedCount = () => Number((getDb().prepare(
+    "SELECT COUNT(*) AS n FROM document_chunks WHERE embedding IS NOT NULL",
+  ).get() as { n: number }).n);
+
+  beforeEach(() => {
+    documentId = "slice-doc";
+    chunkNo = 0;
+    getDb().prepare(
+      `INSERT INTO documents (id, source_id, path, rel_path, mtime_ms, size_bytes, content_hash, last_indexed_at, chunk_count)
+       VALUES (?, ?, ?, ?, 0, 0, 'hash', ?, 0)`,
+    ).run(documentId, sourceId, join(sourceRoot, "slices.txt"), "slices.txt", new Date().toISOString());
+  });
+
+  it("embeds a 250-chunk document in slices of at most 100 and saves each before the next", async () => {
+    for (let i = 0; i < 250; i++) seedChunk(`slice-text-${i}`);
+    const savedAtCall: number[] = [];
+    embedImpl = (texts) => {
+      savedAtCall.push(savedCount());
+      return { vectors: texts.map(() => [0.1]), error: null, failed: 0, terminal: texts.map(() => false) };
+    };
+
+    const result = await backfillSourceEmbeddings(sourceId);
+
+    expect(embedBestEffortSpy.mock.calls.map(([texts]) => texts.length)).toEqual([100, 100, 50]);
+    expect(savedAtCall).toEqual([0, 100, 200]);
+    expect(result).toMatchObject({ chunks: 250, embedded: 250, failed: 0, error: null });
+  });
+
+  it("stops after the first slice that makes no progress (retryable failure) and reports its error", async () => {
+    for (let i = 0; i < 250; i++) seedChunk(`outage-text-${i}`);
+    embedImpl = (texts) => ({
+      vectors: texts.map(() => null), error: "HTTP 503 unavailable", failed: texts.length, terminal: texts.map(() => false),
+    });
+
+    const result = await backfillSourceEmbeddings(sourceId);
+
+    expect(embedBestEffortSpy).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ chunks: 250, embedded: 0, error: "HTTP 503 unavailable" });
+    expect(savedCount()).toBe(0);
+  });
+
+  it("keeps going past a slice made only of terminal content failures", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 250; i++) ids.push(seedChunk(`content-text-${i}`));
+    let call = 0;
+    embedImpl = (texts) => (++call === 1
+      ? { vectors: texts.map(() => null), error: EMPTY_TEXT, failed: texts.length, terminal: texts.map(() => true) }
+      : { vectors: texts.map(() => [0.1]), error: null, failed: 0, terminal: texts.map(() => false) });
+
+    const result = await backfillSourceEmbeddings(sourceId);
+
+    expect(embedBestEffortSpy.mock.calls.map(([texts]) => texts.length)).toEqual([100, 100, 50]);
+    expect(result.embedded).toBe(150);
+    expect(savedCount()).toBe(150);
+    expect(ids.slice(0, 100).every((id) => row(id).failedAt !== null)).toBe(true);
+  });
+
+  it("keeps the progress of earlier slices when a later slice fails", async () => {
+    for (let i = 0; i < 250; i++) seedChunk(`partial-text-${i}`);
+    let call = 0;
+    embedImpl = (texts) => (++call < 2
+      ? { vectors: texts.map(() => [0.1]), error: null, failed: 0, terminal: texts.map(() => false) }
+      : { vectors: texts.map(() => null), error: "network down", failed: texts.length, terminal: texts.map(() => false) });
+
+    const result = await backfillSourceEmbeddings(sourceId);
+
+    expect(embedBestEffortSpy).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ embedded: 100, error: "network down" });
+    expect(savedCount()).toBe(100);
+  });
+
+  it("retries an old terminal failure unless it is recent or the chunk's own", async () => {
+    const oldInfra = seedChunk("old infra failure", { agoMs: 8 * DAY_MS, error: INFRA_ERROR });
+    const oldProvider = seedChunk("old provider failure", { agoMs: 8 * DAY_MS, error: "Visa GenAI (embeddings) 400: no" });
+    const oldNoError = seedChunk("old failure without text", { agoMs: 8 * DAY_MS, error: "" });
+    getDb().prepare("UPDATE document_chunks SET embed_error=NULL WHERE id=?").run(oldNoError);
+    const recent = seedChunk("recent failure", { agoMs: 1 * DAY_MS, error: INFRA_ERROR });
+    const content = seedChunk("   ", { agoMs: 8 * DAY_MS, error: EMPTY_TEXT });
+
+    await backfillSourceEmbeddings(sourceId);
+
+    expect(embedBestEffortSpy).toHaveBeenCalledTimes(1);
+    expect(embedBestEffortSpy.mock.calls[0][0].toSorted()).toEqual(
+      ["old failure without text", "old infra failure", "old provider failure"],
+    );
+    expect(row(recent)).toMatchObject({ embedded: false, error: INFRA_ERROR });
+    expect(row(content)).toMatchObject({ embedded: false, error: EMPTY_TEXT });
+    expect(row(oldInfra).embedded).toBe(true);
+    expect(row(oldProvider).embedded).toBe(true);
+  });
+
+  it("clears the failure columns of a retried chunk that embeds", async () => {
+    const id = seedChunk("healed", { agoMs: 8 * DAY_MS, error: INFRA_ERROR });
+
+    await backfillSourceEmbeddings(sourceId);
+
+    expect(row(id)).toEqual({ embedded: true, failedAt: null, error: null });
+  });
+
+  it("marks a retried chunk that fails terminally again, restarting its wait", async () => {
+    const id = seedChunk("rejected again", { agoMs: 8 * DAY_MS, error: INFRA_ERROR });
+    embedImpl = (texts) => ({
+      vectors: texts.map(() => null), error: "HTTP 400 rejected", failed: texts.length, terminal: texts.map(() => true),
+    });
+
+    await backfillSourceEmbeddings(sourceId);
+    embedBestEffortSpy.mockClear();
+    await backfillSourceEmbeddings(sourceId);
+
+    expect(row(id)).toMatchObject({ embedded: false, error: "HTTP 400 rejected" });
+    expect(Date.now() - Date.parse(row(id).failedAt as string)).toBeLessThan(DAY_MS);
+    expect(embedBestEffortSpy).not.toHaveBeenCalled();
+  });
+});
