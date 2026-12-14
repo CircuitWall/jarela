@@ -116,6 +116,39 @@ describe("embedBestEffort", () => {
     expect(embedSpy).toHaveBeenCalledTimes(1);
   });
 
+  // ADR-0153: a TypeError froze 111,230 chunks because every non-transient failure was terminal.
+  it("does not mark a local infrastructure failure terminal", async () => {
+    setLocalEmbeddingsEnabled(true);
+    const error = Object.assign(
+      new TypeError('The "path" argument must be of type string or an instance of URL'),
+      { code: "ERR_INVALID_ARG_TYPE" },
+    );
+    localEmbedSpy.mockRejectedValue(error);
+
+    const r = await embedBestEffort(["only one"]);
+
+    expect(r.failed).toBe(1);
+    expect(r.terminal).toEqual([false]);
+  });
+
+  it("marks the local model's own content failure terminal", async () => {
+    setLocalEmbeddingsEnabled(true);
+    localEmbedSpy.mockRejectedValue(new Error("cannot embed empty text with the local model"));
+
+    const r = await embedBestEffort(["   "]);
+
+    expect(r.terminal).toEqual([true]);
+  });
+
+  it("does not mark a provider programming error terminal", async () => {
+    embedSpy.mockRejectedValue(new TypeError("Cannot read properties of undefined (reading 'data')"));
+
+    const r = await embedBestEffort(["only one"]);
+
+    expect(r.failed).toBe(1);
+    expect(r.terminal).toEqual([false]);
+  });
+
   it("halves the batch on persistent failure so good inputs survive", async () => {
     embedSpy
       // whole batch of 4 fails:
@@ -573,7 +606,8 @@ describe("message embedding queue", () => {
     setEmbeddingVectorsSignature("old-provider:old-model");
     _resetEmbedCaches();
     setLocalEmbeddingsEnabled(true);
-    localEmbedSpy.mockRejectedValue(new Error("HTTP 401 Unauthorized"));
+    // A terminal local failure is one the model reports about the input itself (ADR-0153).
+    localEmbedSpy.mockRejectedValue(new Error("cannot embed empty text with the local model"));
 
     const { reembedStaleVectors } = await import("./index");
     await reembedStaleVectors();

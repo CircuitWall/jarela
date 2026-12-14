@@ -70,7 +70,12 @@ hook.
 the main thread in batches of four, with a timer-phase yield in the
 tokenize/window/decode preparation loop and a yield between inference batches.
 `embedLocally` uses it when `JARELA_LOCAL_EMBEDDING_WORKER=0`, when no worker
-file resolves, or when the worker fails to start or crashes. The worker-path
+file resolves, or when the worker fails to start or crashes. On the worker path
+`embedLocally` sends at most 32 texts per request, one request per slice in
+order ([ADR-0153](../../docs/adr/0153-embedding-failures-terminal-only-for-content.md);
+about 4 s at the measured 7.3 chunks/s), so the 5-minute timeout detects a
+stalled worker, not a large document. A failure in any slice rejects the whole
+call. The worker-path
 override for tests and packaging is `JARELA_LOCAL_EMBEDDING_WORKER_PATH`. Both
 paths run the same `embedTextsInWorker` and `createFeatureExtractor` exported by
 the worker file; the fallback only adds hooks for its yields and the blocking-work
@@ -112,6 +117,15 @@ its batchmates. It returns one slot per input plus `terminal[]` flags; callers
 persist whichever vectors came back and surface the aggregate error on the source
 row. Missing provider configuration is reported as a non-terminal failure because
 fixing the configuration should let a later pass retry it.
+
+A single-input failure is terminal only when the input is at fault
+([ADR-0153](../../docs/adr/0153-embedding-failures-terminal-only-for-content.md)).
+[failure-class.ts](./failure-class.ts) decides, given whether the error is
+transient and whether the active client is the bundled local one. From the local
+model only its three content messages (empty text, non-finite value, zero
+vector) are terminal. For providers a non-transient failure is terminal except
+programming errors (`TypeError`, `RangeError`, and so on) and Node `ERR_*`
+codes. Never revert to `!isTransient(err)`: one `TypeError` froze 111,230 chunks.
 
 ### 6. Recall and search scoping
 
@@ -166,6 +180,7 @@ test-only seams; production code must not call them.
 | --- | --- |
 | Client resolution, maintenance, queue, recall | [index.ts](./index.ts), [index.test.ts](./index.test.ts) |
 | Bundled local inference | [local.ts](./local.ts), [local.test.ts](./local.test.ts), [local-inference-worker.mjs](./local-inference-worker.mjs), [local-inference-worker.test.ts](./local-inference-worker.test.ts), [local.integration.test.ts](./local.integration.test.ts) |
+| Terminal-failure classification (ADR-0153) | [failure-class.ts](./failure-class.ts), [failure-class.test.ts](./failure-class.test.ts) |
 | Model download/readiness | [local-model.ts](./local-model.ts), [local-model-assets.mjs](./local-model-assets.mjs), [ensure-local.ts](./ensure-local.ts) |
 | Constants and cache | [constants.ts](./constants.ts), [cache.test.ts](./cache.test.ts) |
 | Provider HTTP retry helper | [fetch-with-retry.mjs](./fetch-with-retry.mjs), [fetch-with-retry.test.mjs](./fetch-with-retry.test.mjs) |
@@ -219,8 +234,9 @@ test-only seams; production code must not call them.
 - [ ] Worker failures fall back in-process without respawning or logging on
       every call; a missing runtime still surfaces
       `RuntimePackageUnavailableError` and stays retryable.
-- [ ] Runtime/model-not-ready failures stay retryable; only non-retryable errors
-      are terminal.
+- [ ] Runtime/model-not-ready failures stay retryable; only failures of the
+      input itself are terminal (`failure-class.ts`).
+- [ ] Each worker request carries at most 32 texts.
 - [ ] Every job transition and recovery path has a focused test.
 - [ ] `npx vitest run lib/embeddings --pool=vmForks`, `npx tsc --noEmit`, and
       `npm run lint` pass.

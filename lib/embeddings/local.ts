@@ -38,6 +38,9 @@ const WORKER_PATH_ENV = "JARELA_LOCAL_EMBEDDING_WORKER_PATH";
 const WORKER_PACKAGE_NAME = "@huggingface/transformers";
 const WORKER_CAPABILITY = "Local embeddings";
 const WORKER_REQUEST_TIMEOUT_MS = 5 * 60_000;
+// ADR-0153: measured 7.3 chunks/s, so 32 texts take about 4 s and the per-request timeout
+// detects a stalled worker instead of a large document.
+const WORKER_REQUEST_MAX_TEXTS = 32;
 let requestTimeoutMs = WORKER_REQUEST_TIMEOUT_MS;
 // A crashed worker (bad install, OOM, unloadable module) must not respawn on
 // every embedding call; back off briefly, then let the next call try again.
@@ -375,9 +378,13 @@ async function embedWithWorker(texts: string[], task: LocalEmbeddingTask): Promi
   }
   // The model root is resolved on the main thread so a missing model still
   // throws the transient ModelNotReadyError and starts the download.
-  const worker = state.worker ?? spawnWorker(requireLocalModelRoot());
-  const vectors = await requestWorkerVectors(worker, texts, task);
-  return rowsFromWorkerPayload(vectors, texts.length);
+  const rows: number[][] = [];
+  for (let start = 0; start < texts.length; start += WORKER_REQUEST_MAX_TEXTS) {
+    const slice = texts.slice(start, start + WORKER_REQUEST_MAX_TEXTS);
+    const worker = state.worker ?? spawnWorker(requireLocalModelRoot());
+    rows.push(...rowsFromWorkerPayload(await requestWorkerVectors(worker, slice, task), slice.length));
+  }
+  return rows;
 }
 
 /**
