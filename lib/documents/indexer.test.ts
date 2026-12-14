@@ -575,7 +575,7 @@ describe("embedding slices and the retry window (ADR-0153)", () => {
 
   it("retries an old terminal failure unless it is recent or the chunk's own", async () => {
     const oldInfra = seedChunk("old infra failure", { agoMs: 8 * DAY_MS, error: INFRA_ERROR });
-    const oldProvider = seedChunk("old provider failure", { agoMs: 8 * DAY_MS, error: "Visa GenAI (embeddings) 400: no" });
+    const oldProvider = seedChunk("old provider failure", { agoMs: 8 * DAY_MS, error: "Example Provider (embeddings) 400: no" });
     const oldNoError = seedChunk("old failure without text", { agoMs: 8 * DAY_MS, error: "" });
     getDb().prepare("UPDATE document_chunks SET embed_error=NULL WHERE id=?").run(oldNoError);
     const recent = seedChunk("recent failure", { agoMs: 1 * DAY_MS, error: INFRA_ERROR });
