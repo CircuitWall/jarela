@@ -215,6 +215,45 @@ describe("local inference worker", () => {
     }
   });
 
+  // ADR-0153: one request per slice keeps the 5-minute timeout a stall detector, not a size limit.
+  describe("bounded requests", () => {
+    function postedTextCounts(spy: { mock: { calls: unknown[][] } }): number[] {
+      return spy.mock.calls
+        .map(([message]) => (message as { texts?: string[] }).texts?.length)
+        .filter((count): count is number => typeof count === "number");
+    }
+
+    it("sends at most 32 texts per request and keeps the vectors in order", async () => {
+      process.env.JARELA_LOCAL_EMBEDDING_WORKER = "1";
+      process.env.JARELA_LOCAL_EMBEDDING_WORKER_PATH = workerFile;
+      const post = vi.spyOn(Worker.prototype, "postMessage");
+      const texts = Array.from({ length: 100 }, (_, index) => `passage number ${index} ${"x".repeat(index + 1)}`);
+
+      const vectors = await embedLocally(texts, "passage");
+
+      expectUnitVectors(vectors, 100);
+      expect(postedTextCounts(post)).toEqual([32, 32, 32, 4]);
+      expect(markerText()).not.toMatch(/extract thread=0/);
+      // Order survives slicing: each vector equals the one embedded on its own.
+      for (const index of [0, 31, 32, 63, 64, 99]) {
+        const [alone] = await embedLocally([texts[index]], "passage");
+        expect(vectors[index]).toEqual(alone);
+      }
+    });
+
+    it("rejects the whole call when one slice fails and sends no later slice", async () => {
+      process.env.JARELA_LOCAL_EMBEDDING_WORKER = "1";
+      process.env.JARELA_LOCAL_EMBEDDING_WORKER_PATH = workerFile;
+      const post = vi.spyOn(Worker.prototype, "postMessage");
+      const texts = Array.from({ length: 100 }, (_, index) => `passage number ${index}`);
+      texts[40] = "";
+
+      await expect(embedLocally(texts, "passage")).rejects.toThrow("cannot embed empty text with the local model");
+
+      expect(postedTextCounts(post)).toEqual([32, 32]);
+    });
+  });
+
   it("maps a missing runtime package to RuntimePackageUnavailableError", async () => {
     process.env.JARELA_LOCAL_EMBEDDING_WORKER = "1";
     process.env.JARELA_LOCAL_EMBEDDING_WORKER_PATH = workerFile;

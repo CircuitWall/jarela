@@ -29,6 +29,7 @@ import {
 import { LOCAL_EMBEDDING_MODEL_ID } from "./constants";
 import { embedLocally, type LocalEmbeddingTask } from "./local";
 import { LocalModelNotReadyError } from "./local-model";
+import { isTerminalEmbedFailure } from "./failure-class";
 
 // Sensitive namespaces (ADR-0005) are never surfaced via recall: their
 // values are encrypted at rest, and credentials should not reach agent
@@ -43,6 +44,8 @@ interface EmbeddingClient {
   /** Identifies the model that produced a vector; changes when the model does. */
   signature: string;
   cacheScope?: string;
+  /** True for the bundled local model; failure classification differs (ADR-0153). */
+  local?: boolean;
   embed: (texts: string[]) => Promise<number[][]>;
 }
 
@@ -98,6 +101,7 @@ async function resolveEmbeddingClient(task: LocalEmbeddingTask = "query"): Promi
       modelId: LOCAL_EMBEDDING_MODEL_ID,
       signature: LOCAL_EMBEDDING_MODEL_ID,
       cacheScope: `${LOCAL_EMBEDDING_MODEL_ID}:${task}`,
+      local: true,
       embed: (texts) => embedLocally(texts, task),
     };
   }
@@ -232,7 +236,7 @@ export interface EmbedBestEffortResult {
   failed: number;
   /**
    * Parallel to `vectors`. True at index i means the failure at that index is
-   * non-retryable (a 4xx other than 429 on that specific input) — the caller
+   * non-retryable because the input itself is at fault (ADR-0153) — the caller
    * should stop retrying it rather than resubmitting on every future pass.
    * False for successes and for failures worth retrying later (transient
    * errors, short-response padding, or no provider configured).
@@ -288,7 +292,7 @@ async function embedBestEffortInternal(
     const msg = errorMessage(err);
     if (texts.length === 1) {
       console.warn("[embeddings] failed:", msg);
-      return { vectors: [null], error: msg, failed: 1, terminal: [!isTransient(err)], modelSignature };
+      return { vectors: [null], error: msg, failed: 1, terminal: [isTerminalEmbedFailure(err, { transient: isTransient(err), local: client.local === true })], modelSignature };
     }
     // Halve and recurse: a single oversized input shouldn't poison its
     // batchmates. The two halves run sequentially because the typical
