@@ -54,9 +54,17 @@ and serializes requests so one extractor is never invoked concurrently. The
 main thread checks `requireLocalModelRoot()` before spawning, so a missing
 model still throws the transient `ModelNotReadyError` and starts the download;
 a missing runtime is rebuilt as the real `RuntimePackageUnavailableError` so
-the job queue keeps it retryable. One worker is spawned lazily, unref'd while
-idle, and terminated after a 5-minute request timeout; a crash sets a
-60-second cooldown before the next respawn.
+the job queue keeps it retryable. One worker is spawned lazily and unref'd while
+idle. After a 5-minute request timeout, or at server shutdown, the worker is
+retired, not terminated: the main thread posts `{ type: "stop" }`, the worker
+finishes the batch in flight, skips the rest, and closes its port so the thread
+exits on its own. Never call `worker.terminate()` on it: terminating a thread
+while onnxruntime-node is inside a native call aborts the whole server process
+(SIGABRT from an uncaught `Napi::Error`), which restarts the service and
+re-locks a PIN-wrapped master key. While a retired worker is still exiting no
+second worker is spawned (calls run in-process); a crash sets a 60-second
+cooldown before the next respawn. `stopLocalInferenceWorker()` is the shutdown
+hook.
 
 `embedLocallyInProcess` in [local.ts](./local.ts) is the fallback: it runs on
 the main thread in batches of four, with a timer-phase yield in the

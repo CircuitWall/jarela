@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_EMBEDDING_DIMENSIONS } from "./constants";
 
@@ -24,7 +25,12 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-const { embedLocally, _stopLocalInferenceWorkerForTests } = await import("./local");
+const {
+  embedLocally,
+  stopLocalInferenceWorker,
+  _setRequestTimeoutForTests,
+  _stopLocalInferenceWorkerForTests,
+} = await import("./local");
 const { RuntimePackageUnavailableError } = await import("@/lib/dependencies/runtime-package");
 
 // A deterministic stand-in for @huggingface/transformers: one token per
@@ -67,9 +73,17 @@ function vectorFor(text) {
   return vector;
 }
 
+// While the gate file exists the extractor stays "inside inference", the state
+// in which terminating a worker thread aborts the process under onnxruntime-node.
+const gate = process.env.JARELA_WORKER_TEST_GATE;
+async function waitForGate() {
+  while (gate && fs.existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
 async function pipeline(task, model, options) {
   const extractor = async (texts) => {
     mark("extract");
+    await waitForGate();
     return { tolist: () => texts.map(vectorFor) };
   };
   extractor.tokenizer = tokenizer;
@@ -84,6 +98,7 @@ let markerFile = "";
 let packagesDir = "";
 let emptyPackagesDir = "";
 let brokenWorkerFile = "";
+let gateFile = "";
 
 const savedEnv = {
   worker: process.env.JARELA_LOCAL_EMBEDDING_WORKER,
@@ -118,6 +133,7 @@ beforeAll(() => {
   packagesDir = join(root, "packages");
   emptyPackagesDir = join(root, "empty-packages");
   brokenWorkerFile = join(root, "broken-worker.mjs");
+  gateFile = join(root, "inference.gate");
 
   const packageDir = join(packagesDir, "node_modules", "@huggingface", "transformers");
   mkdirSync(packageDir, { recursive: true });
@@ -142,9 +158,14 @@ beforeEach(async () => {
   // back to whatever happens to be installed in this checkout.
   process.env.JARELA_PACKAGES_DIR = packagesDir;
   process.env.JARELA_WORKER_TEST_MARKER = markerFile;
+  process.env.JARELA_WORKER_TEST_GATE = gateFile;
+  rmSync(gateFile, { force: true });
 });
 
 afterEach(async () => {
+  rmSync(gateFile, { force: true });
+  _setRequestTimeoutForTests(null);
+  vi.restoreAllMocks();
   await _stopLocalInferenceWorkerForTests();
   fsControl.hideWorkerFiles = false;
 });
@@ -157,6 +178,7 @@ afterAll(() => {
   if (savedEnv.packages === undefined) delete process.env.JARELA_PACKAGES_DIR;
   else process.env.JARELA_PACKAGES_DIR = savedEnv.packages;
   delete process.env.JARELA_WORKER_TEST_MARKER;
+  delete process.env.JARELA_WORKER_TEST_GATE;
   try { rmSync(root, { recursive: true, force: true }); } catch { /* Windows may hold the dir */ }
 });
 
@@ -253,5 +275,78 @@ describe("local inference worker", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  // A worker thread that is terminated while onnxruntime-node is inside a
+  // native call aborts the whole server process (Napi::Error thrown from the
+  // addon's own catch handler). These cases pin the cooperative path: the
+  // worker is asked to stop, finishes its current native call, and exits.
+  describe("stopping a busy worker", () => {
+    // ~2,900 characters → seven 500-token windows → two inference batches of four.
+    const multiBatchText = "the local inference worker keeps the server responsive. ".repeat(50);
+
+    async function startBlockedRequest(): Promise<{ request: Promise<number[][]> }> {
+      process.env.JARELA_LOCAL_EMBEDDING_WORKER = "1";
+      process.env.JARELA_LOCAL_EMBEDDING_WORKER_PATH = workerFile;
+      writeFileSync(gateFile, "");
+      const request = embedLocally([multiBatchText], "passage");
+      // Swallow the rejection a stop causes until the test awaits it.
+      request.catch(() => undefined);
+      await vi.waitFor(() => expect(markerText()).toMatch(/extract thread=[1-9]\d*/), { timeout: 10_000 });
+      return { request };
+    }
+
+    function workerExtractCount(): number {
+      return (markerText().match(/extract thread=[1-9]\d*/g) ?? []).length;
+    }
+
+    it("asks an in-flight worker to stop instead of terminating it", async () => {
+      const terminate = vi.spyOn(Worker.prototype, "terminate");
+      const { request } = await startBlockedRequest();
+
+      const stopping = stopLocalInferenceWorker();
+      rmSync(gateFile, { force: true });
+      await stopping;
+
+      await expect(request).rejects.toThrow(/stopped/);
+      expect(terminate).not.toHaveBeenCalled();
+      // The in-flight batch finished; the second batch never started.
+      expect(workerExtractCount()).toBe(1);
+    });
+
+    it("retires a worker whose request timed out without terminating it", async () => {
+      const terminate = vi.spyOn(Worker.prototype, "terminate");
+      _setRequestTimeoutForTests(150);
+      const { request } = await startBlockedRequest();
+
+      // The caller sees the timeout; the worker is still inside its batch.
+      await expect(request).rejects.toThrow(/timed out/);
+      expect(terminate).not.toHaveBeenCalled();
+
+      rmSync(gateFile, { force: true });
+      await stopLocalInferenceWorker();
+
+      expect(terminate).not.toHaveBeenCalled();
+      // The retired worker stopped between batches rather than running the rest.
+      expect(workerExtractCount()).toBe(1);
+    });
+
+    it("serves calls on the main thread while a retired worker is still stopping", async () => {
+      const { request } = await startBlockedRequest();
+      const stopping = stopLocalInferenceWorker();
+      await expect(request).rejects.toThrow(/stopped/);
+
+      // No failure cooldown is involved here: the only thing keeping the next
+      // call off a fresh worker is the retired one still inside its batch.
+      // Loading a second model into another thread would double its memory.
+      const second = embedLocally(["second call"], "passage");
+      await vi.waitFor(() => expect(markerText()).toMatch(/extract thread=0/), { timeout: 10_000 });
+      rmSync(gateFile, { force: true });
+      const secondVectors = await second;
+      await stopping;
+
+      expectUnitVectors(secondVectors, 1);
+      expect(markerText().match(/load thread=[1-9]\d*/g) ?? []).toHaveLength(1);
+    });
   });
 });

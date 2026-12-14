@@ -13,6 +13,8 @@ const state = getOrCreateGlobal<ShutdownState>("__jarela_shutdown", () => ({
 
 const HARD_TIMEOUT_MS = getConfig().shutdownDrainMs;
 const RUN_DRAIN_MS = getConfig().shutdownSettleMs;
+// One ONNX batch is well under this; it only bounds a worker that never returns.
+const EMBEDDING_WORKER_STOP_MS = 3_000;
 
 export function registerShutdownHandlers(): void {
   if (state.registered) return;
@@ -118,6 +120,14 @@ async function runShutdown(): Promise<void> {
     const { waitForDreaming } = await import("@/lib/agents/dreaming");
     await settleWithinBudget(waitForDreaming(), 2_000, undefined);
   });
+
+  // ADR-0093: let the embedding worker finish its batch and exit on its own.
+  // process.exit() would otherwise tear the thread down inside a native ONNX
+  // call, which aborts the process (SIGABRT) instead of exiting cleanly.
+  await step("stopping local embedding worker", async () => {
+    const { stopLocalInferenceWorker } = await import("@/lib/embeddings/local");
+    await settleWithinBudget(stopLocalInferenceWorker(), EMBEDDING_WORKER_STOP_MS, undefined);
+  }, true);
 
   // ADR-0133: the document-index writer worker drains first.
   await step("closing document index maintenance pool", async () => {

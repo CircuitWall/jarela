@@ -22,6 +22,15 @@ Set Transformers.js to use the local model path and disable remote model loading
 > in-process path remains as a fallback when the worker cannot start. Model
 > assets, the on-demand runtime package, and vector semantics are unchanged.
 
+> **Amended 2026-12-14:** the worker is never `terminate()`d. Terminating a
+> thread while onnxruntime-node is inside a native call aborts the whole
+> server process (SIGABRT, `Napi::Error` thrown from the addon's own catch
+> handler), which was restarting the service after every request timeout and
+> shutdown. The main thread now posts a `stop` message; the worker finishes the
+> batch in flight and closes its port. The server shutdown sequence stops it
+> before the database closes. Model assets, the runtime package, and vector
+> semantics are unchanged.
+
 Expose the bundled model as an explicit Documents embedding selection. Keep `Auto` and existing provider selection precedence unchanged. Split long inputs into overlapping tokenizer windows before inference and average window vectors into one normalized vector per indexed chunk.
 
 Store this Documents-only choice separately from the existing app-wide embedding model setting. Selecting Jarela Local must not change the embedding backend used for memory or conversation-message vectors.
