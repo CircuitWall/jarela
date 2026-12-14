@@ -73,10 +73,9 @@ jobs:
         run: npm run release:changeset -- --check
 
       - name: Audit runtime dependency CVEs
-        # Uses the reviewed production gate: the optional
-        # @appthreat/sqlite3 -> node-gyp -> tar source-build fallback is
-        # accepted by scripts/audit-production.mjs; any other high or
-        # critical advisory fails.
+        # Uses the production gate in scripts/audit-production.mjs. Its one
+        # reviewed exception names @appthreat/sqlite3, which is no longer a
+        # dependency, so every high or critical advisory fails.
         run: npm run security:audit
 
       - name: Audit full dependency graph
