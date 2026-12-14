@@ -10646,6 +10646,29 @@
       ],
       "prompts": [],
       "tools": []
+    },
+    {
+      "version": "3.16.1",
+      "previous_version": "3.16.0",
+      "date": "2026-12-14",
+      "hints": [],
+      "commits": [
+        "test(documents): use a generic provider name in the retry fixtures",
+        "test(embeddings): add the recovery integration check and shutdown tests",
+        "fix(documents): allow old embedding failures to retry in slices of 100",
+        "fix(embeddings): keep infrastructure failures retryable, bound requests",
+        "feat(embeddings): add failure classification and the recovery contract",
+        "docs(cos): require the commit subject rules in delegate briefs",
+        "build(deps): remove the unused sqlite addon",
+        "fix(embeddings): prevent worker termination from aborting the server",
+        "fix(db): prevent a second sqlite build from corrupting the app database",
+        "docs(scripts): add npm-package-rules to the scripts guide",
+        "fix(ci): allow baileys-core wasm in the npm package check",
+        "build(deps): Bump the npm group with 13 updates",
+        "build(deps): Bump zensical in /docs in the docs group"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
