@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.1] - 2026-12-14
+
+### Added
+
+- embeddings: Add failure classification and the recovery contract
+
+### Fixed
+
+- ci: Allow baileys-core wasm in the npm package check
+- db: Prevent a second sqlite build from corrupting the app database
+- embeddings: Prevent worker termination from aborting the server
+- embeddings: Keep infrastructure failures retryable, bound requests
+- documents: Allow old embedding failures to retry in slices of 100
+
+### Changed
+
+- deps: Bump zensical in /docs in the docs group
+- deps: Bump the npm group with 13 updates
+- scripts: Add npm-package-rules to the scripts guide
+- deps: Remove the unused sqlite addon
+- cos: Require the commit subject rules in delegate briefs
+- embeddings: Add the recovery integration check and shutdown tests
+- documents: Use a generic provider name in the retry fixtures
+
 ## [3.16.0] - 2026-12-09
 
 ### Added
