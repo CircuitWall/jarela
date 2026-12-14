@@ -104,7 +104,7 @@ describe("chunks frozen by an earlier failure", () => {
     const frozenByBug = seedChunk("frozen by the bug", { agoMs: 8 * DAY_MS, error: URL_BUG });
     const recentBug = seedChunk("failed yesterday", { agoMs: 1 * DAY_MS, error: URL_BUG });
     const emptyText = seedChunk("empty text", { agoMs: 8 * DAY_MS, error: EMPTY_TEXT });
-    const providerFailure = seedChunk("old provider failure", { agoMs: 8 * DAY_MS, error: "Visa GenAI (embeddings) 400: not available" });
+    const providerFailure = seedChunk("old provider failure", { agoMs: 8 * DAY_MS, error: "Example Provider (embeddings) 400: not available" });
     localEmbedSpy.mockImplementation(async (texts: string[]) => texts.map(() => [0.1, 0.2]));
 
     await backfillSourceEmbeddings(sourceId);
