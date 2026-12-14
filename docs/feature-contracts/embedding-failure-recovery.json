@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "feature": "embedding-failure-recovery",
+  "title": "Terminal embedding failures only for content; bounded local requests",
+  "adrRequired": true,
+  "adr": "docs/adr/0153-embedding-failures-terminal-only-for-content.md",
+  "integration": [
+    "npx vitest run lib/documents/embedding-retry.integration.test.ts lib/embeddings/failure-class.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "Only the input's own failures are terminal; a programming error, Node ERR_* code, or any other local-model failure stays retryable.",
+      "evidence": "111,230 of 121,132 frozen chunks in one install carry a single TypeError [ERR_INVALID_ARG_TYPE] message; lib/embeddings/index.ts marked terminal = !isTransient(err).",
+      "owner": "lead"
+    },
+    {
+      "decision": "Frozen chunks heal through a seven-day retry window in listUnembeddedChunks, with no migration and no schema change.",
+      "evidence": "The indexer revisits documents with missing embeddings every tick (indexer.ts around the unchanged-document branch) and caps work at 50 documents per source per tick (MAX_INDEX_PER_TICK_PER_SOURCE).",
+      "owner": "lead"
+    },
+    {
+      "decision": "The local model's content failures are a closed list of exact messages shared with SQL.",
+      "evidence": "The three messages are string literals in lib/embeddings/local-inference-worker.mjs; failure-class.test.ts asserts the worker source contains each one.",
+      "owner": "lead"
+    },
+    {
+      "decision": "embedLocally sends the worker at most 32 texts per request; the 5-minute timeout stays per request as a stall detector.",
+      "evidence": "Measured 7.3 chunks/s on 2,765-character text with the real model; a 2,443-chunk document needs about 335 s against the 300 s budget, so it times out every time.",
+      "owner": "embeddings"
+    },
+    {
+      "decision": "The indexer embeds a document in slices of 100 chunks and saves each slice before the next.",
+      "evidence": "embedChunks held all vectors until the end of a document and wrote them in one transaction, so a restart during a multi-minute document lost all progress; embedding-retry.integration.test.ts asserts 200 saved before the third slice runs.",
+      "owner": "documents"
+    },
+    {
+      "decision": "The retry window is seven days and applies to every non-content terminal failure, including historical provider 4xx rows.",
+      "evidence": "The stored error text is the only signal on historical rows; a weekly single retry per chunk is bounded by the per-tick cap and is cheaper than an irreversible silent exclusion.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The shutdown step added with the worker stop gets a focused test, owned by the lead because lib/lifecycle has no module guide.",
+      "evidence": "lib/lifecycle/shutdown.ts has no tests and the module-review gate reported it as an unguided source.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "lib/embeddings/failure-class.ts",
+    "lib/embeddings/failure-class.test.ts",
+    "lib/documents/embedding-retry.integration.test.ts",
+    "lib/lifecycle/",
+    "docs/adr/0153-embedding-failures-terminal-only-for-content.md",
+    "docs/adr/0093-bundled-local-embeddings.md",
+    "docs/feature-contracts/embedding-failure-recovery.json"
+  ],
+  "modules": [
+    {
+      "id": "embeddings",
+      "guide": "lib/embeddings/Agent.md",
+      "owns": [
+        "lib/embeddings/local.ts",
+        "lib/embeddings/local-inference-worker.mjs",
+        "lib/embeddings/local-inference-worker.test.ts",
+        "lib/embeddings/index.ts",
+        "lib/embeddings/index.test.ts",
+        "lib/embeddings/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "embedLocally",
+          "file": "lib/embeddings/local.ts",
+          "symbol": "embedLocally",
+          "signature": "embedLocally(texts: string[], task: LocalEmbeddingTask): Promise<number[][]>",
+          "semantics": "Accepts any number of texts and returns one vector per text, in order. Each request to the inference worker carries at most 32 texts, so the 5-minute request timeout detects a stalled worker rather than a large input. A failure in any slice rejects the whole call; nothing is returned partially."
+        },
+        {
+          "name": "embedBestEffort",
+          "file": "lib/embeddings/index.ts",
+          "symbol": "embedBestEffort",
+          "signature": "embedBestEffort(texts: string[]): Promise<EmbedBestEffortResult>",
+          "semantics": "terminal[i] is true only when isTerminalEmbedFailure (lib/embeddings/failure-class.ts) says the input itself is at fault; a failure that is transient, a programming error, or from the local model other than its three content messages is never terminal. Vectors, error and failed keep their existing meaning."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/embeddings --pool=vmForks",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "id": "documents",
+      "guide": "lib/documents/Agent.md",
+      "owns": [
+        "lib/documents/indexer.ts",
+        "lib/documents/indexer.test.ts",
+        "lib/documents/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "backfillSourceEmbeddings",
+          "file": "lib/documents/indexer.ts",
+          "symbol": "backfillSourceEmbeddings",
+          "signature": "backfillSourceEmbeddings(sourceId: string): Promise<{ chunks: number; embedded: number; failed: number; error: string | null }>",
+          "semantics": "Embeds a document's missing chunks in slices of at most 100 and saves each slice before starting the next. A chunk is missing when it has no embedding and has not failed terminally, or when it failed terminally more than seven days ago with an error that is not a recognized content failure (isContentFailureMessage). A retried chunk that embeds has embed_failed_at and embed_error cleared."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "embeddings",
+          "name": "embedBestEffort"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/documents --pool=vmForks",
+        "npx tsc --noEmit"
+      ]
+    }
+  ]
+}
