@@ -189,6 +189,13 @@ evidence behind each is in the
 - **Branch name.** Give a name the repo hooks accept. The harness default
   (`worktree-agent-<id>`) fails the pre-commit hook, so delegates rename it by
   hand.
+- **Commit subject.** The commit hook rejects a subject over 72 characters, an
+  uppercase abbreviation such as `API` or `PR`, and a first word outside the
+  `IMPERATIVE_VERBS` list in
+  [scripts/check-git-conventions.mjs](../scripts/check-git-conventions.mjs)
+  (`retry`, `bound` and `stop` are not on it). Put the rule and a few accepted
+  verbs in the brief; the 2026-12-14 embedding-failure-recovery run had three
+  delegate commits rejected for this, each costing a retry.
 - **Blocked paths.** No scripted or bulk edit (sed, codemod, formatter) over a
   path the coding agent's host permission rules block, such as credential or
   secret files. The file walker excludes them up front, and before the first
