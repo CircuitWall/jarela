@@ -79,9 +79,10 @@ the version.
 - Reader connections use a 16 MiB cache each, not the writer's 64 MiB
   (ADR-0124), because four of them share the machine. The pool's pragma
   profile lives in `lib/db/pragmas.ts` with the rest.
-- The `@appthreat/sqlite3` dependency has no importer left. Removing it also
-  touches the lockfile, `next.config.ts`, and the audit exception in
-  `scripts/audit-production.mjs`, so it is a separate change.
+- The `@appthreat/sqlite3` dependency has no importer left and is removed in a
+  follow-up change (lockfile, `next.config.ts` externals and tracing, docs). The
+  reviewed audit exception in `scripts/audit-production.mjs` that names it can no
+  longer match; deleting it is a separate change.
 - Databases damaged earlier by concurrent two-copy writes are not repaired by
   this change.
 

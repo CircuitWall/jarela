@@ -624,12 +624,12 @@ inspection. The initial version does not expose a UI dead-letter replay button.
   generated declarations drift.
 - Dependency advisories gate CI and publication through
   `npm run security:audit`, which runs `npm audit --omit=dev --audit-level=high`.
-  The one reviewed exception is the
-  optional `@appthreat/sqlite3 -> node-gyp -> tar` source-build fallback in
-  [audit-production.mjs](../scripts/audit-production.mjs); any other high or
-  critical advisory fails, and the exception fails closed if the chain stops
-  being optional or gains another dependent; it has been dormant since
-  node-gyp 13.2 moved to the patched tar 8.
+  The one reviewed exception in
+  [audit-production.mjs](../scripts/audit-production.mjs) names the optional
+  `@appthreat/sqlite3 -> node-gyp -> tar` source-build fallback; that package is
+  no longer a dependency ([ADR-0152](adr/0152-one-sqlite-build-per-process.md)),
+  so the exception cannot match and every high or critical advisory fails.
+  Deleting the dead exception and its fixtures is a separate change.
 - `npm run security:audit:full` ([audit-full.mjs](../scripts/audit-full.mjs))
   audits the whole graph, dev dependencies included, at moderate and above. CI
   runs it on dependency changes and on the automated release PR, and the

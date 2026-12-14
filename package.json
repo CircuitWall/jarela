@@ -163,7 +163,6 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.1.0",
-    "@appthreat/sqlite3": "9.1.0",
     "@langchain/cohere": "^1.1.0",
     "@langchain/core": "^1.2.12",
     "@langchain/google-genai": "^2.3.2",

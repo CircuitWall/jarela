@@ -64,7 +64,6 @@ const nextConfig: NextConfig = {
     "bufferutil",
     "utf-8-validate",
     "@napi-rs/keyring",
-    "@appthreat/sqlite3",
     // Copilot SDK loads a native runtime and a platform package; bundling it
     // through webpack breaks both the dynamic import and the runtime lookup.
     "@microsoft/copilot-sdk",
@@ -107,7 +106,6 @@ const nextConfig: NextConfig = {
       // Spawned by path at runtime, so Next's tracer cannot see it.
       "./lib/embeddings/local-inference-worker.mjs",
       "./node_modules/@napi-rs/keyring/**/*",
-      "./node_modules/@appthreat/sqlite3/**/*",
       "./node_modules/@microsoft/copilot-sdk/**/*",
       "./node_modules/@microsoft/copilot-sdk-*/**/*",
       // Transformers.js uses onnxruntime-node in Node; onnxruntime-web is the
