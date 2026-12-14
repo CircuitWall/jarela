@@ -12,6 +12,7 @@ import { readAppRows } from "@/lib/db/read-pool";
 import { withDbTransaction } from "@/lib/db/transaction";
 import { getConfig } from "@/lib/env/config";
 import { embedBestEffort } from "@/lib/embeddings";
+import { CONTENT_FAILURE_MESSAGES, UNRECOGNIZED_FAILURE_RETRY_AFTER_MS } from "@/lib/embeddings/failure-class";
 import {
   listEnabledDocumentSources,
   markSourceScanned,
@@ -167,13 +168,18 @@ function listIndexedDocs(sourceId: string): Promise<IndexedDocRow[]> {
 
 function listUnembeddedChunks(documentId: string): Promise<Array<{ id: string; text: string }>> {
   // Per-document and index-backed, but a large document can hold thousands of
-  // chunks (0.6s measured): keep it off the writer.
+  // chunks (0.6s measured): keep it off the writer. A terminal failure is
+  // retried once after the retry window unless it was the chunk's own (ADR-0153).
+  const cutoff = new Date(Date.now() - UNRECOGNIZED_FAILURE_RETRY_AFTER_MS).toISOString();
+  const marks = CONTENT_FAILURE_MESSAGES.map(() => "?").join(", ");
   return readAppRows<{ id: string; text: string }>(
     `SELECT id, text
      FROM document_chunks
-     WHERE document_id=? AND embedding IS NULL AND embed_failed_at IS NULL
+     WHERE document_id=? AND embedding IS NULL
+       AND (embed_failed_at IS NULL
+         OR (embed_failed_at < ? AND (embed_error IS NULL OR embed_error NOT IN (${marks}))))
      ORDER BY chunk_index ASC`,
-    [documentId],
+    [documentId, cutoff, ...CONTENT_FAILURE_MESSAGES],
   );
 }
 
@@ -212,20 +218,45 @@ export async function backfillSourceEmbeddings(sourceId: string): Promise<{
   return { chunks, embedded, failed: chunks - embedded, error };
 }
 
+// Chunks per embedBestEffort call. Each slice is saved before the next starts, so a restart
+// keeps a long document's progress (ADR-0153).
+const EMBED_SLICE = 100;
+
 /**
  * Embeds chunk texts best-effort (embedBestEffort retries and halves batches
  * internally, so one bad input or a transient 429 doesn't drop the whole
  * set), persists whichever vectors came back, and marks terminal failures so
- * `listUnembeddedChunks` stops resubmitting them on every future tick.
+ * `listUnembeddedChunks` stops resubmitting them on every future tick. Works in
+ * slices of `EMBED_SLICE`; stops at the first slice that made no progress (embedded
+ * none and marked none terminal: an outage or a retryable failure).
  */
 async function embedChunks(chunkIds: string[], texts: string[]): Promise<{ embedded: number; error: string | null }> {
+  let embedded = 0;
+  let error: string | null = null;
+  for (let start = 0; start < chunkIds.length; start += EMBED_SLICE) {
+    const slice = await embedSlice(chunkIds.slice(start, start + EMBED_SLICE), texts.slice(start, start + EMBED_SLICE));
+    embedded += slice.embedded;
+    error ??= slice.error;
+    if (slice.embedded + slice.marked === 0) break;
+  }
+  return { embedded, error };
+}
+
+async function embedSlice(
+  chunkIds: string[],
+  texts: string[],
+): Promise<{ embedded: number; marked: number; error: string | null }> {
   const { vectors, error, terminal, modelSignature } = await embedBestEffort(texts);
   const db = getDb();
-  const updateEmb = db.prepare("UPDATE document_chunks SET embedding=?, embedding_model_signature=? WHERE id=?");
+  // A retried chunk that embeds sheds its earlier failure marks.
+  const updateEmb = db.prepare(
+    "UPDATE document_chunks SET embedding=?, embedding_model_signature=?, embed_failed_at=NULL, embed_error=NULL WHERE id=?",
+  );
   const markFailed = db.prepare("UPDATE document_chunks SET embed_failed_at=?, embed_error=? WHERE id=?");
   const now = new Date().toISOString();
   let embedded = 0;
-  // One transaction per batch: node:sqlite commits synchronously, so a batch
+  let marked = 0;
+  // One transaction per slice: node:sqlite commits synchronously, so a batch
   // of a few thousand separate UPDATEs blocks the event loop for seconds.
   withDbTransaction(() => {
     for (let i = 0; i < chunkIds.length; i++) {
@@ -235,10 +266,11 @@ async function embedChunks(chunkIds: string[], texts: string[]): Promise<{ embed
         embedded++;
       } else if (terminal[i]) {
         markFailed.run(now, error, chunkIds[i]);
+        marked++;
       }
     }
   });
-  return { embedded, error };
+  return { embedded, marked, error };
 }
 
 export async function readTextFile(abs: string): Promise<string | null> {

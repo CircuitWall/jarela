@@ -63,7 +63,17 @@ terminal per-input failures are recorded with `embed_failed_at` and
 `embed_error` so later sweeps stop resubmitting them. Unembedded chunks remain
 searchable by substring until a later backfill or an explicit reindex.
 `backfillDocumentEmbeddings` reads unembedded chunks through the read pool,
-excluding terminal failures. The source row gets a composite error when any
+excluding recent terminal failures ([ADR-0153](../../docs/adr/0153-embedding-failures-terminal-only-for-content.md)).
+Both it and the new-document path embed in slices of `EMBED_SLICE` (100) chunks
+and save each slice in its own transaction before starting the next, so a
+restart keeps the progress of a document that takes minutes; embedding stops at
+the first slice that made no progress (embedded none and marked none terminal: an
+outage or retryable failure) instead of working through the rest, while a slice of
+only content failures still counts as progress. A terminally failed chunk is retried once when its failure is older than
+seven days (`UNRECOGNIZED_FAILURE_RETRY_AFTER_MS`), unless its stored error is
+one of the content messages in `CONTENT_FAILURE_MESSAGES`: those are the chunk's
+own fault and are never retried. A retried chunk that embeds has `embed_failed_at`
+and `embed_error` cleared; one that fails again waits another seven days. The source row gets a composite error when any
 chunk failed, so the Documents panel can surface degraded semantic search.
 Remote items whose content is unchanged are not re-visited for missing vectors
 by the scheduled sync; only the manual reindex route backfills them.
@@ -160,6 +170,9 @@ bounds the source counts shown in the UI and is invalidated by corpus writes.
   and remote documents ([atomic-replace.test.ts](./atomic-replace.test.ts)).
 - Cover terminal versus retryable embed failures, backfill of unembedded chunks,
   and the source-level composite error.
+- Cover the 100-chunk slices (saved before the next starts, stop after a slice
+  that makes no progress, continue past an all-terminal slice) and the seven-day retry window (old non-content failure
+  retried and cleared; recent and content failures left alone).
 - Cover topic exclusion with a matching signature, a mismatched dimension, and a
   missing signature; assert `DocumentExclusionUnavailableError` rather than a hit
   ([search.test.ts](./search.test.ts)).
