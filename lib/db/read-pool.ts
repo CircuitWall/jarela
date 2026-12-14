@@ -1,9 +1,9 @@
-import type sqlite3Type from "@appthreat/sqlite3";
 import { DB_PATH } from "./index";
+import { openSqliteWorkerPool, type SqliteWorkerPool } from "./sqlite-worker-pool";
 
-type SqliteReadPool = Awaited<ReturnType<typeof sqlite3Type.pool>>;
-
-let poolPromise: Promise<SqliteReadPool> | null = null;
+// One pool per database file. Workers run on `node:sqlite`, the same SQLite build as the app
+// connection (ADR-0152).
+const pools = new Map<string, Promise<SqliteWorkerPool>>();
 
 /**
  * Run one read query using worker-owned, read-only SQLite connections.
@@ -16,7 +16,7 @@ export async function readRowsAsync<T extends object = Record<string, unknown>>(
   params: readonly unknown[] = [],
 ): Promise<T[]> {
   const pool = await getReadPool(filename);
-  return await pool.read(sql, [...params]) as unknown as T[];
+  return await pool.read<T>(sql, params);
 }
 
 /**
@@ -32,24 +32,28 @@ export async function readAppRows<T extends object = Record<string, unknown>>(
   return readRowsAsync<T>(DB_PATH, sql, params);
 }
 
-async function getReadPool(filename: string): Promise<SqliteReadPool> {
-  if (!poolPromise) {
-    // Deferred so merely importing this module (every threads.ts caller,
-    // sync or async) doesn't pay for loading the native addon — only the
-    // first actual async read does.
-    poolPromise = import("@appthreat/sqlite3")
-      .then(({ default: sqlite3 }) => sqlite3.pool(filename, { readers: 4, walMode: true }))
-      .catch((error: unknown) => {
-        poolPromise = null;
-        throw error;
-      });
+async function getReadPool(filename: string): Promise<SqliteWorkerPool> {
+  const existing = pools.get(filename);
+  if (existing) {
+    const pool = await existing.catch(() => null);
+    if (pool?.isHealthy()) return pool;
+    // A failed open, or a worker that died, must not poison every later read.
+    if (pools.get(filename) === existing) pools.delete(filename);
   }
-  return poolPromise;
+  const opening = openSqliteWorkerPool(filename, { readers: 4 });
+  pools.set(filename, opening);
+  opening.catch(() => {
+    if (pools.get(filename) === opening) pools.delete(filename);
+  });
+  return opening;
 }
 
 /** Drain and close worker connections during shutdown and isolated tests. */
 export async function closeReadPool(): Promise<void> {
-  const pool = poolPromise;
-  poolPromise = null;
-  if (pool) await (await pool).close();
+  const closing = [...pools.values()];
+  pools.clear();
+  await Promise.all(closing.map(async (opening) => {
+    const pool = await opening.catch(() => null);
+    await pool?.close();
+  }));
 }

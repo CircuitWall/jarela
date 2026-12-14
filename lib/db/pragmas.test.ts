@@ -8,7 +8,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), "jarela-test-pragmas-"));
 process.env.JARELA_DB_DIR = tmpRoot;
 
 const { closeDb, getDb } = await import("@/lib/db");
-const { SQLITE_PRAGMA_PROFILE, applyConnectionPragmas } = await import("./pragmas");
+const { SQLITE_PRAGMA_PROFILE, SQLITE_READER_CACHE_SIZE, applyConnectionPragmas, workerConnectionPragmas } = await import("./pragmas");
 
 afterAll(() => {
   closeDb();
@@ -38,6 +38,37 @@ describe("applyConnectionPragmas", () => {
       expect(db.prepare("PRAGMA journal_size_limit").get()).toEqual({
         journal_size_limit: SQLITE_PRAGMA_PROFILE.journal_size_limit,
       });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("workerConnectionPragmas", () => {
+  function apply(options: { readOnly: boolean }): DatabaseSync {
+    const db = new DatabaseSync(":memory:");
+    for (const statement of workerConnectionPragmas(options)) db.exec(statement);
+    return db;
+  }
+
+  it("gives readers the app busy timeout, a smaller cache, and no writes (ADR-0152)", () => {
+    const db = apply({ readOnly: true });
+    try {
+      expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: SQLITE_PRAGMA_PROFILE.busy_timeout });
+      expect(db.prepare("PRAGMA cache_size").get()).toEqual({ cache_size: SQLITE_READER_CACHE_SIZE });
+      expect(db.prepare("PRAGMA query_only").get()).toEqual({ query_only: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("gives the maintenance writer the app cache and keeps foreign keys enforced", () => {
+    const db = apply({ readOnly: false });
+    try {
+      expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: SQLITE_PRAGMA_PROFILE.busy_timeout });
+      expect(db.prepare("PRAGMA cache_size").get()).toEqual({ cache_size: SQLITE_PRAGMA_PROFILE.cache_size });
+      expect(db.prepare("PRAGMA query_only").get()).toEqual({ query_only: 0 });
+      expect(db.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
     } finally {
       db.close();
     }

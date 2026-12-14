@@ -54,8 +54,9 @@ separate decisions and are not changed here.
    filesystem incrementally. Existing databases keep `auto_vacuum = 0` until an
    explicit compaction.
 6. **Maintenance runs on a dedicated writer worker.** Purges, incremental
-   reclaim, and the one-time compaction use an `@appthreat/sqlite3` pool with a
-   single writer connection (`readers: 0`), so multi-second deletes and VACUUM
+   reclaim, and the one-time compaction use a worker pool with a
+   single writer connection (`readers: 0`; `@appthreat/sqlite3` until
+   [ADR-0152](./0152-one-sqlite-build-per-process.md), now `node:sqlite`), so multi-second deletes and VACUUM
    never run on the synchronous app connection. Incremental reclaim processes
    bounded page batches and yields between them so app writes can interleave.
 7. **Compaction is explicit and warned.** Switching an existing database to

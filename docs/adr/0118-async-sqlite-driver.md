@@ -55,6 +55,10 @@ receives a value or Promise.
   async handling is confined to the store boundary and its direct consumers.
 - Worker lifecycle and native dependency packaging must be validated on
   Windows, macOS, and Linux.
+
+> **Amended 2026-12-14 by [ADR-0152](./0152-one-sqlite-build-per-process.md):** the
+> read-pool workers run on `node:sqlite`, not an addon, so the process holds one
+> SQLite copy. The store contracts above are unchanged.
 - The read pool must close during graceful shutdown and in tests that use it.
 - This does not remove delays caused by synchronous writes or by row
   serialization/copying after a worker read.

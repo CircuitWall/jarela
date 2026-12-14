@@ -4,6 +4,9 @@ Status: **Accepted**
 
 Date: 2026-12-02
 
+Amended by [ADR-0152](./0152-one-sqlite-build-per-process.md): the remaining
+maintenance writer and the read pool also moved to `node:sqlite`.
+
 Related: [ADR-0133](./0133-document-index-lifecycle.md) (document index
 lifecycle; amended here), [ADR-0124](./0124-sqlite-connection-pragmas.md)
 (connection pragmas), issue #1090.

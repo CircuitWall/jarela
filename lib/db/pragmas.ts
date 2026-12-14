@@ -41,3 +41,20 @@ export function applyConnectionPragmas(db: Pick<DatabaseSync, "exec">): void {
   db.exec("PRAGMA journal_size_limit = 33554432");
   db.exec("PRAGMA foreign_keys = ON");
 }
+
+/** Page cache for a pool reader connection; four of them share the machine (ADR-0152). */
+export const SQLITE_READER_CACHE_SIZE = -16_384; // 16 MiB
+
+/**
+ * Statements for a `node:sqlite` worker-pool connection (ADR-0152). The pool runs them verbatim
+ * inside the worker, so the profile stays defined here. Readers are query-only with a smaller
+ * cache; the maintenance writer gets the app cache. `node:sqlite` enforces foreign keys by
+ * default, so nothing is set for them.
+ */
+export function workerConnectionPragmas(options: { readOnly: boolean }): string[] {
+  return [
+    "PRAGMA busy_timeout = 5000",
+    options.readOnly ? "PRAGMA cache_size = -16384" : "PRAGMA cache_size = -65536",
+    ...(options.readOnly ? ["PRAGMA query_only = ON"] : []),
+  ];
+}

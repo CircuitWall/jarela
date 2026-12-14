@@ -56,6 +56,10 @@ The read pool's worker connections keep their driver defaults: the pool API
 `integerMode`. They are read-only, so `synchronous` does not apply to them, and
 raising their page cache needs an upstream option.
 
+> **Amended 2026-12-14 by [ADR-0152](./0152-one-sqlite-build-per-process.md):** the
+> pool workers now run on `node:sqlite` and set `busy_timeout` (5 s) and a 16 MiB
+> `cache_size` themselves, from `workerConnectionPragmas()` in `pragmas.ts`.
+
 ## Consequences
 
 - A process crash loses nothing. A power loss or OS crash can roll back the most

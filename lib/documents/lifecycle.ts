@@ -12,9 +12,9 @@
 
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
-import type sqlite3Type from "@appthreat/sqlite3";
 import { DB_PATH, getDb } from "@/lib/db";
 import { readAppRows } from "@/lib/db/read-pool";
+import { openSqliteWorkerPool, type SqliteWorkerPool } from "@/lib/db/sqlite-worker-pool";
 import { getOrCreateGlobal } from "@/lib/utils/global-state";
 import { errorMessage } from "@/lib/utils/error";
 import {
@@ -33,7 +33,7 @@ import { decodeEmbedding, encodeEmbedding } from "./embedding-codec";
 import { refreshDocumentSourceStats } from "./source-stats-cache";
 import { runVacuumChild, type VacuumChildResult } from "./vacuum-child";
 
-type MaintenancePool = Awaited<ReturnType<typeof sqlite3Type.pool>>;
+type MaintenancePool = SqliteWorkerPool;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECLAIM_BATCH_PAGES = 2_000;
@@ -74,15 +74,10 @@ function emptyStatus(): DocumentIndexMaintenanceStatus {
 
 function maintenancePool(): Promise<MaintenancePool> {
   if (!runtime.pool) {
-    runtime.pool = import("@appthreat/sqlite3")
-      .then(async ({ default: sqlite3 }) => {
-        const pool = await sqlite3.pool(DB_PATH, { readers: 0, walMode: true, busyTimeout: 5000 });
-        // The pool cannot use applyConnectionPragmas (ADR-0124); replicate the
-        // one pragma this connection's deletes depend on. Deletes also list
-        // chunks explicitly, so a lost setting cannot orphan rows.
-        await pool.exec("PRAGMA foreign_keys = ON");
-        return pool;
-      })
+    // A single read-write worker connection on `node:sqlite`, the app connection's own SQLite
+    // build (ADR-0152). Deletes list chunks explicitly, so a lost foreign_keys setting cannot
+    // orphan rows.
+    runtime.pool = openSqliteWorkerPool(DB_PATH, { readers: 0, writer: true })
       .catch((error: unknown) => {
         runtime.pool = null;
         throw error;
@@ -187,14 +182,14 @@ export interface PurgeDisabledSourcesResult {
  */
 async function deleteSourceIndex(sourceId: string): Promise<PurgeSourceIndexResult> {
   const pool = await maintenancePool();
-  const deleted = await pool.transaction(async (tx) => {
-    const chunks = await tx.write(
-      "DELETE FROM document_chunks WHERE document_id IN (SELECT id FROM documents WHERE source_id=?)",
-      [sourceId],
-    );
-    const documents = await tx.write("DELETE FROM documents WHERE source_id=?", [sourceId]);
-    return { documents: Number(documents.changes) || 0, chunks: Number(chunks.changes) || 0 };
-  }, { mode: "immediate" });
+  const [chunks, documents] = await pool.writeBatch([
+    {
+      sql: "DELETE FROM document_chunks WHERE document_id IN (SELECT id FROM documents WHERE source_id=?)",
+      params: [sourceId],
+    },
+    { sql: "DELETE FROM documents WHERE source_id=?", params: [sourceId] },
+  ], { mode: "immediate" });
+  const deleted = { documents: Number(documents.changes) || 0, chunks: Number(chunks.changes) || 0 };
   return { source_id: sourceId, ...deleted };
 }
 
@@ -296,21 +291,17 @@ export async function rewriteLegacyDocumentEmbeddings(opts?: {
       updates.push({ id: String(row.id), blob: encodeEmbedding(vector), before });
     }
     if (updates.length > 0) {
-      result.rewritten += await pool.transaction(async (tx) => {
-        let changed = 0;
-        for (const update of updates) {
-          const written = await tx.write(
-            "UPDATE document_chunks SET embedding=? WHERE id=? AND typeof(embedding)='text'",
-            [update.blob, update.id],
-          );
-          if (Number(written.changes) > 0) {
-            changed += 1;
-            result.bytes_before += update.before;
-            result.bytes_after += update.blob.byteLength;
-          }
+      const written = await pool.writeBatch(updates.map((update) => ({
+        sql: "UPDATE document_chunks SET embedding=? WHERE id=? AND typeof(embedding)='text'",
+        params: [update.blob, update.id],
+      })), { mode: "immediate" });
+      written.forEach((outcome, index) => {
+        if (Number(outcome.changes) > 0) {
+          result.rewritten += 1;
+          result.bytes_before += updates[index].before;
+          result.bytes_after += updates[index].blob.byteLength;
         }
-        return changed;
-      }, { mode: "immediate" });
+      });
     }
     if (rows.length < rowsPerBatch) {
       result.completed = true;
