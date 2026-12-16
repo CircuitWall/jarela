@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "content_type": "application/json",
+  "body": {
+    "status": "ok",
+    "activity": {
+      "active_runs": 0
+    }
+  }
+}

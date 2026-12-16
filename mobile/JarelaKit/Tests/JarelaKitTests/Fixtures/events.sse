@@ -1,0 +1,14 @@
+data: {"type":"run_completed","thread_id":"t-1","agent_id":"assistant","status":"done","preview":"It is 4°C and cloudy.","ts":1700000000001}
+
+data: {"type":"run_completed","thread_id":"t-2","agent_id":"researcher","status":"error","preview":"","ts":1700000000002}
+
+data: {"type":"task_completed","task_id":"task-1","agent_id":"assistant","prompt":"Daily digest","thread_id":"t-1","status":"done","preview":"Digest ready","ts":1700000000003}
+
+data: {"type":"bridge_message_received","bridge_id":"wa-1","remote_jid":"4670000000@s.whatsapp.net","push_name":"Anna","is_group":false,"thread_id":"t-1","agent_id":"assistant","preview":"On my way","ts":1700000000004}
+
+data: {"type":"thread_message_added","thread_id":"t-1","agent_id":"assistant","source":"page_capture","ts":1700000000005}
+
+data: {"type":"health_alert","probe":"atlassian","label":"Atlassian (Jira + Confluence)","category":"integration","status":"auth_failed","error":"token expired","ts":1700000000006}
+
+data: {"type":"activity_update","active_runs":0}
+

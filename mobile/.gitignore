@@ -1,0 +1,22 @@
+# Build output
+build/
+.build/
+DerivedData/
+*.xcarchive
+*.ipa
+
+# Xcode user state (never committed)
+xcuserdata/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.moved-aside
+.swiftpm/
+Package.resolved
+
+# Local signing and secrets
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+.env
+.env.*

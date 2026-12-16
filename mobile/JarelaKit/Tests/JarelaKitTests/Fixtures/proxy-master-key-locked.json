@@ -1,0 +1,8 @@
+{
+  "status": 423,
+  "content_type": "application/json",
+  "body": {
+    "error": "locked",
+    "message": "master key is locked; unlock via splash"
+  }
+}

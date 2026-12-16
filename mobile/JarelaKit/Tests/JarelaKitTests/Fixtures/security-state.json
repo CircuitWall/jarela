@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "content_type": "application/json",
+  "body": {
+    "state": "unlocked",
+    "source": "keyfile",
+    "pin_enabled": false,
+    "screen_locked": false,
+    "idle_timeout_ms": 3600000
+  }
+}

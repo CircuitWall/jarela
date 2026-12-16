@@ -29,6 +29,7 @@ export const GUIDES = [
   { guide: "lib/stores/Agent.md", scope: "lib/stores" },
   { guide: "lib/tools/Agent.md", scope: "lib/tools" },
   { guide: "lib/voice/Agent.md", scope: "lib/voice" },
+  { guide: "mobile/Agent.md", scope: "mobile" },
   { guide: "scripts/Agent.md", scope: "scripts" },
   { guide: "tests/Agent.md", scope: "tests" },
 ];
@@ -40,7 +41,7 @@ export const ARCHITECTURE_DOCS = [
 ];
 
 // Roots searched for undeclared Agent.md files, so a new guide is registered deliberately.
-const MODULE_ROOTS = ["app", "components", "hooks", "lib", "scripts", "tests", "packages", "browser-extension"];
+const MODULE_ROOTS = ["app", "components", "hooks", "lib", "mobile", "scripts", "tests", "packages", "browser-extension"];
 
 const REASONING_EFFORTS = new Set(["low", "medium", "high"]);
 const FILE_EXTENSIONS = /\.(md|json|jsonc|mjs|cjs|js|ts|tsx|jsx|css|scss|html|ya?ml|ps1|sh|cmd|toml)$/i;

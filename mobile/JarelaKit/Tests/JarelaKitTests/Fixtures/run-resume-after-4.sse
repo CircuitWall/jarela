@@ -1,0 +1,12 @@
+id: 11111111-1111-4111-8111-111111111111:5
+data: {"type":"tool_progress","id":"toolu_01","name":"web_search","text":"Searching 3 sources"}
+
+id: 11111111-1111-4111-8111-111111111111:6
+data: {"type":"tool_result","id":"toolu_01","name":"web_search","result":{"hits":3,"top":"SMHI"},"status":"success"}
+
+id: 11111111-1111-4111-8111-111111111111:7
+data: {"type":"text_delta","delta":". It is 4°C and cloudy.\nMultiline: line two."}
+
+id: 11111111-1111-4111-8111-111111111111:8
+data: {"type":"done","message_id":"llm-thread-1700000000000","usage":{"input_tokens":1204,"output_tokens":87,"cache_creation_input_tokens":0,"cache_read_input_tokens":900,"source":"provider"},"provider":"anthropic","model_id":"claude-sonnet","model_config_name":"main","route_decision":null}
+

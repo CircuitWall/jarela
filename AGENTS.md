@@ -136,6 +136,7 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 | Stores | [lib/stores/Agent.md](./lib/stores/Agent.md) |
 | Voice | [lib/voice/Agent.md](./lib/voice/Agent.md) |
 | MCP | [lib/mcp/Agent.md](./lib/mcp/Agent.md) |
+| iOS client | [mobile/Agent.md](./mobile/Agent.md) |
 | Scripts | [scripts/Agent.md](./scripts/Agent.md) |
 | Tests | [tests/Agent.md](./tests/Agent.md) |
 

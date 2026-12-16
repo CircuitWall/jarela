@@ -1,0 +1,5 @@
+{
+  "status": 403,
+  "content_type": "text/plain",
+  "body": "Jarela: identity \"stranger@example.com\" is not on the access list. Ask the host machine's local user to add it from the Profile panel.\n"
+}
