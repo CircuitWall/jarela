@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "feature": "ios-native-client",
+  "title": "Native SwiftUI iOS client over the Tailscale-fronted HTTP API",
+  "adrRequired": true,
+  "adr": "docs/adr/0154-ios-native-client.md",
+  "integration": [
+    "npx vitest run --config mobile/scripts/vitest.capture.config.mts",
+    "swift test --package-path mobile/JarelaKit"
+  ],
+  "decisions": [
+    {
+      "decision": "The client is a pure consumer: no server route, store or proxy change.",
+      "evidence": "proxy.ts allows a whitelisted Tailscale identity, and validateRequestOrigin accepts a mutating request that carries neither Origin nor Sec-Fetch-Site. The capture script runs proxy() against exactly such requests and expects 200; the Swift tests assert the client sends neither header.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Wire fixtures are captured from the real route handlers, not written by hand.",
+      "evidence": "mobile/scripts/capture-fixtures.test.ts drives the run, events, threads, agents, pending-actions, security and proxy handlers against a temporary database and writes mobile/JarelaKit/Tests/JarelaKitTests/Fixtures; the Swift tests decode those bytes. It surfaced drift the docs missed: text_delta/thinking_delta frame names, a 202 body with queue_position instead of started_at, and two error frames with no done on a failed run.",
+      "owner": "mobile"
+    },
+    {
+      "decision": "The three approval routes are consumed while still UI-internal; promotion to @public waits for ADR acceptance.",
+      "evidence": "pending-actions/route.ts and its approve and deny routes carry no @public header and are absent from docs/api.md. Promotion is a contract decision (ADR-0061), so it is listed in the ADR instead of being done here.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Notifications are local, foreground-only; approvals are polled because the bus has no approval-created event.",
+      "evidence": "A free Apple account cannot sign the Push Notifications capability. lib/notifications/bus.ts defines no pending-action event, so the app diffs GET /pending-actions every 30 s (PendingApprovalTracker, tested).",
+      "owner": "mobile"
+    },
+    {
+      "decision": "Approving execute_skill, execute_workflow and authoring_operation is host-only; ask_choice can only be denied.",
+      "evidence": "approve and deny routes call localExecutionGuard, which returns 403 loopback-only for any request with a Tailscale-User-Login header (captured as approve-loopback-only.json). ask_choice approval needs extras the app cannot collect yet.",
+      "owner": "mobile"
+    },
+    {
+      "decision": "The app is free-account safe and ships as an unsigned .ipa as well as an Xcode run target.",
+      "evidence": "No entitlements file or capability exists; make -C mobile ipa builds with CODE_SIGNING_ALLOWED=NO and mobile/scripts/verify-ipa.sh fails on a signature, an embedded profile, entitlements or a simulator build (checked with deliberately bad inputs).",
+      "owner": "mobile"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "README.md",
+    "docs/ARCHITECTURE.md",
+    "docs/adr/0154-ios-native-client.md",
+    "docs/feature-contracts/ios-native-client.json",
+    "scripts/check-agent-docs.mjs"
+  ],
+  "modules": [
+    {
+      "id": "mobile",
+      "guide": "mobile/Agent.md",
+      "owns": ["mobile/"],
+      "provides": [
+        {
+          "name": "JarelaClient",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/JarelaClient.swift",
+          "symbol": "JarelaClient",
+          "semantics": "Typed client for the /api/v1 routes listed in ADR-0154. Every non-2xx answer is mapped to a JarelaError; 404 on abort and 409 no_active_run on steer are returned as values, not thrown."
+        },
+        {
+          "name": "SSEParser",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/SSEParser.swift",
+          "symbol": "SSEParser",
+          "semantics": "Byte-level text/event-stream parser: any chunking, CRLF/CR/LF, comments, multi-line data, persistent last event id, retry field."
+        },
+        {
+          "name": "reconnectingStream",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ReconnectingStream.swift",
+          "symbol": "reconnectingStream",
+          "semantics": "Reconnects on network errors, 5xx and a close without a terminal frame, resuming with Last-Event-ID (runs) or ?since (events); 4xx answers end the stream with the mapped error."
+        },
+        {
+          "name": "ChatController",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ChatController.swift",
+          "symbol": "ChatController",
+          "semantics": "send() returns after the server accepts the message and streams the reply in a background task; a second send while running steers; the saved conversation is reloaded when the turn ends."
+        },
+        {
+          "name": "NotificationPlanner",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/NotificationPlanner.swift",
+          "symbol": "NotificationPlanner",
+          "semantics": "Pure mapping from /events frames and new approvals to local notifications; never includes an approval payload; silent for the conversation on screen."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "swift test --package-path mobile/JarelaKit",
+        "make -C mobile build",
+        "make -C mobile ipa",
+        "node scripts/check-agent-docs.mjs"
+      ]
+    }
+  ]
+}
