@@ -9,10 +9,16 @@ struct AgentListView: View {
         NavigationStack(path: $path) {
             Group {
                 if model.agents.isEmpty {
-                    ContentUnavailableView(
-                        emptyTitle, systemImage: "bubble.left.and.bubble.right",
-                        description: Text(emptyDetail)
-                    )
+                    ContentUnavailableView {
+                        Label {
+                            Text(emptyTitle)
+                        } icon: {
+                            Image("JarelaMark").resizable().frame(width: 72, height: 72)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                        }
+                    } description: {
+                        Text(emptyDetail)
+                    }
                 } else {
                     List(model.agents) { agent in
                         NavigationLink(value: agent) { row(agent) }

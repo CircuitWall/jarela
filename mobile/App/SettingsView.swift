@@ -9,6 +9,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    HStack(spacing: 12) {
+                        Image("JarelaMark").resizable().frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        Text("Jarela").font(.title3.bold())
+                    }
+                }
+                Section {
                     TextField("https://your-mac.your-tailnet.ts.net", text: $address)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
