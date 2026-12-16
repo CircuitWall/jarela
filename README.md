@@ -18,7 +18,9 @@ integrations that the user configures.
 ```mermaid
 flowchart TD
   User --> UI["Local web interface"]
+  User --> IOS["iOS app (mobile/, over Tailscale)"]
   UI --> API["Application API"]
+  IOS --> API
 
   subgraph Jarela["Jarela application"]
     API --> Runtime["Agent runtime"]
@@ -43,6 +45,9 @@ The main architectural boundaries are:
   context, tool policy, and model-provider calls.
 - **Adapters and registries:** providers, tools, MCP servers, and integrations
   connect through explicit extension points.
+- **Native iOS client:** `mobile/` holds a SwiftUI app that consumes the same API
+  over Tailscale. It owns no state and no credentials; see
+  [mobile/README.md](mobile/README.md) and [ADR-0154](docs/adr/0154-ios-native-client.md).
 - **Inbound channels:** bridges (WhatsApp, system events, and webhooks with
   callback replies) route external messages and events to agents through
   explicit per-chat routes.

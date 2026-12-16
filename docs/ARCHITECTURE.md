@@ -52,6 +52,7 @@ C4Container
     System_Ext(pushsources, "Local tools / tailnet services", "POST JSON events to a webhook bridge (ADR-0140)")
     System_Ext(usershell, "User shell rc / Windows User env", "Credential/env source for general subprocess tools; deliberately excluded from checked skill execution")
     System_Ext(browserext, "Jarela Browser Extension", "Chrome MV3 — element picker + agent-driven tab control through scripting, with opt-in CDP for dialogs, trusted input and background capture (ADR-0018, ADR-0123)")
+    System_Ext(iosapp, "Jarela iOS app", "Native SwiftUI client in mobile/ (ADR-0154, proposed): chat with streaming replies, steer/stop, approvals, foreground notifications as local notifications. Sideloaded with Xcode or AltStore; no entitlements, no push")
     System_Ext(skillowner, "Skill Process Owner", "Transient Windows Job / Linux delegated cgroup broker; full-trust, not a sandbox (Unreleased)")
 
     Rel(user, ui, "HTTPS")
@@ -126,6 +127,7 @@ C4Container
     Rel(routes, proxy, "outbound via GlobalDispatcher")
     Rel(browserext, routes, "POST /api/v1/page-capture (loopback)")
     Rel(browserext, routes, "long-poll /api/v1/extension/browser/poll + result POST (loopback, ADR-0123)")
+    Rel(iosapp, guard, "HTTPS over Tailscale: REST + run and events SSE; identity from tailscale serve, no Origin header (ADR-0154)")
 ```
 
 ## Module map
@@ -145,6 +147,7 @@ and the boundaries new code should use.
 | `lib/stores/`, `lib/db/`, `lib/crypto/` | Persistent state, SQLite access, checkpoints, and encryption. |
 | `lib/scheduler/`, `lib/bridges/`, `lib/notifications/` | Background triggers, inbound transports, run updates, and alerts. |
 | `packages/` | Separately scoped npm workspace packages. |
+| `mobile/` | Native iOS client (ADR-0154): a Swift package (`JarelaKit`) and SwiftUI app that consume `/api/v1` over Tailscale. A client only: no server code, state or credentials. Owned by [mobile/Agent.md](../mobile/Agent.md). |
 
 **Dependency direction:** UI → API routes → runtime modules → registries,
 adapters, and stores → local persistence or configured external services.
@@ -644,6 +647,49 @@ sequenceDiagram
     UI-->>U: warm summary card hydrates
 ```
 
+## Key Flow — iOS client turn (ADR-0154)
+
+The native client uses the same run transport as the web UI (ADR-0008). It has no session:
+access is the phone's Tailscale identity, checked by `proxy.ts` on every request. A `423`
+(master key locked, or idle screen lock) is answered with the PIN through `/security/unlock`
+or `/security/verify-pin`. Notifications come from `/events` and exist only while the app is
+in the foreground.
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant APP as iOS app (JarelaKit)
+    participant TS as tailscale serve
+    participant PX as proxy.ts
+    participant API as /api/v1 routes
+    participant REG as Run Registry
+    U->>APP: send message
+    APP->>TS: POST /threads/:id/run
+    TS->>PX: + Tailscale-User-Login
+    PX->>API: whitelisted, no Origin header, not locked
+    API-->>APP: 202 { accepted, queue_position }
+    APP->>API: GET /threads/:id/run (SSE)
+    API->>REG: subscribe
+    REG-->>APP: id: run:n / text_delta, tool_call, tool_result, done
+    opt connection drops
+      APP->>API: GET /threads/:id/run + Last-Event-ID
+      API-->>APP: replay after cursor, or stream_snapshot when the cursor is stale
+    end
+    opt user types while running
+      APP->>API: PATCH /threads/:id/run { message, request_id }
+      API-->>APP: 200 steered, or 409 no_active_run then POST instead
+    end
+    APP->>API: GET /threads/:id (reload saved messages)
+    par foreground only
+      APP->>API: GET /events?since=ts (SSE)
+      API-->>APP: run_completed, task_completed, bridge_message_received
+      APP-->>U: local notification
+    and
+      APP->>API: GET /pending-actions every 30 s
+      API-->>APP: new approvals, shown as local notifications
+    end
+```
+
 ## Key Flow — Inbound bridge message (WhatsApp)
 
 ```mermaid
@@ -1042,6 +1088,7 @@ state. See [ADR-0106](adr/0106-on-demand-release-documentation.md).
 | External provider/tool `.cjs` files (~/.jarela/{providers,tools}/) | User-authored extensions, hot-loaded | Validation errors surfaced in `GET /api/v1/extensions` and the Extensions tab; loader skips invalid files (ADR-0013) |
 | User shell rc (`~/.zshrc`/`~/.bashrc`) on macOS/Linux, User-scope env on Windows | Source for credential env vars (ADR-0016); probed at boot + on demand | Probe failure surfaces a warning, app falls back to whatever is already in `process.env`; tools surface "not configured" via the existing env-then-DB resolver |
 | GitHub API (`api.github.com`) | Native `github_*` tools — issues, PRs, repos (ADR-0015); Copilot OAuth for the model provider | Tool call returns the API error; agent can recover or skip |
+| Tailscale (`tailscale serve`) | TLS and `Tailscale-User-Login` identity for the browser PWA and the iOS client (ADR-0154) | Remote clients get 403 without an identity; loopback keeps working |
 | SQLite (local) | Persistence | Fatal — startup fails fast with clear error |
 | Copilot CLI / GitHub Copilot (optional documentation infrastructure only) | On-demand documentation proposals with a 50-credit soft session limit | Explicit documentation workflow failure; releases remain independent; manual documentation PRs remain available |
 
