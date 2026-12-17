@@ -1,9 +1,11 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { HumanMessage, AIMessageChunk } from "@langchain/core/messages";
+import { createReactAgent } from "@langchain/langgraph/prebuilt";
+import { HumanMessage, AIMessageChunk, ToolMessage } from "@langchain/core/messages";
 import type { ChatGenerationChunk } from "@langchain/core/outputs";
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import { z } from "zod";
 import { JarelaChatModel } from "./jarela-chat-model";
+import { streamOpenAIEvents } from "./openai";
 import type { ModelSpeedSample } from "./model-speed";
 import { resetConfigCache } from "@/lib/env/config";
 import type { ModelProvider, OpenAITool, ProviderStreamEvent } from "./types";
@@ -535,5 +537,153 @@ describe("JarelaChatModel — provider citations", () => {
 
     expect(toolChunks).toHaveLength(1);
     expect(text).not.toContain("jarela-references");
+  });
+});
+
+describe("JarelaChatModel — LangGraph stream progress", () => {
+  async function streamedMessages(model: JarelaChatModel, tool: DynamicStructuredTool): Promise<unknown[]> {
+    const agent = createReactAgent({ llm: model, tools: [tool] });
+    const messages: unknown[] = [];
+    for await (const event of await agent.stream(
+      { messages: [new HumanMessage("run")] },
+      { streamMode: ["messages", "updates"] },
+    )) {
+      const [mode, payload] = event as [string, unknown];
+      if (mode !== "messages") continue;
+      const [message] = payload as [unknown];
+      messages.push(message);
+    }
+    return messages;
+  }
+
+  it("streams progress heartbeats and the finalized tool call after a text preamble", async () => {
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke(_modelId, messages) {
+        if (messages.some((message) => message.role === "tool")) {
+          yield { type: "text", delta: "Done" };
+          yield { type: "stop", reason: "stop" };
+          return;
+        }
+        yield { type: "text", delta: "Checking" };
+        yield { type: "tool_call_chunk", index: 0, id: "t1", name: "tool_1", args_delta: '{"value":"ok"}' };
+        yield { type: "stop", reason: "tool_use" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {} });
+    const messages = await streamedMessages(model, makeTool(1));
+    const toolResultIndex = messages.findIndex((message) => message instanceof ToolMessage);
+    const toolCallIndex = messages.findIndex((message) =>
+      message instanceof AIMessageChunk && (message.tool_call_chunks?.length ?? 0) > 0);
+
+    expect(toolCallIndex).toBeGreaterThanOrEqual(0);
+    expect(toolCallIndex).toBeLessThan(toolResultIndex);
+    expect((messages[toolCallIndex] as AIMessageChunk).tool_call_chunks?.[0]).toMatchObject({
+      id: "t1",
+      name: "tool_1",
+    });
+    const progressIndex = messages.findIndex((message, index) =>
+      index < toolCallIndex
+      && message instanceof AIMessageChunk
+      && message.content === ""
+      && (message.tool_call_chunks?.length ?? 0) === 0);
+    expect(progressIndex).toBeGreaterThanOrEqual(0);
+  });
+
+  it("streams thinking deltas so a long reasoning phase keeps the run alive", async () => {
+    const provider = makeProvider([
+      { type: "thinking", delta: "plan " },
+      { type: "thinking", delta: "more" },
+      { type: "text", delta: "Done" },
+      { type: "stop", reason: "stop" },
+    ]);
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {} });
+    const messages = await streamedMessages(model, makeTool(1));
+    const thinking = messages
+      .filter((message): message is AIMessageChunk => message instanceof AIMessageChunk)
+      .map((message) => message.additional_kwargs?.reasoning_content)
+      .filter((value): value is string => typeof value === "string");
+
+    expect(thinking).toEqual(["plan ", "more"]);
+  });
+
+  it("forwards provider usage through the messages stream when tokens also streamed", async () => {
+    const provider = makeProvider([
+      { type: "text", delta: "Done" },
+      { type: "usage", input_tokens: 12, output_tokens: 4, total_tokens: 16 },
+      { type: "stop", reason: "stop" },
+    ]);
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {} });
+    const messages = await streamedMessages(model, makeTool(1));
+    const usage = messages.find((message): message is AIMessageChunk =>
+      message instanceof AIMessageChunk && message.usage_metadata !== undefined);
+
+    expect(usage?.usage_metadata).toMatchObject({ input_tokens: 12, output_tokens: 4, total_tokens: 16 });
+  });
+});
+
+describe("JarelaChatModel — malformed tool-call diagnostics", () => {
+  it("logs structured call diagnostics and keeps the user-visible error unchanged", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const args = `{"value":"${"x".repeat(300)}`;
+    const provider = makeProvider([
+      { type: "tool_call_chunk", index: 1, id: "call_b", name: "tool_1", args_delta: args },
+      { type: "stop", reason: "tool_use" },
+    ]);
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {} });
+    try {
+      await expect(collectChunks(model)).rejects.toThrow(
+        /Provider returned malformed or incomplete tool-call arguments; expected a complete JSON object\./,
+      );
+      const line = String(warn.mock.calls.at(-1)?.[0]);
+      expect(line.startsWith("[tool-arguments] malformed tool-call arguments ")).toBe(true);
+      const record = JSON.parse(line.slice(line.indexOf("{")));
+      expect(record).toMatchObject({
+        index: 1,
+        id: "call_b",
+        name: "tool_1",
+        length: args.length,
+        provider: "test",
+        model: "m",
+        source: "stream",
+      });
+      expect(record.snippet.length).toBeLessThan(args.length);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps parallel calls separate and parses their arguments when the provider omits index", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke() {
+        yield* streamOpenAIEvents((async function* () {
+          yield { choices: [{ delta: { tool_calls: [{ id: "call_a", function: { name: "tool_1", arguments: '{"value":"a"' } }] } }] };
+          yield { choices: [{ delta: { tool_calls: [{ id: "call_a", function: { arguments: "}" } }] } }] };
+          yield { choices: [{ delta: { tool_calls: [{ id: "call_b", function: { name: "tool_2", arguments: '{"value":' } }] } }] };
+          yield { choices: [{ delta: { tool_calls: [{ function: { arguments: '"b"}' } }] } }] };
+          yield { choices: [{ finish_reason: "tool_calls" }] };
+        })());
+      },
+    };
+    const model = new JarelaChatModel({
+      provider,
+      modelId: "m",
+      params: {},
+      boundTools: [makeTool(1), makeTool(2)],
+    });
+    try {
+      const message = await model.invoke([new HumanMessage("run")]);
+      expect(message.tool_calls).toEqual([
+        { id: "call_a", name: "tool_1", args: { value: "a" }, type: "tool_call" },
+        { id: "call_b", name: "tool_2", args: { value: "b" }, type: "tool_call" },
+      ]);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

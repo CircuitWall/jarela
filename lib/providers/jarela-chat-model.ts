@@ -188,20 +188,28 @@ export class JarelaChatModel extends BaseChatModel {
     const startedAt = Date.now();
     let firstChunkAt: number | null = null;
     let outputTokens = 0;
+    // LangGraph's messages stream only sees what the model reports through
+    // handleLLMNewToken; yielding alone is not enough, and once any token is
+    // reported handleLLMEnd stops emitting the aggregated message. Report every
+    // chunk so text, thinking, tool args, usage, and the finalized tool call
+    // reach the stream (and the run idle watchdog) live.
+    const dispatch = async (chunk: ChatGenerationChunk): Promise<ChatGenerationChunk> => {
+      await runManager?.handleLLMNewToken(chunk.text ?? "", undefined, undefined, undefined, undefined, { chunk });
+      return chunk;
+    };
     try {
       for await (const event of this._provider.streamInvoke(this._modelId, invokeMessages, this._params, openaiTools, signal)) {
         if (event.type === "text") {
           emittedAny = true;
           firstChunkAt ??= Date.now();
-          await runManager?.handleLLMNewToken(event.delta);
-          yield new ChatGenerationChunk({
+          yield await dispatch(new ChatGenerationChunk({
             message: new AIMessageChunk({ content: event.delta }),
             text: event.delta,
-          });
+          }));
         } else if (event.type === "thinking") {
           emittedAny = true;
           firstChunkAt ??= Date.now();
-          yield emptyChunk({ reasoning_content: event.delta });
+          yield await dispatch(emptyChunk({ reasoning_content: event.delta }));
         } else if (event.type === "citation") {
           // Feed provider citations through the existing references side channel.
           if (this._collectCitation(event, citations)) emittedAny = true;
@@ -234,13 +242,13 @@ export class JarelaChatModel extends BaseChatModel {
           // Tool arguments can take a long time to stream (large JSON payloads
           // in particular). Keep the run idle watchdog informed without sending
           // partial calls into LangGraph, where they could be repaired or run.
-          yield emptyChunk();
+          yield await dispatch(emptyChunk());
         } else if (event.type === "stop") {
           stopReason = event.reason;
         } else if (event.type === "usage") {
           emittedAny = true;
           if (typeof event.output_tokens === "number" && event.output_tokens > 0) outputTokens = event.output_tokens;
-          yield this._usageChunk(event);
+          yield await dispatch(this._usageChunk(event));
         }
       }
     } finally {
@@ -280,13 +288,26 @@ export class JarelaChatModel extends BaseChatModel {
     // its own citations.
     if (!pendingToolCalls) {
       const citationChunk = this._citationChunk(citations);
-      if (citationChunk) yield citationChunk;
+      if (citationChunk) yield await dispatch(citationChunk);
     }
     if (pendingToolCalls) {
+      let parseError: unknown = null;
       for (const call of pendingToolCalls.tool_call_chunks ?? []) {
-        parseToolArguments(call.args || "{}");
+        try {
+          parseToolArguments(call.args || "{}", {
+            index: call.index,
+            id: call.id,
+            name: call.name,
+            provider: this._provider.name,
+            model: this._modelId,
+            source: "stream",
+          });
+        } catch (error) {
+          parseError ??= error;
+        }
       }
-      yield new ChatGenerationChunk({ message: pendingToolCalls, text: "" });
+      if (parseError) throw parseError;
+      yield await dispatch(new ChatGenerationChunk({ message: pendingToolCalls, text: "" }));
     }
     // Mid-stream truncation: provider produced content then stopped because of
     // max_tokens (or a length-equivalent). The aggregated message is partial
@@ -294,7 +315,7 @@ export class JarelaChatModel extends BaseChatModel {
     // the agent layer can surface a "your output was truncated" warning to
     // the user — otherwise they see a cut-off response with no explanation.
     if (stopReason === "length") {
-      yield emptyChunk({ stop_reason: "length" });
+      yield await dispatch(emptyChunk({ stop_reason: "length" }));
     }
   }
 
