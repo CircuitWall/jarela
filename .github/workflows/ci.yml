@@ -77,6 +77,7 @@ jobs:
       workflows:         ${{ steps.filter.outputs.workflows }}
       native_packages:   ${{ steps.filter.outputs.native_packages }}
       prompts:           ${{ steps.filter.outputs.prompts }}
+      ios:               ${{ steps.filter.outputs.ios }}
       release_meta_only: ${{ steps.release-meta.outputs.only }}
     steps:
       - uses: actions/checkout@v7
@@ -121,6 +122,9 @@ jobs:
               - 'scripts/package-native-linux.sh'
               - 'scripts/test-native-linux.sh'
               - '.github/workflows/ci.yml'
+            ios:
+              - 'mobile/**'
+              - '.github/workflows/ci.yml'
             # Anything that can change the text a model receives, plus the
             # harness that verifies it. Kept in sync with
             # SYSTEM_PROMPT_SOURCE_PREFIXES in lib/agents/prompt-registry.ts by
@@ -162,6 +166,32 @@ jobs:
           fi
 
           node scripts/ci-release-metadata.mjs "$range"
+
+  ios:
+    name: iOS IPA
+    runs-on: macos-15
+    needs: [changes]
+    if: ${{ needs.changes.outputs.ios == 'true' || (github.event_name == 'workflow_dispatch' && inputs.release_validation) }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Test JarelaKit
+        run: make -C mobile test
+
+      - name: Build and verify unsigned IPA
+        run: make -C mobile ipa
+
+      - name: Upload unsigned IPA for AltStore
+        uses: actions/upload-artifact@v7
+        with:
+          name: jarela-ios-ipa
+          path: mobile/build/Jarela.ipa
+          retention-days: 14
+          if-no-files-found: error
 
   prompt-guardrails:
     # Deterministic behaviour gate. Runs only when something that can change the
