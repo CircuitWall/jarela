@@ -310,12 +310,17 @@ export function parseOpenAIInvokeChoice(choice: OpenAIInvokeChoice): InvokeResul
   }
   return {
     text: choice.message?.content ?? null,
-    tool_calls: (choice.message?.tool_calls ?? []).flatMap((tc) => {
+    tool_calls: (choice.message?.tool_calls ?? []).flatMap((tc, index) => {
       if (tc?.type !== "function" || !tc.function?.name) return [];
       return [{
         id: tc.id ?? "",
         name: tc.function.name,
-        arguments: parseToolArguments(tc.function.arguments ?? "{}"),
+        arguments: parseToolArguments(tc.function.arguments ?? "{}", {
+          index,
+          id: tc.id,
+          name: tc.function.name,
+          source: "invoke",
+        }),
       }];
     }),
     stop_reason: parseStopReason(choice.finish_reason),
@@ -341,6 +346,14 @@ export async function* streamOpenAIEvents(
   // OpenRouter's final usage chunk repeats finish_reason in a content-free
   // choice; the contract allows exactly one terminal stop.
   let stopEmitted = false;
+  // Some OpenAI-compatible providers omit `index` on streamed tool-call
+  // deltas. A blanket `?? 0` collapses parallel calls onto one index, and
+  // LangChain chunk aggregation then concatenates their arguments into
+  // invalid JSON. Keep index-less deltas attached to the right call instead.
+  const indexById = new Map<string, number>();
+  const usedIndices = new Set<number>();
+  let nextSyntheticIndex = 0;
+  let lastIndex = 0;
   for await (const chunk of stream) {
     if (chunk.usage) {
       yield {
@@ -368,9 +381,40 @@ export async function* streamOpenAIEvents(
     }
     if (delta?.tool_calls) {
       for (const tc of delta.tool_calls) {
+        let index: number;
+        if (typeof tc.index === "number") {
+          index = tc.index;
+          usedIndices.add(index);
+          nextSyntheticIndex = Math.max(nextSyntheticIndex, index + 1);
+          if (tc.id) indexById.set(tc.id, index);
+        } else {
+          console.warn(
+            `[openai] streamed tool-call delta is missing index; assigning fallback index: ${JSON.stringify({
+              id: tc.id ?? null,
+              name: tc.function?.name ?? null,
+              args_length: tc.function?.arguments?.length ?? 0,
+            })}`,
+          );
+          if (tc.id) {
+            const known = indexById.get(tc.id);
+            if (known !== undefined) {
+              index = known;
+            } else {
+              while (usedIndices.has(nextSyntheticIndex)) nextSyntheticIndex++;
+              index = nextSyntheticIndex++;
+              indexById.set(tc.id, index);
+              usedIndices.add(index);
+            }
+          } else {
+            // Continuation fragments carry only argument text; keep them on
+            // the call that was streaming most recently.
+            index = lastIndex;
+          }
+        }
+        lastIndex = index;
         yield {
           type: "tool_call_chunk",
-          index: tc.index ?? 0,
+          index,
           id: tc.id,
           name: tc.function?.name,
           args_delta: tc.function?.arguments,

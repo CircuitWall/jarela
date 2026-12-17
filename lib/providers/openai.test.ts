@@ -8,6 +8,7 @@ import {
   streamOpenAIEvents,
   withOpenAIWebSearch,
 } from "./openai";
+import type { ProviderStreamEvent } from "./types";
 
 describe("OpenAI tool argument delivery", () => {
   it.each(['{"path":"notes.md","content"', "null", "[]", '"text"'])(
@@ -56,6 +57,67 @@ describe("OpenAI tool argument delivery", () => {
       yield { choices: [{ finish_reason: "length" }] };
     })())) events.push(event);
     expect(events).toEqual([{ type: "stop", reason: "length" }]);
+  });
+
+  it("logs bounded structured diagnostics when tool arguments fail to parse", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const raw = `{"content":"${"x".repeat(500)}`;
+    try {
+      expect(() => parseOpenAIInvokeChoice({
+        message: { tool_calls: [{ type: "function", id: "t1", function: { name: "file_write", arguments: raw } }] },
+        finish_reason: "tool_calls",
+      })).toThrow(/complete JSON object/i);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0]?.[0]);
+      expect(line.startsWith("[tool-arguments] malformed tool-call arguments ")).toBe(true);
+      const record = JSON.parse(line.slice(line.indexOf("{")));
+      expect(record).toMatchObject({
+        index: 0,
+        id: "t1",
+        name: "file_write",
+        length: raw.length,
+        source: "invoke",
+      });
+      expect(record.snippet.length).toBeLessThanOrEqual(121);
+      expect(record.snippet.length).toBeLessThan(raw.length);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("maps id-bearing tool-call deltas without index stably so parallel calls stay separate", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const events: ProviderStreamEvent[] = [];
+    try {
+      for await (const event of streamOpenAIEvents((async function* () {
+        yield { choices: [{ delta: { tool_calls: [{ id: "call_a", function: { name: "tool_1", arguments: '{"a":' } }] } }] };
+        yield { choices: [{ delta: { tool_calls: [{ id: "call_a", function: { arguments: "1}" } }] } }] };
+        yield { choices: [{ delta: { tool_calls: [{ id: "call_b", function: { name: "tool_2", arguments: '{"b":' } }] } }] };
+        yield { choices: [{ delta: { tool_calls: [{ function: { arguments: "2}" } }] } }] };
+        yield { choices: [{ finish_reason: "tool_calls" }] };
+      })())) events.push(event);
+
+      const chunks = events.filter(
+        (event): event is Extract<ProviderStreamEvent, { type: "tool_call_chunk" }> =>
+          event.type === "tool_call_chunk",
+      );
+      expect(chunks.map((chunk) => [chunk.id, chunk.index])).toEqual([
+        ["call_a", 0],
+        ["call_a", 0],
+        ["call_b", 1],
+        [undefined, 1],
+      ]);
+      const merged = new Map<number, string>();
+      for (const chunk of chunks) {
+        merged.set(chunk.index, `${merged.get(chunk.index) ?? ""}${chunk.args_delta ?? ""}`);
+      }
+      expect(JSON.parse(merged.get(0) ?? "")).toEqual({ a: 1 });
+      expect(JSON.parse(merged.get(1) ?? "")).toEqual({ b: 2 });
+      expect(warn).toHaveBeenCalledTimes(4);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("missing index");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
