@@ -1,0 +1,11 @@
+{
+  "status": 429,
+  "content_type": "application/json",
+  "headers": {
+    "retry-after": "30"
+  },
+  "body": {
+    "error": "rate-limited",
+    "retry_after_ms": 30000
+  }
+}

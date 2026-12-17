@@ -1,6 +1,0 @@
-data: {"type":"thread_message_added","thread_id":"t-1","agent_id":"assistant","source":"page_capture","ts":1700000000005}
-
-data: {"type":"health_alert","probe":"atlassian","label":"Atlassian (Jira + Confluence)","category":"integration","status":"auth_failed","error":"token expired","ts":1700000000006}
-
-data: {"type":"activity_update","active_runs":0}
-

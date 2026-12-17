@@ -1,8 +1,0 @@
-{
-  "status": 409,
-  "content_type": "application/json",
-  "body": {
-    "steered": false,
-    "reason": "no_active_run"
-  }
-}

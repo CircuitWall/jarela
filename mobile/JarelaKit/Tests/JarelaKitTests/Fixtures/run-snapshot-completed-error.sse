@@ -1,5 +1,0 @@
-id: 11111111-1111-4111-8111-111111111111:5
-data: {"type":"stream_snapshot","text":"Earlier text. Later text.","tool_events":[{"type":"tool_call","id":"toolu_03","name":"file_write","arguments":{}}],"message":"The replay cursor expired or changed. Restored current response; earlier tool details may be unavailable. No actions were restarted."}
-
-data: {"type":"error","code":"run_idle_timeout","message":"Run timed out."}
-

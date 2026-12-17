@@ -5,11 +5,12 @@ import Testing
 private let base = URL(string: "https://mac.tail1234.ts.net")!
 
 private func client(_ http: MockHTTPTransport) -> JarelaClient {
-    JarelaClient(baseURL: base, http: http, sse: MockSSETransport([]))
+    JarelaClient(baseURL: base, http: http)
 }
 
-private func body(_ request: URLRequest) -> [String: Any]? {
-    request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+private func jsonBody(_ request: URLRequest) throws -> [String: String] {
+    let data = try #require(request.httpBody)
+    return try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
 }
 
 @Suite("JarelaClient REST")
@@ -22,100 +23,6 @@ struct ClientTests {
         #expect(http.requests.first?.httpMethod == "GET")
     }
 
-    @Test func listsThreadsWithPaging() async throws {
-        let http = MockHTTPTransport { _ in .fixture("threads-list") }
-        let threads = try await client(http).threads(limit: 20, offset: 40)
-        #expect(threads.count == 2)
-        #expect(http.requests.first?.url?.query == "limit=20&offset=40")
-    }
-
-    @Test func threadForAnAgentPostsTheAgentIDAndReturnsTheExistingThread() async throws {
-        let http = MockHTTPTransport { _ in .fixture("thread-create") }
-        let thread = try await client(http).thread(forAgent: "assistant")
-        #expect(thread.agentID == "assistant")
-        let request = try #require(http.requests.first)
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.path == "/api/v1/threads")
-        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        #expect(body(request)?["agent_id"] as? String == "assistant")
-    }
-
-    @Test func unknownAgentIsNotFound() async throws {
-        let http = MockHTTPTransport { _ in .fixture("thread-create-unknown-agent") }
-        await #expect(throws: JarelaError.notFound("Agent \"nope\" not found")) {
-            _ = try await client(http).thread(forAgent: "nope")
-        }
-    }
-
-    @Test func readsAThreadWithItsMessagesAndPagingCursor() async throws {
-        let http = MockHTTPTransport { _ in .fixture("thread-detail") }
-        let detail = try await client(http).threadDetail("abc", limit: 30, before: 12)
-        #expect(detail.messages.count == 3)
-        let components = URLComponents(url: try #require(http.requests.first?.url), resolvingAgainstBaseURL: false)
-        #expect(components?.path == "/api/v1/threads/abc")
-        #expect(components?.queryItems == [URLQueryItem(name: "limit", value: "30"), URLQueryItem(name: "before", value: "12")])
-    }
-
-    @Test func threadIDsArePercentEncodedInPaths() async throws {
-        let http = MockHTTPTransport { _ in .fixture("thread-detail") }
-        _ = try await client(http).threadDetail("a/b c")
-        #expect(http.requests.first?.url?.absoluteString.contains("/api/v1/threads/a%2Fb%20c") == true)
-    }
-
-    @Test func submitReturns202AndQueuePosition() async throws {
-        let http = MockHTTPTransport { _ in .fixture("submit-accepted") }
-        let result = try await client(http).submitRun(threadID: "abc", message: "Hello")
-        #expect(result.accepted)
-        #expect(result.queuePosition == 0)
-        let request = try #require(http.requests.first)
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.path == "/api/v1/threads/abc/run")
-        #expect(body(request)?["message"] as? String == "Hello")
-    }
-
-    @Test func submitToAMissingThreadIsNotFound() async throws {
-        let http = MockHTTPTransport { _ in .fixture("submit-unknown-thread") }
-        await #expect(throws: JarelaError.notFound("Thread not found")) {
-            _ = try await client(http).submitRun(threadID: "missing", message: "hi")
-        }
-    }
-
-    @Test func submitWhileLockedSurfacesTheScreenLock() async throws {
-        let http = MockHTTPTransport { _ in .fixture("proxy-screen-locked") }
-        await #expect(throws: JarelaError.locked(.screen)) {
-            _ = try await client(http).submitRun(threadID: "abc", message: "hi")
-        }
-    }
-
-    @Test func steeringAnActiveRun() async throws {
-        let http = MockHTTPTransport { _ in .fixture("steer-active-run") }
-        let id = UUID(uuidString: "6F1C2F0E-8A4B-4C55-9D3E-0B2A7A1D9E11")!
-        let outcome = try await client(http).steer(threadID: "abc", message: "actually, Celsius", requestID: id)
-        #expect(outcome == .steered)
-        let request = try #require(http.requests.first)
-        #expect(request.httpMethod == "PATCH")
-        #expect(body(request)?["message"] as? String == "actually, Celsius")
-        #expect(body(request)?["request_id"] as? String == id.uuidString.lowercased())
-    }
-
-    @Test func steeringWhenNothingIsRunningTellsTheCallerToSubmitInstead() async throws {
-        let http = MockHTTPTransport { _ in .fixture("steer-no-run") }
-        #expect(try await client(http).steer(threadID: "abc", message: "x") == .noActiveRun)
-    }
-
-    @Test func aRetriedSteerIsReportedAsDuplicate() async throws {
-        let http = MockHTTPTransport { _ in .status(200, #"{"steered":true,"duplicate":true}"#) }
-        #expect(try await client(http).steer(threadID: "abc", message: "x") == .duplicate)
-    }
-
-    @Test func abortReportsWhetherARunWasStopped() async throws {
-        let stopped = MockHTTPTransport { _ in .fixture("abort-active-run") }
-        #expect(try await client(stopped).abort(threadID: "abc") == true)
-        #expect(stopped.requests.first?.httpMethod == "DELETE")
-        let idle = MockHTTPTransport { _ in .fixture("abort-no-run") }
-        #expect(try await client(idle).abort(threadID: "abc") == false)
-    }
-
     @Test func listsPendingApprovals() async throws {
         let http = MockHTTPTransport { _ in .fixture("pending-actions") }
         let actions = try await client(http).pendingActions()
@@ -123,75 +30,24 @@ struct ClientTests {
         #expect(http.requests.first?.url?.query == "status=pending")
     }
 
-    @Test func approveSendsNoBodyForPlainApprovals() async throws {
-        let http = MockHTTPTransport { _ in .status(200, "null") }
-        let result = try await client(http).approve("act-1")
-        #expect(result == nil)
-        let request = try #require(http.requests.first)
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.path == "/api/v1/pending-actions/act-1/approve")
-        #expect(request.httpBody == nil)
-    }
-
-    @Test func approveCanCarryChoiceExtras() async throws {
-        let http = MockHTTPTransport { _ in .fixture("deny-ok") }
-        _ = try await client(http).approve("act-1", extras: ["choice": .string("a")])
-        let extras = body(try #require(http.requests.first))?["extras"] as? [String: Any]
-        #expect(extras?["choice"] as? String == "a")
-    }
-
-    @Test func remoteApprovalOfExecutionKindsIsRefusedByTheServer() async throws {
-        let http = MockHTTPTransport { _ in .fixture("approve-loopback-only") }
-        await #expect(throws: JarelaError.loopbackOnly) { _ = try await client(http).approve("act-1") }
-    }
-
-    @Test func denyDecodesTheDecidedAction() async throws {
-        let http = MockHTTPTransport { _ in .fixture("deny-ok") }
-        let action = try await client(http).deny("act-1")
-        #expect(action?.status == "denied")
-        #expect(http.requests.first?.url?.path == "/api/v1/pending-actions/act-1/deny")
-    }
-
-    @Test func denyingAnAlreadyDecidedActionIsAConflict() async throws {
-        let http = MockHTTPTransport { _ in .fixture("deny-already-decided") }
-        await #expect(throws: JarelaError.conflict(code: nil, message: "already denied")) {
-            _ = try await client(http).deny("act-1")
-        }
-    }
-
-    @Test func securityStateAndLiveness() async throws {
-        let http = MockHTTPTransport { request in
-            request.url?.path == "/api/v1/security/state" ? .fixture("security-state") : .fixture("liveness")
-        }
-        let c = client(http)
-        #expect(try await c.securityState().state == "unlocked")
-        #expect(try await c.liveness().status == "ok")
-    }
-
-    @Test func unlockAndVerifyPinSendThePin() async throws {
-        let http = MockHTTPTransport { _ in .status(200, #"{"ok":true}"#) }
-        let c = client(http)
-        try await c.unlock(pin: "123456")
-        try await c.verifyPin("654321")
-        #expect(http.requests.map { $0.url?.path } == ["/api/v1/security/unlock", "/api/v1/security/verify-pin"])
-        #expect(body(http.requests[0])?["pin"] as? String == "123456")
-        #expect(body(http.requests[1])?["pin"] as? String == "654321")
-    }
-
-    @Test func aWrongPinIsInvalidPIN() async throws {
-        let http = MockHTTPTransport { _ in .status(401, #"{"error":"invalid-pin"}"#) }
-        await #expect(throws: JarelaError.invalidPIN) { try await client(http).verifyPin("000000") }
-    }
-
-    @Test func verifyPinTreatsNoPinAsAlreadyUnlocked() async throws {
-        // verify-pin answers 409 `no-pin` when no PIN is configured: the goal state.
-        let http = MockHTTPTransport { _ in .fixture("verify-pin-no-pin") }
-        try await client(http).verifyPin("123456")
+    @Test func livenessIsReadFromTheHealthRoute() async throws {
+        let http = MockHTTPTransport { _ in .fixture("liveness") }
+        #expect(try await client(http).liveness().status == "ok")
+        #expect(http.requests.first?.url?.path == "/api/v1/health/liveness")
     }
 
     @Test func accessRefusalsAreMappedForEveryEndpoint() async throws {
         let http = MockHTTPTransport { _ in .fixture("proxy-no-identity") }
         await #expect(throws: JarelaError.noTailscaleIdentity) { _ = try await client(http).agents() }
+        await #expect(throws: JarelaError.noTailscaleIdentity) { _ = try await client(http).pendingActions() }
+        await #expect(throws: JarelaError.noTailscaleIdentity) { _ = try await client(http).liveness() }
+    }
+
+    @Test func aLockedServerIsReportedAsLocked() async throws {
+        let masterKey = MockHTTPTransport { _ in .fixture("proxy-master-key-locked") }
+        await #expect(throws: JarelaError.locked(.masterKey)) { _ = try await client(masterKey).pendingActions() }
+        let screen = MockHTTPTransport { _ in .fixture("proxy-screen-locked") }
+        await #expect(throws: JarelaError.locked(.screen)) { _ = try await client(screen).agents() }
     }
 
     @Test func networkFailuresBecomeTransportErrors() async throws {
@@ -206,11 +62,95 @@ struct ClientTests {
         guard case .decoding? = error else { Issue.record("expected decoding error, got \(String(describing: error))"); return }
     }
 
-    @Test func requestsNeverCarryOriginOrFetchMetadata() async throws {
-        let http = MockHTTPTransport { _ in .status(200, #"{"ok":true}"#) }
-        try await client(http).unlock(pin: "123456")
+    // proxy.ts only lets a request through when it is a plain read or carries neither header (ADR-0154).
+    @Test func requestsNeverCarryOriginOrFetchMetadataOrCredentials() async throws {
+        let http = MockHTTPTransport { _ in .fixture("agents-list") }
+        _ = try await client(http).agents()
         let request = try #require(http.requests.first)
         #expect(request.value(forHTTPHeaderField: "Origin") == nil)
         #expect(request.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+    }
+
+    @Test func readsTheSecurityState() async throws {
+        let http = MockHTTPTransport { _ in .fixture("security-state-screen-locked") }
+        let state = try await client(http).securityState()
+        #expect(state.screenLocked)
+        #expect(http.requests.first?.url?.absoluteString == "https://mac.tail1234.ts.net/api/v1/security/state")
+        #expect(http.requests.first?.httpMethod == "GET")
+    }
+
+    private let secret = String(repeating: "A", count: 43)
+
+    @Test func enrolsADeviceAndReturnsItsID() async throws {
+        let http = MockHTTPTransport { _ in .fixture("device-enrol-created") }
+        let id = try await client(http).enrolDevice(pin: "135790", label: "Test iPhone", secret: secret)
+        #expect(UUID(uuidString: id) != nil)
+        let request = try #require(http.requests.first)
+        #expect(request.url?.absoluteString == "https://mac.tail1234.ts.net/api/v1/security/devices")
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        let body = try jsonBody(request)
+        #expect(body == ["pin": "135790", "label": "Test iPhone", "secret": secret])
+    }
+
+    @Test func enrolmentFailuresSurfaceAsTypedErrors() async throws {
+        let cases: [(String, JarelaError)] = [
+            ("device-enrol-invalid-pin", .invalidPIN), ("device-enrol-bad-pin", .badPIN), ("device-enrol-no-pin", .noPIN),
+            ("device-enrol-device-limit", .deviceLimit), ("device-enrol-master-key-locked", .locked(.masterKey)),
+        ]
+        for (fixture, expected) in cases {
+            let http = MockHTTPTransport { _ in .fixture(fixture) }
+            await #expect(throws: expected, "\(fixture)") {
+                _ = try await client(http).enrolDevice(pin: "000000", label: "x", secret: secret)
+            }
+        }
+    }
+
+    @Test func unlocksWithTheDeviceCredential() async throws {
+        let http = MockHTTPTransport { _ in .fixture("device-unlock-ok") }
+        let id = "7d2f7a7e-0d3c-4a2c-9a1e-0b0c0d0e0f10"
+        try await client(http).deviceUnlock(deviceID: id, secret: secret)
+        let request = try #require(http.requests.first)
+        #expect(request.url?.path == "/api/v1/security/device-unlock")
+        #expect(request.httpMethod == "POST")
+        let body = try jsonBody(request)
+        #expect(body == ["device_id": id, "secret": secret])
+    }
+
+    @Test func unlockFailuresSurfaceAsTypedErrors() async throws {
+        let cases: [(String, JarelaError)] = [
+            ("device-unlock-invalid-device", .invalidDevice), ("device-unlock-no-pin", .noPIN),
+            ("device-unlock-master-key-locked", .locked(.masterKey)), ("device-unlock-rate-limited", .rateLimited(retryAfter: 30)),
+        ]
+        for (fixture, expected) in cases {
+            let http = MockHTTPTransport { _ in .fixture(fixture) }
+            await #expect(throws: expected, "\(fixture)") {
+                try await client(http).deviceUnlock(deviceID: "id", secret: secret)
+            }
+        }
+    }
+
+    @Test func anEnrolResponseWithoutADeviceIDIsADecodingError() async throws {
+        // Hand-written on purpose: the real route cannot answer 201 without a device_id; this proves we do not trust it.
+        let http = MockHTTPTransport { _ in .status(201, "{}") }
+        let error = await #expect(throws: JarelaError.self) { _ = try await client(http).enrolDevice(pin: "135790", label: "x", secret: secret) }
+        guard case .decoding? = error else { Issue.record("expected decoding error, got \(String(describing: error))"); return }
+    }
+
+    @Test func postsCarryNoOriginFetchMetadataOrCredentials() async throws {
+        let enrol = MockHTTPTransport { _ in .fixture("device-enrol-created") }
+        _ = try await client(enrol).enrolDevice(pin: "135790", label: "x", secret: secret)
+        let unlock = MockHTTPTransport { _ in .fixture("device-unlock-ok") }
+        try await client(unlock).deviceUnlock(deviceID: "id", secret: secret)
+        let state = MockHTTPTransport { _ in .fixture("security-state-unlocked") }
+        _ = try await client(state).securityState()
+        for request in enrol.requests + unlock.requests + state.requests {
+            #expect(request.value(forHTTPHeaderField: "Origin") == nil)
+            #expect(request.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        }
     }
 }

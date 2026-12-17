@@ -1,0 +1,7 @@
+{
+  "status": 409,
+  "content_type": "application/json",
+  "body": {
+    "error": "device-limit"
+  }
+}

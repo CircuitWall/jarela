@@ -29,6 +29,14 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Jarela can attach a photo you take to a message. This is only used when you choose Take Photo in the web app.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Jarela uses Face ID to unlock its idle screen lock on this phone.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Jarela shares your location with your own Jarela server only while the app is open, and only if you turn on location sharing in your Jarela profile.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Jarela records your voice for dictation and sends it to your own Jarela server only when you use the microphone in the web app.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Jarela connects to your own Jarela server. This is only used when you enter a server address on your local network.</string>
 	<key>UIApplicationSceneManifest</key>

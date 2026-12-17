@@ -1,0 +1,7 @@
+{
+  "status": 423,
+  "content_type": "application/json",
+  "body": {
+    "error": "locked"
+  }
+}

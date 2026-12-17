@@ -1,9 +1,0 @@
-{
-  "status": 202,
-  "content_type": "application/json",
-  "body": {
-    "accepted": true,
-    "thread_id": "ded44eea-32d8-4ef2-9283-1a7a8eaa0c91",
-    "queue_position": 0
-  }
-}

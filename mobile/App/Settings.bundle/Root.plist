@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Connection</string>
+			<key>FooterText</key>
+			<string>The address your Jarela server prints, for example https://your-mac.your-tailnet.ts.net (from tailscale serve). Tailscale must be connected on this phone and its identity must be on Jarela's access list. The iOS Simulator can use http://localhost:8000. Return to Jarela to connect.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTextFieldSpecifier</string>
+			<key>Title</key>
+			<string>Server address</string>
+			<key>Key</key>
+			<string>jarela.serverAddress</string>
+			<key>DefaultValue</key>
+			<string></string>
+			<key>IsSecure</key>
+			<false/>
+			<key>KeyboardType</key>
+			<string>URL</string>
+			<key>AutocapitalizationType</key>
+			<string>None</string>
+			<key>AutocorrectionType</key>
+			<string>No</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Security</string>
+			<key>FooterText</key>
+			<string>You type your PIN once to enable this. The PIN is not stored. The phone keeps a revocable key that can only clear Jarela's idle screen lock, protected by Face ID and never backed up. After the Mac restarts you still type the PIN in Jarela.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Unlock with Face ID</string>
+			<key>Key</key>
+			<string>jarela.faceIDUnlock</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+	</array>
+</dict>
+</plist>

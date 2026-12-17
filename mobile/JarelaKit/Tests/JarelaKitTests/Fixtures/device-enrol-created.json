@@ -1,0 +1,7 @@
+{
+  "status": 201,
+  "content_type": "application/json",
+  "body": {
+    "device_id": "ddad8ba8-112f-43ac-82f2-45c7282e090a"
+  }
+}

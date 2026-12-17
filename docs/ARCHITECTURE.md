@@ -52,7 +52,7 @@ C4Container
     System_Ext(pushsources, "Local tools / tailnet services", "POST JSON events to a webhook bridge (ADR-0140)")
     System_Ext(usershell, "User shell rc / Windows User env", "Credential/env source for general subprocess tools; deliberately excluded from checked skill execution")
     System_Ext(browserext, "Jarela Browser Extension", "Chrome MV3 — element picker + agent-driven tab control through scripting, with opt-in CDP for dialogs, trusted input and background capture (ADR-0018, ADR-0123)")
-    System_Ext(iosapp, "Jarela iOS app", "Native SwiftUI client in mobile/ (ADR-0154, proposed): chat with streaming replies, steer/stop, approvals, foreground notifications as local notifications. Sideloaded with Xcode or AltStore; no entitlements, no push")
+    System_Ext(iosapp, "Jarela iOS app", "Native shell in mobile/ (ADR-0154, proposed): hosts the web UI in a WKWebView, so the UX is the PWA's, and bridges iOS notifications and location to the web code. Server address is set in the iOS Settings app. Sideloaded with Xcode or AltStore; no entitlements, no push")
     System_Ext(skillowner, "Skill Process Owner", "Transient Windows Job / Linux delegated cgroup broker; full-trust, not a sandbox (Unreleased)")
 
     Rel(user, ui, "HTTPS")
@@ -127,7 +127,7 @@ C4Container
     Rel(routes, proxy, "outbound via GlobalDispatcher")
     Rel(browserext, routes, "POST /api/v1/page-capture (loopback)")
     Rel(browserext, routes, "long-poll /api/v1/extension/browser/poll + result POST (loopback, ADR-0123)")
-    Rel(iosapp, guard, "HTTPS over Tailscale: REST + run and events SSE; identity from tailscale serve, no Origin header (ADR-0154)")
+    Rel(iosapp, guard, "HTTPS over Tailscale: the web UI and its API calls from a WKWebView, plus liveness and pending-actions polling; identity from tailscale serve (ADR-0154)")
 ```
 
 ## Module map
@@ -147,7 +147,7 @@ and the boundaries new code should use.
 | `lib/stores/`, `lib/db/`, `lib/crypto/` | Persistent state, SQLite access, checkpoints, and encryption. |
 | `lib/scheduler/`, `lib/bridges/`, `lib/notifications/` | Background triggers, inbound transports, run updates, and alerts. |
 | `packages/` | Separately scoped npm workspace packages. |
-| `mobile/` | Native iOS client (ADR-0154): a Swift package (`JarelaKit`) and SwiftUI app that consume `/api/v1` over Tailscale. A client only: no server code, state or credentials. Owned by [mobile/Agent.md](../mobile/Agent.md). |
+| `mobile/` | Native iOS shell (ADR-0154): a `WKWebView` that hosts the web UI, a pure-Swift package (`JarelaKit`) with the injected bridge script, and iOS glue for notifications and location. A client only: no server code, state or credentials. Owned by [mobile/Agent.md](../mobile/Agent.md). |
 
 **Dependency direction:** UI → API routes → runtime modules → registries,
 adapters, and stores → local persistence or configured external services.
@@ -647,48 +647,87 @@ sequenceDiagram
     UI-->>U: warm summary card hydrates
 ```
 
-## Key Flow — iOS client turn (ADR-0154)
+## Key Flow — iOS shell: notifications and location (ADR-0154)
 
-The native client uses the same run transport as the web UI (ADR-0008). It has no session:
-access is the phone's Tailscale identity, checked by `proxy.ts` on every request. A `423`
-(master key locked, or idle screen lock) is answered with the PIN through `/security/unlock`
-or `/security/verify-pin`. Notifications come from `/events` and exist only while the app is
-in the foreground.
+The iOS app is a `WKWebView` around the web UI, so chat, approvals and the lock screen are the
+web app's own. Native replaces two browser APIs under the web code, so the web hooks keep the policy
+and each effect happens once: `window.Notification` becomes a local notification and
+`navigator.geolocation` is answered by CoreLocation. The page is the only consumer of `/events`.
+Notifications and approval alerts exist only while the app is in the foreground.
 
 ```mermaid
 sequenceDiagram
     actor U as User
-    participant APP as iOS app (JarelaKit)
-    participant TS as tailscale serve
-    participant PX as proxy.ts
+    participant WV as Web UI in WKWebView
+    participant SH as iOS shell (WebShell, injected script)
+    participant OS as iOS (notifications, CoreLocation)
     participant API as /api/v1 routes
-    participant REG as Run Registry
-    U->>APP: send message
-    APP->>TS: POST /threads/:id/run
-    TS->>PX: + Tailscale-User-Login
-    PX->>API: whitelisted, no Origin header, not locked
-    API-->>APP: 202 { accepted, queue_position }
-    APP->>API: GET /threads/:id/run (SSE)
-    API->>REG: subscribe
-    REG-->>APP: id: run:n / text_delta, tool_call, tool_result, done
-    opt connection drops
-      APP->>API: GET /threads/:id/run + Last-Event-ID
-      API-->>APP: replay after cursor, or stream_snapshot when the cursor is stale
+    U->>SH: opens the app (address from iOS Settings)
+    SH->>API: GET /health/liveness
+    SH->>WV: load the server address
+    WV->>API: GET /events?since=ts (SSE, the page's own hook)
+    API-->>WV: run_completed, task_completed, bridge_message_received
+    WV->>SH: new Notification(title, {body, tag}) (shimmed)
+    SH->>OS: one local notification, identifier = tag
+    U->>OS: taps the banner
+    OS->>SH: page_tag
+    SH->>WV: notificationClicked(tag): the page's onclick focuses the agent
+    opt location sharing is on in the web Profile
+      WV->>SH: navigator.geolocation.watchPosition (shimmed)
+      SH->>OS: CoreLocation, when in use
+      OS-->>SH: fix
+      SH-->>WV: geoResult
+      WV->>API: POST /profile/location (the page posts, native never does)
     end
-    opt user types while running
-      APP->>API: PATCH /threads/:id/run { message, request_id }
-      API-->>APP: 200 steered, or 409 no_active_run then POST instead
-    end
-    APP->>API: GET /threads/:id (reload saved messages)
-    par foreground only
-      APP->>API: GET /events?since=ts (SSE)
-      API-->>APP: run_completed, task_completed, bridge_message_received
-      APP-->>U: local notification
-    and
-      APP->>API: GET /pending-actions every 30 s
-      API-->>APP: new approvals, shown as local notifications
+    par foreground only, native
+      SH->>API: GET /pending-actions every 30 s
+      API-->>SH: new approvals
+      SH->>OS: local notification (the web UI only shows a banner)
     end
 ```
+
+## Key Flow — Face ID unlock of the idle screen lock (ADR-0155)
+
+The idle screen lock is a presence check, one in-memory flag with nothing cryptographic behind it
+(ADR-0063). The phone holds a random 256-bit device secret in the Keychain, released only by Face ID;
+the server stores its SHA-256 and the Tailscale identity that enrolled it. The secret can clear the
+screen lock and nothing else: `device-unlock` answers `423` while the master key is locked and never
+derives or unwraps the master key, which still needs the PIN after a server restart. The web UI is
+untouched: native clears the lock, then reloads the page.
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant SH as iOS shell (native)
+    participant KC as Keychain (Face ID, this device only)
+    participant WV as Web UI in WKWebView
+    participant API as /api/v1/security
+    participant ST as Settings store (security.devices)
+    Note over U,ST: Enrol once, from the iOS Settings toggle
+    U->>SH: turns on "Unlock with Face ID", types the PIN into a system alert
+    SH->>SH: 32 random bytes (base64url)
+    SH->>API: POST /devices { pin, label, secret } (Tailscale identity header)
+    API->>API: verify PIN (same limiter and unwrap as verify-pin)
+    API->>ST: store sha256(secret), identity, label (limit JARELA_SCREEN_UNLOCK_MAX_DEVICES)
+    API-->>SH: 201 { device_id }
+    SH->>KC: store { device_id, secret } (biometryCurrentSet, no passcode fallback)
+    Note over U,ST: Every time the idle lock engages
+    SH->>API: GET /security/state every 10 s (passive: does not reset the idle timer)
+    API-->>SH: screen_locked: true
+    SH->>KC: read (Face ID prompt)
+    KC-->>SH: secret
+    SH->>API: POST /device-unlock { device_id, secret }
+    API->>ST: constant-time compare, identity must match
+    API-->>SH: 200 { ok: true } (screen lock cleared)
+    SH->>WV: reload, so the PIN overlay disappears at once
+    opt the server refuses it (401 invalid-device, 409 no-pin)
+      SH->>KC: delete the credential and switch the toggle off
+    end
+```
+
+Revocation: `GET` and `DELETE /api/v1/security/devices[/{id}]` are loopback-only, and a PIN change
+or disable revokes every device. The rate-limit bucket is the caller's Tailscale identity, not
+`X-Forwarded-For`.
 
 ## Key Flow — Inbound bridge message (WhatsApp)
 

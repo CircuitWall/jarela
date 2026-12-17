@@ -7,6 +7,7 @@ enum Fixtures {
     struct Rest {
         let status: Int
         let contentType: String
+        let headers: [String: String]
         let body: Data
     }
 
@@ -18,11 +19,7 @@ enum Fixtures {
         try! Data(contentsOf: url(name))
     }
 
-    static func text(_ name: String) -> String {
-        String(decoding: data(name), as: UTF8.self)
-    }
-
-    /// A captured REST response: `{ status, content_type, body }`.
+    /// A captured REST response: `{ status, content_type, headers?, body }`.
     static func rest(_ name: String) -> Rest {
         let object = try! JSONSerialization.jsonObject(with: data("\(name).json")) as! [String: Any]
         let contentType = object["content_type"] as! String
@@ -33,12 +30,7 @@ enum Fixtures {
         } else {
             body = Data((raw as! String).utf8)
         }
-        return Rest(status: object["status"] as! Int, contentType: contentType, body: body)
-    }
-
-    /// The events of a captured SSE stream, in order.
-    static func sseEvents(_ name: String) -> [SSEEvent] {
-        var parser = SSEParser()
-        return parser.feed(data(name))
+        let headers = object["headers"] as? [String: String] ?? [:]
+        return Rest(status: object["status"] as! Int, contentType: contentType, headers: headers, body: body)
     }
 }

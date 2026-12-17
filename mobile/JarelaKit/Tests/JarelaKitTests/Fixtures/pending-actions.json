@@ -3,7 +3,7 @@
   "content_type": "application/json",
   "body": [
     {
-      "id": "aa282d84-c0ae-414c-a29a-7c1f160733e0",
+      "id": "33fcb869-6bf9-4dc0-837f-05dc1b9ca38c",
       "agent_id": "researcher",
       "kind": "ask_choice",
       "payload": {
@@ -22,11 +22,11 @@
       "reason": null,
       "status": "pending",
       "result": null,
-      "created_at": "2026-12-15T12:56:59.204Z",
+      "created_at": "2026-12-17T08:55:00.547Z",
       "decided_at": null
     },
     {
-      "id": "b65fb090-be19-4526-86fc-fda4ed2c2d57",
+      "id": "a02514e0-2b47-4087-be1c-9a5d027ed63f",
       "agent_id": "assistant",
       "kind": "execute_skill",
       "payload": {
@@ -36,11 +36,11 @@
       "reason": "Run the deploy skill.",
       "status": "pending",
       "result": null,
-      "created_at": "2026-12-15T12:56:59.203Z",
+      "created_at": "2026-12-17T08:55:00.547Z",
       "decided_at": null
     },
     {
-      "id": "a5352be2-42da-4221-a950-f170b6f39522",
+      "id": "130d5565-fdf7-4b7f-9e75-af1cbdbfd799",
       "agent_id": "assistant",
       "kind": "update_agent",
       "payload": {
@@ -52,7 +52,7 @@
       "reason": "Rename the agent.",
       "status": "pending",
       "result": null,
-      "created_at": "2026-12-15T12:56:59.203Z",
+      "created_at": "2026-12-17T08:55:00.546Z",
       "decided_at": null
     }
   ]

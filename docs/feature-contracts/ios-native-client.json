@@ -15,24 +15,49 @@
       "owner": "lead"
     },
     {
-      "decision": "Wire fixtures are captured from the real route handlers, not written by hand.",
-      "evidence": "mobile/scripts/capture-fixtures.test.ts drives the run, events, threads, agents, pending-actions, security and proxy handlers against a temporary database and writes mobile/JarelaKit/Tests/JarelaKitTests/Fixtures; the Swift tests decode those bytes. It surfaced drift the docs missed: text_delta/thinking_delta frame names, a 202 body with queue_position instead of started_at, and two error frames with no done on a failed run.",
+      "decision": "Wire fixtures are captured from the real route handlers, not written by hand, and cover only the three routes the shell calls.",
+      "evidence": "mobile/scripts/capture-fixtures.test.ts drives the liveness, agents, pending-actions and proxy.ts handlers against a temporary database and writes mobile/JarelaKit/Tests/JarelaKitTests/Fixtures; the Swift tests decode those bytes. The shell calls only liveness, agents and pending-actions: the web UI makes every other call from inside its web view. Re-capturing after the prune changed only timestamps and generated ids. Run, events and thread fixtures from the earlier native chat client were removed with that client.",
       "owner": "mobile"
     },
     {
-      "decision": "The three approval routes are consumed while still UI-internal; promotion to @public waits for ADR acceptance.",
-      "evidence": "pending-actions/route.ts and its approve and deny routes carry no @public header and are absent from docs/api.md. Promotion is a contract decision (ADR-0061), so it is listed in the ADR instead of being done here.",
+      "decision": "The one consumed route that is not @public, GET /api/v1/pending-actions, is read-only; promoting it is a contract decision left to the maintainer.",
+      "evidence": "pending-actions/route.ts carries no @public header and is absent from docs/api.md. The shell only reads it to alert on a new approval; it no longer calls approve or deny, so no write route is consumed. Promotion is a contract decision (ADR-0061), so it is listed in the ADR instead of being done here.",
       "owner": "lead"
     },
     {
-      "decision": "Notifications are local, foreground-only; approvals are polled because the bus has no approval-created event.",
+      "decision": "Notifications are local and foreground-only; new-approval alerts are native and polled because the bus has no approval-created event and the web UI raises no OS notification for approvals.",
       "evidence": "A free Apple account cannot sign the Push Notifications capability. lib/notifications/bus.ts defines no pending-action event, so the app diffs GET /pending-actions every 30 s (PendingApprovalTracker, tested).",
       "owner": "mobile"
     },
     {
-      "decision": "Approving execute_skill, execute_workflow and authoring_operation is host-only; ask_choice can only be denied.",
-      "evidence": "approve and deny routes call localExecutionGuard, which returns 403 loopback-only for any request with a Tailscale-User-Login header (captured as approve-loopback-only.json). ask_choice approval needs extras the app cannot collect yet.",
+      "decision": "The web UI is hosted in one WKWebView and is the whole app; the native screens are deleted (ADR-0154 amendment).",
+      "evidence": "The web UI already has its own agent list, chat, approvals banner (ApprovalsBanner polls every 4 s) and lock screen (components/setup/ScreenLock.tsx). mobile/App/RootView.swift shows the web view, or a status page only while there is no connection; WebShell.swift owns the single WKWebView for the app lifetime. No server or web change.",
       "owner": "mobile"
+    },
+    {
+      "decision": "The server address is set in the iOS Settings app through Settings.bundle, key jarela.serverAddress, read at launch and whenever the app becomes active.",
+      "evidence": "mobile/App/Settings.bundle/Root.plist declares one PSTextFieldSpecifier; AppModel.syncAddress reads the same UserDefaults key and writes the normalised address back. A resource, not an entitlement, so verify-ipa.sh still passes. The built Jarela.app contains Settings.bundle.",
+      "owner": "mobile"
+    },
+    {
+      "decision": "Each capability has exactly one owner at runtime: the web code keeps the policy and native replaces the browser API underneath it. The app has no /events consumer of its own.",
+      "evidence": "ShellBridgeTests run the injected script in JavaScriptCore with the call shapes of hooks/useEventNotifications.ts, components/ui/NotificationStatus.tsx and hooks/useLocationSharing.ts: one new Notification is one native message, a repeated tag replaces, a tap runs the page handler once. With the native feed removed, the page is the only /events consumer, so a banner cannot be raised twice.",
+      "owner": "mobile"
+    },
+    {
+      "decision": "Do not fake standalone mode; match the PWA with native configuration instead.",
+      "evidence": "app/layout.tsx branches on display-mode/navigator.standalone to correct an iOS home-screen innerHeight bug that a full-bleed WKWebView does not have, so faking standalone would offset the layout. WebShell sets no scroll-view inset (the page pads itself with env(safe-area-inset-*) under viewport-fit=cover) and ShellTheme.isDark maps the page theme-color to status-bar contrast (tests).",
+      "owner": "mobile"
+    },
+    {
+      "decision": "Native accepts messages only from the main frame of the configured server origin and drops malformed or unknown messages.",
+      "evidence": "ShellOrigin.isTrusted compares scheme, host and effective port (tests cover look-alike hosts, scheme and port mismatches); ShellMessage.decode returns nil for every malformed or unknown body (tests).",
+      "owner": "mobile"
+    },
+    {
+      "decision": "Location stays foreground-only in this iteration; the page asks and posts, native only answers from CoreLocation.",
+      "evidence": "POST /api/v1/profile/location already accepts the web hook's body and rejects without consent (app/api/v1/profile/location/route.ts), so native never posts. Background location is decided as the next iteration (ADR-0154 amendment) and is not built: it needs Always authorization, the location background mode and the first native write to the server.",
+      "owner": "lead"
     },
     {
       "decision": "The app is free-account safe and ships as an unsigned .ipa as well as an Xcode run target.",
@@ -58,31 +83,37 @@
           "name": "JarelaClient",
           "file": "mobile/JarelaKit/Sources/JarelaKit/JarelaClient.swift",
           "symbol": "JarelaClient",
-          "semantics": "Typed client for the /api/v1 routes listed in ADR-0154. Every non-2xx answer is mapped to a JarelaError; 404 on abort and 409 no_active_run on steer are returned as values, not thrown."
-        },
-        {
-          "name": "SSEParser",
-          "file": "mobile/JarelaKit/Sources/JarelaKit/SSEParser.swift",
-          "symbol": "SSEParser",
-          "semantics": "Byte-level text/event-stream parser: any chunking, CRLF/CR/LF, comments, multi-line data, persistent last event id, retry field."
-        },
-        {
-          "name": "reconnectingStream",
-          "file": "mobile/JarelaKit/Sources/JarelaKit/ReconnectingStream.swift",
-          "symbol": "reconnectingStream",
-          "semantics": "Reconnects on network errors, 5xx and a close without a terminal frame, resuming with Last-Event-ID (runs) or ?since (events); 4xx answers end the stream with the mapped error."
-        },
-        {
-          "name": "ChatController",
-          "file": "mobile/JarelaKit/Sources/JarelaKit/ChatController.swift",
-          "symbol": "ChatController",
-          "semantics": "send() returns after the server accepts the message and streams the reply in a background task; a second send while running steers; the saved conversation is reloaded when the turn ends."
+          "semantics": "Typed client for the three /api/v1 reads the shell makes itself (liveness, agents, pending-actions). Every non-2xx answer is mapped to a JarelaError; requests carry no Origin, no Sec-Fetch-Site and no credentials."
         },
         {
           "name": "NotificationPlanner",
           "file": "mobile/JarelaKit/Sources/JarelaKit/NotificationPlanner.swift",
           "symbol": "NotificationPlanner",
-          "semantics": "Pure mapping from /events frames and new approvals to local notifications; never includes an approval payload; silent for the conversation on screen."
+          "semantics": "Pure mapping from a new approval to a local notification. Only the readable kind and the agent's stated reason are shown; the model never decodes an approval payload, which can hold a secret."
+        },
+        {
+          "name": "ShellScript",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ShellBridge.swift",
+          "symbol": "ShellScript",
+          "semantics": "JavaScript injected at document start that replaces Notification and navigator.geolocation with native-backed versions, mirrors the real iOS notification permission and forwards requestPermission to the iOS prompt, reports what it replaced in window.__jarelaNative.original and .installed, and never throws on a non-configurable global; plus builders for the native-to-page calls (notification tap, geolocation result and error) that escape every string."
+        },
+        {
+          "name": "ShellMessage",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ShellBridge.swift",
+          "symbol": "ShellMessage",
+          "semantics": "Defensive decoding of WKScriptMessage bodies into notify, notificationClose, geolocation and geolocationClear; anything malformed or unknown decodes to nil."
+        },
+        {
+          "name": "ShellTheme",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ShellBridge.swift",
+          "symbol": "ShellTheme",
+          "semantics": "Whether the page theme-color is dark, by perceived brightness with clamped components, so the status bar text stays readable."
+        },
+        {
+          "name": "ShellOrigin",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ShellBridge.swift",
+          "symbol": "ShellOrigin",
+          "semantics": "Trusts a message only when scheme, host and effective port equal the configured server."
         }
       ],
       "consumes": [],

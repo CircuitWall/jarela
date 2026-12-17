@@ -9,10 +9,17 @@ struct JarelaApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .task { await model.bootstrap() }
-                .onChange(of: scenePhase) { _, phase in
-                    // Foreground only: the event stream and approval polling stop with the app (ADR-0154).
-                    if phase == .active { model.startForeground() } else { model.stopForeground() }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    // Foreground only: approval polling stops with the app (ADR-0154). Becoming active also
+                    // re-reads the address, so coming back from iOS Settings connects without a restart.
+                    if phase == .active {
+                        model.sceneBecameActive()
+                        Task { await model.syncAddress() }
+                        model.startForeground()
+                    } else {
+                        model.stopForeground()
+                        if phase == .background { model.sceneBecameBackground() }
+                    }
                 }
         }
     }

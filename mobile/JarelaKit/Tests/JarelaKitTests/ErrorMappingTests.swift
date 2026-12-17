@@ -24,23 +24,9 @@ struct ErrorMappingTests {
         #expect(map("proxy-screen-locked") == .locked(.screen))
     }
 
-    @Test func loopbackOnlyApprovals() {
-        #expect(map("approve-loopback-only") == .loopbackOnly)
-    }
-
-    @Test func crossOriginRejectionIsAPlainForbidden() {
-        #expect(map("proxy-cross-origin") == .forbidden("Jarela: cross-origin request rejected (cross-site)."))
-    }
-
-    @Test func conflictsKeepTheirCodeOrReason() {
-        #expect(map("steer-no-run") == .conflict(code: "no_active_run", message: "no_active_run"))
-        #expect(map("deny-already-decided") == .conflict(code: nil, message: "already denied"))
-    }
-
     @Test func notFoundCarriesTheServerMessage() {
-        #expect(map("thread-not-found") == .notFound("Thread not found"))
-        #expect(map("submit-unknown-thread") == .notFound("Thread not found"))
-        #expect(map("thread-create-unknown-agent") == .notFound("Agent \"nope\" not found"))
+        let body = Data(#"{"error":"Not found"}"#.utf8)
+        #expect(JarelaError.from(status: 404, body: body, headers: [:]) == .notFound("Not found"))
     }
 
     @Test func rateLimitedReadsRetryAfter() {
@@ -49,30 +35,50 @@ struct ErrorMappingTests {
         #expect(JarelaError.from(status: 429, body: body, headers: [:]) == .rateLimited(retryAfter: 2.5))
     }
 
-    // Not captured: the real queue is bounded by config, so the 503 shape is read from
-    // app/api/v1/threads/[thread_id]/run/route.ts (`errorJson({ accepted:false, code:"queue_full", ... })`).
-    @Test func queueFullFromTheRunRoute() {
-        let body = Data(#"{"accepted":false,"code":"queue_full","thread_id":"t","error":"queue full"}"#.utf8)
-        #expect(JarelaError.from(status: 503, body: body, headers: [:]) == .queueFull)
-    }
-
     @Test func otherServerErrorsKeepStatusAndMessage() {
         let body = Data(#"{"error":"boom"}"#.utf8)
         #expect(JarelaError.from(status: 500, body: body, headers: [:]) == .server(status: 500, message: "boom"))
         #expect(JarelaError.from(status: 502, body: Data(), headers: [:]) == .server(status: 502, message: "HTTP 502"))
     }
 
-    @Test func badRequestUsesTheErrorField() {
-        let body = Data(#"{"error":"Request body must be valid JSON"}"#.utf8)
-        #expect(JarelaError.from(status: 400, body: body, headers: [:]) == .badRequest("Request body must be valid JSON"))
+    // Bodies below are the real handlers' output (capture-fixtures.test.ts).
+    @Test func deviceEnrolmentFailuresAreMapped() {
+        #expect(map("device-enrol-invalid-pin") == .invalidPIN)
+        #expect(map("device-enrol-bad-pin") == .badPIN)
+        #expect(map("device-enrol-no-pin") == .noPIN)
+        #expect(map("device-enrol-device-limit") == .deviceLimit)
+        #expect(map("device-enrol-master-key-locked") == .locked(.masterKey))
+    }
+
+    @Test func deviceUnlockFailuresAreMapped() {
+        #expect(map("device-unlock-invalid-device") == .invalidDevice)
+        #expect(map("device-unlock-no-pin") == .noPIN)
+        #expect(map("device-unlock-master-key-locked") == .locked(.masterKey))
+    }
+
+    @Test func aCapturedRateLimitCarriesItsRetryAfter() {
+        let response = Fixtures.rest("device-unlock-rate-limited")
+        #expect(JarelaError.from(status: response.status, body: response.body, headers: response.headers) == .rateLimited(retryAfter: 30))
+    }
+
+    @Test func otherUnauthorizedBodiesStayForbidden() {
+        // Hand-written: a 401 from something that is not these routes (an upstream proxy) must not be read as a PIN error.
+        let body = Data(#"{"error":"something-else"}"#.utf8)
+        #expect(JarelaError.from(status: 401, body: body, headers: [:]) == .forbidden("something-else"))
+    }
+
+    @Test func deviceLimitNamesTheSettingToRaise() {
+        let text = JarelaError.deviceLimit.errorDescription ?? ""
+        #expect(text.contains("maximum number of Face ID devices"))
+        #expect(text.contains("JARELA_SCREEN_UNLOCK_MAX_DEVICES"))
     }
 
     @Test func everyErrorHasAHumanDescription() {
         let all: [JarelaError] = [
-            .notOnAccessList(identity: "a@b"), .noTailscaleIdentity, .loopbackOnly, .forbidden("x"),
-            .locked(.masterKey), .locked(.screen), .invalidPIN, .conflict(code: nil, message: "m"), .notFound("m"),
-            .badRequest("m"), .rateLimited(retryAfter: nil), .queueFull, .server(status: 500, message: "m"),
-            .transport("m"), .decoding("m"), .invalidBaseURL("m"), .streamInterrupted,
+            .notOnAccessList(identity: "a@b"), .noTailscaleIdentity, .forbidden("x"),
+            .locked(.masterKey), .locked(.screen), .notFound("m"), .rateLimited(retryAfter: nil),
+            .server(status: 500, message: "m"), .transport("m"), .decoding("m"), .invalidBaseURL("m"),
+            .invalidPIN, .badPIN, .noPIN, .deviceLimit, .invalidDevice,
         ]
         for error in all { #expect(!(error.errorDescription ?? "").isEmpty, "\(error)") }
     }
