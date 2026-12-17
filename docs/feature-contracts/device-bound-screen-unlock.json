@@ -1,0 +1,257 @@
+{
+  "schemaVersion": 1,
+  "feature": "device-bound-screen-unlock",
+  "title": "Unlock the idle screen lock with a device-bound secret released by Face ID",
+  "adrRequired": true,
+  "adr": "docs/adr/0155-device-bound-screen-unlock.md",
+  "integration": [
+    "npx vitest run lib/stores/screen-unlock-devices.test.ts app/api/v1/security",
+    "npm run api-docs:check",
+    "npx vitest run --config mobile/scripts/vitest.capture.config.mts",
+    "swift test --package-path mobile/JarelaKit"
+  ],
+  "decisions": [
+    {
+      "decision": "The device secret clears the idle screen lock only; it never unlocks or derives the master key.",
+      "evidence": "The idle lock is one in-memory flag in lib/security/screen-lock.ts with nothing cryptographic behind it, while the master key is wrapped by a PIN-derived key (ADR-0063). device-unlock calls unlockScreen() and answers 423 while the master key is locked. A server test asserts the master-key state is untouched.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Credentials live in one JSON setting, security.devices, through the existing settings store: no schema change.",
+      "evidence": "lib/stores/app-settings.ts already persists the idle timeout through readJsonSetting and writeJsonSetting. Records hold sha256(secret) only; a store test asserts the stored JSON never contains the raw secret.",
+      "owner": "stores"
+    },
+    {
+      "decision": "The device limit is the environment variable JARELA_SCREEN_UNLOCK_MAX_DEVICES (int, default 5, min 1, category limits, tier B, no restart), declared in lib/env/schema.ts and not agentWritable. Lowering it revokes nothing; it only refuses further enrolment.",
+      "evidence": "ADR-0060 makes lib/env/schema.ts the single registry for JARELA_* knobs, and operator-only is the default for security knobs. lib/env/config.test.ts and the stores test cover the default, an override and a lowered limit.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The PIN rate-limit bucket is the Tailscale identity header, else loopback; x-forwarded-for is no longer trusted. device-unlock has its own bucket per caller identity (device-unlock:<identity>), never the PIN bucket and never per device.",
+      "evidence": "pinRemote in app/api/v1/security/pin-route.ts trusts a caller-supplied x-forwarded-for that nothing in app/, lib/ or proxy.ts sets or strips. A route test rotates that header and asserts the budget is not reset. This lands first, on its own, because it protects today's verify-pin.",
+      "owner": "api"
+    },
+    {
+      "decision": "Enrolled devices expire server-side after JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS without use (int, default 90, min 1, category limits, tier B, not agentWritable); the phone never revokes itself.",
+      "evidence": "Research of how comparable systems handle a client that drops its own credential: Tailscale logout expires the node key but leaves the record, uninstall removes nothing, and removal is by the coordination server or admin API; passkeys deleted on a device stay on the server and the platform answer is server-side reconciliation (WebAuthn Signal API); biometric-login guidance treats the toggle as local state and deregistration as a separate server-side action; NIST SP 800-63B requires an invalidation mechanism and recommends time limits. Expiry fixes every orphan case (failed Keychain save, lost phone, toggle off, uninstall) with no new route or trust surface, and gives the record the lifecycle lib/stores/Agent.md requires. A self-revoke route (RFC 7009 style) would still need the expiry as a backstop, so it is deferred. Store and route tests assert that an unused device expires, a used device keeps itself alive, and expiry frees a slot at the limit.",
+      "owner": "lead"
+    },
+    {
+      "decision": "A PIN change or disable revokes every enrolled device.",
+      "evidence": "app/api/v1/security/pin/route.ts handles enable, change and disable; a route test asserts the device records are cleared on change and on disable and kept on enable.",
+      "owner": "api"
+    },
+    {
+      "decision": "Enrol and unlock are open to any whitelisted caller (the PIN or the secret is the boundary); list and revoke are loopback-only.",
+      "evidence": "verify-pin is already reachable from any whitelisted caller and POST /security/pin is loopback-only; the new routes copy those two precedents. Route tests assert 403 loopback-only for list and revoke when a Tailscale-User-Login header is present.",
+      "owner": "api"
+    },
+    {
+      "decision": "The device secret is never exposed to the web page: the script bridge has no message that reads it, and unlock is initiated by native code only.",
+      "evidence": "ShellMessage.decode has no case for it and ShellScript has no call that returns it; a review check in mobile/Agent.md and a JarelaKit test assert the bridge surface did not grow.",
+      "owner": "mobile"
+    },
+    {
+      "decision": "The Keychain item is biometry-gated, device-only and has no passcode fallback; it is deleted whenever the server refuses it.",
+      "evidence": "kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly with SecAccessControl .biometryCurrentSet (not .userPresence). Verified by a manual device checklist, not by unit tests: Keychain biometrics cannot run under swift test.",
+      "owner": "mobile"
+    },
+    {
+      "decision": "The shared files lib/api/local-execution-guard.ts, lib/auth/access.ts, lib/auth/pin-rate-limit.ts, lib/env/config.ts, lib/env/schema.ts and lib/logging/sink.ts have no module guide of their own; module-review reports them as unguided-source. That is accepted for this change.",
+      "evidence": "Each is a small cross-cutting file owned by the lead and listed under shared in this contract, with tests beside it (local-execution-guard, access, pin-rate-limit, config, sink). Creating a guide for each would add six guides for a handful of lines. The security-route patterns they support are recorded in app/api/Agent.md and lib/stores/Agent.md.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "docs/api.md",
+    "docs/ARCHITECTURE.md",
+    "lib/stores/Agent.md",
+    "lib/api/local-execution-guard.ts",
+    "lib/api/local-execution-guard.test.ts",
+    "lib/auth/access.ts",
+    "lib/auth/access.test.ts",
+    "lib/auth/pin-rate-limit.ts",
+    "lib/auth/pin-rate-limit.test.ts",
+    "lib/env/schema.ts",
+    "lib/env/config.ts",
+    "lib/env/config.test.ts",
+    "lib/logging/sink.ts",
+    "lib/logging/sink.test.ts",
+    "docs/feature-contracts/ios-native-client.json",
+    "docs/adr/0154-ios-native-client.md",
+    "docs/adr/0155-device-bound-screen-unlock.md",
+    "docs/feature-contracts/device-bound-screen-unlock.json",
+    "README.md",
+    "app/api/Agent.md",
+    "tests/Agent.md"
+  ],
+  "modules": [
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/screen-unlock-devices.ts",
+        "lib/stores/screen-unlock-devices.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "enrolDevice",
+          "file": "lib/stores/screen-unlock-devices.ts",
+          "symbol": "enrolDevice",
+          "signature": "enrolDevice(input: { label: string; secret: string; identity: string | null; maxDevices: number }): { ok: true; id: string } | { ok: false; reason: \"device-limit\" }",
+          "semantics": "Hashes the secret with SHA-256, appends { id (uuid), label, secret_sha256, identity, created_at, last_used_at: null } to the JSON setting security.devices inside one transaction, and refuses when maxDevices records already exist. The raw secret is never stored, returned or logged. Absence is not an error."
+        },
+        {
+          "name": "verifyDeviceSecret",
+          "file": "lib/stores/screen-unlock-devices.ts",
+          "symbol": "verifyDeviceSecret",
+          "signature": "verifyDeviceSecret(id: string, secret: string, identity: string | null): boolean",
+          "semantics": "Constant-time comparison of the SHA-256 digests. Unknown id, wrong secret and identity mismatch all return false and are indistinguishable by result; ids are random UUIDs, so timing for an unknown id is not equalised. On true it sets last_used_at (a write on a read-shaped call, stated in the store header)."
+        },
+        {
+          "name": "listDevices",
+          "file": "lib/stores/screen-unlock-devices.ts",
+          "symbol": "listDevices",
+          "signature": "listDevices(): Array<{ id: string; label: string; identity: string | null; created_at: string; last_used_at: string | null }>",
+          "semantics": "Oldest first. Never includes the hash. Returns [] when none are enrolled."
+        },
+        {
+          "name": "revokeDevice",
+          "file": "lib/stores/screen-unlock-devices.ts",
+          "symbol": "revokeDevice",
+          "signature": "revokeDevice(id: string): boolean",
+          "semantics": "Removes one record; false when the id is unknown."
+        },
+        {
+          "name": "pruneExpiredDevices",
+          "file": "lib/stores/screen-unlock-devices.ts",
+          "symbol": "pruneExpiredDevices",
+          "signature": "pruneExpiredDevices(maxAgeMs: number, now?: number): number",
+          "semantics": "Removes every record whose last activity (last_used_at, else created_at) is older than maxAgeMs, or whose timestamp cannot be parsed (fail closed), and returns how many were removed. Writes nothing when none expired. Like every write it throws if the setting was written by a newer version. The caller passes maxAgeMs; the store reads no configuration."
+        },
+        {
+          "name": "revokeAllDevices",
+          "file": "lib/stores/screen-unlock-devices.ts",
+          "symbol": "revokeAllDevices",
+          "signature": "revokeAllDevices(): number",
+          "semantics": "Removes every record and returns how many were removed."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/screen-unlock-devices.test.ts",
+        "node scripts/check-agent-docs.mjs"
+      ]
+    },
+    {
+      "id": "api",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/security/",
+        "tests/pin-fixture.ts"
+      ],
+      "provides": [
+        {
+          "name": "pinRemote",
+          "file": "app/api/v1/security/pin-route.ts",
+          "symbol": "pinRemote",
+          "signature": "pinRemote(req: Request): string",
+          "semantics": "The PIN rate-limit bucket: callerBucket(readTailscaleIdentity(req.headers)), i.e. the trimmed Tailscale-User-Login header, otherwise \"loopback\". x-forwarded-for is ignored. A thin wrapper; the bucket names live in lib/auth/pin-rate-limit.ts."
+        },
+        {
+          "name": "enrolDeviceRoute",
+          "file": "app/api/v1/security/devices/route.ts",
+          "symbol": "POST",
+          "semantics": "@public. POST /api/v1/security/devices, body { pin: string, label: string (1-64 chars), secret: string (base64url, exactly 43 chars = 32 bytes) }. Verifies the PIN with the same limiter and unwrap as verify-pin, prunes devices unused for JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS (so expired ones free their slots), records the caller's Tailscale-User-Login (null on loopback), then enrols. 201 { device_id: string }. 400 { error: \"bad-request\" } on a bad body shape and 400 { error: \"bad-pin\" } when the PIN is not six digits (as verify-pin does; neither spends a PIN attempt); 401 { error: \"invalid-pin\" }; 409 { error: \"no-pin\" } when no PIN is set; 409 { error: \"device-limit\" } when JARELA_SCREEN_UNLOCK_MAX_DEVICES is reached; 423 { error: \"locked\" } while the master key is locked; 429 { error: \"rate-limited\", retry_after_ms } with a Retry-After header."
+        },
+        {
+          "name": "deviceUnlockRoute",
+          "file": "app/api/v1/security/device-unlock/route.ts",
+          "symbol": "POST",
+          "semantics": "@public. POST /api/v1/security/device-unlock, body { device_id: string (uuid), secret: string (43 chars) }. Prunes devices unused for JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS first, so an expired device gets 401 invalid-device. Clears the idle screen lock only. 200 { ok: true } (idempotent: also 200 when the screen is not locked). 400 { error: \"bad-request\" }; 401 { error: \"invalid-device\" } for an unknown id, a wrong secret or a different identity (indistinguishable); 409 { error: \"no-pin\" }; 423 { error: \"locked\" } while the master key is locked (it never touches the master key); 429 as above. Failures count in a dedicated bucket, deviceUnlockBucket(identity) = device-unlock:<identity>, which is separate from the caller's PIN bucket; a success clears only that bucket. There is no per-device bucket: ids are random and unguessable, and a per-device bucket would leak whether an id exists, need pruning on revoke and force a second store read. A stale or revoked secret therefore never spends a PIN attempt, and a device secret can never reset PIN lockout."
+        },
+        {
+          "name": "listDevicesRoute",
+          "file": "app/api/v1/security/devices/route.ts",
+          "symbol": "GET",
+          "semantics": "Loopback only (the shared guard; 403 { error: \"loopback-only\" } for any request carrying Tailscale-User-Login). 200 an array of { id, label, identity, created_at, last_used_at } with no hash."
+        },
+        {
+          "name": "revokeDeviceRoute",
+          "file": "app/api/v1/security/devices/[id]/route.ts",
+          "symbol": "DELETE",
+          "semantics": "Loopback only as above. 204 on success; 404 when the id is unknown."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "stores",
+          "name": "enrolDevice"
+        },
+        {
+          "module": "stores",
+          "name": "verifyDeviceSecret"
+        },
+        {
+          "module": "stores",
+          "name": "listDevices"
+        },
+        {
+          "module": "stores",
+          "name": "pruneExpiredDevices"
+        },
+        {
+          "module": "stores",
+          "name": "revokeDevice"
+        },
+        {
+          "module": "stores",
+          "name": "revokeAllDevices"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/security",
+        "npm run api-docs:check",
+        "npm run security:routes",
+        "node scripts/check-agent-docs.mjs"
+      ]
+    },
+    {
+      "id": "mobile",
+      "guide": "mobile/Agent.md",
+      "owns": [
+        "mobile/"
+      ],
+      "provides": [
+        {
+          "name": "screenUnlockPlanner",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/ScreenUnlock.swift",
+          "symbol": "ScreenUnlockPlanner",
+          "semantics": "Pure decision of whether to show the Face ID prompt now. Prompt once per lock engagement, only when a device is enrolled and the master key is not locked; not again after the user cancels until the lock state changes or the app becomes active again; never while a prompt is already showing; forget the credential when the server refuses it."
+        },
+        {
+          "name": "deviceUnlockClient",
+          "file": "mobile/JarelaKit/Sources/JarelaKit/JarelaClient.swift",
+          "symbol": "JarelaClient",
+          "semantics": "Adds securityState(), enrolDevice(pin:label:secret:) and deviceUnlock(deviceID:secret:) with typed results for the status codes in the api module's routes. The PIN is passed through and never stored; the secret is a parameter and never logged."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "api",
+          "name": "enrolDeviceRoute"
+        },
+        {
+          "module": "api",
+          "name": "deviceUnlockRoute"
+        }
+      ],
+      "validation": [
+        "swift test --package-path mobile/JarelaKit",
+        "make -C mobile build",
+        "make -C mobile ipa",
+        "node scripts/check-agent-docs.mjs"
+      ]
+    }
+  ]
+}

@@ -141,3 +141,23 @@ describe("validateRequestOrigin", () => {
     expect(r).toEqual({ allowed: false, reason: "origin-mismatch" });
   });
 });
+
+describe("readTailscaleIdentity", () => {
+  it("reads and trims the header from a Headers object", async () => {
+    const { readTailscaleIdentity } = await import("./access");
+    expect(readTailscaleIdentity(new Headers({ "tailscale-user-login": "  me@example.com " }))).toBe("me@example.com");
+  });
+
+  it("reads it from a Node-style header bag, first value of an array", async () => {
+    const { readTailscaleIdentity } = await import("./access");
+    expect(readTailscaleIdentity({ "tailscale-user-login": ["a@example.com", "b@example.com"] })).toBe("a@example.com");
+    expect(readTailscaleIdentity({ "tailscale-user-login": "c@example.com" })).toBe("c@example.com");
+  });
+
+  it("is null when absent or blank, so loopback has no identity", async () => {
+    const { readTailscaleIdentity } = await import("./access");
+    expect(readTailscaleIdentity(new Headers())).toBeNull();
+    expect(readTailscaleIdentity({})).toBeNull();
+    expect(readTailscaleIdentity({ "tailscale-user-login": "   " })).toBeNull();
+  });
+});

@@ -103,6 +103,33 @@ describe("log sink — redaction", () => {
     expect(recentEntries()[0].text).toContain("[redacted-token]");
   });
 
+  it("redacts PIN fields in a JSON body (ADR-0063)", () => {
+    console.error(JSON.stringify({ pin: "123456", newPin: "654321", currentPin: "111111" }));
+    const t = recentEntries()[0].text;
+    expect(t).not.toMatch(/\d{6}/);
+    expect((t.match(/\[redacted\]/g) ?? []).length).toBe(3);
+  });
+
+  // ADR-0155: the device secret is 32 random bytes as base64url (43 characters). It is a bearer credential for the
+  // idle screen lock, so a request body that reaches a log line must not carry it. The device id is not secret.
+  it("redacts the device-unlock secret but keeps the device id", () => {
+    const secret = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"; // jarela-secret-ok
+    console.error(JSON.stringify({ device_id: "6f1c2f0e-8a4b-4c55-9d3e-0b2a7a1d9e10", secret }));
+    const t = recentEntries()[0].text;
+    expect(t).not.toContain(secret);
+    expect(t).toContain("[redacted]");
+    expect(t).toContain("6f1c2f0e-8a4b-4c55-9d3e-0b2a7a1d9e10");
+  });
+
+  it("redacts the secret in an enrolment body that also carries the PIN", () => {
+    const secret = "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0F9e"; // jarela-secret-ok
+    console.error(JSON.stringify({ pin: "123456", label: "iPhone", secret }));
+    const t = recentEntries()[0].text;
+    expect(t).not.toContain(secret);
+    expect(t).not.toContain("123456");
+    expect(t).toContain("iPhone");
+  });
+
   it("does not over-redact short identifiers", () => {
     console.info("agent_id=alice token=12345");
     // Both fragments are too short for our token patterns; should pass

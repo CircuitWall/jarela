@@ -86,6 +86,8 @@ export const ENV_DEFAULTS = {
   shutdownDrainMs: 10_000,
   shutdownSettleMs: 3_000,
   notificationRingSize: 50,
+  screenUnlockMaxDevices: 5,
+  screenUnlockDeviceTtlDays: 90,
   logsRingSize: 2000,
   logLevel: "info",
   schedulerTickMs: 30_000,
@@ -273,6 +275,14 @@ const ENV_ENTRIES: readonly EnvVarInput[] = [
     envVar("int", "JARELA_NOTIFICATION_RING_SIZE", ENV_DEFAULTS.notificationRingSize, "C",
       "How many recent notification events the bus keeps for replay.",
       { requiresRestart: true, min: 10 }),
+    // Security limit, so it is deliberately not agentWritable (ADR-0155). Read when a device enrols, so no restart.
+    envVar("int", "JARELA_SCREEN_UNLOCK_MAX_DEVICES", ENV_DEFAULTS.screenUnlockMaxDevices, "B",
+      "How many phones may be enrolled for Face ID unlock of the idle screen lock. Lowering it revokes nothing; it only refuses new enrolments.",
+      { min: 1 }),
+    // Security lifecycle, so not agentWritable (ADR-0155). Read whenever a device enrols or unlocks.
+    envVar("int", "JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS", ENV_DEFAULTS.screenUnlockDeviceTtlDays, "B",
+      "Days an enrolled phone may go unused before it is removed from Face ID unlock of the idle screen lock. A used device keeps itself alive.",
+      { min: 1 }),
   ]),
   ...inCategory("logging", [
     envVar("int", "JARELA_LOGS_RING_SIZE", ENV_DEFAULTS.logsRingSize, "B",

@@ -53,6 +53,8 @@ const REDACTION_PATTERNS: Array<[RegExp, string]> = [
   [/(token\s*[:=]\s*)[A-Za-z0-9._-]{20,}/g, "$1[redacted]"],
   // PIN fields (ADR-0063).
   [/("(?:pin|newPin|currentPin)"\s*:\s*")\d{6}(")/gi, "$1[redacted]$2"],
+  // Device-unlock secret: 32 random bytes as base64url, a bearer credential for the idle screen lock (ADR-0155).
+  [/("secret"\s*:\s*")[A-Za-z0-9_-]{43}(")/g, "$1[redacted]$2"],
 ];
 
 function redact(line: string): string {

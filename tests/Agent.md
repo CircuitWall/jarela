@@ -130,6 +130,7 @@ default wait strategy.
 
 - [setup-data-dir.ts](./setup-data-dir.ts) — per-file temp database directory.
 - [setup-rtl.ts](./setup-rtl.ts) — global RTL cleanup.
+- [pin-fixture.ts](./pin-fixture.ts) — shared setup for the PIN-gated security route tests (key-file master key in a temp directory, never the OS keychain; request builder and constants). Not a test file.
 - [e2e-config.node.mjs](./e2e-config.node.mjs) — server resolver and isolation
   self-tests.
 - [global-setup.ts](./e2e/global-setup.ts) — cross-server isolation probe.

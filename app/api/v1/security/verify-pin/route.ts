@@ -5,37 +5,22 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/lib/db";
-import { getMasterKeySource, verifyPin } from "@/lib/crypto/master-key";
-import { recordPinFailure, recordPinSuccess } from "@/lib/auth/pin-rate-limit";
 import { unlockScreen } from "@/lib/security/screen-lock";
-import { errorResponse } from "@/lib/api/responses";
-import { pinFailureResponse, pinRateLimitResponse, pinRemote } from "@/app/api/v1/security/pin-route";
+import { pinGate, provePin } from "@/app/api/v1/security/pin-route";
 import { readJsonBody } from "@/app/api/v1/route-helpers";
 
 const Body = z.object({ pin: z.string() });
 
 // Reachable from any whitelisted caller so the mobile PWA can clear the lock; the PIN is the boundary.
 export async function POST(req: Request) {
-  getDb();
-  if (getMasterKeySource() !== "pin-wrapped-keyfile") {
-    // Callers treat 409 `no-pin` as the goal state, so clear any leftover lock first.
-    unlockScreen();
-    return errorResponse("no-pin", 409);
-  }
-
-  const remote = pinRemote(req);
-  const limited = pinRateLimitResponse(remote);
-  if (limited) return limited;
+  // Callers treat 409 `no-pin` as the goal state, so clear any leftover lock first.
+  const gate = pinGate(req, { onNoPin: unlockScreen, allowMasterKeyLocked: true });
+  if (gate instanceof NextResponse) return gate;
   const body = await readJsonBody(req, Body, { json: "bad-json", shape: "bad-pin" });
   if (body instanceof NextResponse) return body;
 
-  try {
-    verifyPin(body.pin);
-    recordPinSuccess(remote);
-    unlockScreen();
-    return NextResponse.json({ ok: true });
-  } catch (err) {
-    return pinFailureResponse(err, "verify-pin", () => recordPinFailure(remote));
-  }
+  const failed = provePin(gate.bucket, body.pin, "verify-pin");
+  if (failed) return failed;
+  unlockScreen();
+  return NextResponse.json({ ok: true });
 }

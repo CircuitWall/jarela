@@ -222,7 +222,7 @@ and review of the owning store's schema.
 | Concern | Stores |
 | --- | --- |
 | Agents/configs | `agent-configs.ts`, `model-config.ts`, `model-performance.ts` (measured speed samples in `memory_store`), `agent-advertisements.ts`, `agent-dreams.ts`, `builtin-tools.ts`, `task-assignments.ts`, `user-profile.ts`, `access.ts` |
-| Credentials/secrets | `credentials.ts`, `integrations.ts`, `integration_meta.ts`, `integration-health.ts` (observed verified/invalid state in the `integration_health` KV namespace), `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
+| Credentials/secrets | `credentials.ts`, `screen-unlock-devices.ts` (phones enrolled for Face ID unlock of the idle screen lock, ADR-0155; the `security.devices` JSON setting, SHA-256 of a 256-bit device secret only, count bounded by the caller's `JARELA_SCREEN_UNLOCK_MAX_DEVICES`, removed by revoke, by PIN change, or by `pruneExpiredDevices` after `JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS` unused), `integrations.ts`, `integration_meta.ts`, `integration-health.ts` (observed verified/invalid state in the `integration_health` KV namespace), `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
 | Shared helpers | `sql.ts` (bound statement + tolerant JSON column helpers), `reaction-shared.ts`, `delegate-sessions.ts` (Claude, Codex and Copilot delegate sessions) |
 | Settings | `app-settings.ts`, `app-settings-json.ts`, `harnesses.ts`, `model-metadata.ts`, `pricing.ts`, `change-tracker.ts` |
 | Documents/memory | `memory.ts`, `document-sources.ts`, `message-embedding-jobs.ts`, `langgraph-store.ts` |

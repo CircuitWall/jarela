@@ -30,6 +30,8 @@ const KEYS = [
   "JARELA_MODEL_ROUTER_MODE",
   "JARELA_MODEL_ROUTER_POLICY",
   "JARELA_USAGE_STRATEGY",
+  "JARELA_SCREEN_UNLOCK_MAX_DEVICES",
+  "JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS",
   "NEXT_PUBLIC_APP_NAME",
   "NEXT_PUBLIC_APP_DESCRIPTION",
   "NEXT_PUBLIC_APP_ISSUE_URL",
@@ -228,5 +230,59 @@ describe("getConfig", () => {
     process.env.JARELA_PROVIDER_RATE_LIMITS = ' {"gemini":{"requestsPerMinute":10}} ';
     resetConfigCache();
     expect(getConfig().providerRateLimits).toBe('{"gemini":{"requestsPerMinute":10}}');
+  });
+
+  // ADR-0155: how many phones may be enrolled for Face ID unlock of the idle screen lock.
+  describe("JARELA_SCREEN_UNLOCK_MAX_DEVICES", () => {
+    it("defaults to 5", () => {
+      expect(getConfig().screenUnlockMaxDevices).toBe(5);
+    });
+
+    it("honours an override", () => {
+      process.env.JARELA_SCREEN_UNLOCK_MAX_DEVICES = "2";
+      resetConfigCache();
+      expect(getConfig().screenUnlockMaxDevices).toBe(2);
+    });
+
+    it("falls back to the default for values that are not a positive number", () => {
+      for (const bad of ["0", "-3", "many", "NaN", ""]) {
+        process.env.JARELA_SCREEN_UNLOCK_MAX_DEVICES = bad;
+        resetConfigCache();
+        expect(getConfig().screenUnlockMaxDevices, bad).toBe(5);
+      }
+    });
+
+    it("never rounds down to zero, which would refuse every enrolment", () => {
+      process.env.JARELA_SCREEN_UNLOCK_MAX_DEVICES = "0.5";
+      resetConfigCache();
+      expect(getConfig().screenUnlockMaxDevices).toBe(1);
+    });
+  });
+
+  // ADR-0155: an enrolled phone that has not been used for this many days is removed (server-side lifecycle).
+  describe("JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS", () => {
+    it("defaults to 90", () => {
+      expect(getConfig().screenUnlockDeviceTtlDays).toBe(90);
+    });
+
+    it("honours an override", () => {
+      process.env.JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS = "30";
+      resetConfigCache();
+      expect(getConfig().screenUnlockDeviceTtlDays).toBe(30);
+    });
+
+    it("falls back to the default for values that are not a positive number", () => {
+      for (const bad of ["0", "-1", "forever", "NaN", ""]) {
+        process.env.JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS = bad;
+        resetConfigCache();
+        expect(getConfig().screenUnlockDeviceTtlDays, bad).toBe(90);
+      }
+    });
+
+    it("never rounds down to zero, which would expire every device at once", () => {
+      process.env.JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS = "0.4";
+      resetConfigCache();
+      expect(getConfig().screenUnlockDeviceTtlDays).toBe(1);
+    });
   });
 });

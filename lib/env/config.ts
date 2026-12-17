@@ -105,6 +105,10 @@ function readConfig() {
     disableUpdateCheck: parseBool(env.JARELA_DISABLE_UPDATE_CHECK, false),
 
     notificationRingSize: parsePositiveInt(env.JARELA_NOTIFICATION_RING_SIZE, ENV_DEFAULTS.notificationRingSize),
+    // parsePositiveInt floors, so "0.5" would become 0 and refuse every enrolment; never go below 1.
+    screenUnlockMaxDevices: Math.max(1, parsePositiveInt(env.JARELA_SCREEN_UNLOCK_MAX_DEVICES, ENV_DEFAULTS.screenUnlockMaxDevices)),
+    // Same floor as above: "0.4" would floor to 0 and expire every device immediately.
+    screenUnlockDeviceTtlDays: Math.max(1, parsePositiveInt(env.JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS, ENV_DEFAULTS.screenUnlockDeviceTtlDays)),
 
     logsRingSize: parsePositiveInt(env.JARELA_LOGS_RING_SIZE, ENV_DEFAULTS.logsRingSize),
     logLevel: parseEnum(env.JARELA_LOG_LEVEL, LOG_LEVEL_VALUES, ENV_DEFAULTS.logLevel),

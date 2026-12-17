@@ -6,12 +6,12 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getDb } from "@/lib/db";
 import { disablePin, getMasterKeySource, isMasterKeyLocked, setPin, MasterKeyLockedError } from "@/lib/crypto/master-key";
-import { isLoopbackRequest } from "@/lib/auth/access";
 import { recordPinFailure, recordPinSuccess } from "@/lib/auth/pin-rate-limit";
+import { revokeAllDevices } from "@/lib/stores/screen-unlock-devices";
+import { loopbackOnly } from "@/lib/api/local-execution-guard";
 import { errorResponse } from "@/lib/api/responses";
-import { pinFailureResponse, pinRateLimitResponse, pinRemote } from "@/app/api/v1/security/pin-route";
+import { ensureMasterKeyLoaded, pinFailureResponse, pinRateLimitResponse, pinRemote } from "@/app/api/v1/security/pin-route";
 import { readJsonBody } from "@/app/api/v1/route-helpers";
 
 const Body = z.discriminatedUnion("action", [
@@ -21,9 +21,11 @@ const Body = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(req: Request) {
-  if (!isLoopbackRequest(req)) return errorResponse("loopback-only", 403);
+  // A request that carries a Tailscale identity is refused even when its Host says localhost.
+  const refused = loopbackOnly(req);
+  if (refused) return refused;
 
-  getDb();
+  ensureMasterKeyLoaded();
   if (isMasterKeyLocked()) return errorResponse("locked", 423);
 
   const body = await readJsonBody(req, Body, { json: "bad-request", shape: "bad-request" });
@@ -46,6 +48,9 @@ export async function POST(req: Request) {
     } else {
       if (body.action === "change") setPin({ currentPin: body.currentPin, newPin: body.newPin });
       else disablePin(body.currentPin);
+      // Any code path that changes or disables the PIN must revoke every device (ADR-0155); this route is
+      // currently the only one.
+      revokeAllDevices();
       recordPinSuccess(remote);
     }
     return NextResponse.json({ ok: true, source: getMasterKeySource() });

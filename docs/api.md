@@ -640,14 +640,48 @@ a discriminated union: `{ action: "enable", newPin }`,
 ### `POST /api/v1/security/unlock`
 
 Decrypt the PIN-wrapped master key with `{ pin }`. Returns `409 not-locked`
-when the key is already open. Rate-limited per remote (three attempts, then
-exponential backoff capped at five minutes).
+when the key is already open. Rate-limited per caller (three attempts, then
+exponential backoff capped at five minutes). The bucket is the caller's
+`Tailscale-User-Login`, or one shared `loopback` bucket without it;
+`X-Forwarded-For` is never trusted.
 
 ### `POST /api/v1/security/verify-pin`
 
 Verify `{ pin }` for the screen-lock overlay without touching the in-memory
 master key. Returns `409 no-pin` when no PIN is configured and shares the
 `verify-pin` rate-limit bucket.
+
+### `POST /api/v1/security/devices`
+
+Enrol a phone for Face ID unlock of the idle screen lock (ADR-0155). Body
+`{ pin, label, secret }`: `label` is 1 to 64 characters and `secret` is 32
+random bytes as base64url (43 characters) generated on the device. The PIN is
+verified exactly as for `verify-pin` and shares its rate-limit bucket. The
+caller's `Tailscale-User-Login` (none on loopback) is recorded and `device-unlock`
+later requires the same identity. Returns `201 { device_id }`. Failures:
+`400 bad-request` (bad body) or `400 bad-pin` (not six digits), `401 invalid-pin`, `409 no-pin`, `409 device-limit` (the limit
+is the environment variable `JARELA_SCREEN_UNLOCK_MAX_DEVICES`, default 5),
+`423 locked` while the master key is locked, and `429` with `Retry-After`. The
+secret is stored only as a SHA-256 hash and is never returned. A phone that has
+not been used for `JARELA_SCREEN_UNLOCK_DEVICE_TTL_DAYS` days (default 90) is
+removed first, so an expired phone frees its slot and gets `401 invalid-device`.
+
+`GET /api/v1/security/devices` lists the enrolled devices as
+`{ id, label, identity, created_at, last_used_at }` (never the hash) and
+`DELETE /api/v1/security/devices/{id}` revokes one (`204`, or `404` for an
+unknown id). Both are loopback-only (`403 loopback-only`). A PIN change or
+disable revokes every device.
+
+### `POST /api/v1/security/device-unlock`
+
+Clear the idle screen lock with `{ device_id, secret }`. This never unlocks the
+master key and never touches it: while the master key is locked it answers
+`423 locked`. Returns `200 { ok: true }`, also when the screen was not locked.
+An unknown device id, a wrong secret and a different Tailscale identity all
+return the same `401 invalid-device`. `409 no-pin` when no PIN is configured and
+`429` with `Retry-After` after repeated failures. They are counted per caller
+identity in a bucket of their own, so they never spend PIN attempts and a
+success never resets PIN lockout. A bad body is `400 bad-request`.
 
 ### `GET` / `PATCH /api/v1/security/idle-timeout`
 

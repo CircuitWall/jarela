@@ -27,6 +27,11 @@ function readHeader(headers: HeaderBag | NodeHeaders, name: string): string | nu
   return v ?? null;
 }
 
+/** The caller's Tailscale login as `tailscale serve` injects it, trimmed; null on loopback or when blank. */
+export function readTailscaleIdentity(headers: HeaderBag | NodeHeaders): string | null {
+  return readHeader(headers, "tailscale-user-login")?.trim() || null;
+}
+
 export interface RequireAccessArgs {
   headers: HeaderBag | NodeHeaders;
   host: string | null;
@@ -35,7 +40,7 @@ export interface RequireAccessArgs {
 
 export function requireAccess({ headers, host, remoteAddress }: RequireAccessArgs): AccessResult {
   // A Tailscale identity enforces the whitelist even from loopback (the proxy itself is local).
-  const identity = readHeader(headers, "tailscale-user-login")?.trim() || null;
+  const identity = readTailscaleIdentity(headers);
   if (identity) {
     if (isWhitelisted(identity)) {
       touchLastSeen(identity);
