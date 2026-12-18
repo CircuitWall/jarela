@@ -36,9 +36,10 @@ gaps:
 
 ### 1. Keep the PWA; polish install and offline behavior
 
-- Add a Preferences **Install** row (Chromium `beforeinstallprompt` when
-  available; per-browser instructions otherwise; mobile Safari Share → Add to
-  Home Screen guidance). Hide it once running in standalone mode.
+- Rely on the browser's install affordances (Chromium address bar/menu, Safari
+  on macOS **File → Add to Dock**, mobile Safari **Share → Add to Home
+  Screen**). Do not render a Preferences install row; keep the install-state
+  hook for installed-mode and push-notification gating.
 - Extend the manifest with a stable `id`, `lang`, `dir`, `categories`, and
   app-tab `shortcuts`. Keep the existing display modes, colors, icons, and Edge
   side-panel hint.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MenuPanel } from "./MenuPanel";
 import type { Tab } from "@/contexts/AppContext";
 
@@ -122,31 +122,12 @@ describe("MenuPanel", () => {
     expect(enableButton.className).not.toContain("absolute");
   });
 
-  it("places the install row before the notification action in Preferences", async () => {
-    vi.stubGlobal("navigator", {
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-      maxTouchPoints: 0,
-      platform: "Win32",
-    });
-    class AvailableNotification {
-      static permission: NotificationPermission = "default";
-      static requestPermission = vi.fn();
-    }
-    vi.stubGlobal("Notification", AvailableNotification);
-
+  it("does not render an install row in Preferences", () => {
     render(<MenuPanel activeTab="chat" onSetTab={vi.fn()} onClose={vi.fn()} />);
-    const promptEvent = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
-      prompt: vi.fn().mockResolvedValue(undefined),
-      userChoice: Promise.resolve({ outcome: "accepted" as const, platform: "web" }),
-    });
-    await act(async () => {
-      window.dispatchEvent(promptEvent);
-    });
-
     const preferences = screen.getByRole("region", { name: "Preferences" });
-    const install = within(preferences).getByRole("button", { name: "Install Jarela app" });
-    const notifications = within(preferences).getByRole("button", { name: "Enable system alerts" });
-    expect(install.compareDocumentPosition(notifications) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(preferences).queryByRole("button", { name: "Install Jarela app" })).toBeNull();
+    expect(within(preferences).queryByText(/Install Jarela app/)).toBeNull();
+    expect(within(preferences).queryByText(/address bar or menu/)).toBeNull();
   });
 
   it("handles missing, loading, and failed agent data without presenting stale details", () => {

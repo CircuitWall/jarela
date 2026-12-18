@@ -6,7 +6,7 @@
   "adr": "docs/adr/0154-pwa-install-and-web-push.md",
   "integration": [
     "npx vitest run lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts --pool=vmForks",
-    "npx vitest run api/notification-format.test.ts lib/stores/push-subscriptions.test.ts lib/stores/push-vapid.test.ts lib/notifications/push.test.ts app/api/v1/push/route.test.ts app/api/v1/push/subscriptions/route.test.ts app/api/v1/push/subscriptions/[id]/route.test.ts hooks/usePwaInstall.test.ts hooks/usePushNotifications.test.ts hooks/useSystemNotify.test.ts hooks/useEventNotifications.test.ts components/ui/InstallAppStatus.test.tsx components/ui/NotificationStatus.test.tsx lib/env/app-manifest.test.ts lib/notifications/push.integration.test.ts --pool=vmForks"
+    "npx vitest run api/notification-format.test.ts lib/stores/push-subscriptions.test.ts lib/stores/push-vapid.test.ts lib/notifications/push.test.ts app/api/v1/push/route.test.ts app/api/v1/push/subscriptions/route.test.ts app/api/v1/push/subscriptions/[id]/route.test.ts hooks/usePwaInstall.test.ts hooks/usePushNotifications.test.ts hooks/useSystemNotify.test.ts hooks/useEventNotifications.test.ts components/ui/NotificationStatus.test.tsx lib/env/app-manifest.test.ts lib/notifications/push.integration.test.ts --pool=vmForks"
   ],
   "decisions": [
     {
@@ -40,8 +40,13 @@
       "owner": "lead"
     },
     {
-      "decision": "Treat the manifest's minimal-ui display mode as an installed PWA everywhere display modes are checked, so the install row and installed-mode chrome hide in Chromium minimal-ui windows.",
+      "decision": "Treat the manifest's minimal-ui display mode as an installed PWA everywhere display modes are checked, so installed-mode chrome and push install checks treat Chromium minimal-ui windows as installed.",
       "evidence": "hooks/usePwaInstall.test.ts covers minimal-ui detection and listener cleanup; app/layout.tsx, app/globals.css, and components/chat/InputBar.tsx include the same display-mode query.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Rely on the browser's install affordances instead of a Preferences install row; remove InstallAppStatus and keep usePwaInstall for installed-state detection used by push gating.",
+      "evidence": "components/layout/MenuPanel.tsx renders NotificationStatus only; components/layout/MenuPanel.test.tsx asserts no install row; docs/INSTALL.md and docs/OPERATIONS.md document browser-driven installation.",
       "owner": "lead"
     }
   ],
@@ -320,12 +325,6 @@
       ],
       "provides": [
         {
-          "name": "InstallAppStatus",
-          "file": "components/ui/InstallAppStatus.tsx",
-          "symbol": "InstallAppStatus",
-          "semantics": "Preferences row that offers the Chromium install prompt when available or per-browser instructions, and renders nothing in standalone/unsupported states."
-        },
-        {
           "name": "NotificationStatus",
           "file": "components/ui/NotificationStatus.tsx",
           "symbol": "NotificationStatus",
@@ -335,15 +334,11 @@
       "consumes": [
         {
           "module": "hooks",
-          "name": "usePwaInstall"
-        },
-        {
-          "module": "hooks",
           "name": "usePushNotifications"
         }
       ],
       "validation": [
-        "npx vitest run components/ui/InstallAppStatus.test.tsx components/ui/NotificationStatus.test.tsx components/layout/MenuPanel.test.tsx --pool=vmForks"
+        "npx vitest run components/ui/NotificationStatus.test.tsx components/layout/MenuPanel.test.tsx --pool=vmForks"
       ]
     }
   ]

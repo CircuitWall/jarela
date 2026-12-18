@@ -178,14 +178,12 @@ are Chromium-based desktop browsers (Chrome, Edge, Brave, Arc, Vivaldi) and
 mobile Safari on iOS/iPadOS. Firefox has no PWA install flow and is not a
 supported install target.
 
-- **Chromium desktop:** open `http://localhost:4312` and either use the install
-  icon in the address bar / browser menu (Chrome: **Cast, save, and share →
-  Install page as app**; Edge: **Apps → Install this site as an app**) or open
-  **Jarela → Preferences → Install Jarela app** when the browser offers the
-  prompt. The installed app gets its own window, dock/taskbar icon, and manifest
-  shortcuts for Chat, Automations, and Usage.
-- **Safari on macOS:** **File → Add to Dock** creates the app window; the
-  in-app install row explains this when no browser prompt exists.
+- **Chromium desktop:** open `http://localhost:4312` and use the install icon
+  in the address bar / browser menu (Chrome: **Cast, save, and share → Install
+  page as app**; Edge: **Apps → Install this site as an app**). The installed
+  app gets its own window, dock/taskbar icon, and manifest shortcuts for Chat,
+  Automations, and Usage.
+- **Safari on macOS:** **File → Add to Dock** creates the app window.
 - **Mobile Safari (iOS/iPadOS):** tap **Share → Add to Home Screen**. iOS
   requires the home-screen web app for Web Push notifications (iOS 16.4+).
 

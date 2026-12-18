@@ -300,7 +300,7 @@ Common mappings:
 | Area | Contents |
 | --- | --- |
 | [layout/](./layout/) | App shell, menu, agent switcher |
-| [ui/](./ui/) | Shared primitives and their contract tests; top-status banners compose in [TopStatusBanners.tsx](./ui/TopStatusBanners.tsx), including the health-driven stale-build [BuildMismatchBanner.tsx](./ui/BuildMismatchBanner.tsx). PWA status rows [InstallAppStatus.tsx](./ui/InstallAppStatus.tsx) and [NotificationStatus.tsx](./ui/NotificationStatus.tsx) consume the install and push hooks (ADR-0154) |
+| [ui/](./ui/) | Shared primitives and their contract tests; top-status banners compose in [TopStatusBanners.tsx](./ui/TopStatusBanners.tsx), including the health-driven stale-build [BuildMismatchBanner.tsx](./ui/BuildMismatchBanner.tsx). PWA notification status row [NotificationStatus.tsx](./ui/NotificationStatus.tsx) consumes the push hook (ADR-0154); install is browser-driven |
 | [chat/](./chat/) | Chat transcript, composer, controllers, helpers. The composer's explicit-model media preflight in [useChatSubmitHandlers.ts](./chat/useChatSubmitHandlers.ts) keeps attachments and blocks/confirms before POST; the server gate remains authoritative. |
 | [agents/](./agents/), [models/](./models/), [tools/](./tools/) | Configuration panels and editors; [tools/ImageModelSetting.tsx](./tools/ImageModelSetting.tsx) selects the global image backend/model from the capability catalog and saves the pair through the typed env client; [models/model-editor/TuningFields.tsx](./models/model-editor/TuningFields.tsx) edits workload tags (capability/speed tags stay automatic) |
 | [dashboard/](./dashboard/), [documents/](./documents/), [memory/](./memory/) | Domain panels and data controllers |
