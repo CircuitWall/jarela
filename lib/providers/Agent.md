@@ -71,6 +71,11 @@ External LLM API
 
 Malformed tool arguments are an error, not `{}`. Empty messages, oversized
 content, and mid-stream failures are explicit cases in adapter tests.
+[JarelaChatModel](./jarela-chat-model.ts) retries a malformed streamed tool step
+once with the same inputs while keeping the invalid call out of LangGraph; the
+retry is tool-call-only (its text/thinking is dropped) and still throws if the
+retry does not yield strictly parseable arguments. Logs carry the bounded
+`[tool-arguments] malformed tool-call arguments` diagnostic and a retry marker.
 
 ## Provider change map
 

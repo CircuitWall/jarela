@@ -591,6 +591,47 @@ describe("JarelaChatModel — LangGraph stream progress", () => {
     expect(progressIndex).toBeGreaterThanOrEqual(0);
   });
 
+  it("recovers a malformed tool step through LangGraph without duplicating preamble text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke(_modelId, messages) {
+        if (messages.some((message) => message.role === "tool")) {
+          yield { type: "text", delta: "Done" };
+          yield { type: "stop", reason: "stop" };
+          return;
+        }
+        calls += 1;
+        yield { type: "text", delta: "Checking" };
+        if (calls === 1) {
+          yield { type: "tool_call_chunk", index: 0, id: "bad", name: "tool_1", args_delta: '{"value":"broken/\\", "next":"x"}' };
+        } else {
+          yield { type: "tool_call_chunk", index: 0, id: "good", name: "tool_1", args_delta: '{"value":"ok"}' };
+        }
+        yield { type: "stop", reason: "tool_use" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {} });
+    try {
+      const messages = await streamedMessages(model, makeTool(1));
+      const text = messages
+        .filter((message): message is AIMessageChunk => message instanceof AIMessageChunk)
+        .map((message) => message.content)
+        .filter((content): content is string => typeof content === "string")
+        .join("");
+      const toolCallChunks = messages
+        .filter((message): message is AIMessageChunk => message instanceof AIMessageChunk)
+        .flatMap((message) => message.tool_call_chunks ?? []);
+      expect(text).toBe("CheckingDone");
+      expect(toolCallChunks.map((chunk) => chunk.id)).toEqual(["good"]);
+      expect(messages.some((message) => message instanceof ToolMessage)).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("streams thinking deltas so a long reasoning phase keeps the run alive", async () => {
     const provider = makeProvider([
       { type: "thinking", delta: "plan " },
@@ -649,6 +690,75 @@ describe("JarelaChatModel — malformed tool-call diagnostics", () => {
         source: "stream",
       });
       expect(record.snippet.length).toBeLessThan(args.length);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("retries the model step once when streamed tool arguments are malformed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke() {
+        calls += 1;
+        if (calls === 1) {
+          yield { type: "text", delta: "Checking" };
+          yield { type: "tool_call_chunk", index: 0, id: "bad", name: "tool_1", args_delta: '{"value":"broken/\\", "next":"x"}' };
+          yield { type: "stop", reason: "tool_use" };
+          return;
+        }
+        // The retry's preamble must not be streamed a second time.
+        yield { type: "text", delta: "Checking" };
+        yield { type: "tool_call_chunk", index: 0, id: "good", name: "tool_1", args_delta: '{"value":"ok"}' };
+        yield { type: "usage", input_tokens: 5, output_tokens: 3, total_tokens: 8 };
+        yield { type: "stop", reason: "tool_use" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {}, boundTools: [makeTool(1)] });
+    try {
+      const chunks = await collectChunks(model);
+      expect(calls).toBe(2);
+      expect(chunks.map((chunk) => chunk.text).join("")).toBe("Checking");
+      const toolChunks = chunks.flatMap(
+        (chunk) => (chunk.message as AIMessageChunk).tool_call_chunks ?? [],
+      );
+      expect(toolChunks).toEqual([expect.objectContaining({
+        id: "good",
+        name: "tool_1",
+        args: '{"value":"ok"}',
+      })]);
+      const usage = chunks.find((chunk) =>
+        (chunk.message as AIMessageChunk).usage_metadata?.total_tokens === 8);
+      expect(usage).toBeDefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fails cleanly when the retry is also malformed and never dispatches the bad call", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const provider: ModelProvider = {
+      name: "test",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke() {
+        calls += 1;
+        yield { type: "tool_call_chunk", index: 0, id: `bad-${calls}`, name: "tool_1", args_delta: '{"value":"broken' };
+        yield { type: "stop", reason: "tool_use" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {}, boundTools: [makeTool(1)] });
+    try {
+      await expect(collectChunks(model)).rejects.toThrow(
+        /Provider returned malformed or incomplete tool-call arguments; expected a complete JSON object\./,
+      );
+      expect(calls).toBe(2);
+      const malformedLogs = warn.mock.calls
+        .map(([message]) => String(message))
+        .filter((line) => line.startsWith("[tool-arguments] malformed tool-call arguments "));
+      expect(malformedLogs).toHaveLength(2);
     } finally {
       warn.mockRestore();
     }
