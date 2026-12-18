@@ -84,6 +84,7 @@ throw out of `pushEventToSubscribers` into the bus.
 | --- | --- |
 | [bus.ts](./bus.ts) | Typed events, replay ring, subscribe/publish |
 | [push.ts](./push.ts) | VAPID keys, eligibility, Web Push send, bus listener |
+| [web-push.d.ts](./web-push.d.ts) | Local declarations for the published `web-push` dependency; keep it shipped with `lib/` so consumer builds do not need dev-only `@types` |
 | [api/notification-format.ts](../../api/notification-format.ts) | Shared title/body/tag/url formatter and eligibility rule |
 
 ## Review checks

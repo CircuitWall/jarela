@@ -220,10 +220,26 @@
       "zod": "$zod"
     },
     "@serwist/next": {
-      "zod": "$zod"
+      "zod": "$zod",
+      "semver": "7.8.6"
     },
     "@serwist/webpack-plugin": {
       "zod": "$zod"
+    },
+    "@babel/core": {
+      "semver": "6.3.2"
+    },
+    "@babel/helper-compilation-targets": {
+      "semver": "6.3.2"
+    },
+    "eslint-plugin-import": {
+      "semver": "6.3.2"
+    },
+    "eslint-plugin-react": {
+      "semver": "6.3.2"
+    },
+    "node-exports-info": {
+      "semver": "6.3.2"
     },
     "glob": "14.0.7",
     "minimatch": "11.0.10",
@@ -242,7 +258,6 @@
     "@playwright/test": "1.64.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/web-push": "^3.6.4",
     "@vitest/coverage-v8": "^5.0.5",
     "c8": "^12.0.0",
     "esbuild": "^0.28.2",
