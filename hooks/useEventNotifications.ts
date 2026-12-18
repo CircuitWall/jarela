@@ -1,9 +1,11 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { unified } from "@/hooks/hookUtils";
-import { pushToast, type NotifSource } from "@/lib/ui/toasts";
+import { pushToast } from "@/lib/ui/toasts";
 import { readBrowserValue, writeBrowserValue } from "@/lib/ui/browser-store";
 import { SERVER_ACTIVITY_UPDATE_EVENT } from "@/api/health";
+import { formatNotificationEvent, isNotifiableEvent } from "@/api/notification-format";
+import { showSystemNotification } from "@/hooks/useSystemNotify";
 
 interface ThreadEvent {
   thread_id: string;
@@ -75,14 +77,6 @@ interface Options {
   // Avatar URL for OS notifications; falls back to /icon-192.png.
   resolveAgentIcon?: (agentId: string | null) => string | null | undefined;
 }
-
-type Formatted = {
-  title: string;
-  body: string;
-  kind: "info" | "success" | "error";
-  source: NotifSource;
-  sourceLabel: string;
-};
 
 const REPLAY_EVENTS = new Set([
   "automation_activity", "thread_message_added", "health_alert",
@@ -171,6 +165,29 @@ export function useEventNotifications(options: Options) {
     };
   }, [reconnectNonce]);
 
+  // The service worker posts focus requests when a notification is clicked and
+  // an existing window is focused; relay them to the same in-page event.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof navigator === "undefined") return;
+    const serviceWorker = (navigator as Navigator & { serviceWorker?: ServiceWorkerContainer }).serviceWorker;
+    if (!serviceWorker || typeof serviceWorker.addEventListener !== "function") return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; agentId?: unknown; threadId?: unknown } | null | undefined;
+      if (!data || data.type !== "jarela:focus-agent") return;
+      const agentId = typeof data.agentId === "string" && data.agentId ? data.agentId : null;
+      const threadId = typeof data.threadId === "string" && data.threadId ? data.threadId : null;
+      window.dispatchEvent(new CustomEvent("jarela:focus-agent", {
+        detail: { agentId, threadId },
+      }));
+    };
+    serviceWorker.addEventListener("message", onMessage);
+    return () => {
+      if (typeof serviceWorker.removeEventListener === "function") {
+        serviceWorker.removeEventListener("message", onMessage);
+      }
+    };
+  }, []);
+
   return unified({ connected, lastEventTs, lastError }, { reconnectNow });
 }
 
@@ -225,10 +242,7 @@ function routeStreamMessage(
     });
   }
   // No-action checks refresh the activity row only: no toast, badge, or OS notification.
-  if (
-    ev.type === "task_completed"
-    && (ev.status === "skipped" || (ev.silent && ev.status !== "error" && ev.status !== "expired"))
-  ) return;
+  if (!isNotifiableEvent(ev)) return;
   handleEvent(ev, options);
 }
 
@@ -265,90 +279,33 @@ function toastHealthAlert(ev: HealthAlert) {
 
 function handleEvent(ev: NotifEvent, options: Options) {
   if (!options.shouldNotify(ev)) return;
-  const { title, body, kind, source, sourceLabel } = format(ev, options.resolveAgentName);
+  const formatted = formatNotificationEvent(ev, options.resolveAgentName);
+  if (!formatted) return;
 
   // The in-app toast drives the per-agent unread badge; the OS notification is layered on top.
   pushToast({
-    kind,
-    source,
-    sourceLabel,
-    title,
-    body,
+    kind: formatted.kind,
+    source: formatted.source,
+    sourceLabel: formatted.sourceLabel,
+    title: formatted.title,
+    body: formatted.body,
     preview: ev.preview || undefined,
-    agent_id: ev.agent_id,
-    thread_id: ev.thread_id || null,
+    agent_id: formatted.agentId,
+    thread_id: formatted.threadId,
     ttl: 6000,
   });
 
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  try {
-    const tag =
-      ev.type === "run_completed" ? `run:${ev.thread_id}` :
-        ev.type === "task_completed" ? `task:${ev.task_id}` :
-          `bridge:${ev.bridge_id}:${ev.remote_jid}`;
-    const n = new Notification(title, {
-      body: ev.preview ? `${body}\n\n${ev.preview}` : body,
-      tag,
-      icon: options.resolveAgentIcon?.(ev.agent_id) || "/icon-192.png",
-    });
-    n.onclick = () => {
-      window.focus();
-      if (ev.agent_id) {
-        window.dispatchEvent(new CustomEvent("jarela:focus-agent", {
-          detail: { agentId: ev.agent_id, threadId: ev.thread_id ?? null },
-        }));
-      }
-      n.close();
-    };
-  } catch { /* OS rejected — the toast is already up */ }
-}
-
-function formatTask(ev: TaskCompleted, name: string): Pick<Formatted, "title" | "body" | "kind"> {
-  if (ev.status === "expired") {
-    return {
-      title: `${name} — background task expired`,
-      body: "The queued check became stale before it could start.",
-      kind: "error",
-    };
-  }
-  if (ev.status === "cancelled" && ev.cancel_actor === "system") {
-    return {
-      title: `${name} — background task cancelled by the system`,
-      body: ev.cancel_reason ? `Stopped automatically: ${ev.cancel_reason}.` : "Stopped automatically before it finished.",
-      kind: "info",
-    };
-  }
-  if (ev.status === "cancelled") {
-    return { title: `${name} — background task cancelled`, body: "The active check was stopped.", kind: "info" };
-  }
-  if (ev.status === "error") {
-    return { title: `${name} — scheduled task failed`, body: ev.error ?? "Task failed.", kind: "error" };
-  }
-  return { title: `${name} — scheduled task completed`, body: ev.preview || "(no output)", kind: "success" };
-}
-
-function format(ev: NotifEvent, resolveName: (id: string | null) => string): Formatted {
-  const name = resolveName(ev.agent_id);
-  if (ev.type === "run_completed") {
-    const failed = ev.status === "error";
-    return {
-      title: failed ? `${name} — error` : `${name} replied`,
-      body: ev.preview || (failed ? "Run failed." : "Response ready."),
-      kind: failed ? "error" : "info",
-      source: "run",
-      sourceLabel: "Reply",
-    };
-  }
-  if (ev.type === "task_completed") {
-    return { ...formatTask(ev, name), source: "task", sourceLabel: "Scheduled task" };
-  }
-  // Bridge: "<sender> → <agent>"; group senders are tagged so the title reads alone.
-  const who = ev.push_name || ev.remote_jid;
-  return {
-    title: `${ev.is_group ? `${who} (group)` : who} → ${name}`,
-    body: ev.preview || "(no reply)",
-    kind: "info",
-    source: "bridge",
-    sourceLabel: ev.is_group ? "WhatsApp group" : "WhatsApp",
-  };
+  const icon = options.resolveAgentIcon?.(formatted.agentId) || "/icon-192.png";
+  void showSystemNotification({
+    title: formatted.title,
+    body: formatted.body,
+    tag: formatted.tag,
+    icon,
+    data: {
+      agentId: formatted.agentId,
+      threadId: formatted.threadId,
+      url: formatted.url,
+    },
+  });
 }

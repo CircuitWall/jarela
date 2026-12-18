@@ -221,6 +221,31 @@ const SCHEMA_MIGRATIONS: readonly Migration[] = [{
     db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_batch_messages_route ON bridge_batch_messages(route_id)");
     db.exec("CREATE INDEX IF NOT EXISTS idx_bridge_batch_messages_received ON bridge_batch_messages(received_at)");
   },
+}, {
+  // ADR-0154. Web Push subscriptions for background notifications. The
+  // endpoint and keys are capability secrets, so the store encrypts them at
+  // rest; the deterministic id is a hash of the endpoint for idempotent
+  // upserts. No foreign keys: subscriptions are per browser, not per account.
+  id: "3.17.0-push-subscriptions",
+  apply(db) {
+    const table = db.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='push_subscriptions'",
+    ).get();
+    if (!table) {
+      db.exec(`CREATE TABLE push_subscriptions (
+  id             TEXT PRIMARY KEY NOT NULL,
+  endpoint       TEXT NOT NULL,
+  p256dh         TEXT NOT NULL,
+  auth           TEXT NOT NULL,
+  user_agent     TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL,
+  last_success_at TEXT,
+  failure_count  INTEGER NOT NULL DEFAULT 0
+)`);
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_created ON push_subscriptions(created_at)");
+  },
 }];
 // Encryption commits as its own migration, separate from credential
 // reshaping below. Reshaping reads already-encrypted `memory_store` rows

@@ -230,6 +230,7 @@ and review of the owning store's schema.
 | Conversation | `threads.ts`, `message-usage.ts`, `automation-activity.ts` |
 | Integrations/bridges | `bridges.ts`, `bridge-batches.ts` (persisted per-route inbound batches; rows deleted on flush, cascade on route/bridge delete, seven-day prune), `skill-repos.ts`, delegate-session stores |
 | UI/dashboard | `dashboard-metrics.ts`, `tool-stats.ts`, `browser-command-log.ts`, `workspace-scan-cache.ts` |
+| Push notifications | `push-subscriptions.ts` (encrypted Web Push subscriptions, capped at 20), `push-vapid.ts` (encrypted VAPID keypair in `app-settings`) |
 
 ## Capability resolution
 

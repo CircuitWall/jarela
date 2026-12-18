@@ -135,6 +135,51 @@ bundle and needs a restart, which the Web UI surfaces as a banner.
 
 ---
 
+## Install Jarela as an app (PWA)
+
+Jarela is also an installable Progressive Web App. Supported install targets
+are Chromium-based desktop browsers (Chrome, Edge, Brave, Arc, Vivaldi) and
+mobile Safari on iOS/iPadOS. Firefox has no PWA install flow and is not a
+supported install target.
+
+- **Chromium desktop:** open `http://localhost:4312` and either use the install
+  icon in the address bar / browser menu (Chrome: **Cast, save, and share →
+  Install page as app**; Edge: **Apps → Install this site as an app**) or open
+  **Jarela → Preferences → Install Jarela app** when the browser offers the
+  prompt. The installed app gets its own window, dock/taskbar icon, and manifest
+  shortcuts for Chat, Automations, and Usage.
+- **Safari on macOS:** **File → Add to Dock** creates the app window; the
+  in-app install row explains this when no browser prompt exists.
+- **Mobile Safari (iOS/iPadOS):** tap **Share → Add to Home Screen**. iOS
+  requires the home-screen web app for Web Push notifications (iOS 16.4+).
+
+### Background notifications
+
+Open **Preferences → Enable system alerts** and allow notifications when the
+browser or iOS asks. After permission is granted, Jarela registers the browser
+with the server (the server stores one encrypted subscription per browser) and
+sends background notifications for finished replies, scheduled-task outcomes,
+and inbound bridge messages while the app is closed. Delivery uses the browser
+vendor's push service and requires that service to be reachable; Jarela itself
+has no hosted relay. Clicking a notification focuses the app on that agent and
+thread.
+
+While a visible, focused Jarela window is open, the page's live event stream
+handles notifications instead of the push path. Health alerts remain in-app
+toasts. The browser permission can be reset in site settings; turning it off
+leaves no new subscriptions until it is enabled again.
+
+### Offline / server unavailable
+
+The installed app caches its shell and an offline fallback page. If the local
+Jarela server is stopped or restarting, an installed app shows **Jarela server
+unavailable** with a retry button and automatic liveness checks; the in-app
+`ServerStatus` overlay handles a server that stops while a page is open. Use
+the normal autostart service (`jarela install-service`) to keep the server
+running independent of the app window.
+
+---
+
 ## Path 3 — npm (recommended)
 
 ```sh

@@ -1,0 +1,335 @@
+{
+  "schemaVersion": 1,
+  "feature": "pwa-install-and-push",
+  "title": "PWA install polish, offline fallback, and Web Push notifications",
+  "adrRequired": true,
+  "adr": "docs/adr/0154-pwa-install-and-web-push.md",
+  "integration": [
+    "npx vitest run lib/db/versioned-migrations.test.ts --pool=vmForks",
+    "npx vitest run api/notification-format.test.ts lib/stores/push-subscriptions.test.ts lib/stores/push-vapid.test.ts lib/notifications/push.test.ts app/api/v1/push/route.test.ts app/api/v1/push/subscriptions/route.test.ts app/api/v1/push/subscriptions/[id]/route.test.ts hooks/usePwaInstall.test.ts hooks/usePushNotifications.test.ts hooks/useSystemNotify.test.ts hooks/useEventNotifications.test.ts components/ui/InstallAppStatus.test.tsx components/ui/NotificationStatus.test.tsx lib/env/app-manifest.test.ts lib/notifications/push.integration.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "Keep the PWA as the desktop and mobile Safari target; do not build a native desktop wrapper.",
+      "evidence": "ADR-0011 and ADR-0076 keep the localhost runtime and existing installers; ADR-0154 limits native code to thin capability bridges.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Generate VAPID keys on first use and store them encrypted in app-settings; store encrypted push subscriptions in a new versioned push_subscriptions table keyed by the endpoint hash, capped at 20.",
+      "evidence": "lib/db/versioned-migrations.test.ts asserts the table/index and idempotent re-run; stores tests assert encrypted-at-rest rows and the retention cap.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Push only run_completed, eligible task_completed, and bridge_message_received; page and server share api/notification-format.ts for titles, bodies, tags, click data, and suppression.",
+      "evidence": "api/notification-format.test.ts and hooks/useEventNotifications.ts pin the same output for both delivery paths.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The service worker shows pushed notifications, skips while a visible focused client owns the SSE path, and focuses an existing client or opens the deep link on click.",
+      "evidence": "ADR-0154 and the push click event contract in app/sw.ts.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Push routes stay UI-internal under the existing proxy loopback/Tailscale access and origin checks; there is no new token scheme and no loopback-only restriction.",
+      "evidence": "proxy.ts already gates all /api/v1 routes; ADR-0154 records the phone subscription requirement.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "scripts/check-agent-docs.mjs",
+    "docs/adr/0154-pwa-install-and-web-push.md",
+    "docs/feature-contracts/pwa-polish.json",
+    "docs/INSTALL.md",
+    "docs/OPERATIONS.md",
+    "docs/ARCHITECTURE.md",
+    "package.json",
+    "package-lock.json",
+    "api/notification-format.ts",
+    "api/notification-format.test.ts",
+    "api/types.ts",
+    "api/client.ts",
+    "lib/env/app-manifest.ts",
+    "lib/env/app-manifest.test.ts",
+    "app/sw.ts",
+    "public/offline.html",
+    "proxy.ts",
+    "instrumentation-node.ts",
+    "lib/db/migrations.ts",
+    "lib/db/versioned-migrations.test.ts",
+    "lib/notifications/push.integration.test.ts",
+    "api/client.push.test.ts",
+    "app/api/Agent.md",
+    "components/Agent.md"
+  ],
+  "modules": [
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/push-subscriptions.ts",
+        "lib/stores/push-subscriptions.test.ts",
+        "lib/stores/push-vapid.ts",
+        "lib/stores/push-vapid.test.ts",
+        "lib/stores/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "savePushSubscription",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "savePushSubscription",
+          "signature": "savePushSubscription(input: SavePushSubscriptionInput): SavePushSubscriptionResult",
+          "semantics": "Validates and upserts one browser subscription keyed by sha256(endpoint); encrypts endpoint/p256dh/auth at rest; resets failure_count; prunes oldest rows beyond MAX_PUSH_SUBSCRIPTIONS inside one transaction; returns { id, created }."
+        },
+        {
+          "name": "listPushSubscriptions",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "listPushSubscriptions",
+          "signature": "listPushSubscriptions(): StoredPushSubscription[]",
+          "semantics": "Returns decrypted subscriptions ordered by created_at ascending, each { id, endpoint, keys: { p256dh, auth }, user_agent, created_at, updated_at, last_success_at, failure_count }; absent rows return []."
+        },
+        {
+          "name": "deletePushSubscription",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "deletePushSubscription",
+          "signature": "deletePushSubscription(id: string): boolean",
+          "semantics": "Deletes one row by id and reports whether a row existed."
+        },
+        {
+          "name": "deletePushSubscriptionByEndpoint",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "deletePushSubscriptionByEndpoint",
+          "signature": "deletePushSubscriptionByEndpoint(endpoint: string): boolean",
+          "semantics": "Computes the deterministic id for the endpoint and deletes it."
+        },
+        {
+          "name": "markPushSubscriptionDelivered",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "markPushSubscriptionDelivered",
+          "signature": "markPushSubscriptionDelivered(id: string): void",
+          "semantics": "Sets last_success_at and updated_at to now and resets failure_count."
+        },
+        {
+          "name": "markPushSubscriptionFailed",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "markPushSubscriptionFailed",
+          "signature": "markPushSubscriptionFailed(id: string): void",
+          "semantics": "Increments failure_count and updates updated_at; does not delete."
+        },
+        {
+          "name": "pushSubscriptionCount",
+          "file": "lib/stores/push-subscriptions.ts",
+          "symbol": "pushSubscriptionCount",
+          "signature": "pushSubscriptionCount(): number",
+          "semantics": "Returns the number of stored browser subscriptions."
+        },
+        {
+          "name": "getPushVapidKeys",
+          "file": "lib/stores/push-vapid.ts",
+          "symbol": "getPushVapidKeys",
+          "signature": "getPushVapidKeys(): PushVapidKeys | null",
+          "semantics": "Reads and decrypts the stored VAPID keypair from app-settings; returns null when absent or invalid."
+        },
+        {
+          "name": "savePushVapidKeys",
+          "file": "lib/stores/push-vapid.ts",
+          "symbol": "savePushVapidKeys",
+          "signature": "savePushVapidKeys(keys: PushVapidKeys): void",
+          "semantics": "Validates and encrypts the VAPID keypair into app-settings."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/push-subscriptions.test.ts lib/stores/push-vapid.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "notifications",
+      "guide": "lib/notifications/Agent.md",
+      "owns": [
+        "lib/notifications/Agent.md",
+        "lib/notifications/push.ts",
+        "lib/notifications/push.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "getPushPublicKey",
+          "file": "lib/notifications/push.ts",
+          "symbol": "getPushPublicKey",
+          "signature": "getPushPublicKey(): string",
+          "semantics": "Returns the VAPID public key, generating and saving a keypair on first use; throws only when key persistence fails."
+        },
+        {
+          "name": "pushEventToSubscribers",
+          "file": "lib/notifications/push.ts",
+          "symbol": "pushEventToSubscribers",
+          "signature": "pushEventToSubscribers(event: NotificationEvent): Promise<PushDeliverySummary>",
+          "semantics": "Formats an eligible notification event via api/notification-format.ts, sends it to every stored subscription with bounded concurrency, removes 404/410 subscriptions, records failures, and never throws into the bus."
+        },
+        {
+          "name": "startPushNotifications",
+          "file": "lib/notifications/push.ts",
+          "symbol": "startPushNotifications",
+          "signature": "startPushNotifications(): () => void",
+          "semantics": "Subscribes once per process to the notification bus and pushes eligible events asynchronously; returns a cleanup function and is idempotent."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "stores",
+          "name": "getPushVapidKeys"
+        },
+        {
+          "module": "stores",
+          "name": "savePushVapidKeys"
+        },
+        {
+          "module": "stores",
+          "name": "listPushSubscriptions"
+        },
+        {
+          "module": "stores",
+          "name": "deletePushSubscription"
+        },
+        {
+          "module": "stores",
+          "name": "markPushSubscriptionDelivered"
+        },
+        {
+          "module": "stores",
+          "name": "markPushSubscriptionFailed"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/notifications/push.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api-routes",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/push/route.ts",
+        "app/api/v1/push/route.test.ts",
+        "app/api/v1/push/subscriptions/route.ts",
+        "app/api/v1/push/subscriptions/route.test.ts",
+        "app/api/v1/push/subscriptions/[id]/route.ts",
+        "app/api/v1/push/subscriptions/[id]/route.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "pushConfigRoute",
+          "file": "app/api/v1/push/route.ts",
+          "symbol": "GET",
+          "semantics": "GET /api/v1/push returns no-store JSON { public_key, subscription_count }."
+        },
+        {
+          "name": "pushSubscribeRoute",
+          "file": "app/api/v1/push/subscriptions/route.ts",
+          "symbol": "POST",
+          "semantics": "POST /api/v1/push/subscriptions validates a strict body { endpoint url, keys: { p256dh, auth }, user_agent? } and returns no-store { id, created }; validation failures are 400 and never save."
+        },
+        {
+          "name": "pushUnsubscribeRoute",
+          "file": "app/api/v1/push/subscriptions/[id]/route.ts",
+          "symbol": "DELETE",
+          "semantics": "DELETE /api/v1/push/subscriptions/[id] awaits params, deletes idempotently and returns no-store { deleted }."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "stores",
+          "name": "pushSubscriptionCount"
+        },
+        {
+          "module": "stores",
+          "name": "savePushSubscription"
+        },
+        {
+          "module": "stores",
+          "name": "deletePushSubscription"
+        },
+        {
+          "module": "notifications",
+          "name": "getPushPublicKey"
+        }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/push/route.test.ts app/api/v1/push/subscriptions/route.test.ts app/api/v1/push/subscriptions/[id]/route.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "hooks",
+      "guide": "hooks/Agent.md",
+      "owns": [
+        "hooks/Agent.md",
+        "hooks/usePwaInstall.ts",
+        "hooks/usePwaInstall.test.ts",
+        "hooks/usePushNotifications.ts",
+        "hooks/usePushNotifications.test.ts",
+        "hooks/useSystemNotify.ts",
+        "hooks/useSystemNotify.test.ts",
+        "hooks/useEventNotifications.ts",
+        "hooks/useEventNotifications.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "usePwaInstall",
+          "file": "hooks/usePwaInstall.ts",
+          "symbol": "usePwaInstall",
+          "signature": "usePwaInstall(): PwaInstallState & { state: PwaInstallState; commands: { promptInstall(): Promise<\"accepted\" | \"dismissed\" | \"unavailable\"> } }",
+          "semantics": "Browser-safe hook detecting standalone mode, Chromium vs iOS Safari, capturing beforeinstallprompt/appinstalled with cleanup, and triggering the deferred prompt; promptInstall never throws."
+        },
+        {
+          "name": "usePushNotifications",
+          "file": "hooks/usePushNotifications.ts",
+          "symbol": "usePushNotifications",
+          "signature": "usePushNotifications(): PushNotificationsState & { state: PushNotificationsState; commands: { enable(): Promise<void>; refresh(): Promise<void>; } }",
+          "semantics": "Reads Notification.permission, detects iOS install requirement and push support, requests permission only from enable(), ensures a browser push subscription for the server VAPID key via api.push.*, surfaces errors in state.error, and cleans up listeners; enable shows the confirmation notification and refresh syncs without prompting."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run hooks/usePwaInstall.test.ts hooks/usePushNotifications.test.ts hooks/useSystemNotify.test.ts hooks/useEventNotifications.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/ui/InstallAppStatus.tsx",
+        "components/ui/InstallAppStatus.test.tsx",
+        "components/ui/NotificationStatus.tsx",
+        "components/ui/NotificationStatus.test.tsx",
+        "components/layout/MenuPanel.tsx",
+        "components/layout/MenuPanel.test.tsx"
+      ],
+      "provides": [
+        {
+          "name": "InstallAppStatus",
+          "file": "components/ui/InstallAppStatus.tsx",
+          "symbol": "InstallAppStatus",
+          "semantics": "Preferences row that offers the Chromium install prompt when available or per-browser instructions, and renders nothing in standalone/unsupported states."
+        },
+        {
+          "name": "NotificationStatus",
+          "file": "components/ui/NotificationStatus.tsx",
+          "symbol": "NotificationStatus",
+          "semantics": "Preferences row backed by usePushNotifications: install guidance on mobile Safari before install, permission enable action, blocked guidance when denied, and visible errors; hides when available and granted."
+        }
+      ],
+      "consumes": [
+        {
+          "module": "hooks",
+          "name": "usePwaInstall"
+        },
+        {
+          "module": "hooks",
+          "name": "usePushNotifications"
+        }
+      ],
+      "validation": [
+        "npx vitest run components/ui/InstallAppStatus.test.tsx components/ui/NotificationStatus.test.tsx components/layout/MenuPanel.test.tsx --pool=vmForks"
+      ]
+    }
+  ]
+}

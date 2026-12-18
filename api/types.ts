@@ -1541,3 +1541,28 @@ export interface LangChainCatalogEntry {
 export interface LangChainCatalogResponse {
   entries: LangChainCatalogEntry[];
 }
+
+export interface PushConfig {
+  public_key: string;
+  subscription_count: number;
+}
+
+export interface PushSubscriptionKeys {
+  p256dh: string;
+  auth: string;
+}
+
+export interface PushSubscriptionCreate {
+  endpoint: string;
+  keys: PushSubscriptionKeys;
+  user_agent?: string;
+}
+
+export interface PushSubscriptionCreated {
+  id: string;
+  created: boolean;
+}
+
+export interface PushSubscriptionDeleted {
+  deleted: boolean;
+}

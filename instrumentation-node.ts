@@ -135,6 +135,11 @@ export async function bootNode(): Promise<void> {
   const { startScheduler } = await import("@/lib/scheduler");
   startScheduler();
 
+  // ADR-0154: one process-wide listener fans notification events out to
+  // registered browser push subscriptions. It does no IO until an event fires.
+  const { startPushNotifications } = await import("@/lib/notifications/push");
+  startPushNotifications();
+
   const { startSystemSignalLifecycle } = await import("@/lib/lifecycle/system-signals");
   startSystemSignalLifecycle();
 

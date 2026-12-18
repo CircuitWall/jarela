@@ -6,10 +6,15 @@ import { useEventNotifications } from "@/hooks/useEventNotifications";
 import { SERVER_ACTIVITY_UPDATE_EVENT } from "@/api/health";
 
 const pushToastMock = vi.fn();
+const showSystemNotificationMock = vi.fn();
 const eventSources: FakeEventSource[] = [];
 
 vi.mock("@/lib/ui/toasts", () => ({
   pushToast: (...args: unknown[]) => pushToastMock(...args),
+}));
+
+vi.mock("@/hooks/useSystemNotify", () => ({
+  showSystemNotification: (...args: unknown[]) => showSystemNotificationMock(...args),
 }));
 
 class FakeEventSource {
@@ -27,6 +32,8 @@ class FakeEventSource {
 beforeEach(() => {
   eventSources.length = 0;
   pushToastMock.mockReset();
+  showSystemNotificationMock.mockReset();
+  showSystemNotificationMock.mockResolvedValue(true);
   window.localStorage.clear();
 });
 
@@ -249,5 +256,133 @@ describe("useEventNotifications routing", () => {
     expect(pushToastMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
       kind: "success", ttl: 6000, dedupeKey: "health:integration:Example",
     }));
+  });
+
+  it("uses the shared formatter for toasts and system notifications", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    class GrantedNotification {
+      static permission = "granted" as NotificationPermission;
+    }
+    vi.stubGlobal("Notification", GrantedNotification);
+    const icon = vi.fn(() => "/agents/a1.png");
+    const { unmount } = renderHook(() => useEventNotifications({
+      shouldNotify: () => true,
+      resolveAgentName: (id) => (id === "a1" ? "Postman" : "Jarela"),
+      resolveAgentIcon: icon,
+    }));
+    const source = eventSources[0]!;
+
+    act(() => {
+      source.onmessage?.(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "run_completed", thread_id: "t1", agent_id: "a1",
+          status: "done", preview: "Ready", ts: 200,
+        }),
+      }));
+    });
+
+    expect(pushToastMock).toHaveBeenCalledWith({
+      kind: "info",
+      source: "run",
+      sourceLabel: "Reply",
+      title: "Postman replied",
+      body: "Ready",
+      preview: "Ready",
+      agent_id: "a1",
+      thread_id: "t1",
+      ttl: 6000,
+    });
+    expect(icon).toHaveBeenCalledWith("a1");
+    expect(showSystemNotificationMock).toHaveBeenCalledWith({
+      title: "Postman replied",
+      body: "Ready",
+      tag: "run:t1",
+      icon: "/agents/a1.png",
+      data: { agentId: "a1", threadId: "t1", url: "/?agent=a1&thread=t1" },
+    });
+    unmount();
+  });
+
+  it("skips OS notifications when permission is not granted and suppresses silent task firings", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    class DeniedNotification {
+      static permission = "denied" as NotificationPermission;
+    }
+    vi.stubGlobal("Notification", DeniedNotification);
+    renderHook(() => useEventNotifications({
+      shouldNotify: () => true,
+      resolveAgentName: () => "Agent",
+    }));
+    const source = eventSources[0]!;
+
+    act(() => {
+      source.onmessage?.(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "task_completed", task_id: "task-silent", thread_id: "t1", agent_id: "a1",
+          status: "done", preview: "", silent: true, ts: Date.now(),
+        }),
+      }));
+      source.onmessage?.(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "task_completed", task_id: "task-skipped", thread_id: "t1", agent_id: "a1",
+          status: "skipped", preview: "", ts: Date.now() + 1,
+        }),
+      }));
+    });
+    expect(pushToastMock).not.toHaveBeenCalled();
+    expect(showSystemNotificationMock).not.toHaveBeenCalled();
+
+    act(() => {
+      source.onmessage?.(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "run_completed", thread_id: "t1", agent_id: "a1",
+          status: "done", preview: "Ready", ts: Date.now() + 2,
+        }),
+      }));
+    });
+    expect(pushToastMock).toHaveBeenCalledTimes(1);
+    expect(showSystemNotificationMock).not.toHaveBeenCalled();
+  });
+
+  it("relays service worker focus messages to a window event and cleans up on unmount", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const listeners = new Set<(event: MessageEvent) => void>();
+    const serviceWorker = {
+      addEventListener: vi.fn((type: string, listener: (event: MessageEvent) => void) => {
+        if (type === "message") listeners.add(listener);
+      }),
+      removeEventListener: vi.fn((type: string, listener: (event: MessageEvent) => void) => {
+        if (type === "message") listeners.delete(listener);
+      }),
+    };
+    vi.stubGlobal("navigator", { serviceWorker });
+    const focused: CustomEvent[] = [];
+    const onFocus = (event: Event) => focused.push(event as CustomEvent);
+    window.addEventListener("jarela:focus-agent", onFocus);
+    const { unmount } = renderHook(() => useEventNotifications({
+      shouldNotify: () => false,
+      resolveAgentName: () => "Agent",
+    }));
+    expect(serviceWorker.addEventListener).toHaveBeenCalledWith("message", expect.any(Function));
+
+    act(() => {
+      for (const listener of listeners) {
+        listener(new MessageEvent("message", { data: { type: "other", agentId: "a0", threadId: null } }));
+        listener(new MessageEvent("message", { data: { type: "jarela:focus-agent", agentId: "a1", threadId: "t1" } }));
+      }
+    });
+    expect(focused).toHaveLength(1);
+    expect(focused[0]!.detail).toEqual({ agentId: "a1", threadId: "t1" });
+
+    unmount();
+    expect(serviceWorker.removeEventListener).toHaveBeenCalledWith("message", expect.any(Function));
+    expect(listeners.size).toBe(0);
+    act(() => {
+      for (const listener of listeners) {
+        listener(new MessageEvent("message", { data: { type: "jarela:focus-agent", agentId: "a2", threadId: "t2" } }));
+      }
+    });
+    expect(focused).toHaveLength(1);
+    window.removeEventListener("jarela:focus-agent", onFocus);
   });
 });

@@ -52,6 +52,10 @@ import type {
   PendingAction,
   ProxyConfigEnvelope,
   ProxyConfigInput,
+  PushConfig,
+  PushSubscriptionCreate,
+  PushSubscriptionCreated,
+  PushSubscriptionDeleted,
   ScheduledTask,
   SystemAbortResponse,
   SystemRestartResponse,
@@ -890,6 +894,12 @@ export const api = {
     updateLocation: (data: { lat: number; lng: number; accuracy_m?: number | null; label?: string | null }) =>
       post<UserProfile>("/profile/location", data),
     clearLocation: () => del<UserProfile>("/profile/location"),
+  },
+
+  push: {
+    config: () => request<PushConfig>("/push"),
+    subscribe: (input: PushSubscriptionCreate) => post<PushSubscriptionCreated>("/push/subscriptions", input),
+    unsubscribe: (id: string) => del<PushSubscriptionDeleted>(`/push/subscriptions/${enc(id)}`),
   },
 
   access: {

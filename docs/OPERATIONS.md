@@ -222,6 +222,33 @@ The app view was captured at a 390 CSS-pixel viewport. The device frame, status
 bar, and home indicator are illustrative; this is not a screenshot of a
 verified installed or standalone-mode iOS PWA.
 
+## PWA install and background notifications (Unreleased)
+
+- **Install targets:** Chromium-based desktop browsers and mobile Safari
+  (iOS/iPadOS home-screen web app). The Preferences install row uses the
+  browser's install prompt when available and per-browser instructions
+  otherwise; it is hidden in standalone mode.
+- **Notification flow:** the page's `/api/v1/events` SSE stream handles
+  foreground notifications and the notification replay cursor. The server's
+  Web Push sender delivers the same formatted notification (`run_completed`,
+  eligible `task_completed`, `bridge_message_received`) to registered browser
+  subscriptions when the app is closed or not focused; a visible, focused
+  window suppresses the duplicate push. Clicking a notification focuses the
+  existing window and selects the agent/thread, or opens the deep link.
+- **Secrets and storage:** VAPID keys are generated on first use and stored
+  encrypted in `app-settings`; push subscriptions live in the
+  `push_subscriptions` table with encrypted endpoint/keys, a deterministic
+  endpoint hash id, and a 20-subscription cap. Push-service 404/410 responses
+  remove the subscription; other failures increment its failure count.
+- **Manual verification matrix (not covered by automation):** on each supported
+  browser/OS, verify the installed window opens standalone, the Preferences
+  install guidance matches the browser, enabling alerts stores one subscription
+  (`GET /api/v1/push` count increases), a closed-app event delivers a banner and
+  click focuses the right agent/thread, denying permission shows the blocked
+  state, and stopping the server shows the offline fallback page with retry
+  recovery. The manual matrix requires a real Chromium desktop profile and a
+  physical iOS device for Safari Web Push.
+
 ## Checked execution and workflow lifecycle (Unreleased)
 
 In **Skills**, open **Run a checked skill** or **Durable workflows**. Select
