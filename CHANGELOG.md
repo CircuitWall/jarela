@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.2] - 2026-12-18
+
+### Fixed
+
+- providers: Add tool-arg diagnostics and keep streamed calls
+- providers: Add one-shot retry for malformed tool-call steps
+
 ## [3.16.1] - 2026-12-14
 
 ### Added

@@ -10669,6 +10669,18 @@
       ],
       "prompts": [],
       "tools": []
+    },
+    {
+      "version": "3.16.2",
+      "previous_version": "3.16.1",
+      "date": "2026-12-18",
+      "hints": [],
+      "commits": [
+        "fix(providers): add one-shot retry for malformed tool-call steps",
+        "fix(providers): add tool-arg diagnostics and keep streamed calls"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
