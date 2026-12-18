@@ -28,15 +28,26 @@ describe("mail reindex failures", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it("preserves unexpected scan failures as HTTP 500", async () => {
+  it("returns a safe correlated HTTP 500 for unexpected scan failures", async () => {
     mocks.run.mockRejectedValue(new Error("synthetic scan failure"));
-    const response = await POST(new NextRequest("http://localhost/api/v1/documents/sources/synthetic/reindex", { method: "POST" }), {
-      params: Promise.resolve({ id: "synthetic" }),
-    });
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "synthetic scan failure" });
-    expect(mocks.clear).not.toHaveBeenCalled();
-    expect(mocks.backfill).not.toHaveBeenCalled();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const req = new NextRequest("http://localhost/api/v1/documents/sources/synthetic/reindex", {
+        method: "POST",
+        headers: { "x-request-id": "req-reindex-failure" },
+      });
+      const response = await POST(req, { params: Promise.resolve({ id: "synthetic" }) });
+      expect(response.status).toBe(500);
+      expect(response.headers.get("x-request-id")).toBe("req-reindex-failure");
+      expect(await response.json()).toEqual({ error: "Failed to reindex document source" });
+      expect(mocks.clear).not.toHaveBeenCalled();
+      expect(mocks.backfill).not.toHaveBeenCalled();
+      const line = String(log.mock.calls[0]?.[0] ?? "");
+      expect(line).toContain("[diag] api.route_failed");
+      expect(line).toContain("synthetic scan failure");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it.each([

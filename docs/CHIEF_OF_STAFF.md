@@ -124,10 +124,12 @@ brief when its trigger is met.
 
 - **Brief:** objective, context, expected output, scope, forbidden actions,
   and acceptance criteria a command can prove; `delegation_brief` preflights
-  it. Start by listing the open improvements from earlier retrospectives
-  (`git grep -n 'Retrospective (framework improvement)' docs`) and say whether
-  this brief honors them. A brief for a coding-agent delegate also
-  meets [the requirements below](#brief-requirements-for-worktree-delegates).
+  it. Start by reading the open agreements in
+  [RETRO_AGREEMENTS.md](./RETRO_AGREEMENTS.md), validating each against current
+  evidence, and saying whether this brief honors or revises them (older
+  `Retrospective (framework improvement)` notes are historical context). A
+  brief for a coding-agent delegate also meets
+  [the requirements below](#brief-requirements-for-worktree-delegates).
 - **Dispatch:** call the host's delegate tool with the rendered prompt; record
   the id in the host's ledger.
 - **Supervise:** poll status; never re-dispatch a running delegate; stop a
@@ -305,22 +307,30 @@ task. The run itself is the evidence: the brief, dispatch ids, verdicts,
 adaptations, focused-test output, gate results, and anything that nearly
 failed.
 
+Before selecting an outcome, review the open agreements in
+[RETRO_AGREEMENTS.md](./RETRO_AGREEMENTS.md): validate each against current
+evidence, close or revise stale/superseded entries, and record the reviewed
+IDs. The register is a living working agreement, not a one-time retro note.
+
 End with exactly one outcome:
 
-1. **A framework improvement.** A scoped proposal with the observed evidence,
-   an owner, and the check that would catch the gap next time. Open it as a
-   separate change; do not fold it into the feature.
+1. **A framework improvement.** A scoped action with the observed evidence, an
+   owner, and the check that would catch the gap next time. Apply it
+   immediately in the same run when it is safe and within the repository scope;
+   if it needs user authorization or later work, record it in
+   [RETRO_AGREEMENTS.md](./RETRO_AGREEMENTS.md) as open with its owner, validity
+   check, and next review trigger instead of leaving it only in a decision
+   log.
 2. **A doctrine change.** Update the loop, this document, the skill, or the
    contract when the run exposed a repeatable gap; the diff is the record.
 3. **A recorded no-finding.** `retrospective: no_finding` plus what was
    checked. A clean run is a valid result, not an empty step.
 
 An improvement names an owner and the tracked artifact it lives in: an issue,
-a PR, or a doc change. A line in a run's decision log is not an artifact. A
-proposal recorded in `docs/feature-contracts/codebase-reduction.json` with an
+a PR, or a doc change. A line in a run's decision log is not an artifact unless
+it is also recorded in the agreement register. A proposal recorded with an
 owner but no artifact was never made, and the gap it described recurred in a
-later run. The
-next run's brief step starts from the open improvements (see
+later run. The next run's brief step starts from the open agreements (see
 [The loop](#the-loop)).
 
 A finding without evidence is a hypothesis. A retrospective that expands the

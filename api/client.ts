@@ -117,6 +117,9 @@ import type {
 } from "./types";
 import { runtimeConfig } from "./runtime-config";
 import { reportServerActivity } from "./health";
+import { apiErrorFromResponse } from "./api-error";
+
+export { JarelaApiError } from "./api-error";
 
 const BASE = "/api/v1";
 
@@ -183,15 +186,8 @@ function emit(event: string): void {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(event));
 }
 
-async function errorBody(res: Response): Promise<{ code?: string; error?: string }> {
-  try { return (await res.json()) as { code?: string; error?: string }; } catch { return {}; }
-}
-
 async function attachmentResponse<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    const body = await errorBody(res);
-    throw new Error(`${res.status} ${body.error ?? res.statusText}`);
-  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
   return res.json() as Promise<T>;
 }
 
@@ -444,19 +440,18 @@ async function request<T>(path: string, init?: RequestOptions): Promise<T> {
         signal: timeoutCtrl.signal,
       });
       if (!res.ok) {
+        if (res.status === 409 && init?.allowConflict) return parseJsonResponse<T>(res);
+        const apiError = await apiErrorFromResponse(res);
         // 423 lock states mount the matching AppShell overlay; retrying cannot clear them.
         if (res.status === 423) {
-          const body = (await res.clone().json().catch(() => null)) as { error?: string } | null;
-          dispatchLockEvent(body?.error);
-          throw new Error(`423 ${body?.error ?? "locked"}`);
+          dispatchLockEvent(apiError.serverMessage);
+          throw apiError;
         }
-        if (res.status === 409 && init?.allowConflict) return parseJsonResponse<T>(res);
-        const text = await res.text().catch(() => res.statusText);
         if (attempt < maxAttempts && isRetryable(null, res.status) && !callerSignal?.aborted) {
-          lastErr = new Error(`${res.status} ${text}`);
+          lastErr = apiError;
           continue;
         }
-        throw new Error(`${res.status} ${text}`);
+        throw apiError;
       }
       return parseJsonResponse<T>(res);
     } catch (err) {
@@ -1196,9 +1191,11 @@ export async function submitRun(
     signal,
   }).finally(() => startupReads.clear());
   if (res.status === 202) return { accepted: true };
-  const body = await errorBody(res);
-  if (res.status === 409) return { accepted: false, code: body.code ?? "run_in_flight" };
-  throw new Error(`${res.status} ${body.error ?? res.statusText}`);
+  const apiError = await apiErrorFromResponse(res);
+  if (res.status === 409) {
+    return { accepted: false, code: apiError.code.startsWith("http_") ? "run_in_flight" : apiError.code };
+  }
+  throw apiError;
 }
 
 export function subscribeRun(

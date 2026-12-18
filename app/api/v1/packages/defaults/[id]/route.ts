@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { errorResponse, notFoundResponse, validateBody } from "@/lib/api/responses";
+import { notFoundResponse, validateBody } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { z } from "zod";
 import {
   findDefaultPackage,
@@ -8,7 +9,6 @@ import {
 } from "@/lib/tools/packages/default-packages";
 import { setPackageDisabled } from "@/lib/stores/disabled-packages";
 import { gateEnable } from "@/lib/dependencies/gate";
-import { errorMessage } from "@/lib/utils/error";
 import { dependencyBlockedResponse, installSummary } from "@/app/api/v1/packages/route-support";
 
 const ToggleSchema = z.object({
@@ -41,6 +41,10 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     const updated = listDefaultPackages().find((p) => p.id === id);
     return NextResponse.json({ id, enabled: parsed.enabled, package: updated, install });
   } catch (err) {
-    return errorResponse(errorMessage(err), 500);
+    return routeFailureResponse(req, err, {
+      message: "Failed to update default package",
+      status: 500,
+      context: { package_id: id, enabled: parsed.enabled },
+    });
   }
 }

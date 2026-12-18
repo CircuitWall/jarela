@@ -166,6 +166,10 @@ exit path directly with representative arguments.
 - `check-change-impact.test.mjs` covers `--worktree` parsing and rule mapping;
   `check-feature-contract.test.mjs` covers integration commands, interface
   semantics, packet rendering, and the decision log.
+- `check-module-review.test.mjs` covers guide/check extraction, module mapping,
+  rule findings, and regression fixtures proving Markdown guides
+  (`app/api/Agent.md`, `components/Agent.md`) are not scanned as UI/API source
+  while route and UI source files still are.
 - `check-git-conventions.test.mjs` covers the Dependabot length exemption and
   proves the format rules still reject a bad subject.
 - `check-install-migrations.test.mjs` covers migration ID extraction from

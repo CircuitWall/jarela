@@ -1,0 +1,274 @@
+{
+  "schemaVersion": 1,
+  "feature": "error-handling-standardization",
+  "title": "Error presentation, typed API errors, request correlation, structured diagnostics, route/background migration, and toast throttling",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run api/error-foundation.integration.test.ts lib/api/route-diagnostics.test.ts --pool=vmForks",
+    "npx vitest run api/error-presentation.test.ts api/api-error.test.ts api/client.error.test.ts lib/api/request-id.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "Error presentation is a browser-safe shared contract in api/error-presentation.ts; full diagnostics stay in server logs.",
+      "evidence": "api/error-presentation.test.ts pins status/code titles, human summaries, sanitized details, and stable fingerprints; no persistence, provider, process, or data-directory change requires an ADR.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The API client throws JarelaApiError carrying status, machine code, server message, detail, request ID, and retryability while keeping the legacy 'status message' message shape.",
+      "evidence": "api/api-error.test.ts and api/client.error.test.ts assert structured fields, plain-text fallback, HTML omission, request-ID capture, and the 409 submitRun domain result.",
+      "owner": "lead"
+    },
+    {
+      "decision": "proxy.ts generates or validates x-request-id, forwards it on the request headers, and attaches it to every response including early rejections.",
+      "evidence": "lib/api/request-id.test.ts verifies helper behavior and proxy response/request propagation.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Unexpected route failure paths return their safe error response with a request ID and log one structured diagnostic through routeFailureResponse; raw exception text is not dumped as the only durable diagnostic.",
+      "evidence": "lib/api/route-diagnostics.test.ts asserts response body/headers, request correlation, log level, and serialized error details.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Error toasts use the shared fingerprint (code, title, stable context) as the default dedupe key; repeated failures update one toast and increment occurrences, while an explicit context.dedupeKey still overrides.",
+      "evidence": "api/error-presentation.test.ts pins fingerprint stability and lib/ui/toasts.test.ts pins update/occurrence behavior.",
+      "owner": "ui"
+    },
+    {
+      "decision": "An error toast with a request ID can open Settings > Logs with a pending request-ID filter applied; the focus store works even when the Logs panel mounts after navigation.",
+      "evidence": "lib/ui/log-focus.test.ts, components/ui/Toaster.test.tsx, and components/logs/LogsPanel.test.tsx cover pending delivery, mounted delivery, and navigation.",
+      "owner": "components"
+    },
+    {
+      "decision": "Background task failures use the shared error presentation for their human summary/details and a stable event fingerprint so repeated failures update one in-app toast instead of stacking; the OS notification carries the human summary only.",
+      "evidence": "hooks/useEventNotifications.test.ts covers failure summary, details, dedupe key, and OS notification body.",
+      "owner": "hooks"
+    },
+    {
+      "decision": "Diagnostic logging serializes error name/message/stack/cause and safe context fields, including request_id, through the existing console capture and redaction pipeline.",
+      "evidence": "lib/logging/diagnostic.test.ts and lib/logging/sink.test.ts cover nested Error serialization, request correlation, redaction, and ring capture; lib/logging/Agent.md records the logging contract.",
+      "owner": "logging"
+    },
+    {
+      "decision": "The prior module-review retrospective agreement is applied: Markdown guides are not scanned as source files by UI/API rules, with a regression fixture.",
+      "evidence": "scripts/check-module-review.test.mjs asserts a changed app/api/Agent.md with getDb() prose produces no api-getdb finding and the source scan still catches real route source violations.",
+      "owner": "scripts"
+    },
+    {
+      "decision": "Retrospective agreements are durable register entries reviewed at every retrospective and on the cadence clock: each has an owner, opened date, validity evidence, next review/trigger, and status; stale or superseded agreements are closed or revised rather than left implied.",
+      "evidence": "docs/RETRO_AGREEMENTS.md and docs/CHIEF_OF_STAFF.md define the register and the start-of-retro review step; docs/CADENCE.md lists it as a clock-reviewed register.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "AGENTS.md",
+    "scripts/check-agent-docs.mjs",
+    "docs/feature-contracts/error-handling-foundation.json",
+    "docs/CHIEF_OF_STAFF.md",
+    "docs/CADENCE.md",
+    "docs/index.md",
+    "docs/RETRO_AGREEMENTS.md",
+    "api/error-presentation.ts",
+    "api/error-presentation.test.ts",
+    "api/api-error.ts",
+    "api/api-error.test.ts",
+    "api/client.ts",
+    "api/client.error.test.ts",
+    "api/error-foundation.integration.test.ts",
+    "lib/api/request-id.ts",
+    "lib/api/request-id.test.ts",
+    "lib/api/route-diagnostics.ts",
+    "lib/api/route-diagnostics.test.ts",
+    "lib/triggers/index.ts",
+    "lib/triggers/handlers/watcher.ts",
+    "lib/scheduler/index.ts",
+    "lib/scheduler/index.test.ts",
+    "proxy.ts"
+  ],
+  "modules": [
+    {
+      "id": "logging",
+      "guide": "lib/logging/Agent.md",
+      "owns": [
+        "lib/logging/Agent.md",
+        "lib/logging/diagnostic.ts",
+        "lib/logging/diagnostic.test.ts",
+        "lib/logging/sink.ts",
+        "lib/logging/sink.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "serializeError",
+          "file": "lib/logging/diagnostic.ts",
+          "symbol": "serializeError",
+          "signature": "serializeError(error: unknown): SerializedDiagnosticError",
+          "semantics": "Converts any thrown value into a bounded diagnostic object that preserves Error name, message, code, status, stack, and nested cause chains without throwing or logging secrets."
+        },
+        {
+          "name": "logDiagnostic",
+          "file": "lib/logging/diagnostic.ts",
+          "symbol": "logDiagnostic",
+          "signature": "logDiagnostic(input: DiagnosticInput): void",
+          "semantics": "Emits one structured diagnostic line through console capture with component, event, level, request_id, safe context fields, and serialized error details; never throws into the request path."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/logging/sink.test.ts lib/logging/diagnostic.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "ui",
+      "guide": "lib/ui/Agent.md",
+      "owns": [
+        "lib/ui/Agent.md",
+        "lib/ui/error-message.ts",
+        "lib/ui/error-message.test.ts",
+        "lib/ui/error-report.ts",
+        "lib/ui/error-report.test.ts",
+        "lib/ui/toasts.ts",
+        "lib/ui/toasts.test.ts",
+        "lib/ui/log-focus.ts",
+        "lib/ui/log-focus.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "Toast",
+          "file": "lib/ui/toasts.ts",
+          "symbol": "Toast",
+          "signature": "interface Toast",
+          "semantics": "Toast model including kind, title, body, details, dedupeKey, occurrence count, and optional error metadata used by the shared Toaster."
+        },
+        {
+          "name": "pushToast",
+          "file": "lib/ui/toasts.ts",
+          "symbol": "pushToast",
+          "signature": "pushToast(input: Omit<Toast, \"id\" | \"created_at\">): string",
+          "semantics": "Creates a toast or updates an existing toast with the same dedupeKey; error dedupe updates increment occurrences and do not increment unread."
+        },
+        {
+          "name": "pushErrorToast",
+          "file": "lib/ui/error-report.ts",
+          "symbol": "pushErrorToast",
+          "signature": "pushErrorToast(input: ErrorReportInput): string",
+          "semantics": "Builds a human-friendly error toast from the shared error presentation, uses the shared fingerprint as its default dedupe key, and preserves expandable sanitized details and report actions."
+        },
+        {
+          "name": "friendlyErrorTitle",
+          "file": "lib/ui/error-message.ts",
+          "symbol": "friendlyErrorTitle",
+          "signature": "friendlyErrorTitle(err: unknown, fallback: string): string",
+          "semantics": "Returns the shared classifier's title for known error status/code/abort/network shapes, otherwise the caller fallback."
+        },
+        {
+          "name": "focusLogs",
+          "file": "lib/ui/log-focus.ts",
+          "symbol": "focusLogs",
+          "signature": "focusLogs(query: string): void",
+          "semantics": "Trims/bounds the query; when no LogsPanel subscriber is mounted it stores a pending filter, otherwise it clears pending state and notifies mounted subscribers."
+        },
+        {
+          "name": "consumePendingLogFocus",
+          "file": "lib/ui/log-focus.ts",
+          "symbol": "consumePendingLogFocus",
+          "signature": "consumePendingLogFocus(): string | null",
+          "semantics": "Returns and clears a pending log filter so a panel mounted after navigation applies it once."
+        },
+        {
+          "name": "subscribeLogFocus",
+          "file": "lib/ui/log-focus.ts",
+          "symbol": "subscribeLogFocus",
+          "signature": "subscribeLogFocus(listener: (query: string) => void): () => void",
+          "semantics": "Subscribes an already-mounted LogsPanel to filter focus updates and returns an unsubscribe function."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/ui/error-message.test.ts lib/ui/error-report.test.ts lib/ui/toasts.test.ts lib/ui/log-focus.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/ui/Toaster.tsx",
+        "components/ui/Toaster.test.tsx",
+        "components/logs/LogsPanel.tsx",
+        "components/logs/LogsPanel.test.tsx",
+        "components/Agent.md"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "ui",
+          "name": "Toast"
+        },
+        {
+          "module": "ui",
+          "name": "focusLogs"
+        },
+        {
+          "module": "ui",
+          "name": "consumePendingLogFocus"
+        },
+        {
+          "module": "ui",
+          "name": "subscribeLogFocus"
+        }
+      ],
+      "validation": [
+        "npx vitest run components/ui/Toaster.test.tsx components/logs/LogsPanel.test.tsx --pool=vmForks"
+      ]
+    },
+    {
+      "id": "hooks",
+      "guide": "hooks/Agent.md",
+      "owns": [
+        "hooks/Agent.md",
+        "hooks/useEventNotifications.ts",
+        "hooks/useEventNotifications.test.ts"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "ui",
+          "name": "pushToast"
+        }
+      ],
+      "validation": [
+        "npx vitest run hooks/useEventNotifications.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api-routes",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/",
+        "api/agent-advertisements.test.ts",
+        "api/packages-install.test.ts",
+        "api/pending-approval.test.ts",
+        "api/authoring-lifecycle.test.ts"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run app/api/v1/dependencies/route.test.ts app/api/v1/documents/sources/[id]/reindex/route.test.ts api/packages-install.test.ts api/agent-advertisements.test.ts api/pending-approval.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "scripts",
+      "guide": "scripts/Agent.md",
+      "owns": [
+        "scripts/Agent.md",
+        "scripts/check-module-review.mjs",
+        "scripts/check-module-review.test.mjs"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run scripts/check-module-review.test.mjs --pool=vmForks",
+        "node scripts/check-module-review.mjs --help"
+      ]
+    }
+  ]
+}

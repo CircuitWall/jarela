@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { attachRequestId, resolveRequestId, withRequestIdHeader } from "@/lib/api/request-id";
 import { requireAccess, validateRequestOrigin } from "@/lib/auth/access";
 import { isMasterKeyLocked } from "@/lib/crypto/master-key";
 import {
@@ -62,6 +63,11 @@ export const config = {
 };
 
 export function proxy(req: NextRequest) {
+  const requestId = resolveRequestId(req.headers);
+  const withRequestId = <T extends Response>(response: T): T => attachRequestId(response, requestId);
+  const continueRequest = () =>
+    withRequestId(NextResponse.next({ request: { headers: withRequestIdHeader(req.headers, requestId) } }));
+
   const result = requireAccess({
     headers: req.headers,
     host: req.headers.get("host"),
@@ -69,19 +75,19 @@ export function proxy(req: NextRequest) {
 
   if (!result.allowed) {
     if (result.reason === "no-identity") {
-      return new NextResponse(
+      return withRequestId(new NextResponse(
         "Jarela: remote access requires Tailscale identity passthrough. " +
           "Run the host behind `tailscale serve` and add your identity to the whitelist " +
           "from the Jarela Profile panel (open it on the host machine via http://localhost:4312).\n",
         { status: 403, headers: { "Content-Type": "text/plain" } },
-      );
+      ));
     }
     // not-whitelisted
-    return new NextResponse(
+    return withRequestId(new NextResponse(
       `Jarela: identity "${result.identity}" is not on the access list. ` +
         `Ask the host machine's local user to add it from the Profile panel.\n`,
       { status: 403, headers: { "Content-Type": "text/plain" } },
-    );
+    ));
   }
 
   // Browser-extension endpoints carve out of the origin check: extension
@@ -91,7 +97,7 @@ export function proxy(req: NextRequest) {
     req.nextUrl.pathname.startsWith("/api/v1/page-capture") ||
     req.nextUrl.pathname.startsWith("/api/v1/extension/")
   ) {
-    return NextResponse.next();
+    return continueRequest();
   }
 
   // CSRF / DNS-rebinding guard for state-changing requests.
@@ -101,10 +107,10 @@ export function proxy(req: NextRequest) {
     host: req.headers.get("host"),
   });
   if (!origin.allowed) {
-    return new NextResponse(
+    return withRequestId(new NextResponse(
       `Jarela: cross-origin request rejected (${origin.reason}).\n`,
       { status: 403, headers: { "Content-Type": "text/plain" } },
-    );
+    ));
   }
 
   // ADR-0063 lock gate. While the master key is locked, every
@@ -115,10 +121,10 @@ export function proxy(req: NextRequest) {
   if (path.startsWith("/api/v1/") && isMasterKeyLocked()) {
     const allowed = LOCKED_ALLOWLIST.some((p) => path.startsWith(p));
     if (!allowed) {
-      return NextResponse.json(
+      return withRequestId(NextResponse.json(
         { error: "locked", message: "master key is locked; unlock via splash" },
         { status: 423 },
-      );
+      ));
     }
   }
 
@@ -133,10 +139,10 @@ export function proxy(req: NextRequest) {
     if (isScreenLocked()) {
       const allowed = LOCKED_ALLOWLIST.some((p) => path.startsWith(p));
       if (!allowed) {
-        return NextResponse.json(
+        return withRequestId(NextResponse.json(
           { error: "screen-locked", message: "idle screen lock; verify pin" },
           { status: 423 },
-        );
+        ));
       }
     } else if (!isPassivePoll(path)) {
       // Only update last-activity when NOT locked — a request arriving
@@ -145,5 +151,5 @@ export function proxy(req: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  return continueRequest();
 }

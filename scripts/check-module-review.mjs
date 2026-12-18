@@ -48,6 +48,7 @@ const PROVIDER_INFRA = new Set([
 
 const normalize = (file) => file.replace(/\\/g, "/");
 const isSource = (file) => SOURCE.test(file) && !TEST.test(file);
+const isSourceLike = (file) => SOURCE.test(file);
 const isReviewable = (file) => isSource(file) || TEST.test(file);
 
 export function moduleForPath(file, guides = MODULE_GUIDES) {
@@ -175,14 +176,14 @@ const missingSiblingTest = (repoRoot, file) =>
 
 function checkContentGroups(contents, changedFiles, add, check) {
   for (const [file, content] of contents) {
-    if (isUi(file)) scanLines(file, content, UI_RULES, add);
+    if (isUi(file) && isSourceLike(file)) scanLines(file, content, UI_RULES, add);
   }
   if (changedFiles.some(isUi)) {
     const result = check("scripts/check-ui-data-access.mjs");
     if (!result.ok) add("error", "ui-data-access", "Direct fetch/localStorage ratchet failed", result.output);
   }
   for (const [file, content] of contents) {
-    if (file.startsWith("app/api/")) scanLines(file, content, API_RULES, add);
+    if (file.startsWith("app/api/") && isSourceLike(file)) scanLines(file, content, API_RULES, add);
   }
   if (changedFiles.some((file) => file.startsWith("app/api/"))) {
     const result = check("scripts/check-api-docs.mjs");

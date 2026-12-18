@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { performance } from "node:perf_hooks";
-import { cachedJson, errorResponse } from "@/lib/api/responses";
+import { cachedJson } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { withServerTiming } from "@/lib/api/server-timing";
 import { timed, timedAsync } from "@/app/api/v1/route-helpers";
 import { getDashboardMetrics } from "@/lib/stores/dashboard-metrics";
@@ -44,7 +45,10 @@ export async function GET(req: NextRequest) {
     timings.push({ name: "json", durationMs: jsonMs }, { name: "total", durationMs: performance.now() - requestStarted });
     return withServerTiming(response, timings);
   } catch (err) {
-    console.error("[dashboard-metrics] failed:", err);
-    return errorResponse("Failed to load dashboard metrics", 500);
+    return routeFailureResponse(req, err, {
+      message: "Failed to load dashboard metrics",
+      status: 500,
+      context: { days: req.nextUrl.searchParams.get("days") ?? undefined },
+    });
   }
 }

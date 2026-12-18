@@ -6,7 +6,8 @@ import { publish as publishNotification } from "@/lib/notifications/bus";
 import { choiceProposalSchema, choiceResponseSchema } from "@/lib/proposals/choice";
 import { pendingActionToResponse } from "@/lib/api/serializers";
 import { localExecutionGuard } from "@/lib/api/local-execution-guard";
-import { errorResponse, errorJson } from "@/lib/api/responses";
+import { errorResponse } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
 const ApproveBody = z.object({ extras: z.record(z.string(), z.unknown()).optional() });
@@ -53,9 +54,18 @@ export async function POST(req: NextRequest, { params }: Params) {
   if (!reserved) return errorResponse("approval already accepted or handled; do not repeat the action", 409);
   let result: Awaited<ReturnType<typeof applyAction>>;
   try { result = await applyAction(reserved.kind, payload, extras, { agentId: reserved.agent_id, proposalId: reserved.id }); }
-  catch {
+  catch (err) {
     const final = setActionStatus(id, "failed", { error: "Approval application interrupted; verify external effects before retrying.", outcome: "unknown" });
-    return errorJson({ ok: false, action: final ? pendingActionToResponse(final) : null, error: "Approval outcome may be unknown" }, { status: 500 });
+    return routeFailureResponse(req, err, {
+      message: "Approval outcome may be unknown",
+      status: 500,
+      body: {
+        ok: false,
+        action: final ? pendingActionToResponse(final) : null,
+        error: "Approval outcome may be unknown",
+      },
+      context: { action_id: id, kind: reserved.kind },
+    });
   }
   const final = setActionStatus(id, result.ok ? "approved" : "failed", result.detail);
 

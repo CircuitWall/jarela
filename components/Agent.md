@@ -224,6 +224,18 @@ Common mappings:
   boxed banner uses [Notice.tsx](./ui/Notice.tsx); panel-level loading,
   empty, and error states use [PanelMessage.tsx](./ui/PanelMessage.tsx);
   transient success uses the shared toaster. Do not hand-roll alert markup.
+- Error toasts keep the human-facing title and summary visible and put
+  diagnostics behind the `Read more` / `Show less` disclosure in
+  [Toaster.tsx](./ui/Toaster.tsx); repeated identical failures aggregate on one
+  toast with a `×N` occurrence count instead of stacking, and toggling details
+  must not navigate or dismiss the toast.
+- An error toast carrying a `requestId` exposes an `Open logs` action in its
+  expanded details. It navigates to Settings > Logs, hands the request ID to
+  the shared [log-focus.ts](../lib/ui/log-focus.ts) store, and dismisses the
+  toast without triggering the toast's open/agent-navigation path.
+  [LogsPanel.tsx](./logs/LogsPanel.tsx) consumes any pending focus on mount and
+  subscribes to live updates, applying the query to its grep filter and
+  resuming streaming when paused.
 - While a mutation is pending, disable the trigger, keep the draft, and show the
   failure next to the action. A 200 response with `ok: false` is a failure for
   the UI.

@@ -62,6 +62,30 @@ describe("GET /api/v1/dependencies", () => {
     expect(await response.json()).toMatchObject({ status: "install_required" });
     expect(mocks.resolveDependencies).toHaveBeenCalledWith(target);
   });
+
+  it("returns a correlated failure and logs unexpected resolution errors", async () => {
+    mocks.resolveDependencies.mockRejectedValue(new Error("synthetic resolution failure"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await GET(new Request("http://localhost/api/v1/dependencies?target=tool:web_search", {
+        headers: { "x-request-id": "req-dependencies-failure" },
+      }));
+      expect(response.status).toBe(500);
+      expect(response.headers.get("x-request-id")).toBe("req-dependencies-failure");
+      expect(await response.json()).toEqual({
+        error: "dependency resolution failed",
+        detail: "synthetic resolution failure",
+      });
+      const line = String(log.mock.calls[0]?.[0] ?? "");
+      expect(line).toContain("[diag] api.route_failed");
+      expect(line).toContain('"request_id":"req-dependencies-failure"');
+      expect(line).toContain('"target":"tool:web_search"');
+      expect(line).toContain("synthetic resolution failure");
+      expect(line).toContain('"stack"');
+    } finally {
+      log.mockRestore();
+    }
+  });
 });
 
 describe("POST /api/v1/dependencies/install", () => {
@@ -115,5 +139,22 @@ describe("POST /api/v1/dependencies/install", () => {
     });
     const response = await POST(post({ target: "tool:web_search" }));
     expect(response.status).toBe(202);
+  });
+
+  it("returns a correlated failure and logs unexpected install errors", async () => {
+    mocks.installDependencies.mockRejectedValue(new Error("synthetic install failure"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await POST(post({ target: "tool:web_search" }));
+      expect(response.status).toBe(500);
+      expect(response.headers.get("x-request-id")).toBeTruthy();
+      expect(await response.json()).toEqual({
+        error: "dependency install failed",
+        detail: "synthetic install failure",
+      });
+      expect(String(log.mock.calls[0]?.[0] ?? "")).toContain("synthetic install failure");
+    } finally {
+      log.mockRestore();
+    }
   });
 });

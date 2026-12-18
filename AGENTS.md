@@ -129,11 +129,13 @@ Each guided module owns an `Agent.md` — the canonical reference for its patter
 | Database | [lib/db/Agent.md](./lib/db/Agent.md) |
 | Document RAG | [lib/documents/Agent.md](./lib/documents/Agent.md) |
 | Embeddings | [lib/embeddings/Agent.md](./lib/embeddings/Agent.md) |
+| Logging | [lib/logging/Agent.md](./lib/logging/Agent.md) |
 | API routes | [app/api/Agent.md](./app/api/Agent.md) |
 | Agent tools | [lib/tools/Agent.md](./lib/tools/Agent.md) |
 | Components | [components/Agent.md](./components/Agent.md) |
 | Hooks | [hooks/Agent.md](./hooks/Agent.md) |
 | Stores | [lib/stores/Agent.md](./lib/stores/Agent.md) |
+| UI helpers | [lib/ui/Agent.md](./lib/ui/Agent.md) |
 | Voice | [lib/voice/Agent.md](./lib/voice/Agent.md) |
 | MCP | [lib/mcp/Agent.md](./lib/mcp/Agent.md) |
 | Notifications | [lib/notifications/Agent.md](./lib/notifications/Agent.md) |

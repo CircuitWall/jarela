@@ -43,6 +43,7 @@ schemas, or response envelopes from generic REST examples.
 | Media model discovery | [voice/models/route.ts](./v1/voice/models/route.ts) (unified Gemini + OpenRouter STT/TTS capability catalog), [voice/openrouter/models/route.ts](./v1/voice/openrouter/models/route.ts) (provider-specific cached catalog), and [images/models/route.ts](./v1/images/models/route.ts) (curated Google + discovered OpenRouter image models) |
 | Model catalog | [providers/[provider]/models/route.ts](./v1/providers/[provider]/models/route.ts) (capabilities plus the optional display media profile; live facts authoritative, observed facts display-only) |
 | Response builders | [responses.ts](../../lib/api/responses.ts), [errors.ts](../../lib/api/errors.ts) |
+| Route failure diagnostics | [route-diagnostics.ts](../../lib/api/route-diagnostics.ts) (`routeFailureResponse` attaches `x-request-id`, logs one structured diagnostic, and returns the safe error response), [diagnostic.ts](../../lib/logging/diagnostic.ts) |
 | Route helpers | [route-helpers.ts](./v1/route-helpers.ts) (`readJsonBody` with route-specific error text, `timed`/`timedAsync` Server-Timing); route-family helpers such as [security/pin-route.ts](./v1/security/pin-route.ts) and [packages/route-support.ts](./v1/packages/route-support.ts) (ADR-0145) |
 | Serializers | [serializers.ts](../../lib/api/serializers.ts) |
 | SSE | [sse.ts](../../lib/api/sse.ts) |
@@ -165,6 +166,29 @@ export async function PATCH(req: NextRequest) {
   answers 503 when the bridge is enabled but not running.
 - Do not expose stack traces, secrets, or raw provider payloads. Use safe messages
   and repository-standard logging; helpers are not a substitute for this review.
+- Unexpected route failures — thrown exceptions and failed updates that return
+  500 — use `routeFailureResponse(req, err, options)` from
+  [route-diagnostics.ts](../../lib/api/route-diagnostics.ts) instead of
+  hand-built failure responses or ad-hoc `console.error` calls. It attaches the
+  request's `x-request-id`, logs one structured diagnostic with the full
+  error/stack/cause through [diagnostic.ts](../../lib/logging/diagnostic.ts),
+  and returns the safe error response. Pass `body` to preserve an existing
+  structured error body (`{ ok, action, error }`, `{ error, detail }`), and
+  `headers` to preserve headers such as `Cache-Control: no-store`. Keep expected
+  4xx validation, not-found, and conflict branches on the ordinary response
+  builders without error-level diagnostics.
+
+  ```typescript
+  try {
+    return NextResponse.json(await loadResource(id));
+  } catch (err) {
+    return routeFailureResponse(req, err, {
+      message: "Failed to load resource",
+      status: 500,
+      context: { resource_id: id },
+    });
+  }
+  ```
 - Return empty responses without JSON for 204. Do not convert existing DELETE
   responses to 204 during cleanup.
 - Resource deletes that other rows reference clean those references in the same
@@ -191,6 +215,7 @@ export async function PATCH(req: NextRequest) {
 - [ ] The route only orchestrates: validate, gate, call a typed store/runtime function, serialize.
 - [ ] No SQL, `.prepare`, UI imports, or undocumented direct `getDb` bootstrap.
 - [ ] Shared response builders, statuses, cache headers, and transport rules are preserved.
+- [ ] Unexpected route failures use `routeFailureResponse` with a safe message, preserved body/headers, and structured context; expected 4xx branches stay unlogged.
 - [ ] Zod validation covers malformed JSON, query/path parameters, and body bounds.
 - [ ] Authorization/capability and redaction behavior are unchanged.
 - [ ] Public markers and client types/methods are updated with the contract.

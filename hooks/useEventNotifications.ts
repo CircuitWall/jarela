@@ -5,6 +5,7 @@ import { pushToast } from "@/lib/ui/toasts";
 import { readBrowserValue, writeBrowserValue } from "@/lib/ui/browser-store";
 import { SERVER_ACTIVITY_UPDATE_EVENT } from "@/api/health";
 import { formatNotificationEvent, isNotifiableEvent } from "@/api/notification-format";
+import { errorFingerprint, toErrorPresentation } from "@/api/error-presentation";
 import { showSystemNotification } from "@/hooks/useSystemNotify";
 
 interface ThreadEvent {
@@ -18,6 +19,7 @@ interface RunCompleted extends Omit<ThreadEvent, "agent_id"> {
   agent_id: string | null;
   status: "done" | "error";
   preview: string;
+  error?: string;
 }
 
 interface TaskCompleted extends ThreadEvent {
@@ -277,10 +279,54 @@ function toastHealthAlert(ev: HealthAlert) {
   });
 }
 
+const RUN_FAILED_SUMMARY =
+  "The run failed before producing a response. Open the chat for details, or check the server logs.";
+
+type ErrorEnhancement = {
+  body: string;
+  details?: string;
+  code?: string;
+  dedupeKey: string;
+};
+
+function errorEnhancement(ev: NotifEvent, title: string): ErrorEnhancement | null {
+  if (ev.type === "run_completed" && ev.status === "error") {
+    const presentation = toErrorPresentation({
+      error: ev.error,
+      fallbackTitle: title,
+      title,
+      summary: RUN_FAILED_SUMMARY,
+      context: { panel: "notifications", action: "background_run", thread_id: ev.thread_id },
+    });
+    return {
+      body: presentation.summary,
+      dedupeKey: errorFingerprint(presentation),
+      ...(ev.error ? { details: presentation.details, code: presentation.code } : {}),
+    };
+  }
+  if (ev.type === "task_completed" && ev.status === "error") {
+    const presentation = toErrorPresentation({
+      error: ev.error,
+      fallbackTitle: title,
+      title,
+      context: { panel: "notifications", action: "background_task", task_id: ev.task_id },
+    });
+    return {
+      body: presentation.summary,
+      details: presentation.details,
+      code: presentation.code,
+      dedupeKey: errorFingerprint(presentation),
+    };
+  }
+  return null;
+}
+
 function handleEvent(ev: NotifEvent, options: Options) {
   if (!options.shouldNotify(ev)) return;
   const formatted = formatNotificationEvent(ev, options.resolveAgentName);
   if (!formatted) return;
+  const enhanced = errorEnhancement(ev, formatted.title);
+  const body = enhanced?.body ?? formatted.body;
 
   // The in-app toast drives the per-agent unread badge; the OS notification is layered on top.
   pushToast({
@@ -288,18 +334,23 @@ function handleEvent(ev: NotifEvent, options: Options) {
     source: formatted.source,
     sourceLabel: formatted.sourceLabel,
     title: formatted.title,
-    body: formatted.body,
+    body,
     preview: ev.preview || undefined,
     agent_id: formatted.agentId,
     thread_id: formatted.threadId,
     ttl: 6000,
+    ...(enhanced ? {
+      ...(enhanced.details !== undefined ? { details: enhanced.details } : {}),
+      dedupeKey: enhanced.dedupeKey,
+      ...(enhanced.code !== undefined ? { code: enhanced.code } : {}),
+    } : {}),
   });
 
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   const icon = options.resolveAgentIcon?.(formatted.agentId) || "/icon-192.png";
   void showSystemNotification({
     title: formatted.title,
-    body: formatted.body,
+    body,
     tag: formatted.tag,
     icon,
     data: {
