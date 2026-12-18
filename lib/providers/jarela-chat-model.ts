@@ -18,6 +18,13 @@ import { maskInvokeMessages } from "@/lib/redaction/mask-messages";
 import { getEffectiveModelToolLimits } from "./tool-limit";
 import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-arguments";
 import type { ModelSpeedSample } from "./model-speed";
+import { errorMessage } from "@/lib/utils/error";
+
+// One extra model step for a malformed tool-call payload. The invalid call is
+// never released to LangGraph, so nothing has executed yet. The retry runs with
+// the same inputs and discards its text/thinking so only a complete, strictly
+// parsed tool call can reach the agent.
+const MAX_MALFORMED_TOOL_ARGUMENT_RETRIES = 1;
 
 interface Fields {
   provider: ModelProvider;
@@ -173,6 +180,124 @@ export class JarelaChatModel extends BaseChatModel {
     yield* this._streamFromProvider(invokeMessages, openaiTools, runManager, options.signal);
   }
 
+  private _toolCallChunkFromEvent(event: Extract<ProviderStreamEvent, { type: "tool_call_chunk" }>): AIMessageChunk {
+    // Provider-specific metadata (e.g. Gemini `thoughtSignature`) rides
+    // on the same AIMessageChunk via `additional_kwargs` keyed by tool
+    // call id. LangChain's chunk-concat merges additional_kwargs across
+    // chunks, so the final AIMessage sees every id→meta mapping.
+    const providerMeta = event.provider_meta;
+    const additionalKwargs = providerMeta && event.id
+      ? { provider_tool_call_meta: { [event.id]: providerMeta } }
+      : undefined;
+    return new AIMessageChunk({
+      content: "",
+      tool_call_chunks: [{
+        index: event.index,
+        id: event.id,
+        name: event.name,
+        args: event.args_delta,
+        type: "tool_call_chunk" as const,
+      }],
+      ...(additionalKwargs ? { additional_kwargs: additionalKwargs } : {}),
+    });
+  }
+
+  private _validateToolCallArguments(calls: AIMessageChunk): Error | null {
+    let parseError: Error | null = null;
+    for (const call of calls.tool_call_chunks ?? []) {
+      try {
+        parseToolArguments(call.args || "{}", {
+          index: call.index,
+          id: call.id,
+          name: call.name,
+          provider: this._provider.name,
+          model: this._modelId,
+          source: "stream",
+        });
+      } catch (error) {
+        parseError ??= error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    return parseError;
+  }
+
+  // Strictly validate the held tool calls; a malformed step gets one silent
+  // tool-call-only retry before the error is surfaced.
+  private async _resolveToolCalls(
+    pendingToolCalls: AIMessageChunk,
+    invokeMessages: InvokeMessage[],
+    openaiTools: OpenAITool[],
+    dispatch: (chunk: ChatGenerationChunk) => Promise<ChatGenerationChunk>,
+    signal?: AbortSignal,
+  ): Promise<{ toolCalls: AIMessageChunk; retryUsage: Extract<ProviderStreamEvent, { type: "usage" }> | null }> {
+    let parseError = this._validateToolCallArguments(pendingToolCalls);
+    if (!parseError) return { toolCalls: pendingToolCalls, retryUsage: null };
+    for (let attempt = 1; parseError && attempt <= MAX_MALFORMED_TOOL_ARGUMENT_RETRIES; attempt += 1) {
+      console.warn(
+        `[tool-arguments] retrying model step after malformed tool-call arguments ` +
+          `(attempt ${attempt}/${MAX_MALFORMED_TOOL_ARGUMENT_RETRIES}, provider=${this._provider.name}, model=${this._modelId})`,
+      );
+      let retried: {
+        toolCalls: AIMessageChunk | null;
+        usage: Extract<ProviderStreamEvent, { type: "usage" }> | null;
+      } | null = null;
+      try {
+        retried = await this._retryMalformedToolCalls(
+          invokeMessages,
+          openaiTools,
+          async () => { await dispatch(emptyChunk()); },
+          signal,
+        );
+      } catch (retryError) {
+        if (signal?.aborted) throw retryError;
+        console.warn(`[tool-arguments] retry attempt failed before a response: ${errorMessage(retryError)}`);
+        break;
+      }
+      if (!retried?.toolCalls) {
+        console.warn("[tool-arguments] retry produced no complete tool call");
+        break;
+      }
+      const retryError = this._validateToolCallArguments(retried.toolCalls);
+      if (!retryError) return { toolCalls: retried.toolCalls, retryUsage: retried.usage };
+      parseError = retryError;
+    }
+    throw parseError;
+  }
+
+  // Silent tool-call-only retry for a malformed model step. Text and thinking
+  // from the retried step are dropped (the first attempt already streamed its
+  // preamble); progress heartbeats keep the idle watchdog alive, while the
+  // retry's usage is returned so the successful step's tokens are recorded.
+  private async _retryMalformedToolCalls(
+    invokeMessages: InvokeMessage[],
+    openaiTools: OpenAITool[],
+    onProgress: () => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<{
+    toolCalls: AIMessageChunk | null;
+    usage: Extract<ProviderStreamEvent, { type: "usage" }> | null;
+  } | null> {
+    if (!this._provider.streamInvoke) return null;
+    let pending: AIMessageChunk | null = null;
+    let usage: Extract<ProviderStreamEvent, { type: "usage" }> | null = null;
+    let stopReason: "stop" | "tool_use" | "length" | undefined;
+    for await (const event of this._provider.streamInvoke(this._modelId, invokeMessages, this._params, openaiTools, signal)) {
+      if (event.type === "stop") {
+        stopReason = event.reason;
+        continue;
+      }
+      await onProgress();
+      if (event.type === "usage") {
+        usage = event;
+        continue;
+      }
+      if (event.type !== "tool_call_chunk") continue;
+      const toolChunk = this._toolCallChunkFromEvent(event);
+      pending = pending ? pending.concat(toolChunk) : toolChunk;
+    }
+    return stopReason === "length" ? null : { toolCalls: pending, usage };
+  }
+
   private async *_streamFromProvider(
     invokeMessages: InvokeMessage[],
     openaiTools: OpenAITool[],
@@ -217,25 +342,7 @@ export class JarelaChatModel extends BaseChatModel {
           emittedAny = true;
           firstChunkAt ??= Date.now();
           sawToolCallChunk = true;
-          // Provider-specific metadata (e.g. Gemini `thoughtSignature`) rides
-          // on the same AIMessageChunk via `additional_kwargs` keyed by tool
-          // call id. LangChain's chunk-concat merges additional_kwargs across
-          // chunks, so the final AIMessage sees every id→meta mapping.
-          const providerMeta = event.provider_meta;
-          const additionalKwargs = providerMeta && event.id
-            ? { provider_tool_call_meta: { [event.id]: providerMeta } }
-            : undefined;
-          const toolChunk = new AIMessageChunk({
-            content: "",
-            tool_call_chunks: [{
-              index: event.index,
-              id: event.id,
-              name: event.name,
-              args: event.args_delta,
-              type: "tool_call_chunk" as const,
-            }],
-            ...(additionalKwargs ? { additional_kwargs: additionalKwargs } : {}),
-          });
+          const toolChunk = this._toolCallChunkFromEvent(event);
           // LangChain repairs incomplete JSON by dropping unfinished fields.
           // Hold every call until the complete model step passes strict parsing.
           pendingToolCalls = pendingToolCalls ? pendingToolCalls.concat(toolChunk) : toolChunk;
@@ -291,23 +398,15 @@ export class JarelaChatModel extends BaseChatModel {
       if (citationChunk) yield await dispatch(citationChunk);
     }
     if (pendingToolCalls) {
-      let parseError: unknown = null;
-      for (const call of pendingToolCalls.tool_call_chunks ?? []) {
-        try {
-          parseToolArguments(call.args || "{}", {
-            index: call.index,
-            id: call.id,
-            name: call.name,
-            provider: this._provider.name,
-            model: this._modelId,
-            source: "stream",
-          });
-        } catch (error) {
-          parseError ??= error;
-        }
-      }
-      if (parseError) throw parseError;
-      yield await dispatch(new ChatGenerationChunk({ message: pendingToolCalls, text: "" }));
+      const resolved = await this._resolveToolCalls(
+        pendingToolCalls,
+        invokeMessages,
+        openaiTools,
+        dispatch,
+        signal,
+      );
+      if (resolved.retryUsage) yield await dispatch(this._usageChunk(resolved.retryUsage));
+      yield await dispatch(new ChatGenerationChunk({ message: resolved.toolCalls, text: "" }));
     }
     // Mid-stream truncation: provider produced content then stopped because of
     // max_tokens (or a length-equivalent). The aggregated message is partial
