@@ -23,7 +23,7 @@ schemas, or response envelopes from generic REST examples.
   Read the installed Next.js docs before changing framework APIs.
 - Routes orchestrate: validate → enforce the existing authorization/capability
   gate → call a typed store or runtime function → serialize. No SQL, no
-  `.prepare`, no UI imports, and no `getDb()` except documented bootstrap work.
+  `.prepare`, no UI imports, and no direct `getDb` calls except documented bootstrap work.
 - Long-running work returns the operation resource (often 202) instead of
   holding the request open when an operation record already represents
   progress. Preserve operation ordering, approvals, and cancellation.
@@ -39,7 +39,7 @@ schemas, or response envelopes from generic REST examples.
 
 | Concern | Files |
 | --- | --- |
-| Route modules | `app/api/v1/<resource>/route.ts`, `app/api/v1/<resource>/[id]/route.ts` |
+| Route modules | `app/api/v1/<resource>/route.ts`, `app/api/v1/<resource>/[id]/route.ts`; Web Push config/subscription routes in [push/route.ts](./v1/push/route.ts), [push/subscriptions/route.ts](./v1/push/subscriptions/route.ts), and [push/subscriptions/[id]/route.ts](./v1/push/subscriptions/[id]/route.ts) (UI-internal, ADR-0154) |
 | Media model discovery | [voice/models/route.ts](./v1/voice/models/route.ts) (unified Gemini + OpenRouter STT/TTS capability catalog), [voice/openrouter/models/route.ts](./v1/voice/openrouter/models/route.ts) (provider-specific cached catalog), and [images/models/route.ts](./v1/images/models/route.ts) (curated Google + discovered OpenRouter image models) |
 | Model catalog | [providers/[provider]/models/route.ts](./v1/providers/[provider]/models/route.ts) (capabilities plus the optional display media profile; live facts authoritative, observed facts display-only) |
 | Response builders | [responses.ts](../../lib/api/responses.ts), [errors.ts](../../lib/api/errors.ts) |
@@ -189,7 +189,7 @@ export async function PATCH(req: NextRequest) {
 
 - [ ] Root workflow followed: tier classified from every module touched, chief-of-staff workflow used when two or more modules change, and each `npm run check:impact` follow-up done or recorded (see Module review and feature contracts in AGENTS.md).
 - [ ] The route only orchestrates: validate, gate, call a typed store/runtime function, serialize.
-- [ ] No SQL, `.prepare`, UI imports, or undocumented `getDb()` bootstrap.
+- [ ] No SQL, `.prepare`, UI imports, or undocumented direct `getDb` bootstrap.
 - [ ] Shared response builders, statuses, cache headers, and transport rules are preserved.
 - [ ] Zod validation covers malformed JSON, query/path parameters, and body bounds.
 - [ ] Authorization/capability and redaction behavior are unchanged.

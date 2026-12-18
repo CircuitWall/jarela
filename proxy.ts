@@ -55,8 +55,9 @@ export const config = {
     // `manifest.webmanifest` is the Next-generated manifest route (was the
     // static `public/manifest.json` before ADR-0077). Browsers often fetch a
     // manifest anonymously, so it has to stay outside the auth check or PWA
-    // install breaks behind `tailscale serve`.
-    "/((?!_next/static|_next/image|_next/data|favicon.ico|manifest.webmanifest|sw.js|workbox-.*|icon-.*).*)",
+    // install breaks behind `tailscale serve`. `offline.html` is the static
+    // precached fallback shell (ADR-0154) and carries no app data.
+    "/((?!_next/static|_next/image|_next/data|favicon.ico|manifest.webmanifest|sw.js|offline.html|workbox-.*|icon-.*).*)",
   ],
 };
 

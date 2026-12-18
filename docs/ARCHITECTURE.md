@@ -42,6 +42,7 @@ C4Container
     System_Ext(openrouter, "OpenRouter", "LLM provider, image + audio generation, and model route pricing catalog")
     System_Ext(litellm, "LiteLLM", "Model pricing catalog")
     System_Ext(mcps, "MCP Servers", "External tool providers (stdio / streamable HTTP)")
+  System_Ext(pushservice, "Browser Push Service", "Browser-vendor Web Push endpoint (Chromium / Safari, ADR-0154)")
     System_Ext(mcpreg, "MCP Registry", "registry.modelcontextprotocol.io — discovery only (ADR-0014)")
     System_Ext(firecrawl, "Firecrawl", "Default web_search engine (optional API key)")
     System_Ext(oauthproxy, "Jarela OAuth Proxy", "Cloud Run token proxy for the bundled Gmail client; BYO credentials bypass it")
@@ -79,6 +80,7 @@ C4Container
     Rel(agents, notifications, "publish run activity lifecycle")
     Rel(routes, registry, "subscribe (GET SSE) / submit (POST 202)")
     Rel(routes, notifications, "subscribe / replay via GET SSE")
+    Rel(notifications, pushservice, "Web Push delivery to browser subscriptions (ADR-0154)")
     Rel(routes, filestore, "POST /attachments/{images,files} + GET /files/[name]")
     Rel(routes, sched, "register / trigger")
     Rel(sched, agents, "run scheduled job")
@@ -1037,6 +1039,7 @@ state. See [ADR-0106](adr/0106-on-demand-release-documentation.md).
 | OpenRouter — `api/v1/images` | `generate_image` with provider `openrouter`, or a namespaced `vendor/model` id (ADR-0149) | The tool reports the provider error; Google images and text continue |
 | Hugging Face model CDN (huggingface.co) | One-time hash-pinned download of the Whisper tiny model (ADR-0131) | Whisper input reports "not installed"; browser and Gemini engines keep working, chat continues |
 | MCP servers | External tools | Tool call returns error; agent can recover or skip |
+| Browser vendor push service (Chromium / Safari Web Push) | Background notifications to installed PWA (ADR-0154) | Push delivery is skipped for that device; foreground SSE notifications continue |
 | Firecrawl (`api.firecrawl.dev`) | Default `web_search` engine; an API key is optional but rate-limited traffic needs one | Tool call returns the API error; agent can retry with a configured DeepSeek Search engine or skip |
 | Jarela OAuth proxy (Cloud Run) | Token exchange for the bundled Gmail OAuth client, so its secret is never shipped | OAuth connect/refresh fails with an actionable error; BYO client credentials or `JARELA_GOOGLE_TOKEN_PROXY` bypass the hosted proxy |
 | External provider/tool `.cjs` files (~/.jarela/{providers,tools}/) | User-authored extensions, hot-loaded | Validation errors surfaced in `GET /api/v1/extensions` and the Extensions tab; loader skips invalid files (ADR-0013) |

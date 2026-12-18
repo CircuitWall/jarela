@@ -193,6 +193,7 @@ cancellation, and compatibility obligations; component-local controllers do not.
 | List/CRUD | `useAgents.ts`, `useMemory.ts`, `useModels.ts`, `useTools.ts`, `usePackages.ts`, `useBridges.ts`, `useListState.ts`, `hookUtils.ts` |
 | Agent session | `useAgentSession.ts` |
 | Streaming/events | `useSSE.ts`, `useEventNotifications.ts` |
+| PWA/notifications | `usePwaInstall.ts`, `usePushNotifications.ts`, `useSystemNotify.ts` |
 | Credentials/integrations | `useIntegrationCredential.ts`, `useIntegrationOAuth.ts`, `useCredentialProbes.ts` |
 | Settings/policy | `useEnvSettings.ts`, `useSettingsAttention.ts`, `useConfigurationIssues.ts`, `useMessageFilters.ts` |
 | UI behavior | `useDismissGuard.ts`, `useEscapeKey.ts`, `useIconFile.ts`, `useReducedMotion.ts`, `useUrlSync.ts`, `useDeepLinkScroll.ts`, `useLocationSharing.ts` |

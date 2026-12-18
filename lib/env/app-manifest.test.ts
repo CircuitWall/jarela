@@ -28,13 +28,21 @@ describe("buildManifest", () => {
   // Guards against drift from the public/manifest.json this replaced.
   it("reproduces the upstream manifest when no brand overrides are set", () => {
     const m = buildManifest();
+    expect(m.id).toBe("/");
     expect(m.name).toBe("Jarela");
     expect(m.short_name).toBe("Jarela");
     expect(m.description).toBe("Jarela — local chat interface for LangGraph agents");
+    expect(m.lang).toBe("en");
+    expect(m.dir).toBe("ltr");
+    expect(m.categories).toEqual(["productivity", "utilities"]);
     expect(m.start_url).toBe("/");
     expect(m.scope).toBe("/");
     expect(m.display).toBe("standalone");
     expect(m.display_override).toEqual(["minimal-ui", "standalone"]);
+    expect(m.shortcuts?.map((shortcut) => shortcut.url)).toEqual([
+      "/?tab=chat", "/?tab=tasks", "/?tab=dashboard",
+    ]);
+    expect(m.shortcuts?.[0]?.icons?.[0]?.src).toBe("/icon-192.png");
     expect(m.background_color).toBe("#09090b");
     expect(m.theme_color).toBe("#09090b");
     expect(m.icons?.map((i) => i.src)).toEqual([
@@ -66,5 +74,6 @@ describe("buildManifest", () => {
     expect(m.short_name).toBe("Fork");
     expect(m.description).toBe("MyFork — internal build");
     expect(m.icons?.[0]?.src).toBe("/brand/i192.png");
+    expect(m.shortcuts?.[0]?.icons?.[0]?.src).toBe("/brand/i192.png");
   });
 });

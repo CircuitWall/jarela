@@ -1,84 +1,133 @@
 "use client";
-import { Bell, BellOff } from "lucide-react";
-import { useEffect, useState } from "react";
-import { getAppName, getAppIcons } from "@/lib/env/app-config";
+import type { ReactNode } from "react";
+import { Bell, BellOff, Smartphone } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { InlineMessage } from "@/components/ui/InlineMessage";
+import { usePushNotifications } from "@/hooks/usePushNotifications";
 
-// requestPermission() needs a user gesture, so the action lives in navigation Preferences, not a banner.
+const ROW_CLASS =
+  "control-tap flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left text-fg-muted";
 
-type Status = "unsupported" | "default" | "granted" | "denied";
+function RowText({ title, description }: { title: string; description: string }) {
+  return (
+    <span className="min-w-0 flex-1">
+      <span className="block text-sm font-medium">{title}</span>
+      <span className="block text-xs leading-relaxed text-fg-faint break-words">{description}</span>
+    </span>
+  );
+}
 
-function readStatus(): Status {
-  if (typeof Notification === "undefined") return "unsupported";
-  return Notification.permission as Status;
+function StatusRow({
+  icon,
+  title,
+  description,
+  error,
+}: {
+  icon: ReactNode;
+  title: string;
+  description: string;
+  error?: string | null;
+}) {
+  return (
+    <>
+      <div role="status" className={ROW_CLASS}>
+        <span className="shrink-0 text-fg-faint" aria-hidden="true">
+          {icon}
+        </span>
+        <RowText title={title} description={description} />
+      </div>
+      {error ? (
+        <InlineMessage tone="error" className="px-3 break-words">
+          {error}
+        </InlineMessage>
+      ) : null}
+    </>
+  );
+}
+
+function ErrorRow({ message, busy, onRetry }: { message: string; busy: boolean; onRetry: () => void }) {
+  return (
+    <div className={ROW_CLASS}>
+      <span className="shrink-0 text-fg-faint" aria-hidden="true">
+        <BellOff size={17} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">System alerts need attention</span>
+        <InlineMessage tone="error" className="mt-0.5 break-words">
+          {message}
+        </InlineMessage>
+      </div>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="shrink-0 min-h-11"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={onRetry}
+      >
+        Retry
+      </Button>
+    </div>
+  );
 }
 
 export function NotificationStatus() {
-  const [status, setStatus] = useState<Status | null>(null);
+  const { state, commands } = usePushNotifications();
 
-  useEffect(() => {
-    setStatus(readStatus());
-
-    // Re-check on focus — the user may have toggled it in browser settings.
-    const onFocus = () => setStatus(readStatus());
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
-
-  async function enable() {
-    if (typeof Notification === "undefined") return;
-    try {
-      const result = await Notification.requestPermission();
-      setStatus(result as Status);
-      if (result === "granted") {
-        // Confirmation notification; also primes the OS center, which can hide the first one.
-        new Notification(`${getAppName()} notifications enabled`, {
-          body: "You'll see a ping when an agent finishes a turn while you're away.",
-          icon: getAppIcons().icon192,
-          tag: "jarela-enable",
-        });
-      }
-    } catch (err) {
-      console.warn("[notifications] permission request failed:", err);
-    }
-  }
-
-  // Hidden once granted; a denied permission can only be changed in browser settings.
-  if (!status || status === "unsupported") return null;
-  if (status === "granted") return null;
-
-  const content = status === "denied"
-    ? {
-      icon: <BellOff size={17} aria-hidden="true" />,
-      title: "System alerts are blocked",
-      description: "Allow notifications in browser site settings.",
-    }
-    : {
-      icon: <Bell size={17} aria-hidden="true" />,
-      title: "Enable system alerts",
-      description: "Get alerts when Jarela isn't focused.",
-    };
-
-  const className = "control-tap flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left text-fg-muted";
-  const text = (
-    <span className="min-w-0 flex-1">
-      <span className="block text-sm font-medium">{content.title}</span>
-      <span className="block text-xs leading-relaxed text-fg-faint break-words">{content.description}</span>
-    </span>
-  );
-
-  if (status === "denied") {
+  if (state.requiresInstall) {
     return (
-      <div role="status" className={className}>
-        <span className="shrink-0 text-fg-faint" aria-hidden="true">{content.icon}</span>
-        {text}
-      </div>
+      <StatusRow
+        icon={<Smartphone size={17} />}
+        title="Add Jarela to your Home Screen"
+        description={"System alerts require the installed app. Tap Share → Add to Home Screen, then return here to enable them."}
+        error={state.error}
+      />
     );
   }
 
+  if (state.permission === "unsupported") return null;
+
+  if (state.permission === "denied") {
+    return (
+      <StatusRow
+        icon={<BellOff size={17} />}
+        title="System alerts are blocked"
+        description="Allow notifications in browser site settings."
+        error={state.error}
+      />
+    );
+  }
+
+  if (state.permission === "granted") {
+    if (!state.error) return null;
+    return <ErrorRow message={state.error} busy={state.busy} onRetry={() => void commands.refresh()} />;
+  }
+
+  const description = state.backgroundSupported
+    ? "Get alerts when Jarela isn't focused."
+    : "Get alerts while Jarela is open.";
+  const actionRowClassName = `${ROW_CLASS} hover:bg-surface-3/60 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 disabled:cursor-not-allowed`;
+
   return (
-    <button type="button" onClick={enable} className={`${className} hover:bg-surface-3/60 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent`}>
-      <span className="shrink-0 text-fg-faint" aria-hidden="true">{content.icon}</span>
-      {text}
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label="Enable system alerts"
+        aria-busy={state.busy || undefined}
+        disabled={state.busy}
+        onClick={() => void commands.enable()}
+        className={actionRowClassName}
+      >
+        <span className="shrink-0 text-fg-faint" aria-hidden="true">
+          <Bell size={17} />
+        </span>
+        <RowText title="Enable system alerts" description={description} />
+      </button>
+      {state.error ? (
+        <InlineMessage tone="error" className="px-3 break-words">
+          {state.error}
+        </InlineMessage>
+      ) : null}
+    </>
   );
 }
