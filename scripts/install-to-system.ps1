@@ -13,6 +13,7 @@
 #
 # Usage (no admin required):
 #   powershell -ExecutionPolicy Bypass -File scripts\install-to-system.ps1
+#   powershell -NoProfile -File scripts\install-to-system.ps1 -RestorePrevious
 #
 # To run with a custom install location:
 #   powershell -ExecutionPolicy Bypass -File scripts\install-to-system.ps1 -InstallDir 'D:\Apps\Jarela'
@@ -44,6 +45,8 @@ param(
   [switch]$NoStart,
   [switch]$SkipTailscale,
   [switch]$Boot,
+  # Restore the previous-install snapshot instead of installing.
+  [switch]$RestorePrevious,
   # Internal: set on the detached re-exec so it never hands off again.
   [switch]$DetachedChild
 )
@@ -52,6 +55,8 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $TaskName = 'Jarela'
+$DbDir = if ($env:JARELA_DB_DIR) { $env:JARELA_DB_DIR } else { Join-Path $env:LOCALAPPDATA 'Jarela' }
+$PreviousBackupDir = $InstallDir.TrimEnd([char[]]@('\', '/')) + '.previous'
 
 if ($Boot) {
   $isAdmin = ([Security.Principal.WindowsPrincipal] `
@@ -89,11 +94,56 @@ Info ("repo: " + $RepoRoot)
 Info ("dest: " + $InstallDir)
 
 $InstallRecordScript = Join-Path $PSScriptRoot 'install-record.mjs'
+$BundleScript = Join-Path $PSScriptRoot 'install-bundle.mjs'
 $nodeExe = $nodeCmd.Source
 
 function Invoke-InstallRecord([string[]]$RecordArgs) {
   & $nodeExe $InstallRecordScript @RecordArgs
   if ($LASTEXITCODE -ne 0) { throw "install-record $($RecordArgs[0]) failed (exit $LASTEXITCODE)" }
+}
+
+function Invoke-BundleScript([string[]]$BundleArgs) {
+  $prevNative = $PSNativeCommandUseErrorActionPreference
+  try {
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $nodeExe $BundleScript @BundleArgs
+    return $LASTEXITCODE
+  } finally {
+    $PSNativeCommandUseErrorActionPreference = $prevNative
+  }
+}
+
+function Stop-JarelaInstallProcesses {
+  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+  }
+  $installDirEsc = [Regex]::Escape($InstallDir.TrimEnd('\'))
+  $victims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object {
+      $_.CommandLine -and (
+        ($_.CommandLine -match "$installDirEsc.*launcher\.(vbs|ps1)") -or
+        ($_.Name -eq 'node.exe' -and $_.CommandLine -match "$installDirEsc.*server\.js")
+      )
+    }
+  foreach ($v in $victims) {
+    try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  $selfPid = $PID
+  $extraVictims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object {
+      $_.ProcessId -ne $selfPid -and
+      $_.CommandLine -and
+      $_.CommandLine -match $installDirEsc -and
+      $_.CommandLine -notmatch 'install-to-system\.ps1'
+    }
+  foreach ($v in $extraVictims) {
+    try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  $busy = Get-NetTCPConnection -LocalPort 4312 -State Listen -ErrorAction SilentlyContinue
+  foreach ($c in $busy) {
+    try { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  Start-Sleep -Seconds 1
 }
 
 # Always builds the working tree as it is on disk — committed or not — so
@@ -108,6 +158,44 @@ function Get-SourceState {
   } catch { 'unknown' }
 }
 $commit = Get-SourceState
+
+# Explicit restoration path: swap the last known-good bundle back in, but only
+# after checking that it knows every migration recorded in the existing DB.
+if ($RestorePrevious) {
+  try {
+    Step "Checking previous install backup"
+    if ((Invoke-BundleScript @('check-restore','--backup-dir',$PreviousBackupDir,'--db-dir',$DbDir)) -ne 0) {
+      throw ("Previous install backup at " + $PreviousBackupDir + " cannot be restored. Install a compatible Jarela build or restore a data backup instead.")
+    }
+    Step "Stopping existing Jarela instance"
+    Stop-JarelaInstallProcesses
+    Step "Restoring previous install bundle"
+    if ((Invoke-BundleScript @('restore','--install-dir',$InstallDir,'--backup-dir',$PreviousBackupDir,'--db-dir',$DbDir)) -ne 0) {
+      throw "Restoring the previous install bundle failed."
+    }
+    $restoredBuildId = (Get-Content -Raw (Join-Path $InstallDir '.next\BUILD_ID')).Trim()
+    if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
+      throw ("Scheduled task '" + $TaskName + "' is not registered. Register the service by running install-to-system.ps1, then retry -RestorePrevious.")
+    }
+    Step "Starting restored installation"
+    Start-ScheduledTask -TaskName $TaskName
+    Step "Verifying restored installation health"
+    if ((Invoke-BundleScript @('wait-health','--port','4312','--build-id',$restoredBuildId,'--timeout-ms','30000')) -ne 0) {
+      throw ("Restored build " + $restoredBuildId + " did not become healthy within 30s.")
+    }
+    $restoredRecord = $null
+    try { $restoredRecord = Get-Content -Raw (Join-Path $InstallDir 'install.json') | ConvertFrom-Json } catch {}
+    $restoredCommit = if ($restoredRecord -and $restoredRecord.commit) { $restoredRecord.commit } else { 'unknown' }
+    InstallLog ("[install] RESTORED commit=" + $restoredCommit + " build_id=" + $restoredBuildId)
+    Write-Host ("=== install RESTORED build " + $restoredBuildId + " at " + $InstallDir + " ===") -ForegroundColor Green
+    exit 0
+  } catch {
+    $message = "$($_.Exception.Message)"
+    InstallLog ("[install] RESTORE FAILED: " + $message)
+    Write-Host ("=== restore FAILED: " + $message + " ===") -ForegroundColor Red
+    exit 1
+  }
+}
 
 $installCompleted = $false
 $handedOff = $false
@@ -152,7 +240,7 @@ function Test-InsideInstallTree([string]$dir) {
 function Write-BeginRecord([bool]$handedOffRun) {
   $recordArgs = @('begin','--install-dir',$InstallDir,'--commit',$commit,
     '--source-repo',$RepoRoot,'--node',$nodeExe,'--port','4312',
-    '--db-dir',(Join-Path $env:LOCALAPPDATA 'Jarela'))
+    '--db-dir',$DbDir)
   if ($handedOffRun) { $recordArgs += '--handed-off' }
   Invoke-InstallRecord $recordArgs
 }
@@ -247,6 +335,25 @@ if (-not $DetachedChild -and (Test-InsideInstallTree $InstallDir)) {
 # Written before the first kill so a failure at any later point is visible on
 # disk without comparing timestamps.
 Write-BeginRecord $false
+
+# ── 0.5. Database migration compatibility preflight ────────────────────────
+# The dev repo and installed app share one database. Installing a working tree
+# built before a migration the existing database already applied would leave
+# the app unable to boot ("unknown migration"), so refuse before stopping the
+# running instance or changing any installed files.
+Step "Checking database migration compatibility"
+$preflightScript = Join-Path $PSScriptRoot 'check-install-migrations.mjs'
+$prevNative = $PSNativeCommandUseErrorActionPreference
+try {
+  $PSNativeCommandUseErrorActionPreference = $false
+  & $nodeExe $preflightScript --db-dir $DbDir
+  $preflightExit = $LASTEXITCODE
+} finally {
+  $PSNativeCommandUseErrorActionPreference = $prevNative
+}
+if ($preflightExit -ne 0) {
+  throw ("Migration preflight failed (exit " + $preflightExit + "): this build does not know every migration in the existing database at " + $DbDir + ". No app files or database were changed. Install a newer Jarela build that includes those migrations, or restore a backup from before they were applied.")
+}
 
 $OptionalPackagesDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Jarela') 'packages'
 $OptionalPackages = @(
@@ -377,6 +484,13 @@ foreach ($c in $busy) {
 }
 Start-Sleep -Seconds 1
 
+# ── 2.6. Snapshot the current install for restoration ──────────────────────
+Step "Saving previous install for rollback"
+if ((Invoke-BundleScript @('snapshot','--install-dir',$InstallDir,'--backup-dir',$PreviousBackupDir)) -ne 0) {
+  try { Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+  throw ("Could not snapshot the previous installation to " + $PreviousBackupDir + "; refusing to replace installed files.")
+}
+
 # -- 3. Clear contents of install dir (in place � never delete the dir) -----
 # We used to `Remove-Item $InstallDir -Recurse` + `New-Item`, but that breaks
 # whenever Windows Search Indexer / Defender / Explorer holds a transient
@@ -453,6 +567,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 Info ("build id: " + $installedBuildId)
 
+$manifestFile = Join-Path $InstallDir 'install-migrations.json'
+if ((Invoke-BundleScript @('write-manifest','--repo',$RepoRoot,'--out',$manifestFile)) -ne 0) {
+  throw ("Could not write the migration manifest to " + $manifestFile)
+}
+
 Info "files copied:"
 Get-ChildItem $InstallDir | ForEach-Object { Info ("  " + $_.Name) }
 
@@ -519,8 +638,7 @@ $installCompleted = $true
 InstallLog ("[install] COMPLETE commit=" + $commit + " build_id=" + $installedBuildId)
 
 # ── 6. Quick verification: data dir + run ──────────────────────────────────
-$dbDir  = Join-Path $env:LOCALAPPDATA 'Jarela'
-$dbFile = Join-Path $dbDir 'jarela.db'
+$dbFile = Join-Path $DbDir 'jarela.db'
 Step "Verifying data dir"
 if (Test-Path $dbFile) {
   $sz = [math]::Round(((Get-Item $dbFile).Length / 1KB), 1)
@@ -534,9 +652,18 @@ if (-not $NoStart) {
   Step "Starting Jarela now"
   try {
     Start-ScheduledTask -TaskName $TaskName
-    Start-Sleep -Seconds 2
-    Info "Tail the log to watch boot:"
-    Info ("  Get-Content `"" + (Join-Path $env:LOCALAPPDATA 'Jarela\logs\app.log') + "`" -Tail 30 -Wait")
+    Step "Verifying startup health"
+    $healthExit = Invoke-BundleScript @('wait-health','--port','4312','--build-id',$installedBuildId,'--timeout-ms','30000')
+    if ($healthExit -ne 0) {
+      $restoreCommand = "powershell -NoProfile -File `"" + $PSCommandPath + "`" -RestorePrevious -InstallDir `"" + $InstallDir + "`""
+      Info "WARNING: installed build did not become healthy within 30s."
+      Info ("Restore the previous install with: " + $restoreCommand)
+      InstallLog ("[install] WARNING: build_id=" + $installedBuildId + " did not become healthy; restore with -RestorePrevious")
+    } else {
+      Info "Health check OK"
+      Info "Tail the log to watch boot:"
+      Info ("  Get-Content `"" + (Join-Path $env:LOCALAPPDATA 'Jarela\logs\app.log') + "`" -Tail 30 -Wait")
+    }
   } catch {
     # The install is already recorded complete; a failed start must not turn
     # it into a failed install.

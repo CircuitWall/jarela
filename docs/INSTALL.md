@@ -122,6 +122,42 @@ Both archive installers write a durable record and log:
 - A completed install verifies that the copied `.next/BUILD_ID` matches the
   built tree, so a partial copy is recorded as failed instead of reported as
   success.
+- Before stopping the running app or replacing installed files, both archive
+  installers run a read-only migration preflight
+  (`scripts/check-install-migrations.mjs`). It compares the migration IDs known
+  to the build being installed with `jarela_migrations` in the existing data
+  directory. If the database contains a migration unknown to that build, the
+  installer records `[install] FAILED` with a `[install-preflight]` message
+  naming the migration ID(s) and exits without replacing the installation. A
+  missing database or one without a migrations table is allowed for clean
+  installs.
+- Before replacing files, both installers snapshot the existing installed
+  bundle to `<install dir>.previous` and write `install-migrations.json` into
+  the new bundle. After starting the service they poll
+  `GET /api/v1/health` for up to 30 seconds and verify the running build id
+  matches the installed build. A failed health check logs a warning with the
+  restore command instead of claiming the new build is healthy.
+
+### Restoring the previous installation
+
+Both archive installers keep the last replaced bundle as a one-step rollback:
+
+```powershell
+powershell -NoProfile -File scripts\install-to-system.ps1 -RestorePrevious
+```
+
+```sh
+bash scripts/install-to-system.sh --restore-previous
+```
+
+Restore checks that the previous bundle's `install-migrations.json` covers every
+migration recorded in the existing database before touching any files. It then
+stops the service, replaces the installed files with the snapshot, restores the
+previous complete `install.json` record, starts the service, and waits for a
+healthy response from that build. If the previous bundle does not know a
+migration in the current database, or the snapshot has no migration manifest,
+restore refuses without changing the failed installation; install a build that
+contains the migration or restore a data backup instead.
 
 If the installer is launched from inside the running app, it re-executes
 itself detached (a one-off scheduled task on Windows, `setsid`/`nohup` on
@@ -361,6 +397,16 @@ On the same machine (same keychain or keyfile), credentials keep working. On a m
 
 Schema migrations are forward-only. Downgrading to an older Jarela release is
 not supported; restore a backup into an empty data directory instead.
+
+If a newer build has already applied a migration to the data directory, the
+archive installer refuses the downgrade with a `[install-preflight]` message
+naming the unknown migration ID(s), and the older build fails startup closed
+with an error listing those IDs. Recover by installing a build that contains the
+migration, using `-RestorePrevious` / `--restore-previous` when a compatible
+previous snapshot exists, or restore a backup into an empty data directory. Do
+not delete or edit `jarela_migrations` rows to force an older build to start.
+For development of schema-changing branches, use an isolated `JARELA_DB_DIR` as
+described in [DEVELOPMENT.md](DEVELOPMENT.md#schema-changing-development).
 
 ## Uninstall
 

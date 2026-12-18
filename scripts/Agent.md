@@ -145,7 +145,7 @@ exit path directly with representative arguments.
 | Security/package | [scan-secrets.mjs](./scan-secrets.mjs), [scan-sensitive-terms.mjs](./scan-sensitive-terms.mjs), [audit-production.mjs](./audit-production.mjs) (production audit with the reviewed optional node-gyp/tar exception), [audit-full.mjs](./audit-full.mjs) (full-graph advisory audit; the only place an advisory is accepted, by GHSA id), [check-route-bundles.mjs](./check-route-bundles.mjs), [check-npm-package.mjs](./check-npm-package.mjs), [npm-package-rules.mjs](./npm-package-rules.mjs) (standalone assets the tarball must not ship; the baileys-core wasm is allowed by path), [check-link-preview-version.mjs](./check-link-preview-version.mjs) |
 | Hooks/tests | [select-precommit-tests.mjs](./select-precommit-tests.mjs), [setup-git-hooks.mjs](./setup-git-hooks.mjs), [live-test.mjs](./live-test.mjs), [live-test-isolated.mjs](./live-test-isolated.mjs), [isolated-dev.mjs](./isolated-dev.mjs), [e2e-servers.mjs](./e2e-servers.mjs), [e2e-isolation.mjs](./e2e-isolation.mjs) |
 | Release/package | [nightly-release.mjs](./nightly-release.mjs), [approve-release-ci.mjs](./approve-release-ci.mjs), [ci-release-metadata.mjs](./ci-release-metadata.mjs), [release-changeset.mjs](./release-changeset.mjs), [release-docs.mjs](./release-docs.mjs), [release-docker.mjs](./release-docker.mjs), [rewrite-workspace-deps.mjs](./rewrite-workspace-deps.mjs), [prune-npm-source-maps.mjs](./prune-npm-source-maps.mjs), [standalone-footprint.mjs](./standalone-footprint.mjs) |
-| Install/service | [jarela-bin.mjs](./jarela-bin.mjs), [service-install.mjs](./service-install.mjs), [start-prod.mjs](./start-prod.mjs), [update.mjs](./update.mjs), [install-record.mjs](./install-record.mjs) (install.json state machine shared by the archive installers), [backup.mjs](./backup.mjs), [runtime-version.mjs](./runtime-version.mjs), [postinstall-hint.mjs](./postinstall-hint.mjs) |
+| Install/service | [jarela-bin.mjs](./jarela-bin.mjs), [service-install.mjs](./service-install.mjs), [start-prod.mjs](./start-prod.mjs), [update.mjs](./update.mjs), [install-record.mjs](./install-record.mjs) (install.json state machine shared by the archive installers), [check-install-migrations.mjs](./check-install-migrations.mjs) (read-only installer preflight: refuses when the existing DB has migrations this build does not know), [install-bundle.mjs](./install-bundle.mjs) (previous-bundle snapshot/restore, migration manifest, and startup health check), [backup.mjs](./backup.mjs), [runtime-version.mjs](./runtime-version.mjs), [postinstall-hint.mjs](./postinstall-hint.mjs) |
 | Build/docs | [postbuild.mjs](./postbuild.mjs), [build-extension.mjs](./build-extension.mjs), [build-branded-app.mjs](./build-branded-app.mjs), [build-workspace-package.mjs](./build-workspace-package.mjs), [prepare-local-embedding-model.mjs](./prepare-local-embedding-model.mjs), [sync-docs-assets.mjs](./sync-docs-assets.mjs), [generate-project-history.mjs](./generate-project-history.mjs), [dump-prompts.mjs](./dump-prompts.mjs) |
 | Maintenance | [eslint-api-responses.mjs](./eslint-api-responses.mjs), [benchmark-database-reads.mjs](./benchmark-database-reads.mjs), [snapshot-pricing.mjs](./snapshot-pricing.mjs), [gen-logo.mjs](./gen-logo.mjs), [gmail-oauth.mjs](./gmail-oauth.mjs), [cadence-audit.mjs](./cadence-audit.mjs) (clock-driven audit; report-only, no model calls) |
 
@@ -168,6 +168,21 @@ exit path directly with representative arguments.
   semantics, packet rendering, and the decision log.
 - `check-git-conventions.test.mjs` covers the Dependabot length exemption and
   proves the format rules still reject a bad subject.
+- `check-install-migrations.test.mjs` covers migration ID extraction from
+  `lib/db/migrations.ts` (`BASELINE`, `DEFERRED_*`, `id:` literals), missing
+  database/table passes, known IDs, unknown/newer IDs with exit 1, corrupt
+  source or database with exit 2, and read-only behavior. Both
+  `install-to-system.ps1` and `install-to-system.sh` run this preflight after
+  the start record and before stopping the running app; a non-zero exit aborts
+  the install without touching app files or the database.
+- `install-bundle.test.mjs` covers writing/reading the migration manifest,
+  previous-bundle snapshots, restore compatibility checks (missing manifest,
+  unknown migrations, missing database/table, corrupt database), restoring the
+  previous complete install record with stale files removed, incompatible
+  restore leaving the failed install untouched, and health-check polling. Both
+  installers snapshot the current bundle before replacing it, write the new
+  bundle's migration manifest, verify startup health, and expose
+  `-RestorePrevious` / `--restore-previous` for a crash-safe rollback.
 
 ## Gate wiring
 

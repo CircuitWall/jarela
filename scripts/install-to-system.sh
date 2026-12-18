@@ -16,6 +16,7 @@
 #   scripts/install-to-system.sh --skip-build
 #   scripts/install-to-system.sh --install-dir /opt/jarela
 #   scripts/install-to-system.sh --no-start
+#   scripts/install-to-system.sh --restore-previous
 #
 # launchd does not inherit a login shell environment, so the installed
 # service cannot reach a corp proxy unless we plumb credentials through.
@@ -39,6 +40,7 @@ INSTALL_DIR="$HOME/Library/Application Support/Jarela"
 SKIP_BUILD=0
 SKIP_OPTIONAL_PACKAGES=0
 NO_START=0
+RESTORE_PREVIOUS=0
 # Internal: set on the detached re-exec so it never hands off again.
 DETACHED_CHILD=0
 
@@ -48,9 +50,10 @@ while [[ $# -gt 0 ]]; do
     --skip-build)  SKIP_BUILD=1; shift ;;
     --skip-optional-packages) SKIP_OPTIONAL_PACKAGES=1; shift ;;
     --no-start)    NO_START=1; shift ;;
+    --restore-previous) RESTORE_PREVIOUS=1; shift ;;
     --detached-child) DETACHED_CHILD=1; shift ;;
     -h|--help)
-      sed -n '2,18p' "$0"
+      sed -n '2,19p' "$0"
       exit 0
       ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -88,6 +91,8 @@ info "repo: $REPO_ROOT"
 info "dest: $INSTALL_DIR"
 
 RECORD_SCRIPT="$REPO_ROOT/scripts/install-record.mjs"
+BUNDLE_SCRIPT="$REPO_ROOT/scripts/install-bundle.mjs"
+BACKUP_DIR="${INSTALL_DIR%/}.previous"
 record() { "$NODE_BIN" "$RECORD_SCRIPT" "$@"; }
 export INSTALL_LOG
 
@@ -120,6 +125,55 @@ fail_install() {
   printf '=== install FAILED: %s; record: %s/install.json ===\n' "$1" "$INSTALL_DIR" >&2
   exit 1
 }
+
+stop_installed_service() {
+  step "Stopping existing LaunchAgent (if loaded)"
+  # Use modern bootout API. Legacy `launchctl unload` routes through
+  # bootstrap internally and returns EIO (error 5) on Darwin 25+ even
+  # when the plist is valid. bootout itself may exit non-zero if the
+  # service isn't currently loaded - that's fine, we proceed anyway.
+  launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+  # Clear any "disabled" flag a prior failed bootstrap may have left behind.
+  launchctl enable "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  # Belt-and-braces: kill anything still on :4312.
+  if lsof -nP -iTCP:$PORT -sTCP:LISTEN -t >/dev/null 2>&1; then
+    info "killing process on :$PORT"
+    lsof -nP -iTCP:$PORT -sTCP:LISTEN -t | xargs kill -9 2>/dev/null || true
+  fi
+  sleep 1
+}
+
+# Explicit restoration path: swap the last known-good bundle back in, but only
+# after checking that it knows every migration recorded in the existing DB.
+if [[ $RESTORE_PREVIOUS -eq 1 ]]; then
+  restore_fail() {
+    INSTALL_FAIL_RECORDED=1
+    log_line "[install] RESTORE FAILED: $1"
+    printf '=== restore FAILED: %s ===\n' "$1" >&2
+    exit 1
+  }
+  step "Checking previous install backup"
+  if ! "$NODE_BIN" "$BUNDLE_SCRIPT" check-restore --backup-dir "$BACKUP_DIR" --db-dir "$DB_DIR"; then
+    restore_fail "Previous install backup at $BACKUP_DIR cannot be restored. Install a compatible Jarela build or restore a data backup instead."
+  fi
+  stop_installed_service
+  step "Restoring previous install bundle"
+  if ! "$NODE_BIN" "$BUNDLE_SCRIPT" restore --install-dir "$INSTALL_DIR" --backup-dir "$BACKUP_DIR" --db-dir "$DB_DIR"; then
+    restore_fail "Restoring the previous install bundle failed."
+  fi
+  RESTORED_BUILD_ID="$(tr -d '[:space:]' < "$INSTALL_DIR/.next/BUILD_ID")"
+  if ! launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
+    restore_fail "launchctl bootstrap failed for the restored install."
+  fi
+  step "Verifying restored installation health"
+  if ! "$NODE_BIN" "$BUNDLE_SCRIPT" wait-health --port "$PORT" --build-id "$RESTORED_BUILD_ID" --timeout-ms 30000; then
+    restore_fail "Restored build $RESTORED_BUILD_ID did not become healthy within 30s."
+  fi
+  RESTORED_COMMIT="$("$NODE_BIN" -e 'try{const r=require(process.argv[1]);process.stdout.write(String(r.commit||"unknown"))}catch{process.stdout.write("unknown")}' "$INSTALL_DIR/install.json" 2>/dev/null || echo unknown)"
+  log_line "[install] RESTORED commit=$RESTORED_COMMIT build_id=$RESTORED_BUILD_ID"
+  printf '=== install RESTORED build %s at %s ===\n' "$RESTORED_BUILD_ID" "$INSTALL_DIR"
+  exit 0
+fi
 
 # True when this process descends from the installed launcher or server. The
 # LaunchAgent stop below terminates that service, so a child installer could
@@ -196,21 +250,18 @@ fi
 record begin --install-dir "$INSTALL_DIR" --commit "$COMMIT" \
   --source-repo "$REPO_ROOT" --node "$NODE_BIN" --port "$PORT" --db-dir "$DB_DIR"
 
-# ── 1. Stop existing service ──────────────────────────────────────────────
-step "Stopping existing LaunchAgent (if loaded)"
-# Use modern bootout API. Legacy `launchctl unload` routes through
-# bootstrap internally and returns EIO (error 5) on Darwin 25+ even
-# when the plist is valid. bootout itself may exit non-zero if the
-# service isn't currently loaded — that's fine, we proceed anyway.
-launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
-# Clear any "disabled" flag a prior failed bootstrap may have left behind.
-launchctl enable "gui/$(id -u)/$LABEL" 2>/dev/null || true
-# Belt-and-braces: kill anything still on :4312.
-if lsof -nP -iTCP:$PORT -sTCP:LISTEN -t >/dev/null 2>&1; then
-  info "killing process on :$PORT"
-  lsof -nP -iTCP:$PORT -sTCP:LISTEN -t | xargs kill -9 2>/dev/null || true
+# ── 0.5. Database migration compatibility preflight ────────────────────────
+# The dev repo and installed app share one database. Installing a working tree
+# built before a migration the existing database already applied would leave
+# the app unable to boot ("unknown migration"), so refuse before stopping the
+# LaunchAgent or changing any installed files.
+step "Checking database migration compatibility"
+if ! "$NODE_BIN" "$REPO_ROOT/scripts/check-install-migrations.mjs" --db-dir "$DB_DIR"; then
+  fail_install "Migration preflight failed: this build does not know every migration in the existing database at $DB_DIR. No app files or database were changed. Install a newer Jarela build that includes those migrations, or restore a backup from before they were applied."
 fi
-sleep 1
+
+# ── 1. Stop existing service ──────────────────────────────────────────────
+stop_installed_service
 
 # ── 2. Build ──────────────────────────────────────────────────────────────
 # Always builds the working tree as it is on disk — committed or not — so
@@ -262,6 +313,12 @@ if [[ $SKIP_OPTIONAL_PACKAGES -eq 0 ]]; then
     "$REPO_ROOT/packages/ms-todo-langchain"
 fi
 
+# ── 2.6. Snapshot the current install for restoration ─────────────────────
+step "Saving previous install for rollback"
+if ! "$NODE_BIN" "$BUNDLE_SCRIPT" snapshot --install-dir "$INSTALL_DIR" --backup-dir "$BACKUP_DIR"; then
+  fail_install "Could not snapshot the previous installation to $BACKUP_DIR; refusing to replace installed files."
+fi
+
 # ── 3. Clear install dir contents in place ────────────────────────────────
 step "Clearing install dir contents at $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
@@ -290,6 +347,10 @@ if ! verify_output="$(record verify --source-build-id "$SOURCE_BUILD_ID" --insta
   fail_install "build id verification failed: $(printf '%s' "$verify_output" | tail -n 1)"
 fi
 info "build id: $INSTALLED_BUILD_ID"
+
+if ! "$NODE_BIN" "$BUNDLE_SCRIPT" write-manifest --repo "$REPO_ROOT" --out "$INSTALL_DIR/install-migrations.json"; then
+  fail_install "Could not write the migration manifest to $INSTALL_DIR/install-migrations.json"
+fi
 
 # ── 6. Drop launcher.sh next to server.js ─────────────────────────────────
 # Plist runs this shim, which sources ~/.jarela/proxy.env (if present, mode
@@ -404,12 +465,21 @@ if [[ $NO_START -eq 0 ]]; then
   # Darwin 25+ (returns EIO even with a valid plist).
   if ! launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
     info "WARNING — LaunchAgent bootstrap failed; the install is complete, load it manually after fixing the error"
-  fi
-  sleep 2
-  if launchctl list | grep -q "$LABEL"; then
-    info "OK — LaunchAgent loaded"
   else
-    info "WARNING — LaunchAgent did not register; check $LOG_DIR/app.log"
+    step "Verifying startup health"
+    sleep 1
+    if "$NODE_BIN" "$BUNDLE_SCRIPT" wait-health --port "$PORT" --build-id "$INSTALLED_BUILD_ID" --timeout-ms 30000; then
+      info "Health check OK"
+      if launchctl list | grep -q "$LABEL"; then
+        info "OK — LaunchAgent loaded"
+      else
+        info "WARNING — LaunchAgent did not register; check $LOG_DIR/app.log"
+      fi
+    else
+      info "WARNING: installed build did not become healthy within 30s."
+      info "Restore the previous install with: bash $SELF --restore-previous --install-dir \"$INSTALL_DIR\""
+      log_line "[install] WARNING: build_id=$INSTALLED_BUILD_ID did not become healthy; restore with --restore-previous"
+    fi
   fi
 fi
 

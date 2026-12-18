@@ -55,6 +55,7 @@ it. A check that exists only in a person's memory is not listed.
 | Copilot code review | per-PR | every PR; findings must be fixed or dismissed with a reason |
 | `npm run check:impact -- --staged`, `npm run review:module -- --staged` | per-change, local; the pre-commit hook runs the module-review subset | every Tier 0/1 change |
 | `npm run feature:contract` | manual | Tier 2 features (three or more modules, a public interface, persistence, a provider, or a new process) |
+| Incident agreement revalidation ([2026-12-18 migration mismatch](incidents/2026-12-18-database-migration-mismatch.md#agreement-review): preflight/bundle/migration tests plus installer restore wiring check) | per-PR / manual | changes to installers, `scripts/check-install-migrations.mjs`, `scripts/install-bundle.mjs`, `lib/db/migrations.ts`, or release packaging; also during the weekly cadence review |
 | `npm run packages:test`, `npm run test:package` | per-PR | workspace/package metadata changes |
 | `npm run security:ci` | manual local aggregate | before release; CI runs its components per PR |
 | `npm run docs:build` | manual; `docs-site.yml` runs on docs pushes to `main` | docs changes |

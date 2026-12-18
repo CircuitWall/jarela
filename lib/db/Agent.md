@@ -141,7 +141,8 @@ Checkpoint writes belong in the same turn lifecycle as message persistence.
 - Run migrations against a fresh in-memory database and assert the required
   tables and indexes exist ([migrations.test.ts](./migrations.test.ts)).
 - Re-run migrations and assert idempotence; cover an upgrade from each supported
-  version and an unknown newer marker
+  version and an unknown newer marker, asserting the error names the unknown
+  ID(s) and leaves the database unchanged
   ([versioned-migrations.test.ts](./versioned-migrations.test.ts)).
 - Cover deferred key-dependent migrations after unlock
   ([deferred-migrations.test.ts](./deferred-migrations.test.ts)).
@@ -161,6 +162,10 @@ Checkpoint writes belong in the same turn lifecycle as message persistence.
   required for a consistent snapshot.
 - Diagnose corruption with `PRAGMA integrity_check`; restore from backup if
   recovery fails.
+- An unknown `jarela_migrations` ID fails startup closed with an error naming the
+  unknown ID(s) (up to five, then `(+N more)`, with non-string IDs described
+  safely) so logs identify the version mismatch without querying SQLite. Never
+  ignore unknown markers or rewrite the table to bypass the guard.
 - The SQLite CLI is for read-only debugging. Normal reads and writes go through
   typed stores so encryption, validation, and locking stay intact.
 

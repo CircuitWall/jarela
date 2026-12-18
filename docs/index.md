@@ -80,6 +80,7 @@ The built-in documentation skill makes local documentation the first source of t
 | [ui-hook-api.md](ui-hook-api.md) | UI hook contracts and browser UX patterns |
 | [MODULE_REVIEW.md](MODULE_REVIEW.md) | tiered module review, portable briefs, and evidence rules |
 | [FEATURE_CONTRACT.md](FEATURE_CONTRACT.md) | multi-module feature contracts, ownership, packets, and conformance |
+| [Incident post-mortems](incidents/2026-12-18-database-migration-mismatch.md) | incident timelines, root causes, remediation, and follow-up review triggers |
 
 ## Documentation contract
 

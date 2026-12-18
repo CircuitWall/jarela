@@ -245,6 +245,25 @@ export const SUPPORTED_MIGRATION_IDS: readonly string[] = [
 ];
 const KNOWN_MIGRATIONS = new Set<string>(SUPPORTED_MIGRATION_IDS);
 
+const MAX_REPORTED_UNKNOWN_MIGRATIONS = 5;
+
+function describeMigrationId(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null) return "<null>";
+  try {
+    return `<${typeof value}:${String(value)}>`;
+  } catch {
+    return `<${typeof value}>`;
+  }
+}
+
+function formatUnknownMigrationIds(ids: readonly string[]): string {
+  const shown = ids.slice(0, MAX_REPORTED_UNKNOWN_MIGRATIONS);
+  const remaining = ids.length - shown.length;
+  const list = shown.join(", ");
+  return remaining > 0 ? `${list} (+${remaining} more)` : list;
+}
+
 function appliedMigrations(db: DatabaseSync): Set<string> | null {
   const table = db.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='jarela_migrations'",
@@ -252,11 +271,19 @@ function appliedMigrations(db: DatabaseSync): Set<string> | null {
   if (!table) return null;
   const rows = db.prepare("SELECT id FROM jarela_migrations").all();
   const ids = new Set<string>();
+  const unknown = new Set<string>();
   for (const row of rows) {
     if (typeof row.id !== "string" || !KNOWN_MIGRATIONS.has(row.id)) {
-      throw new Error("This database has an unknown migration. Open it with a compatible newer Jarela version.");
+      unknown.add(describeMigrationId(row.id));
+      continue;
     }
     ids.add(row.id);
+  }
+  if (unknown.size > 0) {
+    throw new Error(
+      `This database has unknown migration(s) not recognized by this Jarela build: ${formatUnknownMigrationIds([...unknown].sort())}. `
+      + "Open it with a compatible newer Jarela version or restore a backup.",
+    );
   }
   if (!ids.has(BASELINE)) throw new Error("The Jarela migration marker is incomplete; restore a backup.");
   return ids;

@@ -15,6 +15,16 @@ function database(): DatabaseSync {
   return db;
 }
 
+function thrownError(work: () => void): Error {
+  try {
+    work();
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw error;
+  }
+  throw new Error("Expected operation to throw");
+}
+
 afterEach(() => {
   for (const db of databases.splice(0)) db.close();
 });
@@ -277,11 +287,53 @@ describe("versioned database migrations", () => {
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='jarela_migrations'").get()).toBeUndefined();
   });
 
-  it("rejects an unknown newer migration", () => {
+  it("rejects an unknown newer migration and names it without changing the database", () => {
     const db = database();
     runMigrations(db);
     db.prepare("INSERT INTO jarela_migrations VALUES (?, ?)").run("4.0.0-future", "date");
-    expect(() => runMigrations(db)).toThrow(/unknown migration/);
+    const migrationsBefore = db.prepare("SELECT id, applied_at FROM jarela_migrations ORDER BY id").all();
+    const schemaBefore = db.prepare(
+      "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name",
+    ).all();
+    const error = thrownError(() => runMigrations(db));
+    expect(error.message).toMatch(/unknown migration/);
+    expect(error.message).toContain("4.0.0-future");
+    expect(error.message).toContain("compatible newer Jarela version or restore a backup");
+    expect(db.prepare("SELECT id, applied_at FROM jarela_migrations ORDER BY id").all()).toEqual(migrationsBefore);
+    expect(db.prepare("SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name").all())
+      .toEqual(schemaBefore);
+  });
+
+  it("lists multiple unknown migrations and leaves migration rows unchanged", () => {
+    const db = database();
+    runMigrations(db);
+    const insert = db.prepare("INSERT INTO jarela_migrations VALUES (?, ?)");
+    insert.run("4.1.0-future-two", "date");
+    insert.run("4.0.0-future", "date");
+    const migrationsBefore = db.prepare("SELECT id, applied_at FROM jarela_migrations ORDER BY id").all();
+    const error = thrownError(() => runMigrations(db));
+    expect(error.message).toMatch(/unknown migration/);
+    expect(error.message).toContain("4.0.0-future, 4.1.0-future-two");
+    expect(db.prepare("SELECT id, applied_at FROM jarela_migrations ORDER BY id").all()).toEqual(migrationsBefore);
+  });
+
+  it("bounds the unknown migration list and describes non-string ids safely", () => {
+    const db = database();
+    runMigrations(db);
+    const insert = db.prepare("INSERT INTO jarela_migrations VALUES (?, ?)");
+    for (let index = 1; index <= 7; index += 1) {
+      insert.run(`4.0.0-future-${index}`, "date");
+    }
+    const bounded = thrownError(() => runMigrations(db));
+    expect(bounded.message).toContain("4.0.0-future-1, 4.0.0-future-2, 4.0.0-future-3, 4.0.0-future-4, 4.0.0-future-5 (+2 more)");
+    expect(bounded.message).not.toContain("4.0.0-future-6");
+
+    const blobDb = database();
+    runMigrations(blobDb);
+    blobDb.prepare("INSERT INTO jarela_migrations VALUES (?, ?)").run(new Uint8Array([1, 2]), "date");
+    const blobError = thrownError(() => runMigrations(blobDb));
+    expect(blobError.message).toMatch(/unknown migration/);
+    expect(blobError.message).toContain("<object:1,2>");
   });
 
   it("rolls back a failed baseline and retries cleanly", () => {
