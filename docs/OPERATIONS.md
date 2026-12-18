@@ -225,9 +225,10 @@ verified installed or standalone-mode iOS PWA.
 ## PWA install and background notifications (Unreleased)
 
 - **Install targets:** Chromium-based desktop browsers and mobile Safari
-  (iOS/iPadOS home-screen web app). The Preferences install row uses the
-  browser's install prompt when available and per-browser instructions
-  otherwise; it is hidden in standalone mode.
+  (iOS/iPadOS home-screen web app). Installation is driven by the browser's
+  own install affordance (address bar/menu on Chromium, File → Add to Dock on
+  macOS Safari, Share → Add to Home Screen on iOS); Jarela does not render a
+  Preferences install row.
 - **Notification flow:** the page's `/api/v1/events` SSE stream handles
   foreground notifications and the notification replay cursor. The server's
   Web Push sender delivers the same formatted notification (`run_completed`,
@@ -241,8 +242,8 @@ verified installed or standalone-mode iOS PWA.
   endpoint hash id, and a 20-subscription cap. Push-service 404/410 responses
   remove the subscription; other failures increment its failure count.
 - **Manual verification matrix (not covered by automation):** on each supported
-  browser/OS, verify the installed window opens standalone, the Preferences
-  install guidance matches the browser, enabling alerts stores one subscription
+  browser/OS, verify the installed window opens standalone, installation is
+  driven by the browser affordance, enabling alerts stores one subscription
   (`GET /api/v1/push` count increases), a closed-app event delivers a banner and
   click focuses the right agent/thread, denying permission shows the blocked
   state, and stopping the server shows the offline fallback page with retry

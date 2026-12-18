@@ -5,7 +5,6 @@ import { useAppContext, type Tab } from "@/contexts/AppContext";
 import { ADVANCED_SETTINGS_SUBS } from "@/components/settings/settings-subs";
 import { useSettingsAttention } from "@/hooks/useSettingsAttention";
 import { StatusDot } from "@/components/ui/StatusDot";
-import { InstallAppStatus } from "@/components/ui/InstallAppStatus";
 import { NotificationStatus } from "@/components/ui/NotificationStatus";
 import type { AgentConfig } from "@/api/types";
 import ReactMarkdown from "react-markdown";
@@ -210,7 +209,6 @@ export function MenuPanel({ activeTab, open = true, onClose, onSetTab, activeAge
           <h2 id="menu-preferences" className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wide text-fg-faint">Preferences</h2>
           <div className="space-y-1">
             {PREFERENCES.map(renderItem)}
-            <InstallAppStatus />
             <NotificationStatus />
           </div>
         </section>
