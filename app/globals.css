@@ -517,7 +517,7 @@ body {
 
 /* Pointer capabilities alone do not identify installed PWAs or small screens.
  * Keep the header/status area crisp independently of the frosted chat panels. */
-@media (max-width: 767px), (hover: none) and (pointer: coarse), (display-mode: standalone), (display-mode: fullscreen) {
+@media (max-width: 767px), (hover: none) and (pointer: coarse), (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui) {
   :root .app-header {
     background-color: var(--color-surface);
     background-image: none;

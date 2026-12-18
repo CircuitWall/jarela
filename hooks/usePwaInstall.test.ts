@@ -15,7 +15,7 @@ interface FakePromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
-type MediaKey = "standalone" | "fullscreen" | "default";
+type MediaKey = "standalone" | "fullscreen" | "minimal-ui" | "default";
 type MediaListener = (event: { matches: boolean; media: string }) => void;
 
 function stubNavigator(overrides: Record<string, unknown> = {}) {
@@ -29,11 +29,18 @@ function stubNavigator(overrides: Record<string, unknown> = {}) {
   return fake;
 }
 
-function installMatchMedia(initial: Record<MediaKey, boolean>) {
-  const state = { ...initial };
+function installMatchMedia(initial: Partial<Record<MediaKey, boolean>> = {}) {
+  const state: Record<MediaKey, boolean> = {
+    standalone: false,
+    fullscreen: false,
+    "minimal-ui": false,
+    default: false,
+    ...initial,
+  };
   const listeners = new Map<MediaKey, Set<MediaListener>>();
   const keyFor = (query: string): MediaKey => {
     if (query.includes("fullscreen")) return "fullscreen";
+    if (query.includes("minimal-ui")) return "minimal-ui";
     if (query.includes("standalone")) return "standalone";
     return "default";
   };
@@ -71,6 +78,7 @@ function installMatchMedia(initial: Record<MediaKey, boolean>) {
 
 function queryFor(key: MediaKey): string {
   if (key === "fullscreen") return "(display-mode: fullscreen)";
+  if (key === "minimal-ui") return "(display-mode: minimal-ui)";
   if (key === "standalone") return "(display-mode: standalone)";
   return "(min-width: 0px)";
 }
@@ -177,6 +185,18 @@ describe("usePwaInstall", () => {
     const second = renderHook(() => usePwaInstall());
     expect(second.result.current.isStandalone).toBe(true);
     second.unmount();
+  });
+
+  it("treats minimal-ui (the manifest display_override) as an installed PWA", () => {
+    stubNavigator();
+    const media = installMatchMedia({ "minimal-ui": true });
+    const { result, unmount } = renderHook(() => usePwaInstall());
+    expect(result.current.isStandalone).toBe(true);
+    expect(result.current.installed).toBe(true);
+    expect(result.current.canPrompt).toBe(false);
+    expect(media.listenerCount("minimal-ui")).toBe(1);
+    unmount();
+    expect(media.listenerCount("minimal-ui")).toBe(0);
   });
 
   it("captures beforeinstallprompt, prevents default, and resolves the accepted outcome once", async () => {

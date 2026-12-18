@@ -38,6 +38,11 @@
       "decision": "Publish local declarations for web-push instead of a dev-only @types package, and pin patched semver 6.3.2/7.8.6 via overrides where parents pin vulnerable ranges.",
       "evidence": "Consumer package build with npm install --omit=dev completes using lib/notifications/web-push.d.ts; npm run security:audit:full reports no advisories outside ALLOWED_ADVISORIES.",
       "owner": "lead"
+    },
+    {
+      "decision": "Treat the manifest's minimal-ui display mode as an installed PWA everywhere display modes are checked, so the install row and installed-mode chrome hide in Chromium minimal-ui windows.",
+      "evidence": "hooks/usePwaInstall.test.ts covers minimal-ui detection and listener cleanup; app/layout.tsx, app/globals.css, and components/chat/InputBar.tsx include the same display-mode query.",
+      "owner": "lead"
     }
   ],
   "shared": [
@@ -57,6 +62,9 @@
     "lib/env/app-manifest.ts",
     "lib/env/app-manifest.test.ts",
     "app/sw.ts",
+    "app/layout.tsx",
+    "app/globals.css",
+    "components/chat/InputBar.tsx",
     "public/offline.html",
     "proxy.ts",
     "instrumentation-node.ts",
