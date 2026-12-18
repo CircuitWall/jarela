@@ -33,7 +33,14 @@ const INITIAL_STATE: PwaInstallState = {
   platform: "other",
 };
 
-const STANDALONE_QUERIES = ["(display-mode: standalone)", "(display-mode: fullscreen)"] as const;
+// The manifest's display_override prefers minimal-ui, so an installed
+// Chromium PWA can run in minimal-ui rather than standalone. Treat every
+// installed display mode as standalone so the install row stays hidden.
+const STANDALONE_QUERIES = [
+  "(display-mode: standalone)",
+  "(display-mode: fullscreen)",
+  "(display-mode: minimal-ui)",
+] as const;
 
 function readUserAgent(): string {
   if (typeof navigator === "undefined" || typeof navigator.userAgent !== "string") return "";
