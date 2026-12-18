@@ -1,5 +1,15 @@
-import { describe, it, expect } from "vitest";
-import { friendlyErrorTitle } from "./error-message";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { friendlyErrorTitle, reportError } from "./error-message";
+
+const pushErrorToastMock = vi.hoisted(() => vi.fn());
+
+vi.mock("./error-report", () => ({
+  pushErrorToast: pushErrorToastMock,
+}));
+
+beforeEach(() => {
+  pushErrorToastMock.mockClear();
+});
 
 describe("friendlyErrorTitle", () => {
   it("falls back when error is null or unknown shape", () => {
@@ -35,5 +45,29 @@ describe("friendlyErrorTitle", () => {
 
   it("uses fallback for unknown 4xx outside the named set", () => {
     expect(friendlyErrorTitle({ status: 418 }, "Save failed")).toBe("Request rejected");
+  });
+
+  it("delegates to the shared classifier for known error codes", () => {
+    expect(friendlyErrorTitle({ code: "rate_limited" }, "X")).toBe("Rate limited");
+    expect(friendlyErrorTitle({ status: 401, code: "auth_failed" }, "X")).toBe("Credential rejected");
+  });
+});
+
+describe("reportError", () => {
+  it("forwards the classified title, summary, error, and context to pushErrorToast", () => {
+    const error = { status: 404 };
+    reportError({
+      error,
+      fallbackTitle: "Couldn't load",
+      summary: "The item wasn't found.",
+      context: { panel: "tasks", action: "load" },
+    });
+
+    expect(pushErrorToastMock).toHaveBeenCalledExactlyOnceWith({
+      title: "Not found",
+      summary: "The item wasn't found.",
+      error,
+      context: { panel: "tasks", action: "load" },
+    });
   });
 });

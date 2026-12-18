@@ -21,6 +21,9 @@ export interface Toast {
   details?: string;
   reportInput?: ErrorReportInput;
   dedupeKey?: string;
+  occurrences?: number;
+  code?: string;
+  requestId?: string;
 }
 
 let toasts: Toast[] = [];
@@ -53,7 +56,13 @@ export function pushToast(input: Omit<Toast, "id" | "created_at">): string {
   if (input.dedupeKey) {
     const existing = toasts.find((t) => t.dedupeKey === input.dedupeKey);
     if (existing) {
-      const updated: Toast = { ...existing, ...input, id: existing.id, created_at: Date.now() };
+      const updated: Toast = {
+        ...existing,
+        ...input,
+        id: existing.id,
+        created_at: Date.now(),
+        occurrences: input.kind === "error" ? (existing.occurrences ?? 1) + 1 : 1,
+      };
       toasts = toasts.map((t) => (t.id === existing.id ? updated : t));
       scheduleDismiss(existing.id, updated.ttl);
       notify();
@@ -61,7 +70,7 @@ export function pushToast(input: Omit<Toast, "id" | "created_at">): string {
     }
   }
   const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const t: Toast = { ...input, id, created_at: Date.now() };
+  const t: Toast = { ...input, id, created_at: Date.now(), occurrences: input.occurrences ?? 1 };
   toasts = [...toasts, t];
   const key = t.agent_id && t.agent_id.trim().length > 0 ? t.agent_id : null;
   unreadByAgent.set(key, (unreadByAgent.get(key) ?? 0) + 1);

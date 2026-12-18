@@ -1,12 +1,14 @@
 "use client";
 import { Avatar } from "./Avatar";
+import { Badge } from "./Badge";
 import { Button } from "./Button";
-import { AlertCircle, Bot, ChevronDown, ChevronRight, Copy, ExternalLink, X } from "lucide-react";
+import { AlertCircle, Bot, ChevronDown, ChevronRight, Copy, ExternalLink, ScrollText, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { dismissToast, type Toast, useToasts } from "@/lib/ui/toasts";
 import { useAppContext } from "@/contexts/AppContext";
 import { parseHref } from "@/lib/ui/navigate";
 import { buildReport } from "@/lib/ui/error-report";
+import { focusLogs } from "@/lib/ui/log-focus";
 import { agentGradient } from "@/components/ui/agentGradient";
 
 // Bottom-right stack, max 4 visible. Older toasts beyond that auto-collapse.
@@ -98,7 +100,6 @@ function useToastReport(toast: Toast) {
 function ToastCard({ toast }: { toast: Toast }) {
   const { dispatch } = useAppContext();
   const { paused, setPaused, exiting, close } = useToastLifetime(toast);
-  const { copied, onCopy, onReport } = useToastReport(toast);
   function open() {
     if (toast.href) {
       const parsed = parseHref(toast.href);
@@ -121,9 +122,12 @@ function ToastCard({ toast }: { toast: Toast }) {
   }
 
   const isError = toast.kind === "error";
-  // Error details (stack + Copy + Report) stop propagation so clicks don't trigger open().
-  const hasReport = isError && (toast.details != null || toast.reportInput != null);
+  const occurrences = toast.occurrences ?? 1;
+  const requestId = toast.requestId?.trim() || undefined;
+  // Error details (stack + logs + Copy + Report) stop propagation so clicks don't trigger open().
+  const hasDetails = isError && (toast.details != null || toast.reportInput != null || requestId !== undefined);
   const [expanded, setExpanded] = useState(false);
+
   return (
     <div
       onMouseEnter={() => setPaused(true)}
@@ -141,8 +145,19 @@ function ToastCard({ toast }: { toast: Toast }) {
         >
           <ToastAvatar toast={toast} />
           <span className="flex-1 min-w-0">
-            <span className="block text-[10px] uppercase tracking-wider text-fg-faint font-semibold truncate">
-              {toast.sourceLabel}
+            <span className="flex items-center gap-1.5 min-w-0">
+              <span className="min-w-0 text-[10px] uppercase tracking-wider text-fg-faint font-semibold truncate">
+                {toast.sourceLabel}
+              </span>
+              {occurrences > 1 && (
+                <Badge
+                  tone={isError ? "danger" : "neutral"}
+                  size="xs"
+                  title={`Occurred ${occurrences} times`}
+                >
+                  ×{occurrences}
+                </Badge>
+              )}
             </span>
             <span className="block text-sm font-medium text-fg truncate">{toast.title}</span>
             <span className={`block text-xs ${isError ? "text-rose-700 dark:text-rose-300/90" : toast.preview ? "text-fg-muted" : "text-fg-subtle"} line-clamp-2 mt-0.5${toast.preview ? " italic" : ""}`}>
@@ -164,7 +179,7 @@ function ToastCard({ toast }: { toast: Toast }) {
           <X size={13} />
         </button>
       </div>
-      {hasReport && (
+      {hasDetails && (
         <div className="px-3 pb-1">
           <button
             type="button"
@@ -173,22 +188,75 @@ function ToastCard({ toast }: { toast: Toast }) {
             aria-expanded={expanded}
           >
             {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-            {expanded ? "Hide details" : "Show details"}
+            {expanded ? "Show less" : "Read more"}
           </button>
         </div>
       )}
-      {hasReport && expanded && (
+      {hasDetails && expanded && (
+        <ToastDetails toast={toast} requestId={requestId} close={close} />
+      )}
+      {/* Time-remaining sliver; keyed by created_at so a dedupe refresh restarts the animation. */}
+      {toast.ttl > 0 && !exiting && (
         <div
-          className="border-t border-rose-700/30 bg-rose-50/40 dark:bg-rose-950/20 px-3 py-2 space-y-2"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {toast.details && (
-            <pre className="text-[10px] leading-snug text-rose-900 dark:text-rose-200/90 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono bg-surface-3/60 rounded p-2">
-              {toast.details}
-            </pre>
+          key={toast.created_at}
+          className="absolute bottom-0 left-0 right-0 h-[2px] origin-left rounded-bl-xl"
+          style={{
+            backgroundColor: isError ? "#fb7185" : "#3b82f6",
+            animation: paused ? "none" : `jarela-toast-shrink ${toast.ttl}ms linear forwards`,
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ToastDetails({
+  toast,
+  requestId,
+  close,
+}: {
+  toast: Toast;
+  requestId: string | undefined;
+  close: () => void;
+}) {
+  const { dispatch } = useAppContext();
+  const { copied, onCopy, onReport } = useToastReport(toast);
+
+  function openLogs(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (!requestId) return;
+    dispatch({ type: "SET_TAB", tab: "settings" });
+    dispatch({ type: "SET_SELECTION", tab: "settings", itemId: "logs" });
+    focusLogs(requestId);
+    close();
+  }
+
+  return (
+    <div
+      className="border-t border-rose-700/30 bg-rose-50/40 dark:bg-rose-950/20 px-3 py-2 space-y-2"
+      onClick={(e) => e.stopPropagation()}
+    >
+      {toast.details && (
+        <pre className="text-[10px] leading-snug text-rose-900 dark:text-rose-200/90 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono bg-surface-3/60 rounded p-2">
+          {toast.details}
+        </pre>
+      )}
+      {(requestId !== undefined || toast.reportInput) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {requestId !== undefined && (
+            <Button
+              variant="secondary"
+              size="xs"
+              className="control-tap"
+              onClick={openLogs}
+              title="Open Settings > Logs for this request"
+            >
+              <ScrollText size={11} aria-hidden />
+              Open logs
+            </Button>
           )}
           {toast.reportInput && (
-            <div className="flex items-center gap-2">
+            <>
               <button
                 type="button"
                 onClick={onCopy}
@@ -207,20 +275,9 @@ function ToastCard({ toast }: { toast: Toast }) {
                 <ExternalLink size={11} />
                 Report this issue
               </Button>
-            </div>
+            </>
           )}
         </div>
-      )}
-      {/* Time-remaining sliver; keyed by created_at so a dedupe refresh restarts the animation. */}
-      {toast.ttl > 0 && !exiting && (
-        <div
-          key={toast.created_at}
-          className="absolute bottom-0 left-0 right-0 h-[2px] origin-left rounded-bl-xl"
-          style={{
-            backgroundColor: isError ? "#fb7185" : "#3b82f6",
-            animation: paused ? "none" : `jarela-toast-shrink ${toast.ttl}ms linear forwards`,
-          }}
-        />
       )}
     </div>
   );

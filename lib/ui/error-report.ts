@@ -3,12 +3,18 @@
 import { pushToast } from "./toasts";
 import { getAppIssueUrl } from "@/lib/env/app-config";
 import { truncateBytes } from "@/lib/utils/text";
+import {
+  errorFingerprint,
+  toErrorPresentation,
+  type ErrorContext,
+} from "@/api/error-presentation";
 
 const MAX_ISSUE_BODY_BYTES = 7000;
 
 export interface ErrorReportInput {
   title: string;
   summary?: string;
+  details?: string;
   error: unknown;
   context?: Record<string, unknown>;
 }
@@ -112,23 +118,49 @@ export function buildEnv(appVersion: string): ReportEnv {
   };
 }
 
+function primitiveContext(context: Record<string, unknown> | undefined): ErrorContext | undefined {
+  if (!context) return undefined;
+  const normalized: ErrorContext = {};
+  for (const [key, value] of Object.entries(context)) {
+    if (
+      value === undefined ||
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      normalized[key] = value;
+    }
+  }
+  return normalized;
+}
+
 export function pushErrorToast(input: ErrorReportInput): string {
-  const details = stringifyError(input.error);
+  const presentation = toErrorPresentation({
+    error: input.error,
+    fallbackTitle: input.title,
+    title: input.title,
+    summary: input.summary,
+    details: input.details,
+    context: primitiveContext(input.context),
+  });
+  const explicitKey = typeof input.context?.dedupeKey === "string"
+    ? input.context.dedupeKey
+    : undefined;
   void readAppVersion();
-  const explicitKey = input.context && typeof input.context.dedupeKey === "string"
-    ? (input.context.dedupeKey as string)
-    : null;
   return pushToast({
     kind: "error",
     source: "system",
     sourceLabel: "Error",
-    title: input.title,
-    body: input.summary ?? "Click to expand for details",
+    title: presentation.title,
+    body: presentation.summary,
     agent_id: null,
     thread_id: null,
     ttl: 30_000,
-    dedupeKey: explicitKey ?? `error:${input.title}`,
-    details,
+    dedupeKey: errorFingerprint(presentation, explicitKey),
+    details: presentation.details,
+    code: presentation.code,
+    requestId: presentation.requestId,
     reportInput: input,
   });
 }

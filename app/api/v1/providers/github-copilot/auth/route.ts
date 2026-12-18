@@ -1,8 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { startDeviceFlow, pollDeviceFlow, getAuthStatus, clearStoredOAuthToken } from "@/lib/providers/github-copilot-auth";
-import { validateBody, errorResponse } from "@/lib/api/responses";
-import { errorMessage } from "@/lib/utils/error";
+import { validateBody } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 
 const PutBody = z.object({ device_code: z.string().min(1, "device_code required") });
 
@@ -11,11 +11,14 @@ export async function GET() {
   return NextResponse.json(getAuthStatus());
 }
 
-export async function POST() {
+export async function POST(req: NextRequest) {
   try {
     return NextResponse.json(await startDeviceFlow());
-  } catch (e) {
-    return errorResponse(errorMessage(e), 500);
+  } catch (err) {
+    return routeFailureResponse(req, err, {
+      message: "Failed to start GitHub Copilot sign-in",
+      status: 500,
+    });
   }
 }
 
@@ -28,7 +31,10 @@ export async function PUT(req: NextRequest) {
   if (body instanceof NextResponse) return body;
   try {
     return NextResponse.json(await pollDeviceFlow(body.device_code));
-  } catch (e) {
-    return errorResponse(errorMessage(e), 500);
+  } catch (err) {
+    return routeFailureResponse(req, err, {
+      message: "Failed to complete GitHub Copilot sign-in",
+      status: 500,
+    });
   }
 }

@@ -50,6 +50,33 @@ describe("log sink — capture", () => {
     expect(entries[0].text).toMatch(/Error: boom/);
   });
 
+  it("preserves nested Error objects inside context objects and arrays", () => {
+    const root = new Error("root cause");
+    const inner = Object.assign(new Error("inner boom", { cause: root }), {
+      code: "E_INNER",
+      status: 503,
+    });
+    console.error("[diag]", { context: { error: inner, list: [inner] } });
+    const text = recentEntries()[0].text;
+    expect(text).toContain("[diag]");
+    expect(text).toContain('"message":"inner boom"');
+    expect(text).toContain('"code":"E_INNER"');
+    expect(text).toContain('"status":503');
+    expect(text).toContain('"stack"');
+    expect(text).toContain('"message":"root cause"');
+  });
+
+  it("handles circular cause chains inside nested Error objects", () => {
+    const first = new Error("loop a");
+    const second = new Error("loop b", { cause: first });
+    (first as Error & { cause?: unknown }).cause = second;
+    console.error({ error: first });
+    const text = recentEntries()[0].text;
+    expect(text).toContain("loop a");
+    expect(text).toContain("loop b");
+    expect(text).toContain("[Circular cause]");
+  });
+
   it("preserves stdout/stderr — original console methods still fire", () => {
     // Hard to test directly without spying on Node's stdout, but we can
     // verify the ring + a manual spy receive the same call. The patch's

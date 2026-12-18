@@ -1,6 +1,7 @@
 /** @public — `GET /api/v1/dependencies/optional[?category=<id>]`: optional package states (ADR-0122). */
 import { NextResponse } from "next/server";
 import { errorJson } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { OPTIONAL_PACKAGE_CATEGORIES, type OptionalPackageCategory } from "@/lib/dependencies/optional-catalog";
 import { groupOptionalPackages, listOptionalPackageStatuses } from "@/lib/dependencies/optional-status";
 
@@ -16,6 +17,14 @@ export async function GET(req: Request) {
     const packages = await listOptionalPackageStatuses({ category: raw ? (raw as OptionalPackageCategory) : undefined });
     return NextResponse.json({ packages, categories: groupOptionalPackages(packages) });
   } catch (err) {
-    return errorJson({ error: "optional package lookup failed", detail: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return routeFailureResponse(req, err, {
+      message: "optional package lookup failed",
+      status: 500,
+      body: {
+        error: "optional package lookup failed",
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      context: raw ? { category: raw } : undefined,
+    });
   }
 }

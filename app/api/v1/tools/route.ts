@@ -1,7 +1,8 @@
 /** @public — `GET /api/v1/tools`: built-in, external and MCP tools with stats. See `docs/api.md`. */
 
 import { getAllToolCatalogAsync } from "@/lib/tools";
-import { cachedJson, errorJson } from "@/lib/api/responses";
+import { cachedJson } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { defaultToolStats, getToolStatsMap, listToolFailureSamples } from "@/lib/stores/tool-stats";
 
 interface ToolEnvelope {
@@ -75,7 +76,11 @@ export async function GET(req: Request) {
       60, 120,
     );
   } catch (err) {
-    return errorJson({ error: "Failed to list tools", detail: String(err) }, { status: 500 });
+    return routeFailureResponse(req, err, {
+      message: "Failed to list tools",
+      status: 500,
+      body: { error: "Failed to list tools", detail: String(err) },
+    });
   }
 }
 

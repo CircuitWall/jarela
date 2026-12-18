@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEventNotifications } from "@/hooks/useEventNotifications";
 import { SERVER_ACTIVITY_UPDATE_EVENT } from "@/api/health";
+import { DEFAULT_ERROR_SUMMARY } from "@/api/error-presentation";
 
 const pushToastMock = vi.fn();
 const showSystemNotificationMock = vi.fn();
@@ -127,8 +128,13 @@ describe("useEventNotifications contract", () => {
     });
     expect(pushToastMock).toHaveBeenCalledWith(expect.objectContaining({
       kind: "error",
-      body: "boom",
+      title: "Agent — scheduled task failed",
+      body: DEFAULT_ERROR_SUMMARY,
     }));
+    const toast = pushToastMock.mock.calls[0][0];
+    expect(toast.body).not.toContain("boom");
+    expect(toast.details).toContain("boom");
+    expect(toast.dedupeKey).toEqual(expect.stringContaining("task_id=task-1"));
 
     unmount();
     window.removeEventListener("jarela:thread-updated", updated);
@@ -166,6 +172,139 @@ describe("useEventNotifications contract", () => {
     })));
   });
 
+});
+
+describe("useEventNotifications background failures", () => {
+  it("presents scheduled task failures with a human summary, details, and stable dedupe key", () => {
+    vi.stubGlobal("EventSource", FakeEventSource as unknown as typeof EventSource);
+    renderHook(() =>
+      useEventNotifications({
+        shouldNotify: () => true,
+        resolveAgentName: () => "Agent",
+      }),
+    );
+    const source = eventSources[0]!;
+
+    const dispatchFailure = (taskId: string, error: string, ts: number) => {
+      act(() => {
+        source.onmessage?.(new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "task_completed",
+            task_id: taskId,
+            thread_id: "t1",
+            agent_id: "a1",
+            status: "error",
+            preview: "",
+            error,
+            ts,
+          }),
+        }));
+      });
+    };
+
+    dispatchFailure("task-err", "boom", 1000);
+    dispatchFailure("task-err", "boom again", 1001);
+    dispatchFailure("task-other", "boom", 1002);
+
+    const first = pushToastMock.mock.calls[0][0];
+    expect(first).toMatchObject({
+      kind: "error",
+      title: "Agent — scheduled task failed",
+      body: DEFAULT_ERROR_SUMMARY,
+      code: "unknown",
+    });
+    expect(first.body).not.toContain("boom");
+    expect(first.details).toContain("boom");
+    expect(first.dedupeKey).toEqual(expect.stringContaining("task_id=task-err"));
+
+    const second = pushToastMock.mock.calls[1][0];
+    expect(second.dedupeKey).toBe(first.dedupeKey);
+    expect(second.details).toContain("boom again");
+
+    const third = pushToastMock.mock.calls[2][0];
+    expect(third.dedupeKey).not.toBe(first.dedupeKey);
+    expect(third.dedupeKey).toContain("task_id=task-other");
+  });
+
+  it("uses a human-friendly OS notification body for background failures", () => {
+    vi.stubGlobal("EventSource", FakeEventSource as unknown as typeof EventSource);
+    class GrantedNotification {
+      static permission = "granted" as NotificationPermission;
+    }
+    vi.stubGlobal("Notification", GrantedNotification);
+    renderHook(() =>
+      useEventNotifications({
+        shouldNotify: () => true,
+        resolveAgentName: () => "Agent",
+      }),
+    );
+    const source = eventSources[0]!;
+
+    act(() => {
+      source.onmessage?.(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "task_completed",
+          task_id: "task-os",
+          thread_id: "t1",
+          agent_id: "a1",
+          status: "error",
+          preview: "",
+          error: "boom",
+          ts: 1000,
+        }),
+      }));
+    });
+
+    expect(showSystemNotificationMock).toHaveBeenCalledTimes(1);
+    const notified = showSystemNotificationMock.mock.calls[0][0] as { title: string; body: string; tag: string };
+    expect(notified).toMatchObject({
+      title: "Agent — scheduled task failed",
+      tag: "task:task-os",
+      body: DEFAULT_ERROR_SUMMARY,
+    });
+    expect(notified.body).not.toContain("boom");
+  });
+
+  it("dedupes repeated run failures per thread with a human body", () => {
+    vi.stubGlobal("EventSource", FakeEventSource as unknown as typeof EventSource);
+    renderHook(() =>
+      useEventNotifications({
+        shouldNotify: () => true,
+        resolveAgentName: () => "Agent",
+      }),
+    );
+    const source = eventSources[0]!;
+    const dispatchRun = (threadId: string, ts: number) => {
+      act(() => {
+        source.onmessage?.(new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "run_completed",
+            thread_id: threadId,
+            agent_id: "a1",
+            status: "error",
+            preview: "",
+            ts,
+          }),
+        }));
+      });
+    };
+
+    dispatchRun("t1", 1000);
+    dispatchRun("t1", 1001);
+    dispatchRun("t2", 1002);
+
+    const first = pushToastMock.mock.calls[0][0];
+    expect(first).toMatchObject({
+      kind: "error",
+      title: "Agent — error",
+      body: "The run failed before producing a response. Open the chat for details, or check the server logs.",
+    });
+    expect(first.details).toBeUndefined();
+    expect(first.dedupeKey).toEqual(expect.stringContaining("thread_id=t1"));
+    expect(pushToastMock.mock.calls[1][0].dedupeKey).toBe(first.dedupeKey);
+    expect(pushToastMock.mock.calls[2][0].dedupeKey).not.toBe(first.dedupeKey);
+    expect(pushToastMock.mock.calls[2][0].dedupeKey).toEqual(expect.stringContaining("thread_id=t2"));
+  });
 });
 
 describe("useEventNotifications routing", () => {

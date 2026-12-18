@@ -90,7 +90,8 @@ describe("change parsing", () => {
     expect(moduleForPath("lib/agents/run-thread.ts")?.guide).toBe("lib/agents/Agent.md");
     expect(moduleForPath("lib/tools/runtime/registry.ts")?.guide).toBe("lib/tools/Agent.md");
     expect(moduleForPath("contexts/Theme.tsx")?.guide).toBe("components/Agent.md");
-    expect(moduleForPath("lib/ui/browser-store.ts")?.guide).toBe("components/Agent.md");
+    expect(moduleForPath("lib/ui/browser-store.ts")?.guide).toBe("lib/ui/Agent.md");
+    expect(moduleForPath("lib/ui/browser-store.ts", GUIDES)?.guide).toBe("components/Agent.md");
     expect(moduleForPath("README.md")).toBeNull();
   });
 });
@@ -183,6 +184,52 @@ describe("module checks", () => {
     const registered = reviewChanges({ repoRoot: root, guides: GUIDES, changes });
     expect(registered.errors).toEqual([]);
     expect(registered.warnings.map((finding) => finding.rule)).not.toContain("tool-test");
+  });
+
+  it("does not scan Markdown guides as UI or API source", () => {
+    const root = fixture({
+      "app/api/Agent.md": `${GUIDE}\nRoutes must not call getDb() or db.prepare("select 1").\n`,
+      "app/api/v1/clean/route.ts": "export const GET = () => Response.json({ ok: true });\n",
+      "components/Agent.md":
+        `${GUIDE}\nNever write import { getDb } from "@/lib/db"; or db.prepare("select 1") in components.\n`,
+      "components/Clean.tsx": "export const Clean = () => null;\n",
+    });
+    const result = reviewChanges({
+      repoRoot: root,
+      guides: GUIDES,
+      runCheck: okCheck,
+      changes: [
+        { status: "M", path: "app/api/Agent.md" },
+        { status: "M", path: "app/api/v1/clean/route.ts" },
+        { status: "M", path: "components/Agent.md" },
+        { status: "M", path: "components/Clean.tsx" },
+      ],
+    });
+    const rules = [...result.errors, ...result.warnings].map((finding) => finding.rule);
+    expect(rules).not.toContain("api-getdb");
+    expect(rules).not.toContain("api-sql");
+    expect(rules).not.toContain("ui-boundary");
+    expect(rules).not.toContain("ui-sql");
+    expect(result.errors).toEqual([]);
+  });
+
+  it("still flags getDb() in API route source", () => {
+    const root = fixture({
+      "app/api/Agent.md": GUIDE,
+      "app/api/v1/x/route.ts": "export function GET() {\n  return getDb();\n}\n",
+    });
+    const result = reviewChanges({
+      repoRoot: root,
+      guides: GUIDES,
+      runCheck: okCheck,
+      changes: [
+        { status: "M", path: "app/api/Agent.md" },
+        { status: "M", path: "app/api/v1/x/route.ts" },
+      ],
+    });
+    const finding = result.warnings.find((entry) => entry.rule === "api-getdb");
+    expect(finding).toBeDefined();
+    expect(finding.message).toContain("app/api/v1/x/route.ts:2");
   });
 
   it("blocks SQL in routes and connection pragmas outside pragmas.ts", () => {

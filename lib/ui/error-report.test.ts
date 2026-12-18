@@ -1,10 +1,17 @@
-import { describe, it, expect } from "vitest";
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   buildIssueUrl,
   formatReport,
+  pushErrorToast,
   stringifyError,
+  type ErrorReportInput,
   type ReportEnv,
 } from "./error-report";
+import { errorFingerprint, DEFAULT_ERROR_SUMMARY } from "@/api/error-presentation";
+import { JarelaApiError } from "@/api/api-error";
+import { clearUnreadForAgent, dismissToast, useToasts } from "./toasts";
 
 const ENV: ReportEnv = {
   appVersion: "0.5.1",
@@ -162,5 +169,166 @@ describe("buildIssueUrl", () => {
     const prefix = body.slice(0, -footer.length);
     expect(source.startsWith(prefix)).toBe(true);
     expect(Buffer.byteLength(prefix + "😀")).toBeGreaterThan(room);
+  });
+});
+
+// ── pushErrorToast ──────────────────────────────────────────────────────────
+
+const pushedIds: string[] = [];
+
+function pushAndTrack(input: ErrorReportInput): string {
+  let id = "";
+  act(() => {
+    id = pushErrorToast(input);
+  });
+  pushedIds.push(id);
+  return id;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false })));
+});
+
+afterEach(() => {
+  act(() => {
+    for (const id of pushedIds) dismissToast(id);
+    clearUnreadForAgent(null);
+  });
+  pushedIds.length = 0;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("pushErrorToast", () => {
+  it("builds a human-friendly toast from the shared presentation contract", () => {
+    const { result } = renderHook(() => useToasts());
+    const error = new JarelaApiError({
+      status: 429,
+      message: "slow down",
+      code: "rate_limited",
+      detail: "retry after 30s",
+      requestId: "req-12345678",
+    });
+    pushAndTrack({
+      title: "Couldn't refresh models",
+      error,
+      context: { panel: "models", action: "refresh", agent_id: "agent-1", extra: { nested: true } },
+    });
+
+    expect(result.current).toHaveLength(1);
+    const [toast] = result.current;
+    expect(toast).toMatchObject({
+      kind: "error",
+      source: "system",
+      sourceLabel: "Error",
+      title: "Couldn't refresh models",
+      agent_id: null,
+      thread_id: null,
+      ttl: 30_000,
+      occurrences: 1,
+      code: "rate_limited",
+      requestId: "req-12345678",
+    });
+    expect(toast.body).toContain("temporarily limiting requests");
+    expect(toast.body).not.toContain("slow down");
+    expect(toast.details).toContain("HTTP status: 429");
+    expect(toast.details).toContain("Error code: rate_limited");
+    expect(toast.details).toContain("Request ID: req-12345678");
+    expect(toast.details).toContain("Detail: retry after 30s");
+    expect(toast.details).toContain("slow down");
+    expect(toast.details).not.toContain("nested");
+    expect(toast.dedupeKey).toBe(errorFingerprint({
+      code: "rate_limited",
+      title: "Couldn't refresh models",
+      context: { panel: "models", action: "refresh", agent_id: "agent-1" },
+    }));
+    expect(toast.reportInput).toMatchObject({ title: "Couldn't refresh models" });
+  });
+
+  it("honors explicit summary and details and defaults unknown errors to the safe summary", () => {
+    const { result } = renderHook(() => useToasts());
+    pushAndTrack({
+      title: "Couldn't save task",
+      summary: "The task settings weren't saved.",
+      details: "Sanitized detail line",
+      error: new Error("socket exploded"),
+    });
+    pushAndTrack({
+      title: "Couldn't load task",
+      error: new Error("socket exploded"),
+    });
+
+    expect(result.current).toHaveLength(2);
+    expect(result.current[0].body).toBe("The task settings weren't saved.");
+    expect(result.current[0].details).toBe("Sanitized detail line");
+    expect(result.current[1].body).toBe(DEFAULT_ERROR_SUMMARY);
+    expect(result.current[1].details).toContain("socket exploded");
+  });
+
+  it("dedupes repeated failures by the shared fingerprint and increments occurrences", () => {
+    const { result } = renderHook(() => useToasts());
+    const firstId = pushAndTrack({
+      title: "Couldn't refresh models",
+      error: new JarelaApiError({
+        status: 429,
+        message: "slow down",
+        code: "rate_limited",
+        requestId: "req-11111111",
+      }),
+      context: { panel: "models", action: "refresh", agent_id: "agent-1" },
+    });
+    const secondId = pushAndTrack({
+      title: "Couldn't refresh models",
+      error: new JarelaApiError({
+        status: 429,
+        message: "slow down",
+        code: "rate_limited",
+        requestId: "req-22222222",
+      }),
+      context: { panel: "models", action: "refresh", agent_id: "agent-1" },
+    });
+
+    expect(secondId).toBe(firstId);
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0].occurrences).toBe(2);
+    expect(result.current[0].requestId).toBe("req-22222222");
+  });
+
+  it("uses an explicit context.dedupeKey instead of the fingerprint", () => {
+    const { result } = renderHook(() => useToasts());
+    const firstId = pushAndTrack({
+      title: "Save failed",
+      error: { status: 500 },
+      context: { panel: "models", dedupeKey: "  custom-save-key  " },
+    });
+    const secondId = pushAndTrack({
+      title: "Different failure",
+      error: { status: 404 },
+      context: { panel: "agents", dedupeKey: "custom-save-key" },
+    });
+
+    expect(secondId).toBe(firstId);
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]).toMatchObject({
+      dedupeKey: "custom-save-key",
+      title: "Different failure",
+      occurrences: 2,
+    });
+  });
+
+  it("filters non-primitive context values out of the dedupe fingerprint", () => {
+    const { result } = renderHook(() => useToasts());
+    pushAndTrack({
+      title: "Save failed",
+      error: { status: 500 },
+      context: { panel: { nested: true }, action: "save", nested_count: 2 },
+    });
+
+    expect(result.current[0].dedupeKey).toBe(errorFingerprint({
+      code: "http_500",
+      title: "Save failed",
+      context: { action: "save" },
+    }));
+    expect(result.current[0].dedupeKey).not.toContain("panel=");
   });
 });

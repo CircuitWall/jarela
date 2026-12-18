@@ -9,7 +9,7 @@ import { runSpillFileGc } from "@/lib/attachments/spill-gc";
 import { isMasterKeyLocked, onMasterKeyUnlocked } from "@/lib/crypto/master-key";
 import { getConfig } from "@/lib/env/config";
 import { getDueTasks, markTasksDeferred, type ScheduledTaskRow } from "@/lib/stores/scheduled-tasks";
-import { errorMessage } from "@/lib/utils/error";
+import { logDiagnostic } from "@/lib/logging/diagnostic";
 import { dispatchSystemSignalWakeups } from "@/lib/lifecycle/system-signals";
 
 const POLL_INTERVAL_MS = getConfig().schedulerTickMs;
@@ -60,7 +60,12 @@ function due(counter: TickCounter, everyTicks: number): boolean {
 }
 
 function logFailure(label: string): (err: unknown) => void {
-  return (err) => console.error(`[scheduler] ${label} failed:`, errorMessage(err));
+  return (err) => logDiagnostic({
+    component: "scheduler",
+    event: "scheduled_work_failed",
+    error: err,
+    context: { label },
+  });
 }
 
 async function guarded(label: string, work: () => Promise<unknown>): Promise<void> {
@@ -121,7 +126,7 @@ async function tick(): Promise<void> {
       }).catch(logFailure("spill file GC"));
     }
   } catch (err) {
-    console.error("[scheduler] tick failed:", errorMessage(err));
+    logDiagnostic({ component: "scheduler", event: "tick_failed", error: err });
   } finally {
     state.running = false;
   }

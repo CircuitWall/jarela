@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { localExecutionGuard } from "@/lib/api/local-execution-guard";
 import { errorResponse, noStoreJson } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { AdvertisementPolicySchema } from "@/lib/agents/advertisement-contract";
 import { advertisementService } from "@/lib/agents/advertisement-service";
 import { getAdvertisementPolicy } from "@/lib/stores/agent-advertisements";
@@ -31,7 +32,14 @@ export async function GET(req: NextRequest) {
   const raw = req.nextUrl.searchParams.get("agent_id");
   if (raw !== null && !agentId.safeParse(raw).success) return failure("Invalid agent id", 400);
   try { return await response(raw); }
-  catch { console.warn("[advertisements] inspection failed"); return failure("Advertisement inspection failed", 500); }
+  catch (err) {
+    return routeFailureResponse(req, err, {
+      message: "Advertisement inspection failed",
+      status: 500,
+      headers: { "Cache-Control": "no-store" },
+      context: raw ? { agent_id: raw } : undefined,
+    });
+  }
 }
 async function readBody(req: NextRequest): Promise<unknown> {
   const body = await req.text();

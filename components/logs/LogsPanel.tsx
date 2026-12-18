@@ -1,6 +1,7 @@
 "use client";
 
 import { Button } from "@/components/ui/Button";
+import { consumePendingLogFocus, subscribeLogFocus } from "@/lib/ui/log-focus";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Download, Filter, Pause, Play, Search, Trash2 } from "lucide-react";
 
@@ -45,6 +46,18 @@ function useLogPanel() {
   useEffect(() => {
     if (entries.length > 0) lastSeqRef.current = entries[entries.length - 1].seq;
   }, [entries]);
+
+  // Error toasts hand off a request-ID filter through the shared log-focus
+  // store: a pending query applies once on mount, live updates while mounted.
+  useEffect(() => {
+    function applyFocus(query: string): void {
+      setSearch(query);
+      setPaused(false);
+    }
+    const pending = consumePendingLogFocus();
+    if (pending !== null) applyFocus(pending);
+    return subscribeLogFocus(applyFocus);
+  }, []);
 
   // EventSource reconnects natively; reopening after pause resumes from the last seen seq.
   useEffect(() => {

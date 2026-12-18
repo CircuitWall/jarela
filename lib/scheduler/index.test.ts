@@ -42,7 +42,8 @@ it.each(["wakeups", "triggers"] as const)("reports a failed %s tick and processe
   startScheduler();
   await vi.advanceTimersByTimeAsync(1);
 
-  expect(errorLog).toHaveBeenCalledWith("[scheduler] tick failed:", "Synthetic tick failure");
+  expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("[diag] scheduler.tick_failed"));
+  expect(errorLog.mock.calls.flat().join("\n")).toContain("Synthetic tick failure");
   await vi.advanceTimersByTimeAsync(30_000);
   expect(mocks.wakeups).toHaveBeenCalledTimes(2);
   expect(mocks.triggers).toHaveBeenCalledTimes(stage === "wakeups" ? 1 : 2);

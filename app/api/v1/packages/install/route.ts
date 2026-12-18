@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { errorJson, errorResponse, validateBody } from "@/lib/api/responses";
+import { errorJson, validateBody } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { beginInstall, listPendingInstalls, removePackage } from "@/lib/tools/packages/package-install";
 import { describeInstallError } from "@/lib/tools/packages/install-error";
-import { errorMessage } from "@/lib/utils/error";
 
 // Security: strict character sets keep shell metacharacters away from `child_process.spawn`.
 // The publisher allowlist is the trust check; these are the syntactic guard.
@@ -43,7 +43,11 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const failure = describeInstallError(err);
     if (failure) return errorJson(failure.body, { status: failure.status });
-    return errorResponse(errorMessage(err), 500);
+    return routeFailureResponse(req, err, {
+      message: "Failed to install package",
+      status: 500,
+      context: { spec: parsed.spec, version: parsed.version },
+    });
   }
 }
 
@@ -54,6 +58,10 @@ export async function DELETE(req: NextRequest) {
     await removePackage(parsed.spec);
     return NextResponse.json({ status: "removed", spec: parsed.spec });
   } catch (err) {
-    return errorResponse(errorMessage(err), 500);
+    return routeFailureResponse(req, err, {
+      message: "Failed to remove package",
+      status: 500,
+      context: { spec: parsed.spec },
+    });
   }
 }

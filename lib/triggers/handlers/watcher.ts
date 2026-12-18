@@ -28,6 +28,7 @@ import { errorMessage } from "@/lib/utils/error";
 import { getOrCreateAgentThread } from "@/lib/stores/threads";
 import { createAutomationActivity, finalizeAutomationActivity } from "@/lib/stores/automation-activity";
 import { parseJsonSafe } from "@/lib/utils/json";
+import { logDiagnostic } from "@/lib/logging/diagnostic";
 
 export const WATCHER_KIND = "watcher";
 
@@ -209,7 +210,12 @@ export const watcherHandler: TriggerHandler = {
         const firing = await pollWatcher(watcher);
         if (firing) firings.push(firing);
       } catch (err) {
-        console.error(`[watcher] poll ${watcher.id} (${watcher.tool_name}) failed:`, errorMessage(err));
+        logDiagnostic({
+          component: "triggers",
+          event: "watcher_poll_failed",
+          error: err,
+          context: { watcher_id: watcher.id, tool: watcher.tool_name, agent_id: watcher.agent_id },
+        });
       }
     }
     return firings;

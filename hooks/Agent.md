@@ -92,6 +92,15 @@ requests visible; never collapse a failure into an empty successful result.
 Canonical: [useListState.ts](./useListState.ts),
 [useIntegrationCredential.ts](./useIntegrationCredential.ts).
 
+Background failure notifications (scheduled tasks, runs) use the shared error
+presentation from [error-presentation.ts](../api/error-presentation.ts):
+`toErrorPresentation` supplies a human-friendly summary for the toast and OS
+notification body, sanitized technical details for the toast's Read more
+section, and `errorFingerprint(presentation)` yields a stable `dedupeKey` so
+repeated failures update one toast instead of stacking. Canonical:
+[useEventNotifications.ts](./useEventNotifications.ts).
+Tests: [useEventNotifications.test.ts](./useEventNotifications.test.ts).
+
 ### 6. Guard browser globals
 
 Hooks touched during SSR or tests must guard `window`, `localStorage`,

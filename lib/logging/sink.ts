@@ -63,13 +63,51 @@ function redact(line: string): string {
   return out;
 }
 
+const MAX_NESTED_ERROR_CAUSE_DEPTH = 8;
+
+function nestedErrorToPlain(
+  err: Error,
+  stack: Set<Error>,
+  depth: number,
+): Record<string, unknown> {
+  if (stack.has(err)) return { name: err.name, message: "[Circular cause]" };
+  if (depth > MAX_NESTED_ERROR_CAUSE_DEPTH) {
+    return { name: err.name, message: "[cause chain truncated]" };
+  }
+  stack.add(err);
+  try {
+    const shape = err as Error & { code?: unknown; status?: unknown; cause?: unknown };
+    const out: Record<string, unknown> = { name: err.name, message: err.message };
+    if (shape.code !== undefined) out.code = shape.code;
+    if (shape.status !== undefined) out.status = shape.status;
+    if (err.stack) out.stack = err.stack;
+    if (shape.cause !== undefined) {
+      out.cause =
+        shape.cause instanceof Error
+          ? nestedErrorToPlain(shape.cause, stack, depth + 1)
+          : shape.cause;
+    }
+    return out;
+  } finally {
+    stack.delete(err);
+  }
+}
+
+function nestedErrorReplacer(_key: string, value: unknown): unknown {
+  return value instanceof Error ? nestedErrorToPlain(value, new Set<Error>(), 0) : value;
+}
+
 function formatArg(a: unknown): string {
   if (a instanceof Error) return a.stack ?? a.message;
   if (typeof a === "string") return a;
   try {
-    return JSON.stringify(a);
+    return JSON.stringify(a, nestedErrorReplacer) ?? "";
   } catch {
-    return String(a);
+    try {
+      return String(a);
+    } catch {
+      return "[unserializable]";
+    }
   }
 }
 

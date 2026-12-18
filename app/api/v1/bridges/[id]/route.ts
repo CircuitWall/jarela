@@ -3,7 +3,8 @@ import { z } from "zod";
 import { deleteBridge, getBridge, updateBridge } from "@/lib/stores/bridges";
 import { removeBridgeAuth, startBridge, stopBridge } from "@/lib/bridges/runtime";
 import { bridgeToResponse } from "@/lib/api/serializers";
-import { errorResponse, notFoundResponse, validateBody } from "@/lib/api/responses";
+import { notFoundResponse, validateBody } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { withKeyedMutation } from "@/lib/utils/keyed-mutation";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 
@@ -44,7 +45,13 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       patch.forward_group_participants_updates = parsed.event_subscriptions.group_participants_updates ? 1 : 0;
     }
     const updated = updateBridge(id, patch);
-    if (!updated) return errorResponse("update failed", 500);
+    if (!updated) {
+      return routeFailureResponse(req, undefined, {
+        message: "update failed",
+        status: 500,
+        context: { bridge_id: id },
+      });
+    }
 
     // Fire-and-forget adapter toggle; start errors land on the row's status/last_error.
     if (parsed.enabled !== undefined && parsed.enabled !== (existing.enabled === 1)) {

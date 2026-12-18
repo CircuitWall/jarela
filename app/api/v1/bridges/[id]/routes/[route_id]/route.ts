@@ -4,6 +4,7 @@ import { deleteRoute, getRoute, updateRoute } from "@/lib/stores/bridges";
 import { getAgentConfig } from "@/lib/stores/agent-configs";
 import { errorMessage } from "@/lib/utils/error";
 import { errorResponse } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { NOT_FOUND_ERRORS } from "@/lib/api/errors";
 import { BRIDGE_BATCH_MAX_WINDOW_MS } from "@/lib/bridges/batch-policy";
 import { serializeBridgeRoute } from "../route-support";
@@ -22,7 +23,7 @@ const PatchSchema = z.object({
 });
 
 export async function PATCH(req: NextRequest, { params }: Params) {
-  const { route_id } = await params;
+  const { id: bridgeId, route_id } = await params;
   if (!getRoute(route_id)) return errorResponse(NOT_FOUND_ERRORS.LEGACY, 404);
 
   const parsed = PatchSchema.safeParse(await req.json().catch(() => ({})));
@@ -33,11 +34,21 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   try {
     const updated = updateRoute(route_id, parsed.data);
-    if (!updated) return errorResponse("update failed", 500);
+    if (!updated) {
+      return routeFailureResponse(req, undefined, {
+        message: "update failed",
+        status: 500,
+        context: { bridge_id: bridgeId, route_id },
+      });
+    }
     return NextResponse.json(serializeBridgeRoute(updated));
   } catch (err) {
     if (/UNIQUE/.test(errorMessage(err))) return errorResponse("That chat is already routed.", 409);
-    throw err;
+    return routeFailureResponse(req, err, {
+      message: "update failed",
+      status: 500,
+      context: { bridge_id: bridgeId, route_id },
+    });
   }
 }
 

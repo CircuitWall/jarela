@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { errorJson, notFoundResponse, validateBody } from "@/lib/api/responses";
+import { routeFailureResponse } from "@/lib/api/route-diagnostics";
 import { installDependencies } from "@/lib/dependencies/install";
 import { parseTarget } from "@/lib/dependencies/plan";
 
@@ -32,6 +33,14 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json(outcome, { status: STATUS_CODES[outcome.status] ?? 200 });
   } catch (err) {
-    return errorJson({ error: "dependency install failed", detail: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return routeFailureResponse(req, err, {
+      message: "dependency install failed",
+      status: 500,
+      body: {
+        error: "dependency install failed",
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      context: { target: parsed.target },
+    });
   }
 }

@@ -8,6 +8,7 @@ import "./reactions/notify";
 import "./reactions/telemetry-issue";
 import type { TriggerFiring, TriggerOutcome } from "./types";
 import { errorMessage } from "@/lib/utils/error";
+import { logDiagnostic } from "@/lib/logging/diagnostic";
 
 let registered = false;
 export function registerHandlers(): void {
@@ -22,7 +23,12 @@ async function runHandlerHook(hook: "start" | "stop" | "sync"): Promise<void> {
   for (const handler of listTriggerHandlers()) {
     if (!handler[hook]) continue;
     try { await handler[hook](); } catch (err) {
-      console.error(`[triggers] handler "${handler.kind}" ${hook} failed:`, errorMessage(err));
+      logDiagnostic({
+        component: "triggers",
+        event: "handler_hook_failed",
+        error: err,
+        context: { handler: handler.kind, hook },
+      });
     }
   }
 }
@@ -43,7 +49,12 @@ export async function runTriggerTick(asOf: Date = new Date()): Promise<void> {
   for (const handler of listTriggerHandlers()) {
     let firings: TriggerFiring[];
     try { firings = await handler.getDueFirings(asOf); } catch (err) {
-      console.error(`[triggers] handler "${handler.kind}" getDueFirings failed:`, errorMessage(err));
+      logDiagnostic({
+        component: "triggers",
+        event: "get_due_firings_failed",
+        error: err,
+        context: { handler: handler.kind },
+      });
       continue;
     }
     for (const firing of firings) {
@@ -52,11 +63,21 @@ export async function runTriggerTick(asOf: Date = new Date()): Promise<void> {
         await handler.markFired(firing, outcome);
       } catch (err) {
         const msg = errorMessage(err);
-        console.error(`[triggers] firing ${handler.kind}/${firing.id} failed:`, msg);
+        logDiagnostic({
+          component: "triggers",
+          event: "firing_failed",
+          error: err,
+          context: { handler: handler.kind, firing_id: firing.id },
+        });
         try {
           await handler.markFired(firing, { status: "error", preview: "", threadId: "", error: msg });
         } catch (innerErr) {
-          console.error(`[triggers] handler "${handler.kind}" markFired threw after error:`, innerErr);
+          logDiagnostic({
+            component: "triggers",
+            event: "mark_fired_failed",
+            error: innerErr,
+            context: { handler: handler.kind, firing_id: firing.id },
+          });
         }
       }
     }
