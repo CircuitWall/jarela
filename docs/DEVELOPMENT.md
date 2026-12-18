@@ -23,6 +23,36 @@ On Windows, Vitest's default worker pool can fail during setup with "failed to
 find the current suite". Re-run with `--pool=vmForks`; that is a local pool
 mismatch, not a test result. Report it separately from a failing test.
 
+## Schema-changing development
+
+SQLite migrations are forward-only and live in the shared user data directory
+when an installed build runs. A build that applies a new migration makes that
+database unreadable to older builds, so schema-changing work must not use the
+real user data directory:
+
+- For development, run `node scripts/isolated-dev.mjs` (or `make isolated-dev`)
+  to start Next.js with a fresh temporary `JARELA_DB_DIR` and a free port, or
+  point `JARELA_DB_DIR` at a temporary directory yourself. Schema-changing
+  branches must never be exercised or installed against the default
+  `%LOCALAPPDATA%\Jarela` / `~/.jarela` data directory.
+- Before replacing the installed app, `scripts/install-to-system.ps1` and
+  `scripts/install-to-system.sh` run `scripts/check-install-migrations.mjs`.
+  The preflight opens the existing database read-only and refuses to install
+  when `jarela_migrations` contains an ID unknown to the build being installed.
+  Do not bypass a refusal; install a build that contains the migration, or
+  restore a backup into a clean data directory.
+- When adding or changing a migration, update `lib/db/versioned-migrations.test.ts`
+  and verify the installer preflight with
+  `npx vitest run scripts/check-install-migrations.test.mjs --pool=vmForks`.
+  See the [2026-12-18 migration-mismatch post-mortem](incidents/2026-12-18-database-migration-mismatch.md).
+- Archive installers snapshot the previous bundle to `<install dir>.previous`
+  and write `install-migrations.json` into each new bundle. Use
+  `scripts/install-to-system.ps1 -RestorePrevious` or
+  `scripts/install-to-system.sh --restore-previous` to roll back to that
+  snapshot; the restore verifies migration compatibility and startup health
+  before touching the failed install. Verify the helper with
+  `npx vitest run scripts/install-bundle.test.mjs --pool=vmForks`.
+
 For JSON response contracts and validation rules, see the
 [API design standard](API_DESIGN_STANDARD.md). For reviewed function-length
 exceptions and technical debt reporting, see

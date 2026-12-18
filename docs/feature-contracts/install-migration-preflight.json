@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "feature": "install-migration-preflight",
+  "title": "Installer migration compatibility preflight and clearer unknown-migration errors",
+  "adrRequired": false,
+  "adr": null,
+  "integration": [
+    "npx vitest run scripts/install-bundle.test.mjs scripts/check-install-migrations.test.mjs lib/db/versioned-migrations.test.ts --pool=vmForks",
+    "node scripts/check-install-migrations.mjs --help",
+    "node scripts/install-bundle.mjs --help"
+  ],
+  "decisions": [
+    {
+      "decision": "Before stopping or replacing the installed app, the installers verify that every migration recorded in the existing Jarela database is known to the working tree build; an older build is refused without modifying installed files or the database.",
+      "evidence": "scripts/check-install-migrations.test.mjs covers unknown/newer, known, missing-database, missing-table, corrupt-database, and CLI exit contracts.",
+      "owner": "scripts"
+    },
+    {
+      "decision": "The boot-time unknown-migration error stays fail-closed but names the offending migration IDs so operators can identify the version mismatch from logs.",
+      "evidence": "lib/db/versioned-migrations.test.ts still asserts the unknown-migration guard throws and additionally asserts the unknown ID is present in the message.",
+      "owner": "db"
+    },
+    {
+      "decision": "Schema-changing branches must be exercised and installed against an isolated JARELA_DB_DIR; shared user data is never upgraded by temporary feature branches. The incident post-mortem records and tracks the remediation.",
+      "evidence": "docs/incidents/2026-12-18-database-migration-mismatch.md, docs/DEVELOPMENT.md, docs/INSTALL.md, and docs/CADENCE.md.",
+      "owner": "lead"
+    },
+    {
+      "decision": "No new ADR is required: this change does not alter the persistence schema or data-directory layout. It only makes the existing fail-closed migration guard report unknown IDs and adds an installer compatibility preflight; ADR-0006 data-directory behavior is unchanged.",
+      "evidence": "lib/db/migrations.ts changes only appliedMigrations error formatting; lib/db/versioned-migrations.test.ts asserts the schema and migration rows stay unchanged on refusal.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Restoration is a first-class installer operation: installers snapshot the replaced bundle, write its migration manifest, verify startup health, and expose -RestorePrevious/--restore-previous; restore refuses unless the snapshot covers every migration in the existing database, restores the previous complete install record, and verifies health.",
+      "evidence": "scripts/install-bundle.mjs and scripts/install-bundle.test.mjs; both installers wire snapshot, write-manifest, wait-health, and the restore flag; docs/INSTALL.md documents the restore commands.",
+      "owner": "scripts"
+    }
+  ],
+  "shared": [
+    "docs/feature-contracts/install-migration-preflight.json",
+    "docs/incidents/2026-12-18-database-migration-mismatch.md",
+    "docs/DEVELOPMENT.md",
+    "docs/INSTALL.md",
+    "docs/CADENCE.md",
+    "docs/index.md"
+  ],
+  "modules": [
+    {
+      "id": "scripts",
+      "guide": "scripts/Agent.md",
+      "owns": [
+        "scripts/Agent.md",
+        "scripts/check-install-migrations.mjs",
+        "scripts/check-install-migrations.test.mjs",
+        "scripts/install-bundle.mjs",
+        "scripts/install-bundle.test.mjs",
+        "scripts/install-to-system.ps1",
+        "scripts/install-to-system.sh"
+      ],
+      "provides": [
+        {
+          "name": "checkInstallMigrations",
+          "file": "scripts/check-install-migrations.mjs",
+          "symbol": "checkInstallMigrations",
+          "signature": "checkInstallMigrations(input: { repoRoot: string; dbPath: string }): { status: \"ok\" | \"missing-db\" | \"no-migrations\" | \"unknown\" | \"error\"; unknown?: string[]; error?: string }",
+          "semantics": "Reads migration IDs from lib/db/migrations.ts and, when the DB exists and has a jarela_migrations table, refuses when applied IDs are not known to this build; never writes the database or installed files."
+        },
+        {
+          "name": "restoreInstall",
+          "file": "scripts/install-bundle.mjs",
+          "symbol": "restoreInstall",
+          "signature": "restoreInstall(input: { installDir: string; backupDir: string; dbDir: string }): { status: \"restored\" | \"unknown\" | \"invalid\" | \"no-backup\" | \"error\"; buildId?: string; unknown?: string[]; error?: string }",
+          "semantics": "Verifies the previous bundle's migration manifest covers every applied DB migration, then replaces the installed bundle and restores its complete install.json record; refuses before touching files when incompatible."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run scripts/install-bundle.test.mjs scripts/check-install-migrations.test.mjs --pool=vmForks",
+        "node scripts/check-install-migrations.mjs --help",
+        "node scripts/install-bundle.mjs --help"
+      ]
+    },
+    {
+      "id": "db",
+      "guide": "lib/db/Agent.md",
+      "owns": [
+        "lib/db/Agent.md",
+        "lib/db/migrations.ts",
+        "lib/db/versioned-migrations.test.ts"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/db/versioned-migrations.test.ts --pool=vmForks"
+      ]
+    }
+  ]
+}
