@@ -172,6 +172,10 @@ exit path directly with representative arguments.
   while route and UI source files still are.
 - `check-git-conventions.test.mjs` covers the Dependabot length exemption and
   proves the format rules still reject a bad subject.
+- `cadence-audit.test.mjs` covers idle-module drift, ADR path and supersession
+  rot (including numeric proportions and provider/model slugs), open
+  retrospective-agreement review plus malformed/duplicate rows, dependency
+  advisories, milestone manual review, and the report's unchanged-timestamp path.
 - `check-install-migrations.test.mjs` covers migration ID extraction from
   `lib/db/migrations.ts` (`BASELINE`, `DEFERRED_*`, `id:` literals), missing
   database/table passes, known IDs, unknown/newer IDs with exit 1, corrupt

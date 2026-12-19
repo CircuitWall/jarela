@@ -10,9 +10,12 @@ one-time minutes: every agreement is owned and revalidated over time.
   open agreements, and checks each agreement's validity signal against the
   current tree. The retro records the reviewed agreement IDs and whether each
   still holds.
-- The weekly cadence review also checks this register. An agreement whose
-  validity check no longer exists, no longer passes, or has been superseded is
-  closed or revised with evidence instead of being left as active truth.
+- The weekly cadence review also checks this register. `scripts/cadence-audit.mjs`
+  surfaces every `open` row as a P2 decision and flags malformed, unknown-status,
+  or duplicate rows as P1; it does not execute arbitrary validity commands or
+  edit status automatically. An agreement whose validity check no longer exists,
+  no longer passes, or has been superseded is closed or revised with evidence
+  instead of being left as active truth.
 - An agreement is applied in the same run when it is safe, scoped to the
   repository, and does not require user authorization. If it requires an
   escalation or later work, it stays `open` here with an owner, validity check,

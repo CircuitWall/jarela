@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Clock-driven review for code that event-driven checks (CI, lint, hooks) cannot
-// see: idle modules, rotting ADRs, and vulnerable dependencies. Detection is
-// local and deterministic; the npm registry audit is opt-in (`--audit`). No model calls.
+// see: idle modules, rotting ADRs, vulnerable dependencies, and open
+// retrospective agreements. Detection is local and deterministic; the npm
+// registry audit is opt-in (`--audit`). No model calls.
 //
 // Usage:
 //   node scripts/cadence-audit.mjs
@@ -23,19 +24,21 @@ export const REPO_ROOT = path.resolve(path.dirname(SELF_PATH), "..");
 const TAG = "[cadence]";
 const DAY_MS = 86_400_000;
 
-const CLASS_ORDER = ["dependency-staleness", "adr-rot", "doctrine-drift", "milestone-slippage"];
+const CLASS_ORDER = ["dependency-staleness", "adr-rot", "agreement-review", "doctrine-drift", "milestone-slippage"];
 const SEVERITY_ORDER = { P0: 0, P1: 1, P2: 2 };
 const CLASS_LABELS = {
   "dependency-staleness": "Dependency staleness",
   "adr-rot": "ADR rot",
+  "agreement-review": "Retrospective agreements",
   "doctrine-drift": "Doctrine drift on idle modules",
   "milestone-slippage": "Milestone slippage",
 };
+const AGREEMENT_STATUSES = new Set(["open", "applied", "closed", "superseded"]);
 
 const ROOT_FILE = /^(?:AGENTS|CLAUDE|CHANGELOG|CONTRIBUTING|LICENSE|README)\.(?:md|txt)$|^(?:package|package-lock|tsconfig)\.json$|^(?:next\.config|proxy|instrumentation|instrumentation-node)\.ts$/;
 const REPO_PATH_TOKEN = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\/?$/;
 const NUMERIC_SEGMENT = /^\d+(?:\.\d+)?$/;
-const PATH_EXTENSION = /\.[A-Za-z0-9]+$/;
+const PATH_EXTENSION = /\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$/;
 const GENERATED_PATH = /(?:^|\/)(?:node_modules|\.next|\.git|\.jarela-assets|coverage|dist|build)(?:\/|$)/;
 const GENERATED_FILES = new Set(["docs/CHANGELOG.md", "docs/assets/project-history.html"]);
 
@@ -72,8 +75,9 @@ Options:
                          contradicted by a newer supersession (default: 30).
   --help, -h             Show this help.
 
-Classes: dependency staleness, ADR rot, doctrine drift on idle modules,
-milestone slippage. See docs/CADENCE.md for the escalation policy.
+Classes: dependency staleness, ADR rot, open retrospective agreements,
+doctrine drift on idle modules, milestone slippage. See docs/CADENCE.md for
+the escalation policy.
 `;
 }
 
@@ -361,6 +365,124 @@ export function auditAdrRot({ repoRoot, now, adrAgeDays }) {
   return { items, skipped };
 }
 
+function splitMarkdownRow(line) {
+  return line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+export function parseRetroAgreements(markdown) {
+  const heading = markdown.match(/^##\s+Register\s*$/im);
+  if (!heading) return { found: false, rows: [] };
+  const after = markdown.slice(heading.index + heading[0].length);
+  const nextHeading = after.search(/^##\s+/m);
+  const section = nextHeading === -1 ? after : after.slice(0, nextHeading);
+  const tableLines = section.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith("|"));
+  if (tableLines.length === 0) return { found: true, rows: [] };
+  const header = splitMarkdownRow(tableLines[0]).map((cell) => cell.toLowerCase());
+  const column = (predicate) => header.findIndex(predicate);
+  const index = {
+    id: column((cell) => cell === "id"),
+    agreement: column((cell) => cell.includes("agreement")),
+    owner: column((cell) => cell === "owner"),
+    opened: column((cell) => cell === "opened"),
+    validity: column((cell) => cell.includes("validity")),
+    nextReview: column((cell) => cell.includes("next review")),
+    status: column((cell) => cell === "status"),
+  };
+  const rows = [];
+  for (const line of tableLines.slice(1)) {
+    const cells = splitMarkdownRow(line);
+    if (cells.every((cell) => /^:?-{3,}:?$/.test(cell))) continue;
+    if (cells.every((cell) => !cell)) continue;
+    const value = (key) => (index[key] >= 0 ? (cells[index[key]] ?? "") : "");
+    rows.push({
+      id: value("id"),
+      agreement: value("agreement"),
+      owner: value("owner"),
+      opened: value("opened"),
+      validity: value("validity"),
+      nextReview: value("nextReview"),
+      status: value("status").toLowerCase(),
+    });
+  }
+  return { found: true, rows };
+}
+
+export function auditRetroAgreements({ repoRoot }) {
+  const registerPath = path.join(repoRoot, "docs", "RETRO_AGREEMENTS.md");
+  if (!fs.existsSync(registerPath)) {
+    return {
+      items: [],
+      skipped: [{ id: "agreement-review", reason: "docs/RETRO_AGREEMENTS.md is missing; open agreements were not ranked" }],
+    };
+  }
+  const parsed = parseRetroAgreements(fs.readFileSync(registerPath, "utf8"));
+  if (!parsed.found) {
+    return {
+      items: [],
+      skipped: [{ id: "agreement-review", reason: "docs/RETRO_AGREEMENTS.md has no Register table; open agreements were not ranked" }],
+    };
+  }
+  const truncate = (text, max = 300) => (text.length > max ? `${text.slice(0, max - 1)}...` : text);
+  const items = [];
+  const seen = new Set();
+  for (const [rowIndex, row] of parsed.rows.entries()) {
+    const label = row.id || `row ${rowIndex + 1}`;
+    const missing = ["id", "agreement", "owner", "opened", "validity", "nextReview", "status"].filter((key) => !row[key]);
+    if (missing.length > 0) {
+      items.push({
+        id: `agreement-review:${row.id || `row-${rowIndex + 1}`}:format`,
+        class: "agreement-review",
+        severity: "P1",
+        title: `Agreement ${label} has an incomplete register row`,
+        detail: `docs/RETRO_AGREEMENTS.md is missing: ${missing.join(", ")}.`,
+        owner: row.owner || "lead",
+        action: "Complete the row with an owner, opened date, validity check, next review trigger, and status before relying on it.",
+        autoFixable: false,
+      });
+      continue;
+    }
+    if (!AGREEMENT_STATUSES.has(row.status)) {
+      items.push({
+        id: `agreement-review:${row.id}:status`,
+        class: "agreement-review",
+        severity: "P1",
+        title: `Agreement ${row.id} has unknown status "${row.status}"`,
+        detail: `docs/RETRO_AGREEMENTS.md lists ${row.id} with status "${row.status}"; expected open, applied, closed, or superseded.`,
+        owner: row.owner,
+        action: "Correct the status or record the missing state transition.",
+        autoFixable: false,
+      });
+      continue;
+    }
+    if (seen.has(row.id)) {
+      items.push({
+        id: `agreement-review:${row.id}:duplicate`,
+        class: "agreement-review",
+        severity: "P1",
+        title: `Agreement ${row.id} is listed more than once`,
+        detail: "docs/RETRO_AGREEMENTS.md must contain one current-state row per agreement ID.",
+        owner: row.owner,
+        action: "Keep one merged row for this ID and close or supersede the duplicate.",
+        autoFixable: false,
+      });
+      continue;
+    }
+    seen.add(row.id);
+    if (row.status !== "open") continue;
+    items.push({
+      id: `agreement-review:${row.id}`,
+      class: "agreement-review",
+      severity: "P2",
+      title: `Open agreement ${row.id} needs review`,
+      detail: `${truncate(row.agreement)} Owner: ${row.owner}. Validity check: ${truncate(row.validity)} Next review: ${row.nextReview}.`,
+      owner: row.owner,
+      action: "Validate the agreement against the current tree, then update its status and evidence; close or revise it if stale.",
+      autoFixable: false,
+    });
+  }
+  return { items, skipped: [] };
+}
+
 export function defaultRunAudit(repoRoot) {
   const useCmd = process.platform === "win32";
   const executable = useCmd ? (process.env.ComSpec || "cmd.exe") : "npm";
@@ -475,6 +597,7 @@ export function buildResult({ repoRoot, now, idleDays, adrAgeDays, audit, deps =
   const parts = [
     auditDependencies({ repoRoot, audit, runAudit }),
     auditAdrRot({ repoRoot, now, adrAgeDays }),
+    auditRetroAgreements({ repoRoot }),
     auditDoctrineDrift({ repoRoot, now, idleDays, lastCommit }),
     auditMilestones({ repoRoot }),
   ];
@@ -497,6 +620,7 @@ const CLEAN_REASONS = {
   "doctrine-drift": (options) => `no module has exceeded the ${options.idleDays}-day idle threshold`,
   "adr-rot": () =>
     "no accepted or superseded ADR references a missing in-repo path, and no newer ADR contradicts an accepted status",
+  "agreement-review": () => "no open retrospective agreements",
   "dependency-staleness": () => "npm audit reported no high or critical production vulnerabilities",
   "milestone-slippage": () => "no open milestone decision",
 };

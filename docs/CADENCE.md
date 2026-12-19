@@ -170,12 +170,18 @@ Options:
 - `--adr-age-days <n>` — age before an accepted ADR can be reported as
   contradicted by a newer supersession, default 30.
 
-The four classes are doctrine drift on idle modules, ADR rot, dependency
-staleness, and milestone slippage. ADR rot resolves inline-code and link targets
-as repository paths; a numeric proportion such as `6/2.5/1.5` is arithmetic, not
-a path, and is not reported. A numeric directory path that ends in `/` is still
-resolved. Milestone data is not machine-readable today:
-the audit emits one `needs_manual_review` item naming
+The five classes are doctrine drift on idle modules, ADR rot, open retrospective
+agreements, dependency staleness, and milestone slippage. ADR rot resolves
+inline-code and link targets as repository paths; a numeric proportion such as
+`6/2.5/1.5` is arithmetic, not a path, and is not reported. A numeric directory
+path that ends in `/` is still resolved. Provider/model slugs with numeric
+versions such as `anthropic/claude-sonnet-4.6` are not treated as paths.
+Retrospective agreement review reads the Register table in
+[RETRO_AGREEMENTS.md](RETRO_AGREEMENTS.md) and emits one P2 decision per `open`
+row; malformed, unknown-status, and duplicate rows are P1. It surfaces rows for
+the weekly review and does not execute arbitrary validity commands or edit
+status automatically. Milestone data is not machine-readable today: the audit
+emits one `needs_manual_review` item naming
 [POST_3_DIRECTION.md](POST_3_DIRECTION.md) instead of inventing a parser. Missing
 directories, unavailable Git history, and a failed npm audit produce `skipped`
 entries, never an unhandled exception.
