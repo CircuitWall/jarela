@@ -76,6 +76,7 @@ nav:
       - Provider policy: PRICING_EXTRACTION_POLICY.md
   - Operations:
       - Overview: OPERATIONS.md
+      - Chief of Staff slides: slides/index.md
       - Demo Gmail: DEMO_GMAIL_CONNECT.md
       - UI hook API: ui-hook-api.md
       - Release notes for users: CHANGELOG.md
