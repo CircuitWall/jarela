@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.2] - 2026-12-19
+
+### Added
+
+- pwa: Add install polish, offline fallback, and web push
+- errors: Add standardized error presentation and diagnostics
+
+### Fixed
+
+- providers: Add tool-arg diagnostics and keep streamed calls
+- providers: Add one-shot retry for malformed tool-call steps
+- pwa: Fix package build, audit, and migration test
+- install: Add migration preflight and bundle restore
+- pwa: Hide install row in minimal-ui windows
+- pwa: Remove install row from preferences
+
 ## [3.16.1] - 2026-12-14
 
 ### Added
