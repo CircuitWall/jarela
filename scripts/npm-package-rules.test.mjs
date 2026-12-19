@@ -28,6 +28,8 @@ describe("findExcludedStandaloneFiles", () => {
     const paths = [
       `${standalone}node_modules/@whiskeysockets/baileys-core/dist/wasm/simd.wasm`,
       `${standalone}node_modules/@whiskeysockets/baileys-core/dist/wasm/nosimd.wasm`,
+      `${standalone}node_modules/baileys-core/dist/wasm/simd.wasm`,
+      `${standalone}node_modules/baileys-core/dist/wasm/nosimd.wasm`,
     ];
     expect(findExcludedStandaloneFiles(paths)).toEqual([]);
   });
@@ -37,6 +39,8 @@ describe("findExcludedStandaloneFiles", () => {
       `${standalone}node_modules/@whiskeysockets/baileys-core/dist/index.js.map`,
       `${standalone}node_modules/@whiskeysockets/baileys-core/dist/other/extra.wasm`,
       `${standalone}node_modules/evil/node_modules/@whiskeysockets/baileys-core/dist/wasm/simd.wasm`,
+      `${standalone}node_modules/evil/node_modules/baileys-core/dist/wasm/simd.wasm`,
+      `${standalone}node_modules/baileys-core/dist/other/extra.wasm`,
       `${standalone}node_modules/onnxruntime-web/dist/ort-wasm.wasm`,
     ];
     expect(findExcludedStandaloneFiles(paths)).toEqual(paths);
