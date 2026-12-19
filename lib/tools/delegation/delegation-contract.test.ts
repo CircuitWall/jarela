@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   briefId,
   DelegationBriefSchema,
+  parseDelegationReport,
   preflightBrief,
   rankDelegationCadence,
   renderDelegationPrompt,
@@ -95,6 +96,23 @@ describe("delegation brief schema", () => {
     const parsed = DelegationBriefSchema.parse({ ...brief(), symptom: "  the button does nothing  " });
     expect(parsed.symptom).toBe("the button does nothing");
     expect(DelegationBriefSchema.safeParse({ ...brief(), symptom: "x".repeat(2_001) }).success).toBe(false);
+  });
+
+  it("accepts base_ref and counter_metric and rejects duplicate ids or unsafe refs", () => {
+    const parsed = DelegationBriefSchema.parse({
+      ...brief(),
+      base_ref: "origin/main",
+      counter_metric: { id: "net_lines", description: "net source lines", command: "git diff --numstat" },
+    });
+    expect(parsed.base_ref).toBe("origin/main");
+    expect(parsed.counter_metric?.id).toBe("net_lines");
+
+    expect(DelegationBriefSchema.safeParse({
+      ...brief(),
+      counter_metric: { id: "lint", description: "duplicate", command: "npm run lint" },
+    }).success).toBe(false);
+    expect(DelegationBriefSchema.safeParse({ ...brief(), base_ref: "--all" }).success).toBe(false);
+    expect(DelegationBriefSchema.safeParse({ ...brief(), base_ref: "origin main" }).success).toBe(false);
   });
 });
 
@@ -212,6 +230,53 @@ describe("delegation preflight", () => {
     expect(prompt).toContain("STOP retrying");
     expect(prompt).toContain("Runtime permission mode: bypassPermissions");
     expect(prompt).toContain("permission_denials");
+  });
+
+  it("renders base-ref and counter-metric instructions when supplied", () => {
+    const prompt = renderDelegationPrompt(brief({
+      base_ref: "origin/main",
+      counter_metric: { id: "net_lines", description: "net source lines", command: "git diff --numstat" },
+    }));
+    expect(prompt).toContain("## Worktree base");
+    expect(prompt).toContain("git merge-base --is-ancestor origin/main HEAD && echo contained");
+    expect(prompt).toContain("git rev-list --count HEAD..origin/main");
+    expect(prompt).toContain("## Counter-metric");
+    expect(prompt).toContain("net_lines. net source lines");
+    expect(prompt).toContain("git diff --numstat");
+  });
+
+  it("preflights base-ref containment and behind-count", () => {
+    const clean = preflightBrief(brief({ base_ref: "origin/main" }), context({
+      baseRef: { exists: true, contained: true, behind_by: 0 },
+    }));
+    expect(clean.ready).toBe(true);
+    expect(clean.findings.some((finding) => finding.code.startsWith("base_ref"))).toBe(false);
+
+    const missing = preflightBrief(brief({ base_ref: "origin/main" }), context({
+      baseRef: { exists: false, contained: false, behind_by: null },
+    }));
+    expect(missing.ready).toBe(false);
+    expect(missing.findings).toContainEqual(expect.objectContaining({ code: "base_ref_missing", severity: "P1" }));
+
+    const stale = preflightBrief(brief({ base_ref: "origin/main" }), context({
+      baseRef: { exists: true, contained: false, behind_by: 31 },
+    }));
+    expect(stale.ready).toBe(false);
+    expect(stale.findings).toContainEqual(expect.objectContaining({ code: "base_ref_behind", severity: "P1" }));
+
+    const diverged = preflightBrief(brief({ base_ref: "origin/main" }), context({
+      baseRef: { exists: true, contained: false, behind_by: 0 },
+    }));
+    expect(diverged.ready).toBe(false);
+    expect(diverged.findings).toContainEqual(expect.objectContaining({ code: "base_ref_not_contained", severity: "P1" }));
+
+    const unchecked = preflightBrief(brief({ base_ref: "origin/main" }), context({
+      cwdProvided: false,
+      git: null,
+      baseRef: null,
+    }));
+    expect(unchecked.ready).toBe(true);
+    expect(unchecked.findings).toContainEqual(expect.objectContaining({ code: "base_ref_unchecked", severity: "P2" }));
   });
 });
 
@@ -332,6 +397,73 @@ describe("delegation review", () => {
     const result = reviewDelegation({ brief: brief(), observation: observation({ status: "cancelled" }) });
     expect(result.verdict).toBe("escalate");
     expect(result.findings).toContainEqual(expect.objectContaining({ code: "delegate_cancelled" }));
+  });
+
+  it("requires command evidence for a counter_metric", () => {
+    const metric = { id: "net_lines", description: "net source lines", command: "git diff --numstat" };
+    const missing = reviewDelegation({
+      brief: brief({ counter_metric: metric }),
+      observation: observation(),
+    });
+    expect(missing.verdict).toBe("retry");
+    expect(missing.unverified_acceptance).toContain("net_lines");
+    expect(missing.findings).toContainEqual(expect.objectContaining({ code: "missing_counter_metric" }));
+    expect(missing.adaptation.revised_brief?.context).toContain("Run the counter-metric command exactly");
+
+    const verified = reviewDelegation({
+      brief: brief({ counter_metric: metric }),
+      observation: observation({
+        verification: [
+          { acceptance_id: "lint", command: "npm run lint", exit_code: 0 },
+          { acceptance_id: "net_lines", command: "git diff --numstat", exit_code: 0, output: "+120 -30" },
+        ],
+      }),
+    });
+    expect(verified.verdict).toBe("accept");
+    expect(verified.verified_acceptance).toEqual(["lint", "net_lines"]);
+  });
+});
+
+describe("delegate report parser", () => {
+  it("parses a strict JSON report into an observation", () => {
+    const result = parseDelegationReport(JSON.stringify({
+      status: "done",
+      summary: "Finished the module",
+      changed_files: ["lib/tools/example.ts"],
+      verification: [{ acceptance_id: "lint", command: "npm run lint", exit_code: 0 }],
+      permission_denials: [],
+      actions: [],
+    }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.parsed.report.status).toBe("done");
+    expect(result.parsed.observation).toMatchObject({
+      status: "done",
+      changed_files: ["lib/tools/example.ts"],
+    });
+  });
+
+  it("accepts a fenced JSON report and rejects prose, malformed JSON, and missing fields", () => {
+    const fenced = parseDelegationReport([
+      "```json",
+      '{"status":"blocked","summary":"Denied","changed_files":[],"permission_denials":["git push"]}',
+      "```",
+    ].join("\n"));
+    expect(fenced.ok).toBe(true);
+
+    const prose = parseDelegationReport("Done, tests pass.");
+    expect(prose).toMatchObject({ ok: false });
+    expect(prose.ok ? "" : prose.error).toContain("not valid JSON");
+
+    const missing = parseDelegationReport(JSON.stringify({ status: "done" }));
+    expect(missing.ok).toBe(false);
+    if (missing.ok) return;
+    expect(missing.issues.map((issue) => issue.path)).toEqual(expect.arrayContaining(["summary", "changed_files"]));
+
+    const extra = parseDelegationReport(JSON.stringify({
+      status: "done", summary: "ok", changed_files: [], extra: true,
+    }));
+    expect(extra.ok).toBe(false);
   });
 });
 

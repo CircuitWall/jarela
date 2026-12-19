@@ -49,6 +49,38 @@ export interface GitProbe {
   untracked_count?: number;
 }
 
+export interface BaseRefProbe {
+  exists: boolean;
+  contained: boolean;
+  behind_by: number | null;
+}
+
+async function gitSucceeds(root: string, args: string[]): Promise<boolean> {
+  try {
+    await execFileP("git", args, { cwd: root, timeout: GIT_PROBE_TIMEOUT_MS, env: cleanGitEnv() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function probeBaseRef(root: string, ref: string): Promise<BaseRefProbe> {
+  if (!ref || ref.startsWith("-") || !(await isGitRepo(root))) {
+    return { exists: false, contained: false, behind_by: null };
+  }
+  const resolved = await safeGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  if (!resolved) return { exists: false, contained: false, behind_by: null };
+  const [contained, behindRaw] = await Promise.all([
+    gitSucceeds(root, ["merge-base", "--is-ancestor", ref, "HEAD"]),
+    safeGit(root, ["rev-list", "--count", `HEAD..${ref}`]),
+  ]);
+  return {
+    exists: true,
+    contained,
+    behind_by: /^\d+$/.test(behindRaw) ? Number(behindRaw) : null,
+  };
+}
+
 export async function probeGit(root: string): Promise<GitProbe> {
   if (!(await isGitRepo(root))) return { is_repo: false };
 

@@ -117,6 +117,44 @@ describe("chief-of-staff tools", () => {
     expect(String(blocked.user_decision)).toContain("denied");
   });
 
+  it("validates delegate_output through the JSON reporting contract", async () => {
+    const valid = await run(delegationReviewTool, {
+      brief: baseBrief,
+      delegate_output: JSON.stringify({
+        status: "done",
+        summary: "Lint passed",
+        changed_files: ["lib/tools/example.ts"],
+        verification: [{ acceptance_id: "lint", command: "npm run lint", exit_code: 0 }],
+        permission_denials: [],
+        actions: [],
+      }),
+    });
+    expect(valid).toMatchObject({ ok: true, verdict: "accept", verified_acceptance: ["lint"] });
+
+    const malformed = await run(delegationReviewTool, {
+      brief: baseBrief,
+      delegate_output: "Done, tests pass.",
+    });
+    expect(malformed).toMatchObject({ ok: false, code: "INVALID_DELEGATE_REPORT" });
+  });
+
+  it("renders base_ref and counter_metric fields in the brief prompt", async () => {
+    const result = await run(delegationBriefTool, {
+      ...baseBrief,
+      base_ref: "origin/main",
+      counter_metric: { id: "net_lines", description: "net source lines", command: "git diff --numstat" },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.proceed).toBe(true);
+    expect(String(result.rendered_prompt)).toContain("## Worktree base");
+    expect(String(result.rendered_prompt)).toContain("## Counter-metric");
+    expect(result.preflight).toMatchObject({
+      findings: expect.arrayContaining([
+        expect.objectContaining({ code: "base_ref_unchecked", severity: "P2" }),
+      ]),
+    });
+  });
+
   it("returns a revised brief and a recurring doctrine lesson", async () => {
     const result = await run(delegationReviewTool, {
       brief: {

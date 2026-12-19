@@ -2,7 +2,7 @@ import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import { registerLangChainPackage } from "../packages/langchain-package";
 import { resolveSafetyMode } from "../security/safety";
-import { probeGit } from "../support/git-probe";
+import { probeBaseRef, probeGit } from "../support/git-probe";
 import { getClaudeCodeConfig } from "./claude-code-config";
 import { listJobs, type DelegateJobSnapshot } from "./delegate-jobs";
 import {
@@ -11,6 +11,7 @@ import {
   DelegationBriefSchema,
   DelegationObservationSchema,
   DelegationRecordSchema,
+  parseDelegationReport,
   preflightBrief,
   rankDelegationCadence,
   renderDelegationPrompt,
@@ -114,11 +115,15 @@ export const delegationBriefTool = tool(
     if (!parsed.success) return issues(parsed.error);
     const brief = parsed.data;
     const resolvedPermissionMode = brief.target === "claude" ? claudePermissionMode(brief.permission_mode) : null;
-    const git = cwd ? await probeGit(cwd) : null;
+    const [git, baseRef] = await Promise.all([
+      cwd ? probeGit(cwd) : Promise.resolve(null),
+      cwd && brief.base_ref ? probeBaseRef(cwd, brief.base_ref) : Promise.resolve(null),
+    ]);
     const preflight = preflightBrief(brief, {
       safetyMode: resolveSafetyMode(),
       resolvedPermissionMode,
       git,
+      baseRef,
       cwdProvided: Boolean(cwd),
     });
     const delegateTool = DELEGATE_TOOL[brief.target];
@@ -138,7 +143,7 @@ export const delegationBriefTool = tool(
   {
     name: "delegation_brief",
     description:
-      "Preflight a delegation before dispatch. Validates the brief, renders the exact handoff prompt, and reports deterministic blockers: safety mode, a Claude permission mode that auto-denies writes, a default-branch work tree, uncommitted changes, or contradictory scope. Read-only; no model or network calls. " +
+      "Preflight a delegation before dispatch. Validates the brief, renders the exact handoff prompt, and reports deterministic blockers: safety mode, a Claude permission mode that auto-denies writes, a default-branch work tree, uncommitted changes, contradictory scope, or a declared base_ref that this worktree does not contain. When base_ref and cwd are supplied, checks merge-base containment and behind-count; a counter_metric is rendered as required command evidence. Read-only; no model or network calls. " +
       "Use before claude_delegate, codex_delegate, copilot_delegate, or delegate_to_agent. Fix P0/P1 findings or revise the brief instead of retrying a blocked handoff.",
     schema: briefInputSchema,
   },
@@ -146,23 +151,51 @@ export const delegationBriefTool = tool(
 
 const reviewInputSchema = z.object({
   brief: DelegationBriefObject,
-  observation: DelegationObservationSchema,
+  observation: DelegationObservationSchema.optional()
+    .describe("Observed delegate status, changed_files, verification, permission_denials, and actions. Supply either this or delegate_output."),
+  delegate_output: z.string().trim().min(1).max(64_000).optional()
+    .describe("Raw final output from a delegate tool. Parses and validates the JSON reporting contract, then reviews the resulting observation. Supply either this or observation."),
   max_attempts: z.number().int().min(1).max(10).optional()
     .describe("Retry budget; a failed attempt is escalatable once attempts reach this value. Default 3."),
   previous_findings: z.array(z.string().trim().min(1).max(80)).max(50).optional()
     .describe("Finding codes from earlier attempts for the same task; a recurring code promotes its lesson to the skill."),
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  const supplied = Number(Boolean(value.observation)) + Number(Boolean(value.delegate_output));
+  if (supplied !== 1) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["observation"],
+      message: "Provide exactly one of observation or delegate_output.",
+    });
+  }
+});
 
 export const delegationReviewTool = tool(
   (input) => {
     const parsed = DelegationBriefSchema.safeParse(input.brief);
     if (!parsed.success) return issues(parsed.error);
+    let observation = input.observation;
+    if (input.delegate_output !== undefined) {
+      const parsedReport = parseDelegationReport(input.delegate_output);
+      if (!parsedReport.ok) {
+        return JSON.stringify({
+          ok: false,
+          code: "INVALID_DELEGATE_REPORT",
+          error: parsedReport.error,
+          issues: parsedReport.issues,
+        });
+      }
+      observation = parsedReport.parsed.observation;
+    }
+    if (!observation) {
+      return JSON.stringify({ ok: false, code: "INVALID_OBSERVATION", error: "Provide exactly one of observation or delegate_output." });
+    }
     return JSON.stringify({
       ok: true,
       brief_id: briefId(parsed.data),
       ...reviewDelegation({
         brief: parsed.data,
-        observation: input.observation,
+        observation,
         maxAttempts: input.max_attempts,
         previousFindings: input.previous_findings,
       }),
@@ -173,7 +206,7 @@ export const delegationReviewTool = tool(
     description:
       "Judge a delegate's result against its brief with recorded evidence. Returns verdict accept | retry | escalate | pending, field-level findings, verified and unverified acceptance ids, changed files, the user decision an escalate requires, and an adaptation plan. " +
       "adaptation.action is none | review | retry | revise_brief | escalate | stop; revise_brief carries a rewritten brief to dispatch instead of the original, and doctrine carries the lesson to apply or persist. " +
-      "A delegate's prose summary or a successful spawn is not proof: supply the observed changed files, verification exit codes, permission denials, and actions. Deterministic; no model or network calls. On escalate, stop and surface the decision before any retry.",
+      "A delegate's prose summary or a successful spawn is not proof: pass the raw delegate output as delegate_output (validated against the JSON reporting contract) or supply observed changed files, verification exit codes, permission denials, and actions as observation. Deterministic; no model or network calls. On escalate, stop and surface the decision before any retry.",
     schema: reviewInputSchema,
   },
 );

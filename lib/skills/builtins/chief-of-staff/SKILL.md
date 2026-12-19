@@ -10,6 +10,12 @@ handoff, the verification, and the final report. A delegate — an internal
 agent, Claude Code, Codex, or Copilot — owns only the bounded execution.
 A successful delegate call is not proof the task is complete.
 
+In Jarela the main agent takes this role by loading this skill; there is no
+separate prebuilt CoS agent. You own overall architecture and cross-module
+interfaces; subagents maintain their module's architecture within their
+bounded scope. `delegation_brief`, `delegation_review`, and
+`delegation_cadence` are deterministic tools, not agents.
+
 ## Activation gate
 
 Start this loop only when the task crosses one of these boundaries:
@@ -41,12 +47,19 @@ Never a prose summary accepted on faith.
 - `delegation_brief` — validate a handoff and preflight it before dispatch.
   It returns the exact `rendered_prompt`, a brief id, and P0/P1/P2 findings
   (safety mode, a Claude permission mode that auto-denies writes, a
-  default-branch work tree, a dirty tree, contradictory scope).
-- `delegation_review` — judge a delegate result against the brief. Supply
-  the observed `changed_files`, `verification` (acceptance id, exact
-  command, actual exit code, output), `permission_denials`, and `actions`.
-  It returns `accept` | `retry` | `escalate` | `pending`, field findings,
-  the user decision an escalation requires, and an `adaptation` plan.
+  default-branch work tree, a dirty tree, contradictory scope, and an
+  uncontained or stale `base_ref` when `cwd` is supplied). Optional
+  `base_ref` and `counter_metric` fields carry worktree-base and
+  structural counter-evidence instructions into the rendered prompt.
+- `delegation_review` — judge a delegate result against the brief. Pass the
+  raw delegate output as `delegate_output` to validate the reporting contract,
+  or supply the observed `changed_files`, `verification`
+  (acceptance id, exact command, actual exit code, output),
+  `permission_denials`, and `actions` as `observation` (not both). Malformed
+  delegate output returns `INVALID_DELEGATE_REPORT`. It returns `accept` |
+  `retry` | `escalate` | `pending`, field findings, the user decision an
+  escalation requires, and an `adaptation` plan. Missing `counter_metric`
+  evidence is a retry.
 - `delegation_cadence` — rank open work. By default it merges the live
   background delegate jobs visible to this thread (`claude_delegate`,
   `codex_delegate`, `copilot_delegate`) with any `records` you supply, and
@@ -82,9 +95,13 @@ process.
    tools.
 2. **Brief it.** Build the brief with a concrete objective, necessary
    context, expected output, scope paths, forbidden paths/actions, and
-   acceptance criteria that a command can prove. Call `delegation_brief`.
+   acceptance criteria that a command can prove. Include `base_ref` for a
+   worktree delegate and `counter_metric` when scoring structure. Call
+   `delegation_brief`.
    - If `proceed` is false, fix every P0/P1 finding or revise the brief.
-     Do not dispatch a handoff you already know is blocked.
+     Do not dispatch a handoff you already know is blocked. A P1
+     `base_ref_behind` or `base_ref_not_contained` finding means fix the
+     worktree base before dispatch.
    - If the work tree is on `main`/`master`, create a topic branch first (or
      make the brief explicitly read-only). The delegate should never commit
      to the default branch.
@@ -97,9 +114,12 @@ process.
 4. **Supervise.** Poll the matching status tool; do not re-dispatch work
    that is still running. If it is blocked or looping on a denial, stop it
    and go to review — do not try alternate spellings of a denied command.
-5. **Verify.** Call `delegation_review` with the delegate's observed
-   output. Never pass its prose as evidence. If the delegate summary says
-   tests passed, the review must receive the command and exit code.
+5. **Verify.** Call `delegation_review` with the delegate's raw output as
+   `delegate_output` to validate the reporting contract, or with
+   the observed `observation` fields. Never pass prose as evidence. If the
+   delegate summary says tests passed, the review must receive the command
+   and exit code; if the brief carries a `counter_metric`, it must receive
+   that command's result too.
 6. **Act on the verdict and adaptation.**
    - `accept` (`adaptation.action: none`): report the verified acceptance
      ids, changed files, and any residual limitation. Complete the workflow

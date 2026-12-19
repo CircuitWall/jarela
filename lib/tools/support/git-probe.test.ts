@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { probeGit, gitDiffSummary } from "./git-probe";
+import { probeBaseRef, probeGit, gitDiffSummary } from "./git-probe";
 
 function cleanGitEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -60,6 +60,34 @@ describe.runIf(hasGit())("probeGit", () => {
     expect(out.remote).toBe("https://example.com/x.git");
     expect(out.dirty).toBe(true);
     expect(out.untracked_count).toBe(1);
+  });
+});
+
+describe.runIf(hasGit())("probeBaseRef", () => {
+  it("reports exists=false for a non-git directory or missing ref", async () => {
+    expect(await probeBaseRef(projectRoot, "main")).toEqual({ exists: false, contained: false, behind_by: null });
+    gitInit(projectRoot);
+    writeFileSync(join(projectRoot, "a.txt"), "hello");
+    commitAll(projectRoot, "init");
+    expect(await probeBaseRef(projectRoot, "no-such-ref")).toEqual({ exists: false, contained: false, behind_by: null });
+  });
+
+  it("reports containment and behind-count for a branch based on another ref", async () => {
+    gitInit(projectRoot);
+    writeFileSync(join(projectRoot, "a.txt"), "hello");
+    commitAll(projectRoot, "init");
+    execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: projectRoot, stdio: "ignore", env: cleanGitEnv() });
+    writeFileSync(join(projectRoot, "b.txt"), "feature");
+    commitAll(projectRoot, "feature");
+
+    expect(await probeBaseRef(projectRoot, "main")).toEqual({ exists: true, contained: true, behind_by: 0 });
+
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: projectRoot, stdio: "ignore", env: cleanGitEnv() });
+    writeFileSync(join(projectRoot, "c.txt"), "main");
+    commitAll(projectRoot, "main advance");
+    execFileSync("git", ["checkout", "-q", "feature"], { cwd: projectRoot, stdio: "ignore", env: cleanGitEnv() });
+
+    expect(await probeBaseRef(projectRoot, "main")).toEqual({ exists: true, contained: false, behind_by: 1 });
   });
 });
 
