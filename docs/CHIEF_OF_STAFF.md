@@ -17,6 +17,12 @@ brief, the verification, and the final report. A delegate — an internal agent,
 Claude Code, Codex, or Copilot — owns only its bounded task. A successful
 delegate call is not proof the user's task is complete.
 
+In Jarela the main agent takes this role by loading the
+`chief-of-staff` skill; there is no separate prebuilt CoS agent. The main agent
+owns overall architecture, module boundaries, and cross-module interfaces.
+Subagents maintain their module's architecture within their bounded scope.
+The brief, review, and cadence operations are deterministic tools, not agents.
+
 ## Implementation and portability
 
 The contract is what travels: the JSON shapes, verdicts, finding codes, and
@@ -123,8 +129,9 @@ An optional [design discussion](#design-discussion-optional) can precede the
 brief when its trigger is met.
 
 - **Brief:** objective, context, expected output, scope, forbidden actions,
-  and acceptance criteria a command can prove; `delegation_brief` preflights
-  it. Start by reading the open agreements in
+  and acceptance criteria a command can prove; optional `base_ref` and
+  `counter_metric` carry worktree containment and structural counter-evidence;
+  `delegation_brief` preflights it. Start by reading the open agreements in
   [RETRO_AGREEMENTS.md](./RETRO_AGREEMENTS.md), validating each against current
   evidence, and saying whether this brief honors or revises them (older
   `Retrospective (framework improvement)` notes are historical context). A
@@ -151,8 +158,14 @@ decisions or an explicit no-change). Jarela exposes them as
 input/output shapes and finding codes live in the tool schemas and
 [delegation-contract.ts](../lib/tools/delegation/delegation-contract.ts).
 Other hosts may expose the same operations as commands or functions; the
-shapes and verdict semantics are what must match. All three are read-only and
-make no model or network calls. The cadence operation also reads the host's
+shapes and verdict semantics are what must match. `delegation_brief` accepts
+optional `base_ref` (preflight checks merge-base containment and behind-count
+when `cwd` is supplied) and `counter_metric` (`id`, `description`, `command`),
+which the rendered prompt and `delegation_review` require as command evidence.
+`delegation_review` accepts either structured `observation` or raw delegate
+output as `delegate_output`; the latter is validated against the JSON reporting
+contract, and malformed output returns `INVALID_DELEGATE_REPORT`. All three are
+read-only and make no model or network calls. The cadence operation also reads the host's
 live background delegate jobs for the current thread; that store is ephemeral
 and process-local, keeps finished jobs for six hours and at most 100 of them,
 and the tool does not create or persist a register. A job from a previous
@@ -182,8 +195,10 @@ A brief for a delegate that edits code in its own worktree carries these. The
 evidence behind each is in the
 [2026-12-04 retrospective](./journal/2026-12-04-structural-experiment-retro.md).
 
-- **Base.** Name the base ref. The delegate's first evidence line is the
-  output of `git merge-base --is-ancestor <base> HEAD && echo contained`; the
+- **Base.** Name the base ref in the brief's `base_ref`. When `cwd` is
+  supplied, `delegation_brief` checks containment and behind-count before
+  dispatch. The delegate's first evidence line is the output of
+  `git merge-base --is-ancestor <base> HEAD && echo contained`; the
   base must be contained in the branch. `git rev-list --count <base>..HEAD`
   counts commits ahead of the base and returns 0 for a stale branch, so it
   proves nothing; the behind-count is `git rev-list --count HEAD..<base>` and
@@ -207,9 +222,11 @@ evidence behind each is in the
   recorded. Per-command deny rules do not stop a script, and the rule binds the
   lead too.
 - **Counter-metric.** When the brief scores structure (ports opened,
-  base-class share), it also carries the user's intent as a counter-metric a
-  command can compute, such as net source lines or duplicated windows. Each
-  delegate reports both numbers, and so does the run.
+  base-class share), it also carries the user's intent as a `counter_metric`
+  (`id`, `description`, `command`) that a command can compute, such as net
+  source lines or duplicated windows. The rendered prompt requires the command
+  result, and `delegation_review` treats missing counter-evidence as a retry.
+  Each delegate reports both numbers, and so does the run.
 
 ## Checks and concurrency
 

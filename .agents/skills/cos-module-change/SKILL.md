@@ -21,6 +21,9 @@ runs the contract's packets.
 ## Lead responsibilities
 
 - Map the change to modules and owned files before dispatching anything.
+- Own the overall architecture: module boundaries, cross-module interfaces,
+  shared files, and integration. Each module subagent maintains that module's
+  architecture within its write boundary.
 - Freeze cross-module interfaces first. Interface files and integration seams
   stay with the lead unless a packet explicitly assigns one.
 - Generate one portable brief per module.

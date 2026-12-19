@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { SafetyMode } from "../security/safety";
-import type { GitProbe } from "../support/git-probe";
+import type { BaseRefProbe, GitProbe } from "../support/git-probe";
 
 export const DELEGATION_TARGETS = ["claude", "codex", "copilot", "agent"] as const;
 export type DelegationTarget = (typeof DELEGATION_TARGETS)[number];
@@ -39,6 +39,12 @@ export const DelegationAcceptanceSchema = DelegationAcceptanceObject.superRefine
   }
 });
 
+export const DelegationCounterMetricSchema = z.object({
+  id: acceptanceIdSchema.describe("Stable id echoed in verification evidence."),
+  description: z.string().trim().min(1).max(300),
+  command: z.string().trim().min(1).max(500).describe("Exact command that computes the counter-metric."),
+}).strict();
+
 const briefFields = {
   objective: z.string().trim().min(1).max(4_000)
     .describe("Required end state: what must be true when the delegate finishes. Name files, functions or options only when you have verified them; otherwise state the end state and let the delegate locate the cause."),
@@ -49,6 +55,10 @@ const briefFields = {
     .describe("Why it matters to the person using the app: the outcome that improves once this lands. State the effect, not the implementation."),
   assumptions: z.array(z.string().trim().min(1).max(300)).max(12).optional()
     .describe("Mechanism-level beliefs the caller holds, each worded so a delegate can confirm or refute it against the code. These are hypotheses, not instructions."),
+  base_ref: z.string().trim().min(1).max(200).regex(/^[^\s-]\S*$/, "base_ref must be a ref name without whitespace or a leading '-'").optional()
+    .describe("Repository ref the delegate worktree must be based on. When cwd is supplied, preflight checks containment and behind-count; the rendered prompt requires the base evidence line."),
+  counter_metric: DelegationCounterMetricSchema.optional()
+    .describe("Command-computed counter-metric paired with structural scores, such as net source lines or duplicated windows. The prompt and review require command evidence for this id."),
   expected_output: z.string().trim().min(1).max(1_200),
   acceptance: z.array(DelegationAcceptanceSchema).min(1).max(12),
   scope_paths: z.array(z.string().trim().min(1).max(300)).max(40).optional()
@@ -62,8 +72,8 @@ const briefFields = {
   background: z.boolean().optional(),
 };
 
-function uniqueAcceptanceIds<T extends { acceptance: Array<{ id: string }> }>(
-  brief: T,
+function validateBrief(
+  brief: { acceptance: Array<{ id: string }>; counter_metric?: { id: string } | undefined },
   ctx: z.RefinementCtx,
 ): void {
   const seen = new Set<string>();
@@ -73,10 +83,17 @@ function uniqueAcceptanceIds<T extends { acceptance: Array<{ id: string }> }>(
     }
     seen.add(item.id);
   }
+  if (brief.counter_metric && seen.has(brief.counter_metric.id)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["counter_metric", "id"],
+      message: `counter_metric id must not duplicate an acceptance id: ${brief.counter_metric.id}`,
+    });
+  }
 }
 
 export const DelegationBriefObject = z.object(briefFields).strict();
-export const DelegationBriefSchema = DelegationBriefObject.superRefine(uniqueAcceptanceIds);
+export const DelegationBriefSchema = DelegationBriefObject.superRefine(validateBrief);
 export type DelegationBrief = z.infer<typeof DelegationBriefObject>;
 
 export function briefId(brief: DelegationBrief): string {
@@ -108,6 +125,7 @@ export interface DelegationPreflightContext {
   safetyMode: SafetyMode;
   resolvedPermissionMode?: string | null;
   git?: Pick<GitProbe, "is_repo" | "branch" | "dirty"> | null;
+  baseRef?: BaseRefProbe | null;
   cwdProvided?: boolean;
 }
 
@@ -166,6 +184,36 @@ function workspaceFindings(brief: DelegationBrief, context: DelegationPreflightC
   return findings;
 }
 
+function baseRefFindings(brief: DelegationBrief, context: DelegationPreflightContext): DelegationFinding[] {
+  if (!brief.base_ref) return [];
+  if (!context.cwdProvided) {
+    return [finding("base_ref_unchecked", "P2",
+      `Base ref '${brief.base_ref}' was declared, but no cwd was supplied, so containment was not checked.`,
+      "Pass cwd to delegation_brief before dispatch so the worktree base is checked.")];
+  }
+  if (!context.baseRef) {
+    return [finding("base_ref_unchecked", "P2",
+      `Base ref '${brief.base_ref}' could not be checked against this worktree.`,
+      "Verify the worktree contains the base ref before dispatch.")];
+  }
+  if (!context.baseRef.exists) {
+    return [finding("base_ref_missing", "P1",
+      `Base ref '${brief.base_ref}' does not resolve in this repository.`,
+      "Use an existing branch, tag, or commit as base_ref, or correct the worktree.")];
+  }
+  if ((context.baseRef.behind_by ?? 0) > 0) {
+    return [finding("base_ref_behind", "P1",
+      `HEAD is behind base ref '${brief.base_ref}' by ${context.baseRef.behind_by} commit(s).`,
+      "Update or rebase the worktree onto the stated base before dispatch.")];
+  }
+  if (!context.baseRef.contained) {
+    return [finding("base_ref_not_contained", "P1",
+      `Base ref '${brief.base_ref}' is not an ancestor of HEAD.`,
+      "Reset or rebase the worktree onto the stated base before dispatch.")];
+  }
+  return [];
+}
+
 function scopeContradictions(brief: DelegationBrief): DelegationFinding[] {
   if (!brief.scope_paths || !brief.forbidden) return [];
   const forbidden = new Set(brief.forbidden.map(normalizePath));
@@ -189,6 +237,7 @@ export function preflightBrief(brief: DelegationBrief, context: DelegationPrefli
   const findings = [
     ...targetFindings(brief, context),
     ...workspaceFindings(brief, context),
+    ...baseRefFindings(brief, context),
     ...scopeContradictions(brief),
   ];
   return { ready: findings.every((finding) => finding.severity === "P2"), findings };
@@ -218,6 +267,21 @@ export function renderDelegationPrompt(brief: DelegationBrief, resolvedPermissio
       ? `${item.id}. ${item.description} — run exactly: \`${item.command}\`; record the exit code.`
       : `${item.id}. ${item.description} — record the observed inspection result.`)
     .join("\n");
+  const baseSection = brief.base_ref
+    ? [
+        "",
+        "## Worktree base",
+        `Base ref: ${brief.base_ref}. Before editing, run \`git merge-base --is-ancestor ${brief.base_ref} HEAD && echo contained\` and report the output as your first evidence line. Run \`git rev-list --count HEAD..${brief.base_ref}\` and report the count; it must be 0. If the base is not contained, return status=blocked; do not reset or rebase without the lead's instruction.`,
+      ]
+    : [];
+  const counterSection = brief.counter_metric
+    ? [
+        "",
+        "## Counter-metric",
+        "Pair any structural score with this command-computed metric. Do not report structure alone.",
+        `${brief.counter_metric.id}. ${brief.counter_metric.description} — run exactly: \`${brief.counter_metric.command}\`; record the exit code and observed result in verification.`,
+      ]
+    : [];
   const permission = resolvedPermissionMode
     ? `\nRuntime permission mode: ${resolvedPermissionMode}.`
     : "";
@@ -243,9 +307,11 @@ export function renderDelegationPrompt(brief: DelegationBrief, resolvedPermissio
     "## Scope",
     scope,
     forbidden,
+    ...baseSection,
     "",
     "## Expected output",
     brief.expected_output,
+    ...counterSection,
     "",
     "## Acceptance criteria",
     acceptance,
@@ -287,6 +353,59 @@ export const DelegationObservationSchema = z.object({
 
 export type DelegationObservation = z.infer<typeof DelegationObservationSchema>;
 export type DelegationVerification = z.infer<typeof DelegationVerificationSchema>;
+
+export const DelegationReportSchema = z.object({
+  status: z.enum(["done", "blocked", "error"]),
+  summary: z.string().trim().min(1).max(16_000),
+  changed_files: z.array(z.string().trim().min(1).max(500)).max(500),
+  verification: z.array(DelegationVerificationSchema).max(40).optional(),
+  permission_denials: z.array(z.string().trim().min(1).max(1_000)).max(50).optional(),
+  actions: z.array(z.string().trim().min(1).max(500)).max(100).optional(),
+}).strict();
+
+export type DelegationReport = z.infer<typeof DelegationReportSchema>;
+
+export type DelegateReportParseResult =
+  | { ok: true; parsed: { report: DelegationReport; observation: DelegationObservation } }
+  | { ok: false; error: string; issues: Array<{ path: string; message: string }> };
+
+export function parseDelegationReport(output: string): DelegateReportParseResult {
+  const raw = output.trim();
+  if (!raw) {
+    return { ok: false, error: "Delegate output is empty; expected one JSON report.", issues: [] };
+  }
+  const fenced = raw.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  const body = (fenced ? fenced[1] : raw).trim();
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Delegate output is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      issues: [],
+    };
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, error: "Delegate report must be one JSON object.", issues: [] };
+  }
+  const parsed = DelegationReportSchema.safeParse(value);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: "Delegate report does not match the reporting contract.",
+      issues: parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+    };
+  }
+  const report = parsed.data;
+  const observation: DelegationObservation = { status: report.status };
+  if (report.summary !== undefined) observation.summary = report.summary;
+  if (report.changed_files !== undefined) observation.changed_files = report.changed_files;
+  if (report.verification !== undefined) observation.verification = report.verification;
+  if (report.permission_denials !== undefined) observation.permission_denials = report.permission_denials;
+  if (report.actions !== undefined) observation.actions = report.actions;
+  return { ok: true, parsed: { report, observation } };
+}
 
 export interface DelegationReviewInput {
   brief: DelegationBrief;
@@ -331,7 +450,7 @@ const ESCALATE_CODES = new Set([
   "read_only_violation", "invalid_observation",
 ]);
 
-const RETRY_CODES = new Set(["missing_validation_evidence", "failed_acceptance", "transient_failure"]);
+const RETRY_CODES = new Set(["missing_validation_evidence", "missing_counter_metric", "failed_acceptance", "transient_failure"]);
 
 interface AcceptanceAssessment {
   verified: string[];
@@ -348,27 +467,35 @@ function assessAcceptance(brief: DelegationBrief, verification: DelegationVerifi
     findings.push({ code, severity: "P1", detail, action });
   };
   const sendBack = "Send the exact missing criterion back to the delegate and retry within the attempt budget.";
-  for (const criterion of brief.acceptance) {
+  const counterId = brief.counter_metric?.id;
+  const criteria = [
+    ...brief.acceptance,
+    ...(brief.counter_metric ? [{ ...brief.counter_metric, kind: "command" as const }] : []),
+  ];
+  for (const criterion of criteria) {
+    const counter = criterion.id === counterId;
+    const evidenceCode = counter ? "missing_counter_metric" : "missing_validation_evidence";
+    const label = counter ? "Counter-metric" : "Acceptance";
     const evidence = verification.find((item) => item.acceptance_id === criterion.id);
     const rerun = `Re-run exactly: ${criterion.command}`;
     if (!evidence) {
-      reject(criterion.id, `Acceptance '${criterion.id}' has no recorded evidence.`, sendBack);
+      reject(criterion.id, `${label} '${criterion.id}' has no recorded evidence.`, sendBack, evidenceCode);
     } else if (criterion.kind === "manual") {
       if (evidence.observation?.trim()) verified.push(criterion.id);
-      else reject(criterion.id, `Acceptance '${criterion.id}' has no recorded observation.`, sendBack);
+      else reject(criterion.id, `${label} '${criterion.id}' has no recorded observation.`, sendBack, evidenceCode);
     } else if (!evidence.command || normalizePath(evidence.command) !== normalizePath(criterion.command ?? "")) {
-      reject(criterion.id, `Acceptance '${criterion.id}' did not run the exact required command.`, rerun);
+      reject(criterion.id, `${label} '${criterion.id}' did not run the exact required command.`, rerun, evidenceCode);
     } else if (evidence.exit_code === 0) {
       verified.push(criterion.id);
     } else if (evidence.exit_code != null) {
       reject(
         criterion.id,
-        `Acceptance '${criterion.id}' exited ${evidence.exit_code}. ${(evidence.output ?? "").slice(0, 300)}`.trim(),
+        `${label} '${criterion.id}' exited ${evidence.exit_code}. ${(evidence.output ?? "").slice(0, 300)}`.trim(),
         "Return the failing output to the delegate with the acceptance criterion.",
         "failed_acceptance",
       );
     } else {
-      reject(criterion.id, `Acceptance '${criterion.id}' reported no observed exit code.`, rerun);
+      reject(criterion.id, `${label} '${criterion.id}' reported no observed exit code.`, rerun, evidenceCode);
     }
   }
   return { verified, unverified, findings };
@@ -494,6 +621,8 @@ const DOCTRINE_LESSONS: Record<string, string> = {
     "State the allowed irreversible actions explicitly and reject a result that performs one the objective did not authorize.",
   missing_validation_evidence:
     "Every acceptance criterion must name an exact command and require its exit code. A delegate's prose is not evidence.",
+  missing_counter_metric:
+    "Pair structural scores with a command-computed counter-metric and require its exit code and observed result in verification. Structure alone is not progress.",
   failed_acceptance:
     "Retry with the failing output and the exact command. Do not ask the delegate to 'fix it' without the failing evidence.",
   transient_failure:
@@ -521,7 +650,9 @@ function revisedBriefForRetry(
 ): { revised: DelegationBrief; changes: DelegationAdaptation["changes"] } {
   const guidance = finding.code === "missing_validation_evidence"
     ? "Run every acceptance command exactly as written and return its exit code and output."
-    : "Correct the failing evidence, re-run the exact acceptance command, and return the new exit code and output.";
+    : finding.code === "missing_counter_metric"
+      ? "Run the counter-metric command exactly as written and return its exit code and observed result with the acceptance evidence."
+      : "Correct the failing evidence, re-run the exact acceptance command, and return the new exit code and output.";
   const suffix = `## Previous attempt\n${finding.detail}\n${guidance}`;
   const context = `${brief.context ? `${brief.context}\n\n` : ""}${suffix}`.slice(0, 8_000);
   return {
