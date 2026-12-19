@@ -10669,6 +10669,24 @@
       ],
       "prompts": [],
       "tools": []
+    },
+    {
+      "version": "3.16.2",
+      "previous_version": "3.16.1",
+      "date": "2026-12-19",
+      "hints": [],
+      "commits": [
+        "fix(pwa): remove install row from preferences",
+        "fix(pwa): hide install row in minimal-ui windows",
+        "feat(errors): add standardized error presentation and diagnostics",
+        "fix(install): add migration preflight and bundle restore",
+        "fix(pwa): fix package build, audit, and migration test",
+        "feat(pwa): add install polish, offline fallback, and web push",
+        "fix(providers): add one-shot retry for malformed tool-call steps",
+        "fix(providers): add tool-arg diagnostics and keep streamed calls"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
