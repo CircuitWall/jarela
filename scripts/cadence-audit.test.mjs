@@ -7,11 +7,13 @@ import {
   auditDependencies,
   auditDoctrineDrift,
   auditMilestones,
+  auditRetroAgreements,
   classifyStatus,
   extractAdrPathReferences,
   isLikelyRepoPath,
   main,
   parseAdrSource,
+  parseRetroAgreements,
   rankItems,
 } from "./cadence-audit.mjs";
 
@@ -95,6 +97,13 @@ describe("ADR parsing", () => {
     expect(references).toEqual(["lib/moved.ts", "lib/tools/", "lib/tools/legacy.ts"]);
     expect(isLikelyRepoPath("docs/adr/0019-old.md")).toBe(true);
     expect(isLikelyRepoPath("node_modules/pkg/index.js")).toBe(false);
+  });
+
+  it("does not treat provider/model slugs with numeric versions as repository paths", () => {
+    expect(isLikelyRepoPath("anthropic/claude-sonnet-4.6")).toBe(false);
+    expect(isLikelyRepoPath("deepseek/deepseek-chat")).toBe(false);
+    expect(extractAdrPathReferences("Default model: `anthropic/claude-sonnet-4.6`.")).toEqual([]);
+    expect(extractAdrPathReferences("See `lib/tools/legacy.ts`.")).toEqual(["lib/tools/legacy.ts"]);
   });
 
   it("does not treat a numeric proportion as a repository path", () => {
@@ -233,6 +242,86 @@ describe("dependency staleness", () => {
     });
     expect(items).toEqual([]);
     expect(skipped[0].reason).toContain("network down");
+  });
+});
+
+describe("retrospective agreements", () => {
+  it("parses the Register table and surfaces open rows only", () => {
+    const repo = fixtureRepo({
+      "docs/RETRO_AGREEMENTS.md": [
+        "# Retrospective agreements",
+        "",
+        "## Review rule",
+        "",
+        "Keep rows current.",
+        "",
+        "## Register",
+        "",
+        "| ID | Agreement | Owner | Opened | Validity check | Next review | Status |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| RA-2026-12-18-01 | Keep tests green. | Lead | 2026-12-18 | `npx vitest run` | Every retro | open |",
+        "| RA-2026-12-18-02 | Already applied. | `scripts` module | 2026-12-18 | Test passes | Next retro | applied |",
+        "",
+        "## Review log",
+        "",
+        "| Date | Reviewed IDs | Validity outcome | Actions applied |",
+        "| --- | --- | --- | --- |",
+        "| 2026-12-18 | RA-2026-12-18-01 | active | none |",
+      ].join("\n"),
+    });
+    const parsed = parseRetroAgreements(readFileSync(path.join(repo, "docs", "RETRO_AGREEMENTS.md"), "utf8"));
+    expect(parsed.found).toBe(true);
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0].id).toBe("RA-2026-12-18-01");
+
+    const { items, skipped } = auditRetroAgreements({ repoRoot: repo });
+    expect(skipped).toEqual([]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: "agreement-review:RA-2026-12-18-01",
+      class: "agreement-review",
+      severity: "P2",
+      owner: "Lead",
+    });
+    expect(items[0].detail).toContain("Validity check");
+    expect(items[0].detail).toContain("Every retro");
+  });
+
+  it("flags incomplete, unknown-status, and duplicate agreement rows", () => {
+    const repo = fixtureRepo({
+      "docs/RETRO_AGREEMENTS.md": [
+        "## Register",
+        "",
+        "| ID | Agreement | Owner | Opened | Validity check | Next review | Status |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| RA-1 | Missing owner. | | 2026-12-18 | run check | Every retro | open |",
+        "| RA-2 | Bad status. | Lead | 2026-12-18 | run check | Every retro | pending |",
+        "| RA-3 | Duplicate one. | Lead | 2026-12-18 | run check | Every retro | open |",
+        "| RA-3 | Duplicate two. | Lead | 2026-12-18 | run check | Every retro | open |",
+      ].join("\n"),
+    });
+    const { items } = auditRetroAgreements({ repoRoot: repo });
+    const byId = new Map(items.map((item) => [item.id, item]));
+    expect(byId.get("agreement-review:RA-1:format")).toMatchObject({ severity: "P1" });
+    expect(byId.get("agreement-review:RA-2:status")).toMatchObject({ severity: "P1" });
+    expect(byId.get("agreement-review:RA-3")).toMatchObject({ severity: "P2" });
+    expect(byId.get("agreement-review:RA-3:duplicate")).toMatchObject({ severity: "P1" });
+  });
+
+  it("skips when the register or its Register table is missing", () => {
+    const missing = fixtureRepo({ "README.md": "# fixture\n" });
+    expect(auditRetroAgreements({ repoRoot: missing })).toEqual({
+      items: [],
+      skipped: [{ id: "agreement-review", reason: "docs/RETRO_AGREEMENTS.md is missing; open agreements were not ranked" }],
+    });
+
+    const noTable = fixtureRepo({
+      "docs/RETRO_AGREEMENTS.md": "# Retrospective agreements\n\nNo register yet.\n",
+    });
+    expect(auditRetroAgreements({ repoRoot: noTable })).toEqual({
+      items: [],
+      skipped: [{ id: "agreement-review", reason: "docs/RETRO_AGREEMENTS.md has no Register table; open agreements were not ranked" }],
+    });
   });
 });
 
