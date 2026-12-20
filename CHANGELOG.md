@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-12-20
+
+### Added
+
+- pwa: Add install polish, offline fallback, and web push
+- errors: Add standardized error presentation and diagnostics
+- cadence: Add retrospective agreement review
+- delegation: Validate briefs and delegate reports
+
+### Fixed
+
+- providers: Add tool-arg diagnostics and keep streamed calls
+- providers: Add one-shot retry for malformed tool-call steps
+- pwa: Fix package build, audit, and migration test
+- install: Add migration preflight and bundle restore
+- pwa: Hide install row in minimal-ui windows
+- pwa: Remove install row from preferences
+- package: Allow unscoped baileys-core wasm
+
+### Changed
+
+- slides: Add chief of staff operating brief
+- deps: Bump the docs group in /docs with 2 updates
+- deps: Bump the npm group with 21 updates
+
 ## [3.16.1] - 2026-12-14
 
 ### Added

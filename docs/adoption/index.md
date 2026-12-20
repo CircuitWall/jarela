@@ -17,6 +17,63 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.17.0
+
+From 3.16.1 · 2026-12-20
+
+### Tools
+
+- `delegation_brief` — changed; description changed; params added: `base_ref`, `counter_metric`
+- `delegation_review` — changed; description changed; params added: `delegate_output`; params changed: `brief`, `observation`; no longer required: `observation`
+
+### Prompts
+
+- `static.skill.chief-of-staff` — changed (`lib/skills/builtins/chief-of-staff/SKILL.md`)
+
+    ```diff
+    + In Jarela the main agent takes this role by loading this skill; there is no
+    + separate prebuilt CoS agent. You own overall architecture and cross-module
+    + interfaces; subagents maintain their module's architecture within their
+    + bounded scope. `delegation_brief`, `delegation_review`, and
+    + `delegation_cadence` are deterministic tools, not agents.
+    + default-branch work tree, a dirty tree, contradictory scope, and an
+    + uncontained or stale `base_ref` when `cwd` is supplied). Optional
+    + `base_ref` and `counter_metric` fields carry worktree-base and
+    + structural counter-evidence instructions into the rendered prompt.
+    + - `delegation_review` — judge a delegate result against the brief. Pass the
+    + raw delegate output as `delegate_output` to validate the reporting contract,
+    + or supply the observed `changed_files`, `verification`
+    - default-branch work tree, a dirty tree, contradictory scope).
+    - - `delegation_review` — judge a delegate result against the brief. Supply
+    - the observed `changed_files`, `verification` (acceptance id, exact
+    - command, actual exit code, output), `permission_denials`, and `actions`.
+    - It returns `accept` | `retry` | `escalate` | `pending`, field findings,
+    - the user decision an escalation requires, and an `adaptation` plan.
+    - acceptance criteria that a command can prove. Call `delegation_brief`.
+    - Do not dispatch a handoff you already know is blocked.
+    - 5. **Verify.** Call `delegation_review` with the delegate's observed
+    - output. Never pass its prose as evidence. If the delegate summary says
+    - tests passed, the review must receive the command and exit code.
+    … 18 more line(s)
+    ```
+
+### Commits
+
+- fix(package): allow unscoped baileys-core wasm
+- build(deps): Bump the npm group with 21 updates
+- feat(delegation): validate briefs and delegate reports
+- feat(cadence): add retrospective agreement review
+- build(deps): Bump the docs group in /docs with 2 updates
+- docs(slides): add chief of staff operating brief
+- fix(pwa): remove install row from preferences
+- fix(pwa): hide install row in minimal-ui windows
+- feat(errors): add standardized error presentation and diagnostics
+- fix(install): add migration preflight and bundle restore
+- fix(pwa): fix package build, audit, and migration test
+- feat(pwa): add install polish, offline fallback, and web push
+- fix(providers): add one-shot retry for malformed tool-call steps
+- fix(providers): add tool-arg diagnostics and keep streamed calls
+
 ## 3.16.1
 
 From 3.16.0 · 2026-12-14
