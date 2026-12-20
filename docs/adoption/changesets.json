@@ -10669,6 +10669,99 @@
       ],
       "prompts": [],
       "tools": []
+    },
+    {
+      "version": "3.17.0",
+      "previous_version": "3.16.1",
+      "date": "2026-12-20",
+      "hints": [],
+      "commits": [
+        "fix(package): allow unscoped baileys-core wasm",
+        "build(deps): Bump the npm group with 21 updates",
+        "feat(delegation): validate briefs and delegate reports",
+        "feat(cadence): add retrospective agreement review",
+        "build(deps): Bump the docs group in /docs with 2 updates",
+        "docs(slides): add chief of staff operating brief",
+        "fix(pwa): remove install row from preferences",
+        "fix(pwa): hide install row in minimal-ui windows",
+        "feat(errors): add standardized error presentation and diagnostics",
+        "fix(install): add migration preflight and bundle restore",
+        "fix(pwa): fix package build, audit, and migration test",
+        "feat(pwa): add install polish, offline fallback, and web push",
+        "fix(providers): add one-shot retry for malformed tool-call steps",
+        "fix(providers): add tool-arg diagnostics and keep streamed calls"
+      ],
+      "prompts": [
+        {
+          "id": "static.skill.chief-of-staff",
+          "source": "lib/skills/builtins/chief-of-staff/SKILL.md",
+          "change": "changed",
+          "added_lines": [
+            "In Jarela the main agent takes this role by loading this skill; there is no",
+            "separate prebuilt CoS agent. You own overall architecture and cross-module",
+            "interfaces; subagents maintain their module's architecture within their",
+            "bounded scope. `delegation_brief`, `delegation_review`, and",
+            "`delegation_cadence` are deterministic tools, not agents.",
+            "default-branch work tree, a dirty tree, contradictory scope, and an",
+            "uncontained or stale `base_ref` when `cwd` is supplied). Optional",
+            "`base_ref` and `counter_metric` fields carry worktree-base and",
+            "structural counter-evidence instructions into the rendered prompt.",
+            "- `delegation_review` — judge a delegate result against the brief. Pass the",
+            "raw delegate output as `delegate_output` to validate the reporting contract,",
+            "or supply the observed `changed_files`, `verification`"
+          ],
+          "removed_lines": [
+            "default-branch work tree, a dirty tree, contradictory scope).",
+            "- `delegation_review` — judge a delegate result against the brief. Supply",
+            "the observed `changed_files`, `verification` (acceptance id, exact",
+            "command, actual exit code, output), `permission_denials`, and `actions`.",
+            "It returns `accept` | `retry` | `escalate` | `pending`, field findings,",
+            "the user decision an escalation requires, and an `adaptation` plan.",
+            "acceptance criteria that a command can prove. Call `delegation_brief`.",
+            "Do not dispatch a handoff you already know is blocked.",
+            "5. **Verify.** Call `delegation_review` with the delegate's observed",
+            "output. Never pass its prose as evidence. If the delegate summary says",
+            "tests passed, the review must receive the command and exit code."
+          ],
+          "omitted_lines": 18
+        }
+      ],
+      "tools": [
+        {
+          "name": "delegation_brief",
+          "change": "changed",
+          "description_changed": true,
+          "description": "Preflight a delegation before dispatch. Validates the brief, renders the exact handoff prompt, and reports deterministic blockers: safety mode, a Claude permission mode that auto-denies writes, a default-branch work tree, uncommitted changes, contradictory scope, or a declared base_ref that this worktree does not contain. When base_ref and cwd are supplied, checks merge-base containment and behind-count; a counter_metric is rendered as required command evidence. Read-only; no model or network calls. Use before claude_delegate, codex_delegate, copilot_delegate, or delegate_to_agent. Fix P0/P1 …",
+          "previous_description": "Preflight a delegation before dispatch. Validates the brief, renders the exact handoff prompt, and reports deterministic blockers: safety mode, a Claude permission mode that auto-denies writes, a default-branch work tree, uncommitted changes, or contradictory scope. Read-only; no model or network calls. Use before claude_delegate, codex_delegate, copilot_delegate, or delegate_to_agent. Fix P0/P1 findings or revise the brief instead of retrying a blocked handoff.",
+          "params_added": [
+            "base_ref",
+            "counter_metric"
+          ],
+          "params_removed": [],
+          "params_changed": [],
+          "required_added": [],
+          "required_removed": []
+        },
+        {
+          "name": "delegation_review",
+          "change": "changed",
+          "description_changed": true,
+          "description": "Judge a delegate's result against its brief with recorded evidence. Returns verdict accept | retry | escalate | pending, field-level findings, verified and unverified acceptance ids, changed files, the user decision an escalate requires, and an adaptation plan. adaptation.action is none | review | retry | revise_brief | escalate | stop; revise_brief carries a rewritten brief to dispatch instead of the original, and doctrine carries the lesson to apply or persist. A delegate's prose summary or a successful spawn is not proof: pass the raw delegate output as delegate_output (validated against t…",
+          "previous_description": "Judge a delegate's result against its brief with recorded evidence. Returns verdict accept | retry | escalate | pending, field-level findings, verified and unverified acceptance ids, changed files, the user decision an escalate requires, and an adaptation plan. adaptation.action is none | review | retry | revise_brief | escalate | stop; revise_brief carries a rewritten brief to dispatch instead of the original, and doctrine carries the lesson to apply or persist. A delegate's prose summary or a successful spawn is not proof: supply the observed changed files, verification exit codes, permissi…",
+          "params_added": [
+            "delegate_output"
+          ],
+          "params_removed": [],
+          "params_changed": [
+            "brief",
+            "observation"
+          ],
+          "required_added": [],
+          "required_removed": [
+            "observation"
+          ]
+        }
+      ]
     }
   ]
 }
