@@ -16,7 +16,7 @@ import type { ModelProvider, ProviderParams, ProviderStreamEvent } from "@/lib/p
 import type { ContentPart, InvokeMessage, OpenAITool, ToolCallRef, ToolParamSchema } from "@/lib/tools/runtime/types";
 import { maskInvokeMessages } from "@/lib/redaction/mask-messages";
 import { getEffectiveModelToolLimits } from "./tool-limit";
-import { parseToolArguments, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-arguments";
+import { parseToolArgumentsWithRepair, TRUNCATED_TOOL_CALL_MESSAGE } from "./tool-arguments";
 import type { ModelSpeedSample } from "./model-speed";
 import { errorMessage } from "@/lib/utils/error";
 
@@ -202,11 +202,16 @@ export class JarelaChatModel extends BaseChatModel {
     });
   }
 
-  private _validateToolCallArguments(calls: AIMessageChunk): Error | null {
+  // Strictly validate the held tool calls, substituting deterministic JSON
+  // repairs where the parser could recover them. The repaired text replaces
+  // the chunk arguments so LangChain's own collapse sees the same valid JSON.
+  private _normalizeToolCallArguments(calls: AIMessageChunk): { calls: AIMessageChunk; error: Error | null } {
     let parseError: Error | null = null;
-    for (const call of calls.tool_call_chunks ?? []) {
+    let repaired = false;
+    const normalizedChunks = (calls.tool_call_chunks ?? []).map((call) => {
+      const raw = call.args || "{}";
       try {
-        parseToolArguments(call.args || "{}", {
+        const parsed = parseToolArgumentsWithRepair(raw, {
           index: call.index,
           id: call.id,
           name: call.name,
@@ -214,11 +219,23 @@ export class JarelaChatModel extends BaseChatModel {
           model: this._modelId,
           source: "stream",
         });
+        if (parsed.raw === raw) return call;
+        repaired = true;
+        return { ...call, args: parsed.raw };
       } catch (error) {
         parseError ??= error instanceof Error ? error : new Error(String(error));
+        return call;
       }
-    }
-    return parseError;
+    });
+    if (!repaired) return { calls, error: parseError };
+    const normalized = new AIMessageChunk({
+      content: calls.content,
+      tool_call_chunks: normalizedChunks,
+      additional_kwargs: calls.additional_kwargs,
+      response_metadata: calls.response_metadata,
+      usage_metadata: calls.usage_metadata,
+    });
+    return { calls: normalized, error: parseError };
   }
 
   // Strictly validate the held tool calls; a malformed step gets one silent
@@ -230,8 +247,9 @@ export class JarelaChatModel extends BaseChatModel {
     dispatch: (chunk: ChatGenerationChunk) => Promise<ChatGenerationChunk>,
     signal?: AbortSignal,
   ): Promise<{ toolCalls: AIMessageChunk; retryUsage: Extract<ProviderStreamEvent, { type: "usage" }> | null }> {
-    let parseError = this._validateToolCallArguments(pendingToolCalls);
-    if (!parseError) return { toolCalls: pendingToolCalls, retryUsage: null };
+    const initial = this._normalizeToolCallArguments(pendingToolCalls);
+    let parseError = initial.error;
+    if (!parseError) return { toolCalls: initial.calls, retryUsage: null };
     for (let attempt = 1; parseError && attempt <= MAX_MALFORMED_TOOL_ARGUMENT_RETRIES; attempt += 1) {
       console.warn(
         `[tool-arguments] retrying model step after malformed tool-call arguments ` +
@@ -257,9 +275,9 @@ export class JarelaChatModel extends BaseChatModel {
         console.warn("[tool-arguments] retry produced no complete tool call");
         break;
       }
-      const retryError = this._validateToolCallArguments(retried.toolCalls);
-      if (!retryError) return { toolCalls: retried.toolCalls, retryUsage: retried.usage };
-      parseError = retryError;
+      const retriedCalls = this._normalizeToolCallArguments(retried.toolCalls);
+      if (!retriedCalls.error) return { toolCalls: retriedCalls.calls, retryUsage: retried.usage };
+      parseError = retriedCalls.error;
     }
     throw parseError;
   }

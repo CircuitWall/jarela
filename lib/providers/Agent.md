@@ -69,13 +69,22 @@ External LLM API
 | `provider_event` | Namespaced provider-specific payload; consumers must tolerate unknown names. |
 | `stop` | Exactly one terminal event with `stop \| tool_use \| length`. Do not emit text after it. |
 
-Malformed tool arguments are an error, not `{}`. Empty messages, oversized
-content, and mid-stream failures are explicit cases in adapter tests.
-[JarelaChatModel](./jarela-chat-model.ts) retries a malformed streamed tool step
-once with the same inputs while keeping the invalid call out of LangGraph; the
-retry is tool-call-only (its text/thinking is dropped) and still throws if the
-retry does not yield strictly parseable arguments. Logs carry the bounded
-`[tool-arguments] malformed tool-call arguments` diagnostic and a retry marker.
+Malformed tool arguments that cannot be deterministically repaired are an
+error, not `{}`. Empty messages, oversized content, and mid-stream failures are
+explicit cases in adapter tests.
+[tool-arguments.ts](./tool-arguments.ts) runs a narrow repair pass before
+rejecting streamed or invoked arguments: it escapes raw control characters
+inside JSON strings and fixes a closing quote wrongly escaped before `,`, `}`
+or `]`. A repaired payload is accepted only when strict parsing yields an
+object and logs `[tool-arguments] repaired malformed tool-call arguments` with
+the repair names; an unrepairable payload logs the bounded
+`[tool-arguments] malformed tool-call arguments` diagnostic (including
+`parse_position`). [JarelaChatModel](./jarela-chat-model.ts) substitutes
+repaired JSON into the streamed chunk before LangChain sees it and otherwise
+retries a malformed streamed tool step once with the same inputs while keeping
+the invalid call out of LangGraph; the retry is tool-call-only (its
+text/thinking is dropped) and still throws if the retry does not yield strictly
+parseable arguments.
 
 ## Provider change map
 
@@ -255,6 +264,9 @@ Cohere has no dedicated adapter: it runs through [langchain.ts](./langchain.ts)
   parser cases (OpenRouter `reasoning`/`reasoning_details`, one terminal
   `stop` when a usage chunk repeats `finish_reason`) live in
   [openai.test.ts](./openai.test.ts).
+- Tool-argument parsing and repair: [tool-arguments.test.ts](./tool-arguments.test.ts);
+  streamed repair/retry behavior in [jarela-chat-model.test.ts](./jarela-chat-model.test.ts);
+  non-streamed repair in [openai.test.ts](./openai.test.ts).
 - Error classification: [errors.test.ts](./errors.test.ts); rate limiting:
   [rate-limit.test.ts](./rate-limit.test.ts).
 - Capabilities and limits: [model-profile.test.ts](./model-profile.test.ts),
