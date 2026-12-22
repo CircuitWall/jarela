@@ -606,7 +606,7 @@ describe("JarelaChatModel — LangGraph stream progress", () => {
         calls += 1;
         yield { type: "text", delta: "Checking" };
         if (calls === 1) {
-          yield { type: "tool_call_chunk", index: 0, id: "bad", name: "tool_1", args_delta: '{"value":"broken/\\", "next":"x"}' };
+          yield { type: "tool_call_chunk", index: 0, id: "bad", name: "tool_1", args_delta: '{"value":"broken' };
         } else {
           yield { type: "tool_call_chunk", index: 0, id: "good", name: "tool_1", args_delta: '{"value":"ok"}' };
         }
@@ -627,6 +627,74 @@ describe("JarelaChatModel — LangGraph stream progress", () => {
       expect(text).toBe("CheckingDone");
       expect(toolCallChunks.map((chunk) => chunk.id)).toEqual(["good"]);
       expect(messages.some((message) => message instanceof ToolMessage)).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("repairs a wrongly escaped closing quote and executes the tool without a retry", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const provider: ModelProvider = {
+      name: "deepseek",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke(_modelId, messages) {
+        if (messages.some((message) => message.role === "tool")) {
+          yield { type: "text", delta: "Done" };
+          yield { type: "stop", reason: "stop" };
+          return;
+        }
+        calls += 1;
+        yield { type: "tool_call_chunk", index: 0, id: "call_a", name: "tool_1", args_delta: '{"value":"https://example.test/calendars/abc/\\", ' };
+        yield { type: "tool_call_chunk", index: 0, args_delta: '"next":"x"}' };
+        yield { type: "stop", reason: "tool_use" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {} });
+    try {
+      const messages = await streamedMessages(model, makeTool(1));
+      const toolCallChunks = messages
+        .filter((message): message is AIMessageChunk => message instanceof AIMessageChunk)
+        .flatMap((message) => message.tool_call_chunks ?? []);
+      const toolMessage = messages.find((message) => message instanceof ToolMessage) as ToolMessage | undefined;
+      expect(calls).toBe(1);
+      expect(toolCallChunks[0]).toMatchObject({ id: "call_a", name: "tool_1" });
+      expect(JSON.parse(String(toolCallChunks[0]?.args))).toEqual({
+        value: "https://example.test/calendars/abc/",
+        next: "x",
+      });
+      expect(toolMessage?.content).toBe("ok");
+      const logs = warn.mock.calls.map(([message]) => String(message));
+      expect(logs.some((line) => line.startsWith("[tool-arguments] repaired malformed tool-call arguments "))).toBe(true);
+      expect(logs.some((line) => line.startsWith("[tool-arguments] malformed tool-call arguments "))).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("repairs raw control characters inside streamed argument strings without a retry", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let calls = 0;
+    const rawArgs = `{"value":"line one\nline two"}`;
+    const provider: ModelProvider = {
+      name: "deepseek",
+      async chat() { throw new Error("unused"); },
+      async *streamInvoke() {
+        calls += 1;
+        yield { type: "tool_call_chunk", index: 0, id: "call_nl", name: "tool_1", args_delta: rawArgs };
+        yield { type: "stop", reason: "tool_use" };
+      },
+    };
+    const model = new JarelaChatModel({ provider, modelId: "m", params: {}, boundTools: [makeTool(1)] });
+    try {
+      const message = await model.invoke([new HumanMessage("run")]);
+      expect(calls).toBe(1);
+      expect(message.tool_calls).toEqual([
+        { id: "call_nl", name: "tool_1", args: { value: "line one\nline two" }, type: "tool_call" },
+      ]);
+      const logs = warn.mock.calls.map(([line]) => String(line));
+      expect(logs.some((line) => line.startsWith("[tool-arguments] repaired malformed tool-call arguments "))).toBe(true);
+      expect(logs.some((line) => line.startsWith("[tool-arguments] malformed tool-call arguments "))).toBe(false);
     } finally {
       warn.mockRestore();
     }
@@ -705,7 +773,7 @@ describe("JarelaChatModel — malformed tool-call diagnostics", () => {
         calls += 1;
         if (calls === 1) {
           yield { type: "text", delta: "Checking" };
-          yield { type: "tool_call_chunk", index: 0, id: "bad", name: "tool_1", args_delta: '{"value":"broken/\\", "next":"x"}' };
+          yield { type: "tool_call_chunk", index: 0, id: "bad", name: "tool_1", args_delta: '{"value":"broken' };
           yield { type: "stop", reason: "tool_use" };
           return;
         }

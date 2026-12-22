@@ -21,6 +21,40 @@ describe("OpenAI tool argument delivery", () => {
     },
   );
 
+  it("repairs an escaped closing quote and raw control characters in non-streamed arguments", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const escaped = parseOpenAIInvokeChoice({
+        message: {
+          tool_calls: [{
+            type: "function",
+            id: "t1",
+            function: { name: "calendar_list", arguments: '{"url":"https://example.test/calendar/\\", "limit": 2}' },
+          }],
+        },
+        finish_reason: "tool_calls",
+      });
+      expect(escaped.tool_calls[0].arguments).toEqual({ url: "https://example.test/calendar/", limit: 2 });
+      const control = parseOpenAIInvokeChoice({
+        message: {
+          tool_calls: [{
+            type: "function",
+            id: "t2",
+            function: { name: "mail_send", arguments: '{"body":"<p>a</p>\n<p>b</p>"}' },
+          }],
+        },
+        finish_reason: "tool_calls",
+      });
+      expect(control.tool_calls[0].arguments).toEqual({ body: "<p>a</p>\n<p>b</p>" });
+      const repairedLogs = warn.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.startsWith("[tool-arguments] repaired malformed tool-call arguments "));
+      expect(repairedLogs).toHaveLength(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("preserves complete large nested arguments", () => {
     const args = { name: "example_update_page", args: { page_id: "synthetic-page", body_storage: "<p>Example.</p>\n".repeat(4_000) } };
     const result = parseOpenAIInvokeChoice({
