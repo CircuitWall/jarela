@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.17.1] - 2026-12-23
+
+### Fixed
+
+- providers: Normalize malformed streamed tool-call arguments
+
 ## [3.17.0] - 2026-12-20
 
 ### Added

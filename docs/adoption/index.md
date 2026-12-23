@@ -17,6 +17,22 @@ instructions, skills, and scheduled task or watcher prompts. Code changes are co
 Release authors can add adoption hints as bullets under a `### Adoption` heading in the version's
 CHANGELOG section.
 
+## 3.17.1
+
+From 3.17.0 · 2026-12-23
+
+### Tools
+
+No tool description or schema changes.
+
+### Prompts
+
+No prompt text changes.
+
+### Commits
+
+- fix(providers): normalize malformed streamed tool-call arguments
+
 ## 3.17.0
 
 From 3.16.1 · 2026-12-20

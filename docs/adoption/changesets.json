@@ -10762,6 +10762,17 @@
           ]
         }
       ]
+    },
+    {
+      "version": "3.17.1",
+      "previous_version": "3.17.0",
+      "date": "2026-12-23",
+      "hints": [],
+      "commits": [
+        "fix(providers): normalize malformed streamed tool-call arguments"
+      ],
+      "prompts": [],
+      "tools": []
     }
   ]
 }
