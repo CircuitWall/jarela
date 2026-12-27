@@ -172,6 +172,13 @@ counter-metric for any structural score. See
 - **Topological waves.** Follow the module map's dependency direction:
   persistence → stores → runtime modules → API routes → shared client →
   hooks/components. Consumers start after their provider's interface exists.
+- **Enumerate hard-coded lists before freeze.** When a change adds a migration
+  id, settings sub-tab, route family, or status enum, grep for tests and docs
+  that hard-code the list (`SUPPORTED_MIGRATION_IDS`, the `jarela_migrations`
+  expectations, tab labels, route lists) and assign those files in `owns` or
+  `shared` up front. Observed in the proactive-checkins run (2026-12-27):
+  `lib/db/deferred-migrations.test.ts` cost a hand-back round trip and the
+  settings e2e/doc tab lists were only found during module review.
 - **Interface-first.** Land shared types, schemas, and route contracts before
   module implementations.
 - **Contract changes are explicit.** A module agent requests a change with

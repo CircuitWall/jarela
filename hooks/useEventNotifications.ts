@@ -4,6 +4,13 @@ import { unified } from "@/hooks/hookUtils";
 import { pushToast } from "@/lib/ui/toasts";
 import { readBrowserValue, writeBrowserValue } from "@/lib/ui/browser-store";
 import { SERVER_ACTIVITY_UPDATE_EVENT } from "@/api/health";
+import { api } from "@/api/client";
+import {
+  isQuietHours,
+  NOTIFICATION_SETTINGS_CHANGED_EVENT,
+  type NotificationSettings,
+  type QuietHoursSettings,
+} from "@/api/notification-settings";
 import { formatNotificationEvent, isNotifiableEvent } from "@/api/notification-format";
 import { errorFingerprint, toErrorPresentation } from "@/api/error-presentation";
 import { showSystemNotification } from "@/hooks/useSystemNotify";
@@ -105,12 +112,39 @@ export function useEventNotifications(options: Options) {
   const lastTsRef = useRef<number>(loadLastTs());
   const optsRef = useRef(options);
   optsRef.current = options;
+  // Universal quiet hours (ADR-0155) gate OS notifications only; in-app toasts,
+  // unread badges, and thread refreshes stay live. Null means "not quiet"
+  // (fail open before the settings resolve or when the request fails).
+  const quietHoursRef = useRef<QuietHoursSettings | null>(null);
   const [connected, setConnected] = useState(false);
   const [lastEventTs, setLastEventTs] = useState<number>(lastTsRef.current);
   const [lastError, setLastError] = useState<string | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const reconnectNow = useCallback(() => {
     setReconnectNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.notifications.settings()
+      .then((settings) => {
+        if (!cancelled) quietHoursRef.current = settings.quiet_hours;
+      })
+      .catch(() => { /* fail open: treat as not quiet */ });
+    if (typeof window === "undefined") return () => { cancelled = true; };
+    // The Settings panel dispatches this after a successful save so the gate
+    // updates without a reload.
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<NotificationSettings | undefined>).detail;
+      if (detail && typeof detail === "object" && detail.quiet_hours) {
+        quietHoursRef.current = detail.quiet_hours;
+      }
+    };
+    window.addEventListener(NOTIFICATION_SETTINGS_CHANGED_EVENT, onChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(NOTIFICATION_SETTINGS_CHANGED_EVENT, onChanged);
+    };
   }, []);
 
   useEffect(() => {
@@ -134,7 +168,7 @@ export function useEventNotifications(options: Options) {
       };
       es.onmessage = (msg) => {
         backoff = 500;
-        routeStreamMessage(msg.data, lastTsRef, setLastEventTs, optsRef.current);
+        routeStreamMessage(msg.data, lastTsRef, setLastEventTs, optsRef.current, quietHoursRef);
       };
       es.onerror = () => {
         setConnected(false);
@@ -202,6 +236,7 @@ function routeStreamMessage(
   lastTsRef: { current: number },
   setLastEventTs: (ts: number) => void,
   options: Options,
+  quietHoursRef: { current: QuietHoursSettings | null },
 ) {
   let ev: StreamEvent;
   try { ev = JSON.parse(data) as StreamEvent; } catch { return; }
@@ -245,7 +280,7 @@ function routeStreamMessage(
   }
   // No-action checks refresh the activity row only: no toast, badge, or OS notification.
   if (!isNotifiableEvent(ev)) return;
-  handleEvent(ev, options);
+  handleEvent(ev, options, quietHoursRef);
 }
 
 function toastPageCapture(ev: ThreadMessageAdded, options: Options) {
@@ -321,7 +356,11 @@ function errorEnhancement(ev: NotifEvent, title: string): ErrorEnhancement | nul
   return null;
 }
 
-function handleEvent(ev: NotifEvent, options: Options) {
+function handleEvent(
+  ev: NotifEvent,
+  options: Options,
+  quietHoursRef: { current: QuietHoursSettings | null },
+) {
   if (!options.shouldNotify(ev)) return;
   const formatted = formatNotificationEvent(ev, options.resolveAgentName);
   if (!formatted) return;
@@ -345,6 +384,11 @@ function handleEvent(ev: NotifEvent, options: Options) {
       ...(enhanced.code !== undefined ? { code: enhanced.code } : {}),
     } : {}),
   });
+
+  // Universal quiet hours suppress the OS notification only; the toast above
+  // already drives the unread badge.
+  const quietHours = quietHoursRef.current;
+  if (quietHours && isQuietHours(quietHours, new Date())) return;
 
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   const icon = options.resolveAgentIcon?.(formatted.agentId) || "/icon-192.png";

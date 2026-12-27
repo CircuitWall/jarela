@@ -21,7 +21,7 @@ C4Container
       Container(voice, "Voice", "lib/voice", "Per-agent STT engines — Gemini multimodal, OpenRouter transcription, browser Web Speech API, or local Whisper tiny ONNX (ADR-0017, ADR-0131, ADR-0148) — and an explicit per-agent TTS engine (Gemini, OpenRouter, or device voices) behind one execution registry; hands-free pause/auto-end, a continuous conversation loop after spoken replies, sentence-by-sentence reading of a streaming reply, and tone directives that never reach the visible message")
       Container(imagegen, "Image Generation", "lib/tools/web", "generate_image dispatches to a backend registry — Google Gemini/Imagen or OpenRouter images — selected per call or by the global Tools default, with a curated + discovered model catalog (ADR-0149)")
       Container(mcp, "MCP Adapter", "@langchain/mcp-adapters", "Discovers & invokes external MCP tool servers")
-      Container(sched, "Scheduler", "cron-parser", "Runs scheduled tasks + polls event-driven watchers; persists in DB (ADR-0022, ADR-0025, ADR-0027, ADR-0144)")
+      Container(sched, "Scheduler", "cron-parser", "Runs scheduled tasks + polls event-driven watchers; persists in DB (ADR-0022, ADR-0025, ADR-0027, ADR-0144); retries failed runs (ADR-0155)")
       Container(bridges, "Bridges", "lib/bridges", "Channel transports (WhatsApp/Baileys, Jarela system events, webhook events with callback replies) routed to agents through explicit bridge routes")
       Container(registry, "Run Registry", "lib/agents/run-registry", "In-memory pub/sub of in-flight agent chunks; replay buffer for reattaching EventSource clients")
       Container(notifications, "App Event Bus", "lib/notifications/bus", "Replayable app notifications and transient run activity updates")
@@ -80,7 +80,7 @@ C4Container
     Rel(agents, notifications, "publish run activity lifecycle")
     Rel(routes, registry, "subscribe (GET SSE) / submit (POST 202)")
     Rel(routes, notifications, "subscribe / replay via GET SSE")
-    Rel(notifications, pushservice, "Web Push delivery to browser subscriptions (ADR-0154)")
+    Rel(notifications, pushservice, "Web Push delivery to browser subscriptions (ADR-0154; quiet-hours gated per ADR-0155)")
     Rel(routes, filestore, "POST /attachments/{images,files} + GET /files/[name]")
     Rel(routes, sched, "register / trigger")
     Rel(sched, agents, "run scheduled job")
@@ -140,12 +140,12 @@ and the boundaries new code should use.
 | `app/` | App Router screens and HTTP adapters; guard and validate requests before calling `lib/`. |
 | `components/`, `hooks/`, `contexts/` | Domain UI and browser state; consume API contracts rather than persistence internals. |
 | `api/` | Shared API client, response types, and request contracts. |
-| `lib/agents/` | Agent construction, turn execution, prompt preparation, validation, and run lifecycle. |
+| `lib/agents/` | Agent construction, turn execution, prompt preparation, validation, run lifecycle, and idle-dream follow-up proposals (ADR-0155). |
 | `lib/providers/` | Provider adapters, model routing, pacing, and vendor-specific SDK behavior. |
 | `lib/tools/`, `lib/mcp/` | Capability-aware tool registry and domains; MCP discovery and invocation. |
 | `lib/dependencies/` | Declaration, probing, and install plans for optional tool/integration dependencies (ADR-0121). |
 | `lib/stores/`, `lib/db/`, `lib/crypto/` | Persistent state, SQLite access, checkpoints, and encryption. |
-| `lib/scheduler/`, `lib/bridges/`, `lib/notifications/` | Background triggers, inbound transports, run updates, and alerts. |
+| `lib/scheduler/`, `lib/bridges/`, `lib/notifications/` | Background triggers, inbound transports, retryable scheduled runs, and quiet-hours-aware alerts. |
 | `packages/` | Separately scoped npm workspace packages. |
 
 **Dependency direction:** UI → API routes → runtime modules → registries,

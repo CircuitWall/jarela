@@ -194,6 +194,17 @@ describe("prompt registry coverage", () => {
     expect(response.text).toContain("a choice response does not approve any separate change");
   });
 
+  it("registers the light-dream follow-up prompt with time choice, quiet hours and an injection guard", () => {
+    const followUp = staticPrompts.find((entry) => entry.id === "agent.dream-follow-up")!;
+    expect(followUp.source).toBe("lib/agents/dream-follow-up.ts");
+    expect(followUp.text).toContain("Return ONLY JSON");
+    expect(followUp.text).toContain("Choose the time yourself");
+    expect(followUp.text).toContain('"quiet_hours":{"enabled":true,"start":"22:00","end":"08:00"}');
+    expect(followUp.text).toContain('"recent_active_hours":[9,14]');
+    expect(followUp.text).toContain("NO_REPLY");
+    expect(promptsAffectedBy([followUp.source]).staticPromptIds).toContain("agent.dream-follow-up");
+  });
+
   it("uses the same proposal tool for choices and approvals without claiming a choice executes changes", () => {
     for (const { id, prompt } of variants) {
       expect(prompt, id).toContain("ask_choice for questions");
@@ -405,6 +416,7 @@ describe("prompt registry coverage", () => {
       "lib/agents/retry-prompts.ts",
       "lib/agents/first-run-onboarding.ts",
       "lib/agents/prompt-eval/judge.ts",
+      "lib/agents/dream-follow-up.ts",
     ];
     for (const source of declaring) {
       expect(registered, `${source} declares a prompt but is not in prompt-registry.ts`).toContain(source);

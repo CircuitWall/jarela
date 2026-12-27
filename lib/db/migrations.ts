@@ -246,6 +246,18 @@ const SCHEMA_MIGRATIONS: readonly Migration[] = [{
     }
     db.exec("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_created ON push_subscriptions(created_at)");
   },
+}, {
+  // ADR-0155. Scheduled-task retries: consecutive failed attempts of the
+  // current occurrence. Guarded on schema state so fresh databases, 3.0
+  // fixtures, and marker-deleted re-runs converge without duplicating the
+  // column or resetting stored counts.
+  id: "3.18.0-scheduled-task-retry",
+  apply(db) {
+    const columns = db.prepare("SELECT name FROM pragma_table_info('scheduled_tasks')").all();
+    if (!columns.some((column) => column.name === "attempt_count")) {
+      db.exec("ALTER TABLE scheduled_tasks ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0");
+    }
+  },
 }];
 // Encryption commits as its own migration, separate from credential
 // reshaping below. Reshaping reads already-encrypted `memory_store` rows

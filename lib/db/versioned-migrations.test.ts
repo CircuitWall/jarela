@@ -46,7 +46,7 @@ describe("versioned database migrations", () => {
   it("initializes a fresh database and records the baseline", () => {
     const db = database();
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.17.0-push-subscriptions" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.17.0-push-subscriptions" }, { id: "3.18.0-scheduled-task-retry" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
     expect(db.prepare("SELECT last_seq FROM message_seq_allocator WHERE id=1").get()).toEqual({ last_seq: 0 });
     expect(db.prepare("SELECT * FROM agent_configs").all()).toEqual([]);
   });
@@ -69,9 +69,11 @@ describe("versioned database migrations", () => {
     }));
     // ADR-0141 evolves bridge_routes past the frozen 3.0 fixture; ADR-0151
     // adds bridge_batch_messages and its indexes; ADR-0154 adds
-    // push_subscriptions. All are asserted in the focused tests below.
+    // push_subscriptions; ADR-0155 adds scheduled_tasks.attempt_count. All are
+    // asserted in the focused tests below.
     const comparable = (rows: ReturnType<typeof schema>) => rows.filter(
       (row) => row.name !== "bridge_routes"
+        && row.name !== "scheduled_tasks"
         && row.tbl_name !== "bridge_batch_messages"
         && row.tbl_name !== "push_subscriptions",
     );
@@ -193,6 +195,48 @@ describe("versioned database migrations", () => {
     expect(snapshot().schema).toEqual(before.schema);
   });
 
+  it("adds scheduled-task attempt_count on fresh and 3.0 databases and stays idempotent", () => {
+    const column = (db: DatabaseSync) => db.prepare(
+      "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('scheduled_tasks') WHERE name='attempt_count'",
+    ).get();
+    const insert = (db: DatabaseSync, id: string) => db.prepare(
+      "INSERT INTO scheduled_tasks (id, agent_id, prompt, kind, schedule, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(id, "agent", "prompt", "once", "schedule", "next", "created", "updated");
+
+    const fresh = database();
+    runMigrations(fresh);
+    expect(column(fresh)).toEqual({ type: "INTEGER", notnull: 1, dflt_value: "0" });
+    insert(fresh, "fresh-task");
+    expect(fresh.prepare("SELECT attempt_count FROM scheduled_tasks WHERE id='fresh-task'").get())
+      .toEqual({ attempt_count: 0 });
+
+    const upgraded = database();
+    upgraded.exec(releaseSchema);
+    insert(upgraded, "legacy-task");
+    expect(column(upgraded)).toBeUndefined();
+    runMigrations(upgraded);
+    expect(column(upgraded)).toEqual({ type: "INTEGER", notnull: 1, dflt_value: "0" });
+    expect(upgraded.prepare("SELECT attempt_count FROM scheduled_tasks WHERE id='legacy-task'").get())
+      .toEqual({ attempt_count: 0 });
+
+    const snapshot = () => ({
+      migrations: upgraded.prepare("SELECT id, applied_at FROM jarela_migrations ORDER BY id").all(),
+      schema: upgraded.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name").all(),
+    });
+    const before = snapshot();
+    runMigrations(upgraded);
+    expect(snapshot()).toEqual(before);
+
+    // A removed completion marker re-runs the guard without re-altering the
+    // table or resetting stored attempt counts.
+    upgraded.prepare("UPDATE scheduled_tasks SET attempt_count=2 WHERE id='legacy-task'").run();
+    upgraded.prepare("DELETE FROM jarela_migrations WHERE id='3.18.0-scheduled-task-retry'").run();
+    runMigrations(upgraded);
+    expect(snapshot().schema).toEqual(before.schema);
+    expect(upgraded.prepare("SELECT attempt_count FROM scheduled_tasks WHERE id='legacy-task'").get())
+      .toEqual({ attempt_count: 2 });
+  });
+
   it("upgrades a 3.0 database with batching storage", () => {
     const db = database();
     db.exec(releaseSchema);
@@ -226,7 +270,7 @@ describe("versioned database migrations", () => {
     expect(prepare.mock.calls.filter(([sql]) => sql === "SELECT name FROM sqlite_schema WHERE type='index'")).toHaveLength(1);
     prepare.mockRestore();
     expect(db.prepare("SELECT thread_id, agent_id FROM threads").all()).toEqual([{ thread_id: "thread", agent_id: "agent" }]);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.17.0-push-subscriptions" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.17.0-push-subscriptions" }, { id: "3.18.0-scheduled-task-retry" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
   });
 
   it("backfills disabled_at from the last update and stays idempotent", () => {
@@ -375,7 +419,7 @@ describe("versioned database migrations", () => {
     spy.mockRestore();
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='threads'").get()).toBeUndefined();
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.17.0-push-subscriptions" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toEqual([{ id: "3.0.0-baseline" }, { id: "3.12.1-bridge-multi-route" }, { id: "3.16.0-bridge-route-batching" }, { id: "3.17.0-push-subscriptions" }, { id: "3.18.0-scheduled-task-retry" }, { id: "3.5.8-message-full-text" }, { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" }, { id: "3.8.2-document-index-lifecycle" }, { id: "3.8.3-agent-dreaming" }, { id: "3.8.4-openrouter-voice" }]);
   });
 
   it("runs deferred encrypted data migration once, after the key is available", () => {
@@ -385,9 +429,9 @@ describe("versioned database migrations", () => {
     db.prepare("INSERT INTO model_configs (name, provider, model_id, params, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run("old-model", "test", "model", JSON.stringify({ api_key: "test-key", temperature: 0.5 }), "date", "date");
     runMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations").all()).toHaveLength(10);
+    expect(db.prepare("SELECT id FROM jarela_migrations").all()).toHaveLength(11);
     runDeferredDataMigrations(db);
-    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toHaveLength(12);
+    expect(db.prepare("SELECT id FROM jarela_migrations ORDER BY id").all()).toHaveLength(13);
     const config = db.prepare("SELECT credential_id, params FROM model_configs WHERE name='old-model'").get();
     expect(config?.credential_id).toBe("model-test");
     expect(JSON.parse(decryptIfNeeded(String(config?.params)))).toEqual({ temperature: 0.5 });
@@ -441,6 +485,7 @@ describe("versioned database migrations", () => {
       { id: "3.12.1-bridge-multi-route" },
       { id: "3.16.0-bridge-route-batching" },
       { id: "3.17.0-push-subscriptions" },
+      { id: "3.18.0-scheduled-task-retry" },
       { id: "3.5.8-message-full-text" },
       { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },
@@ -473,6 +518,7 @@ describe("versioned database migrations", () => {
       { id: "3.12.1-bridge-multi-route" },
       { id: "3.16.0-bridge-route-batching" },
       { id: "3.17.0-push-subscriptions" },
+      { id: "3.18.0-scheduled-task-retry" },
       { id: "3.5.8-message-full-text" },
       { id: "3.7.1-voice-stt-engine" }, { id: "3.7.2-browser-voice" },
     { id: "3.8.2-document-index-lifecycle" },

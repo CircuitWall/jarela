@@ -39,7 +39,7 @@ schemas, or response envelopes from generic REST examples.
 
 | Concern | Files |
 | --- | --- |
-| Route modules | `app/api/v1/<resource>/route.ts`, `app/api/v1/<resource>/[id]/route.ts`; Web Push config/subscription routes in [push/route.ts](./v1/push/route.ts), [push/subscriptions/route.ts](./v1/push/subscriptions/route.ts), and [push/subscriptions/[id]/route.ts](./v1/push/subscriptions/[id]/route.ts) (UI-internal, ADR-0154) |
+| Route modules | `app/api/v1/<resource>/route.ts`, `app/api/v1/<resource>/[id]/route.ts`; Web Push config/subscription routes in [push/route.ts](./v1/push/route.ts), [push/subscriptions/route.ts](./v1/push/subscriptions/route.ts), and [push/subscriptions/[id]/route.ts](./v1/push/subscriptions/[id]/route.ts) (UI-internal, ADR-0154); universal quiet-hours preferences in [notifications/settings/route.ts](./v1/notifications/settings/route.ts) (UI-internal, ADR-0155; `GET` returns `NotificationSettings`, strict-partial `PATCH` validates against `api/notification-settings.ts` and persists through `setNotificationSettings`) |
 | Media model discovery | [voice/models/route.ts](./v1/voice/models/route.ts) (unified Gemini + OpenRouter STT/TTS capability catalog), [voice/openrouter/models/route.ts](./v1/voice/openrouter/models/route.ts) (provider-specific cached catalog), and [images/models/route.ts](./v1/images/models/route.ts) (curated Google + discovered OpenRouter image models) |
 | Model catalog | [providers/[provider]/models/route.ts](./v1/providers/[provider]/models/route.ts) (capabilities plus the optional display media profile; live facts authoritative, observed facts display-only) |
 | Response builders | [responses.ts](../../lib/api/responses.ts), [errors.ts](../../lib/api/errors.ts) |
@@ -54,6 +54,10 @@ Bridge route responses derive `batch_cap_tokens` in
 [route-support.ts](./v1/bridges/[id]/routes/route-support.ts); the live pending
 sender-batch summary is served by
 [batches/route.ts](./v1/bridges/[id]/batches/route.ts) (ADR-0151).
+
+Scheduled-task collection and item routes share [\_response.ts](./v1/scheduled-tasks/_response.ts)
+(`rowResponse`), which serializes `attempt_count`, `last_error`, and
+`last_run_at` so the Automations UI can show retry state (ADR-0155).
 
 ## Status, headers, and transport contract
 

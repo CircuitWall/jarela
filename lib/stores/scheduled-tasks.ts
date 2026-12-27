@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CronExpressionParser } from "cron-parser";
+import { withDbTransaction } from "@/lib/db/transaction";
 import { patchReaction, resolveReaction, type ReactionKind } from "./reaction-shared";
 import { queryAll, queryOne, runSql } from "./sql";
 import { errorMessage } from "@/lib/utils/error";
@@ -23,6 +24,7 @@ export interface ScheduledTaskRow {
   reaction_script_args: string | null; // JSON-encoded record
   created_at: string;
   updated_at: string;
+  attempt_count: number;   // consecutive failed attempts of the current occurrence
 }
 
 const now = () => new Date().toISOString();
@@ -66,8 +68,8 @@ export function createScheduledTask(input: CreateScheduledTaskInput): ScheduledT
   runSql(
     `INSERT INTO scheduled_tasks
      (id, agent_id, prompt, description, kind, schedule, next_run_at, last_run_at, last_error, enabled, silent,
-      reaction_kind, reaction_script, reaction_script_args, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 1, ?, ?, ?, ?, ?, ?)`,
+      reaction_kind, reaction_script, reaction_script_args, created_at, updated_at, attempt_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 1, ?, ?, ?, ?, ?, ?, 0)`,
     id, input.agent_id, prompt, input.description ?? null, input.kind, input.schedule, next, silent,
     reaction.kind, reaction.script, reaction.scriptArgs, t, t,
   );
@@ -134,7 +136,7 @@ export function updateScheduledTask(id: string, patch: UpdateScheduledTaskInput)
   runSql(
     `UPDATE scheduled_tasks SET
        agent_id=?, prompt=?, description=?, kind=?, schedule=?, next_run_at=?, enabled=?, silent=?, last_error=?,
-       reaction_kind=?, reaction_script=?, reaction_script_args=?, updated_at=?
+       reaction_kind=?, reaction_script=?, reaction_script_args=?, updated_at=?, attempt_count=0
      WHERE id=?`,
     patch.agent_id === undefined ? existing.agent_id : patch.agent_id, nextPrompt,
     patch.description === undefined ? existing.description : patch.description, nextKind, nextSchedule, nextRunAt,
@@ -155,13 +157,107 @@ export function markTaskRan(id: string, kind: ScheduleKind, schedule: string, er
   try {
     nextRun = computeNextRun(kind, schedule, new Date(t)).toISOString();
   } catch (e) {
-    runSql("UPDATE scheduled_tasks SET enabled=0, last_run_at=?, last_error=?, updated_at=? WHERE id=?",
+    runSql("UPDATE scheduled_tasks SET enabled=0, last_run_at=?, last_error=?, attempt_count=0, updated_at=? WHERE id=?",
       t, `Cron parse failed: ${errorMessage(e)}`, t, id);
     return;
   }
   const previousError = error === undefined && opts?.success !== true ? (getScheduledTask(id)?.last_error ?? null) : null;
-  runSql("UPDATE scheduled_tasks SET last_run_at=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?",
+  runSql("UPDATE scheduled_tasks SET last_run_at=?, last_error=?, next_run_at=?, attempt_count=0, updated_at=? WHERE id=?",
     t, error ?? previousError, nextRun, t, id);
+}
+
+export type TaskAttemptFailureResult = "retry_scheduled" | "exhausted";
+
+const RETRY_BASE_MS = 60_000;
+const RETRY_MAX_MS = 60 * 60_000;
+const ONCE_RETRY_HORIZON_MS = 24 * 60 * 60_000;
+const MAX_LAST_ERROR_LENGTH = 500;
+
+/** Backoff before the next attempt: 1 m, 2 m, 4 m, 8 m, 16 m, 32 m, then hourly. */
+function retryDelayMs(attempt: number): number {
+  return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempt - 1));
+}
+
+/**
+ * Retryable failure transition (ADR-0155): keeps the row, increments
+ * attempt_count, records last_error/last_run_at, and schedules a backed-off
+ * retry. A once row exhausts when the next retry would fall more than 24 h
+ * after its scheduled time (disabled, last_error kept); a cron row exhausts
+ * when the retry would reach its next regular slot (advances to that slot and
+ * resets attempt_count). Never deletes the row.
+ */
+export function markTaskAttemptFailed(
+  id: string,
+  kind: ScheduleKind,
+  schedule: string,
+  error: string,
+  at: Date = new Date(),
+): TaskAttemptFailureResult {
+  return withDbTransaction<TaskAttemptFailureResult>(() => {
+    const row = getScheduledTask(id);
+    if (!row) return "exhausted";
+    const attempt = row.attempt_count + 1;
+    const delay = retryDelayMs(attempt);
+    const t = at.toISOString();
+    const lastError = error.slice(0, MAX_LAST_ERROR_LENGTH);
+
+    if (kind === "once") {
+      const parsedSchedule = Date.parse(schedule);
+      const scheduledAt = Number.isNaN(parsedSchedule) ? Date.parse(row.next_run_at) : parsedSchedule;
+      const retryAt = at.getTime() + delay;
+      // Anchor the horizon at the earlier of the scheduled time and the failure
+      // so a future-dated row can never open a retry window past 24 h from now.
+      const horizonStart = Math.min(scheduledAt, at.getTime());
+      if (retryAt > horizonStart + ONCE_RETRY_HORIZON_MS) {
+        runSql(
+          "UPDATE scheduled_tasks SET enabled=0, attempt_count=?, last_error=?, last_run_at=?, updated_at=? WHERE id=?",
+          attempt, lastError, t, t, id,
+        );
+        return "exhausted";
+      }
+      runSql(
+        "UPDATE scheduled_tasks SET next_run_at=?, attempt_count=?, last_error=?, last_run_at=?, updated_at=? WHERE id=?",
+        new Date(retryAt).toISOString(), attempt, lastError, t, t, id,
+      );
+      return "retry_scheduled";
+    }
+
+    let nextSlot: Date;
+    try {
+      nextSlot = computeNextRun("cron", schedule, at);
+    } catch (e) {
+      runSql(
+        "UPDATE scheduled_tasks SET enabled=0, attempt_count=?, last_error=?, last_run_at=?, updated_at=? WHERE id=?",
+        attempt, `Cron parse failed: ${errorMessage(e)}`.slice(0, MAX_LAST_ERROR_LENGTH), t, t, id,
+      );
+      return "exhausted";
+    }
+    if (at.getTime() + delay >= nextSlot.getTime()) {
+      runSql(
+        "UPDATE scheduled_tasks SET next_run_at=?, attempt_count=0, last_error=?, last_run_at=?, updated_at=? WHERE id=?",
+        nextSlot.toISOString(), lastError, t, t, id,
+      );
+      return "exhausted";
+    }
+    runSql(
+      "UPDATE scheduled_tasks SET next_run_at=?, attempt_count=?, last_error=?, last_run_at=?, updated_at=? WHERE id=?",
+      new Date(at.getTime() + delay).toISOString(), attempt, lastError, t, t, id,
+    );
+    return "retry_scheduled";
+  });
+}
+
+/**
+ * Manual "Run now" failure (ADR-0155): record last_error/last_run_at without
+ * touching the schedule, enabled state, or attempt_count, so an interactive
+ * failure never pulls a future task forward or starts a retry loop.
+ */
+export function markTaskManualRunFailed(id: string, error: string, at: Date = new Date()): boolean {
+  const t = at.toISOString();
+  return runSql(
+    "UPDATE scheduled_tasks SET last_run_at=?, last_error=?, updated_at=? WHERE id=?",
+    t, error.slice(0, MAX_LAST_ERROR_LENGTH), t, id,
+  ) > 0;
 }
 
 export function markTasksDeferred(ids: string[], reason: string): number {

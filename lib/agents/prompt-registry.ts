@@ -23,6 +23,7 @@ import { RELEASE_DOCUMENTATION_GUIDANCE } from "@/lib/lifecycle/changesets";
 import { buildAdoptionPrompt } from "@/lib/stores/version-adoption";
 import { buildProposalResponseMessage } from "@/lib/proposals/response-message";
 import { buildAdvertisementMessages } from "@/lib/agents/advertisement-prompt";
+import { buildDreamFollowUpMessages } from "@/lib/agents/dream-follow-up";
 import { JUDGE_SYSTEM_PROMPT } from "@/lib/agents/prompt-eval/judge";
 
 export interface StaticPrompt {
@@ -92,6 +93,17 @@ function listConversationPrompts(): StaticPrompt[] {
       source: "lib/agents/compaction-pipeline.ts",
       purpose: "Compaction step 2 for an automation channel (scheduled_task shown); recap focuses on runs, outcomes and failures.",
       text: channelRecap,
+    },
+    {
+      id: "agent.dream-follow-up",
+      source: "lib/agents/dream-follow-up.ts",
+      purpose: "Light-dream follow-up proposal: strict JSON decision with a self-contained prompt and an agent-chosen absolute time outside quiet hours.",
+      text: renderMessages(buildDreamFollowUpMessages({
+        now: new Date("2026-10-09T10:00:00.000Z"),
+        transcript: sampleNewMessages,
+        quietHours: { enabled: true, start: "22:00", end: "08:00" },
+        activeHours: [9, 14],
+      })),
     },
   ];
 }

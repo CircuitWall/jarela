@@ -7,11 +7,11 @@ import {
   waitForAppReady,
 } from "./helpers";
 
-// Settings keeps the four everyday tabs. Full mode adds the advanced
+// Settings keeps the five everyday tabs. Full mode adds the advanced
 // destinations to the main navigation's Advanced group; each opens its panel
 // in the Settings surface without the everyday tab strip.
 
-const NORMAL_TABS = ["Credentials", "Models", "Appearance", "Logs"] as const;
+const NORMAL_TABS = ["Credentials", "Models", "Appearance", "Notifications", "Logs"] as const;
 const ADVANCED_ITEMS = [
   "Harnesses",
   "Privacy & security",
@@ -62,7 +62,7 @@ test.describe("Everyday Settings in Essential mode", () => {
     await waitForAppReady(page);
   });
 
-  test("Settings shows the four everyday tabs and no Advanced group", async ({ page }) => {
+  test("Settings shows the five everyday tabs and no Advanced group", async ({ page }) => {
     const { navigation, tabs } = await openSettings(page);
 
     await expect(tabs.getByRole("tab")).toHaveText([...NORMAL_TABS]);

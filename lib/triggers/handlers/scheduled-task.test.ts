@@ -15,6 +15,7 @@ const {
 const { scheduledTaskHandler, firingForTaskId } = await import("./scheduled-task");
 const { registerScript } = await import("@/lib/triggers/scripts");
 const { subscribe } = await import("@/lib/notifications/bus");
+const { getDb } = await import("@/lib/db");
 const { WEEKLY_PRICING_TASK_ID, WEEKLY_PRICING_TASK_PROMPT, LEGACY_WEEKLY_PRICING_TASK_PROMPT } = await import("@/lib/pricing/maintenance-task");
 
 registerScript("reaction.test", async () => ({ preview: "test" }));
@@ -112,11 +113,11 @@ describe("scheduledTaskHandler (ADR-0032)", () => {
     expect(after.last_run_at).not.toBeNull();
   });
 
-  it("markFired preserves the last failure across skipped/cancelled runs", () => {
+  it("markFired clears last_error on terminal success and preserves it on user cancellation", () => {
     const t = createScheduledTask({
       agent_id: "a",
       kind: "cron",
-      schedule: "0 * * * *",
+      schedule: "0 3 1 1 *",
       reaction_kind: "script",
       reaction_script: "reaction.test",
     });
@@ -124,15 +125,183 @@ describe("scheduledTaskHandler (ADR-0032)", () => {
 
     scheduledTaskHandler.markFired(firing, { status: "error", preview: "", threadId: "", error: "Synthetic failure" });
     expect(getScheduledTask(t.id)?.last_error).toBe("Synthetic failure");
+    expect(getScheduledTask(t.id)?.attempt_count).toBe(1);
 
-    scheduledTaskHandler.markFired(firing, { status: "skipped", preview: "", threadId: "" });
+    scheduledTaskHandler.markFired(firing, { status: "cancelled", preview: "", threadId: "", cancelActor: "user" });
     expect(getScheduledTask(t.id)?.last_error).toBe("Synthetic failure");
-
-    scheduledTaskHandler.markFired(firing, { status: "cancelled", preview: "", threadId: "" });
-    expect(getScheduledTask(t.id)?.last_error).toBe("Synthetic failure");
+    expect(getScheduledTask(t.id)?.attempt_count).toBe(0);
 
     scheduledTaskHandler.markFired(firing, { status: "done", preview: "", threadId: "" });
     expect(getScheduledTask(t.id)?.last_error).toBeNull();
+
+    scheduledTaskHandler.markFired(firing, { status: "skipped", preview: "", threadId: "" });
+    expect(getScheduledTask(t.id)?.last_error).toBeNull();
+  });
+
+  it("markFired retries a failed one-shot task instead of deleting it", () => {
+    const scheduledAt = new Date(Date.now() - 60_000).toISOString();
+    const t = createScheduledTask({
+      agent_id: "a",
+      prompt: "do the thing",
+      kind: "once",
+      schedule: scheduledAt,
+    });
+    const firing = firingForTaskId(t.id)!;
+    const before = Date.now();
+    scheduledTaskHandler.markFired(firing, { status: "error", preview: "", threadId: "", error: "LLM unavailable" });
+
+    const after = getScheduledTask(t.id)!;
+    expect(after).not.toBeNull();
+    expect(after.attempt_count).toBe(1);
+    expect(after.last_error).toBe("LLM unavailable");
+    expect(after.last_run_at).not.toBeNull();
+    expect(Date.parse(after.next_run_at)).toBeGreaterThanOrEqual(before + 60_000 - 100);
+    expect(Date.parse(after.next_run_at)).toBeLessThan(before + 120_000);
+  });
+
+  it("markFired retries a cron failure without advancing to the regular slot, then resets on success", () => {
+    const t = createScheduledTask({
+      agent_id: "a",
+      kind: "cron",
+      schedule: "0 3 1 1 *",
+      reaction_kind: "script",
+      reaction_script: "reaction.test",
+    });
+    const firing = firingForTaskId(t.id)!;
+    const regularNext = Date.parse(getScheduledTask(t.id)!.next_run_at);
+    const before = Date.now();
+    scheduledTaskHandler.markFired(firing, { status: "error", preview: "", threadId: "", error: "LLM unavailable" });
+
+    const retrying = getScheduledTask(t.id)!;
+    expect(retrying.attempt_count).toBe(1);
+    expect(retrying.last_error).toBe("LLM unavailable");
+    expect(Date.parse(retrying.next_run_at)).toBeLessThan(regularNext);
+    expect(Date.parse(retrying.next_run_at)).toBeLessThan(before + 120_000);
+
+    const retryFiring = firingForTaskId(t.id)!;
+    scheduledTaskHandler.markFired(retryFiring, { status: "done", preview: "ok", threadId: "" });
+    const done = getScheduledTask(t.id)!;
+    expect(done.attempt_count).toBe(0);
+    expect(done.last_error).toBeNull();
+    expect(Date.parse(done.next_run_at)).toBeGreaterThanOrEqual(regularNext - 1000);
+  });
+
+  it("markFired retries system cancellations and expires queue-expired runs", () => {
+    for (const outcome of [
+      { status: "cancelled" as const, preview: "", threadId: "", cancelActor: "system" as const, cancelDetail: "the app shut down" },
+      { status: "expired" as const, preview: "", threadId: "" },
+    ]) {
+      const t = createScheduledTask({
+        agent_id: "a",
+        prompt: "ping",
+        kind: "once",
+        schedule: new Date(Date.now() - 60_000).toISOString(),
+      });
+      scheduledTaskHandler.markFired(firingForTaskId(t.id)!, outcome);
+      const row = getScheduledTask(t.id)!;
+      expect(row, outcome.status).not.toBeNull();
+      expect(row.attempt_count).toBe(1);
+      expect(row.last_error).toBeTruthy();
+    }
+  });
+
+  it("markFired disables a once task once the 24h retry window is exhausted", () => {
+    const t = createScheduledTask({
+      agent_id: "a",
+      prompt: "late",
+      kind: "once",
+      schedule: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+    });
+    scheduledTaskHandler.markFired(firingForTaskId(t.id)!, {
+      status: "error", preview: "", threadId: "", error: "LLM unavailable",
+    });
+    const row = getScheduledTask(t.id)!;
+    expect(row.enabled).toBe(0);
+    expect(row.last_error).toBe("LLM unavailable");
+    expect(row.attempt_count).toBe(1);
+  });
+
+  it("markFired publishes when retries are exhausted", () => {
+    const t = createScheduledTask({
+      agent_id: "a",
+      prompt: "late",
+      kind: "once",
+      schedule: new Date(Date.now() - 23.5 * 60 * 60_000).toISOString(),
+    });
+    getDb().prepare("UPDATE scheduled_tasks SET attempt_count=6 WHERE id=?").run(t.id);
+    const events: unknown[] = [];
+    const unsub = subscribe((evt) => { events.push(evt); });
+    try {
+      scheduledTaskHandler.markFired(firingForTaskId(t.id)!, {
+        status: "error", preview: "", threadId: "", error: "LLM unavailable",
+      });
+    } finally { unsub(); }
+    expect(getScheduledTask(t.id)?.enabled).toBe(0);
+    expect(events.filter((evt) => (evt as { type?: string }).type === "task_completed")).toHaveLength(1);
+  });
+
+  it("keeps a manual run-now failure off the retry schedule", () => {
+    const future = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    for (const task of [
+      createScheduledTask({ agent_id: "a", prompt: "future once", kind: "once", schedule: future }),
+      createScheduledTask({ agent_id: "a", kind: "cron", schedule: "0 3 1 1 *", reaction_kind: "script", reaction_script: "reaction.test" }),
+    ]) {
+      const firing = firingForTaskId(task.id)!;
+      const manual = { ...firing, meta: { ...(firing.meta ?? {}), queueLane: "interactive" } };
+      scheduledTaskHandler.markFired(manual, { status: "error", preview: "", threadId: "", error: "LLM unavailable" });
+      const after = getScheduledTask(task.id)!;
+      expect(after).not.toBeNull();
+      expect(after.enabled).toBe(1);
+      expect(after.attempt_count).toBe(0);
+      expect(after.last_error).toBe("LLM unavailable");
+      expect(after.next_run_at).toBe(task.next_run_at);
+    }
+  });
+
+  it("markFired publishes only the first failure and exhaustion for intermediate retries", () => {
+    const t = createScheduledTask({
+      agent_id: "a",
+      prompt: "ping",
+      kind: "once",
+      schedule: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const events: unknown[] = [];
+    const unsub = subscribe((evt) => { events.push(evt); });
+    try {
+      scheduledTaskHandler.markFired(firingForTaskId(t.id)!, { status: "error", preview: "", threadId: "", error: "down" });
+      scheduledTaskHandler.markFired(firingForTaskId(t.id)!, { status: "error", preview: "", threadId: "", error: "still down" });
+      scheduledTaskHandler.markFired(firingForTaskId(t.id)!, { status: "error", preview: "", threadId: "", error: "exhausted attempt" });
+    } finally { unsub(); }
+    expect(getScheduledTask(t.id)?.attempt_count).toBe(3);
+    expect(events.filter((evt) => (evt as { type?: string }).type === "task_completed")).toHaveLength(1);
+  });
+
+  it("emits overdue once and cron firings with a future cron expiry after downtime", async () => {
+    const once = createScheduledTask({
+      agent_id: "a",
+      prompt: "overdue once",
+      kind: "once",
+      schedule: new Date(Date.now() - 5 * 60 * 60_000).toISOString(),
+    });
+    const pastNext = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+    const cron = createScheduledTask({
+      agent_id: "a",
+      prompt: "overdue cron",
+      kind: "cron",
+      schedule: "*/5 * * * *",
+    });
+    getDb().prepare("UPDATE scheduled_tasks SET next_run_at=? WHERE id=?").run(pastNext, cron.id);
+
+    const due = await scheduledTaskHandler.getDueFirings(new Date());
+    const dueIds = due.map((firing) => firing.id);
+    expect(dueIds).toContain(once.id);
+    expect(dueIds).toContain(cron.id);
+
+    const onceFiring = firingForTaskId(once.id)!;
+    expect(onceFiring.meta?.expiresAt).toBeUndefined();
+    const cronFiring = firingForTaskId(cron.id)!;
+    expect(typeof cronFiring.meta?.expiresAt).toBe("number");
+    expect(cronFiring.meta?.expiresAt as number).toBeGreaterThan(Date.now());
   });
 
   it("markFired deletes one-shot tasks after firing (script mode)", () => {

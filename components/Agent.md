@@ -52,7 +52,9 @@ Canonical: [useDocumentsPanel.ts](./documents/useDocumentsPanel.ts) +
 [useRuntimeEnvSettings.ts](./env/useRuntimeEnvSettings.ts) +
 [EnvVarsPanel.tsx](./env/EnvVarsPanel.tsx);
 [useModelEditorForm.ts](./models/model-editor/useModelEditorForm.ts) +
-[ModelEditor.tsx](./models/ModelEditor.tsx).
+[ModelEditor.tsx](./models/ModelEditor.tsx);
+[useNotificationSettings.ts](./settings/useNotificationSettings.ts) +
+[NotificationSettingsPanel.tsx](./settings/NotificationSettingsPanel.tsx).
 
 ### 3. API client with visible failure feedback
 
@@ -305,8 +307,8 @@ Common mappings:
 | [agents/](./agents/), [models/](./models/), [tools/](./tools/) | Configuration panels and editors; [tools/ImageModelSetting.tsx](./tools/ImageModelSetting.tsx) selects the global image backend/model from the capability catalog and saves the pair through the typed env client; [models/model-editor/TuningFields.tsx](./models/model-editor/TuningFields.tsx) edits workload tags (capability/speed tags stay automatic) |
 | [dashboard/](./dashboard/), [documents/](./documents/), [memory/](./memory/) | Domain panels and data controllers |
 | [credentials/](./credentials/), [integrations/](./integrations/), [mcp/](./mcp/) | Credential and integration surfaces |
-| [skills/](./skills/), [proposals/](./proposals/), [scheduled-tasks/](./scheduled-tasks/), [triggers/](./triggers/) | Workflow and automation surfaces |
-| [setup/](./setup/), [profile/](./profile/), [settings/](./settings/), [env/](./env/) | Onboarding and settings; [SettingsPanel.tsx](./settings/SettingsPanel.tsx) renders the four everyday tabs, while Full mode exposes [settings-subs.ts](./settings/settings-subs.ts) advanced destinations in the main navigation's Advanced group and routes them to the same panel. Validation: [SettingsPanel.test.tsx](./settings/SettingsPanel.test.tsx), [MenuPanel.test.tsx](./layout/MenuPanel.test.tsx), and [settings-tiers.spec.ts](../tests/e2e/settings-tiers.spec.ts) |
+| [skills/](./skills/), [proposals/](./proposals/), [scheduled-tasks/](./scheduled-tasks/), [triggers/](./triggers/) | Workflow and automation surfaces; [ScheduledTasksPanel.tsx](./scheduled-tasks/ScheduledTasksPanel.tsx) task cards surface retry state (`attempt_count` / `last_error`) from the scheduled-task API |
+| [setup/](./setup/), [profile/](./profile/), [settings/](./settings/), [env/](./env/) | Onboarding and settings; [SettingsPanel.tsx](./settings/SettingsPanel.tsx) renders the everyday tabs (including the Notifications universal quiet-hours editor [NotificationSettingsPanel.tsx](./settings/NotificationSettingsPanel.tsx)), while Full mode exposes [settings-subs.ts](./settings/settings-subs.ts) advanced destinations in the main navigation's Advanced group and routes them to the same panel. Validation: [SettingsPanel.test.tsx](./settings/SettingsPanel.test.tsx), [MenuPanel.test.tsx](./layout/MenuPanel.test.tsx), and [settings-tiers.spec.ts](../tests/e2e/settings-tiers.spec.ts) |
 | [harness/](./harness/), [bridges/](./bridges/), [logs/](./logs/) | Runtime and integration surfaces; the bridges panel and editor share connection state through [StatusPill.tsx](./bridges/StatusPill.tsx) |
 
 Naming: PascalCase `.tsx` for components, lowercase modules for helpers,

@@ -888,6 +888,8 @@ export interface ScheduledTask extends AutomationJob {
   description: string | null;
   kind: "once" | "cron";
   schedule: string;            // ISO timestamp for "once", cron expr for "cron"
+  /** Consecutive failed attempts of the current occurrence; 0 when healthy. */
+  attempt_count: number;
 }
 
 export interface Watcher extends AutomationJob {

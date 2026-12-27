@@ -26,6 +26,7 @@ import { applyMemoryMaintenance, auditMemory, memoryFingerprint, type MemoryAudi
 import { MEMORY_FACTS_NAMESPACE } from "@/lib/memory/contract";
 import { isStructuredMemoryActive, parseStructuredMemory, StructuredMemoryInputSchema } from "@/lib/memory/record";
 import { parseJsonObject } from "@/lib/agents/compaction-pipeline";
+import { proposeDreamFollowUp, type DreamFollowUpResult } from "@/lib/agents/dream-follow-up";
 import { reembedStaleVectors } from "@/lib/embeddings";
 import {
   getDocumentIndexMaintenanceStatus, reclaimIndexSpace, rewriteLegacyDocumentEmbeddings,
@@ -52,6 +53,11 @@ const WEEKLY_REVIEW_MAX_TOKENS = 800;
 const MERGE_MAX_OUTPUT_TOKENS = 700;
 const MERGE_CALL_TIMEOUT_MS = 45_000;
 const DEEP_BUDGET_WINDOW_MS = 7 * 24 * 60 * 60_000;
+const FOLLOW_UP_TRANSCRIPT_MESSAGES = 30;
+const FOLLOW_UP_TRANSCRIPT_MAX_CHARS = 12_000;
+const FOLLOW_UP_ACTIVE_HOURS_LIMIT = 8;
+const FOLLOW_UP_MAX_OUTPUT_TOKENS = 800;
+const FOLLOW_UP_CALL_TIMEOUT_MS = 20_000;
 
 const MergeDecisionSchema = z.object({
   merge: z.boolean(),
@@ -282,6 +288,80 @@ interface LightOutcome extends FinishDreamRunInput {
   boundarySeq: number | null;
 }
 
+/** Bounded recent foreground excerpt for the follow-up planner, newest lines kept. */
+function buildFollowUpTranscript(rows: readonly MessageRow[]): string {
+  const lines = rows
+    .filter((row) => row.role === "user" || row.role === "assistant")
+    .map((row) => {
+      const text = transcriptText(row.content);
+      if (!text.trim()) return null;
+      return `[${row.created_at}] ${row.role === "user" ? "User" : "Assistant"}: ${text}`;
+    })
+    .filter((line): line is string => line !== null);
+  const kept: string[] = [];
+  let total = 0;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    const added = line.length + (kept.length > 0 ? 1 : 0);
+    if (total + added > FOLLOW_UP_TRANSCRIPT_MAX_CHARS) {
+      if (kept.length === 0) kept.unshift(line.slice(line.length - FOLLOW_UP_TRANSCRIPT_MAX_CHARS));
+      break;
+    }
+    kept.unshift(line);
+    total += added;
+  }
+  return kept.join("\n");
+}
+
+/** Most active local hours from recent foreground user rows (count desc, then hour asc). */
+function deriveFollowUpActiveHours(rows: readonly MessageRow[]): number[] {
+  const counts = new Map<number, number>();
+  for (const row of rows) {
+    if (row.role !== "user") continue;
+    const ms = Date.parse(row.created_at);
+    if (!Number.isFinite(ms)) continue;
+    const hour = new Date(ms).getHours();
+    counts.set(hour, (counts.get(hour) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((left, right) => right[1] - left[1] || left[0] - right[0])
+    .slice(0, FOLLOW_UP_ACTIVE_HOURS_LIMIT)
+    .map(([hour]) => hour);
+}
+
+function followUpSkip(status: "provider_error", error?: string): DreamFollowUpResult {
+  return {
+    status,
+    ...(error !== undefined ? { error } : {}),
+    estimated_input_tokens: 0,
+    estimated_output_tokens: 0,
+  };
+}
+
+/** Post-compaction follow-up proposal; never fails the dream (ADR-0155 section 2). */
+async function runLightDreamFollowUp(candidate: LightDreamCandidate): Promise<DreamFollowUpResult> {
+  const { agent, thread } = candidate;
+  try {
+    const cfg = resolveRunnableModelConfig(agent.model_config_name);
+    if (!cfg?.provider || !cfg.model_id) {
+      return followUpSkip("provider_error", "No runnable model configured for follow-up proposal");
+    }
+    const rows = getRecentMessagesWindow(thread.thread_id, FOLLOW_UP_TRANSCRIPT_MESSAGES, undefined, "foreground");
+    const transcript = buildFollowUpTranscript(rows);
+    const activeHours = deriveFollowUpActiveHours(rows);
+    const deadline = Date.now() + FOLLOW_UP_CALL_TIMEOUT_MS;
+    return await proposeDreamFollowUp({
+      agentId: agent.id,
+      now: new Date(),
+      transcript,
+      activeHours: activeHours.length > 0 ? activeHours : undefined,
+      chat: (system, user) => chatText(cfg, system, user, FOLLOW_UP_MAX_OUTPUT_TOKENS, FOLLOW_UP_CALL_TIMEOUT_MS, deadline),
+    });
+  } catch (err) {
+    return followUpSkip("provider_error", errorMessage(err));
+  }
+}
+
 async function executeLightDream(candidate: LightDreamCandidate): Promise<LightOutcome> {
   const { thread, boundarySeq } = candidate;
   const basePin = getThread(thread.thread_id)?.hot_since_seq ?? null;
@@ -305,19 +385,22 @@ async function executeLightDream(candidate: LightDreamCandidate): Promise<LightO
     }
     throw new Error("The compaction produced no warm summary");
   }
+  const followUp = await runLightDreamFollowUp(candidate);
+  const followUpClause = followUp.status === "created" ? ` Follow-up scheduled for ${followUp.fire_at}.` : "";
   return {
     status: "completed",
     boundarySeq: committed.boundarySeq,
     summary: `Compacted ${committed.sourceMessages.toLocaleString()} message${committed.sourceMessages === 1 ? "" : "s"} `
-      + `into warm context (boundary seq ${committed.boundarySeq}).`,
+      + `into warm context (boundary seq ${committed.boundarySeq}).${followUpClause}`,
     stats: {
       source_messages: committed.sourceMessages,
       source_chars: committed.sourceChars,
       boundary_seq: committed.boundarySeq,
       channels: committed.channels.map((channel) => ({ channel: channel.channel, source_messages: channel.sourceMessages })),
+      follow_up: followUp,
     },
-    estimated_input_tokens: Math.ceil(committed.sourceChars / 4),
-    estimated_output_tokens: Math.ceil(committed.summary.length / 4),
+    estimated_input_tokens: Math.ceil(committed.sourceChars / 4) + followUp.estimated_input_tokens,
+    estimated_output_tokens: Math.ceil(committed.summary.length / 4) + followUp.estimated_output_tokens,
   };
 }
 

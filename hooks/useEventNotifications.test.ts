@@ -8,7 +8,12 @@ import { DEFAULT_ERROR_SUMMARY } from "@/api/error-presentation";
 
 const pushToastMock = vi.fn();
 const showSystemNotificationMock = vi.fn();
+const notificationSettingsMock = vi.fn();
 const eventSources: FakeEventSource[] = [];
+
+const NOT_QUIET_SETTINGS = {
+  quiet_hours: { enabled: false, start: "22:00", end: "08:00" },
+};
 
 vi.mock("@/lib/ui/toasts", () => ({
   pushToast: (...args: unknown[]) => pushToastMock(...args),
@@ -16,6 +21,15 @@ vi.mock("@/lib/ui/toasts", () => ({
 
 vi.mock("@/hooks/useSystemNotify", () => ({
   showSystemNotification: (...args: unknown[]) => showSystemNotificationMock(...args),
+}));
+
+vi.mock("@/api/client", () => ({
+  api: {
+    notifications: {
+      settings: (...args: unknown[]) => notificationSettingsMock(...args),
+      updateSettings: vi.fn(),
+    },
+  },
 }));
 
 class FakeEventSource {
@@ -35,10 +49,14 @@ beforeEach(() => {
   pushToastMock.mockReset();
   showSystemNotificationMock.mockReset();
   showSystemNotificationMock.mockResolvedValue(true);
+  notificationSettingsMock.mockReset();
+  // Non-quiet by default so existing tests stay independent of the wall clock.
+  notificationSettingsMock.mockResolvedValue(NOT_QUIET_SETTINGS);
   window.localStorage.clear();
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -523,5 +541,140 @@ describe("useEventNotifications routing", () => {
     });
     expect(focused).toHaveLength(1);
     window.removeEventListener("jarela:focus-agent", onFocus);
+  });
+});
+
+describe("useEventNotifications quiet hours", () => {
+  class GrantedNotification {
+    static permission = "granted" as NotificationPermission;
+  }
+
+  async function renderWithSettings(quietHours: { enabled: boolean; start: string; end: string }) {
+    notificationSettingsMock.mockResolvedValue({ quiet_hours: quietHours });
+    const utils = renderHook(() => useEventNotifications({
+      shouldNotify: () => true,
+      resolveAgentName: () => "Agent",
+    }));
+    // Flush the mounted settings fetch before dispatching events.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    return utils;
+  }
+
+  function dispatchRunCompleted(ts: number) {
+    act(() => {
+      eventSources[0]?.onmessage?.(new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "run_completed",
+          thread_id: "t1",
+          agent_id: "a1",
+          status: "done",
+          preview: "Ready",
+          ts,
+        }),
+      }));
+    });
+  }
+
+  it("suppresses OS notifications during quiet hours but keeps the in-app toast", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 15, 23, 0));
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("Notification", GrantedNotification);
+
+    const { unmount } = await renderWithSettings({ enabled: true, start: "22:00", end: "08:00" });
+    dispatchRunCompleted(1000);
+
+    expect(pushToastMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Agent replied",
+      body: "Ready",
+    }));
+    expect(showSystemNotificationMock).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("shows the OS notification outside quiet hours", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 15, 12, 0));
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("Notification", GrantedNotification);
+
+    const { unmount } = await renderWithSettings({ enabled: true, start: "22:00", end: "08:00" });
+    dispatchRunCompleted(1000);
+
+    expect(pushToastMock).toHaveBeenCalledTimes(1);
+    expect(showSystemNotificationMock).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("applies a saved settings change dispatched by the Settings panel", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 15, 23, 0));
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("Notification", GrantedNotification);
+
+    const { unmount } = await renderWithSettings({ enabled: false, start: "22:00", end: "08:00" });
+    act(() => {
+      window.dispatchEvent(new CustomEvent("jarela:notification-settings-changed", {
+        detail: { quiet_hours: { enabled: true, start: "22:00", end: "08:00" } },
+      }));
+    });
+    dispatchRunCompleted(1000);
+
+    expect(pushToastMock).toHaveBeenCalledTimes(1);
+    expect(showSystemNotificationMock).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("fails open when notification settings cannot be loaded", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 15, 23, 0));
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("Notification", GrantedNotification);
+    notificationSettingsMock.mockRejectedValue(new Error("settings unavailable"));
+
+    renderHook(() => useEventNotifications({
+      shouldNotify: () => true,
+      resolveAgentName: () => "Agent",
+    }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    dispatchRunCompleted(1000);
+
+    expect(pushToastMock).toHaveBeenCalledTimes(1);
+    expect(showSystemNotificationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats notifications as not quiet until settings resolve", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 15, 23, 0));
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("Notification", GrantedNotification);
+    let resolveSettings!: (value: unknown) => void;
+    notificationSettingsMock.mockReturnValue(new Promise((resolve) => {
+      resolveSettings = resolve;
+    }));
+
+    renderHook(() => useEventNotifications({
+      shouldNotify: () => true,
+      resolveAgentName: () => "Agent",
+    }));
+    dispatchRunCompleted(1000);
+    expect(showSystemNotificationMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSettings({ quiet_hours: { enabled: true, start: "22:00", end: "08:00" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    pushToastMock.mockClear();
+    showSystemNotificationMock.mockClear();
+    dispatchRunCompleted(1001);
+    expect(pushToastMock).toHaveBeenCalledTimes(1);
+    expect(showSystemNotificationMock).not.toHaveBeenCalled();
   });
 });

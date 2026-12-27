@@ -1,7 +1,7 @@
 "use client";
 import { Button } from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Notice";
-import { ChevronRight, Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck, Wrench } from "lucide-react";
+import { Bell, ChevronRight, Cpu, Globe, Key, Palette, ScrollText, ServerCog, ShieldCheck, Wrench } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 import { api } from "@/api/client";
 import { useAppContext } from "@/contexts/AppContext";
@@ -12,6 +12,7 @@ import { HarnessPanel } from "@/components/harness/HarnessPanel";
 import { LogsPanel } from "@/components/logs/LogsPanel";
 import { EnvVarsPanel } from "@/components/env/EnvVarsPanel";
 import { AppearancePanel } from "./AppearancePanel";
+import { NotificationSettingsPanel } from "./NotificationSettingsPanel";
 import { ArtifactLifecyclePanel } from "./ArtifactLifecyclePanel";
 import { SecurityPanel } from "@/components/profile/SecurityPanel";
 import { RedactionPanel } from "@/components/profile/RedactionPanel";
@@ -34,6 +35,7 @@ const NORMAL_PANELS: Record<NormalSettingsSubId, ComponentType> = {
   credentials: CredentialsListPanel,
   models: ModelsPanel,
   appearance: AppearancePanel,
+  notifications: NotificationSettingsPanel,
   logs: LogsPanel,
 };
 
@@ -48,6 +50,7 @@ const NORMAL_ICONS: Record<NormalSettingsSubId, ReactNode> = {
   credentials: <Key size={13} />,
   models: <Cpu size={13} />,
   appearance: <Palette size={13} />,
+  notifications: <Bell size={13} />,
   logs: <ScrollText size={13} />,
 };
 
