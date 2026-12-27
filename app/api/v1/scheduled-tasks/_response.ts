@@ -13,6 +13,7 @@ export function rowResponse(r: ScheduledTaskRow) {
     next_run_at: r.next_run_at,
     last_run_at: r.last_run_at,
     last_error: r.last_error,
+    attempt_count: r.attempt_count,
     enabled: r.enabled === 1,
     silent: r.silent === 1,
     reaction_kind: r.reaction_kind,

@@ -119,6 +119,17 @@ const TASK_ACTIONS: Array<{ key: CardAction; icon: typeof Power; hover: string; 
   { key: "cancel", icon: Trash2, hover: "hover:text-rose-700 dark:hover:text-rose-400", spinner: "text-rose-600 dark:text-rose-400" },
 ];
 
+// Retry/last-error summary for the task card meta; null when the task is healthy.
+function retryMeta(task: ScheduledTask): string | null {
+  const lastError = task.last_error?.trim() ?? "";
+  if (task.attempt_count <= 0 && !lastError) return null;
+  const willRetry = task.enabled !== false
+    && task.attempt_count > 0
+    && Date.parse(task.next_run_at) > Date.now();
+  const label = willRetry ? `retrying (${task.attempt_count})` : "last error";
+  return lastError ? `${label}: ${clip(lastError, 60)}` : label;
+}
+
 function TaskCard({
   task, agent, agents, models, onCancel, onRunNow, onChanged,
 }: {
@@ -134,6 +145,7 @@ function TaskCard({
   const [editing, setEditing] = useState(false);
   const isCron = task.kind === "cron";
   const overdue = isOverdue(task);
+  const retry = retryMeta(task);
   const humanized = isCron ? humanizeCron(task.schedule) : null;
   const modelStatus = task.reaction_kind === "agent_prompt" ? agentModelStatus(agent ?? null, models) : null;
 
@@ -174,6 +186,11 @@ function TaskCard({
             <span key="next" className={overdue ? "text-amber-700 dark:text-amber-400" : ""}>
               {overdue ? "overdue" : `next: ${formatRelative(task.next_run_at, { collapseSeconds: true })}`}
             </span>,
+            retry && (
+              <span key="retry" className="text-amber-700 dark:text-amber-400" title={task.last_error || undefined}>
+                {retry}
+              </span>
+            ),
             ...cardStatusItems(agent, modelStatus, task.silent, "Silent mode"),
           ]} />
         </div>

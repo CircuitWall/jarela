@@ -1,8 +1,10 @@
 import { generateVAPIDKeys, sendNotification } from "web-push";
 import { formatNotificationEvent, isNotifiableEvent } from "@/api/notification-format";
+import { isQuietHours } from "@/api/notification-settings";
 import { getAppName } from "@/lib/env/app-config";
 import { subscribe, type AppEvent, type NotificationEvent } from "./bus";
 import { getAgentConfig, type AgentConfigRow } from "@/lib/stores/agent-configs";
+import { getNotificationSettings } from "@/lib/stores/app-settings";
 import {
   deletePushSubscription,
   listPushSubscriptions,
@@ -73,6 +75,20 @@ function isPushableEvent(event: NotificationEvent): event is PushableEvent {
     event.type === "task_completed" ||
     event.type === "bridge_message_received"
   );
+}
+
+// Quiet hours are an app-wide contact preference (ADR-0155 section 4), applied
+// uniformly to every pushable event. A settings read failure fails open so a
+// storage error never silently drops notifications.
+function quietHoursActive(now: Date = new Date()): boolean {
+  try {
+    return isQuietHours(getNotificationSettings().quiet_hours, now);
+  } catch (error) {
+    console.warn(
+      `[push] notification settings unavailable; quiet hours ignored error=${errorNameOf(error)}`,
+    );
+    return false;
+  }
 }
 
 function ensureVapidKeys(): PushVapidKeys {
@@ -205,6 +221,7 @@ export async function pushEventToSubscribers(event: NotificationEvent): Promise<
   const summary: PushDeliverySummary = { sent: 0, removed: 0, failed: 0 };
   try {
     if (!isPushableEvent(event) || !isNotifiableEvent(event)) return skippedSummary();
+    if (quietHoursActive()) return skippedSummary();
     const subscriptions = listPushSubscriptions();
     if (subscriptions.length === 0) return skippedSummary();
 

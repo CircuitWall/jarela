@@ -99,6 +99,7 @@ test("Settings keeps the everyday tabs and Full mode lists advanced destinations
     "Credentials",
     "Models",
     "Appearance",
+    "Notifications",
     "Logs",
   ]);
 

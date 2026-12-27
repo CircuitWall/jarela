@@ -56,7 +56,8 @@ const {
 } = await import("@/lib/stores/threads");
 const { getAgentConfig, upsertAgentConfig } = await import("@/lib/stores/agent-configs");
 const store = await import("@/lib/stores/agent-dreams");
-const { getDreamingSettings, setDreamingSettings } = await import("@/lib/stores/app-settings");
+const { getDreamingSettings, setDreamingSettings, setNotificationSettings } = await import("@/lib/stores/app-settings");
+const { listScheduledTasks } = await import("@/lib/stores/scheduled-tasks");
 const { getStoredMemoryValue, putMemory } = await import("@/lib/stores/memory");
 const {
   CURRENT_STRUCTURED_MEMORY_VERSION, parseStructuredMemory,
@@ -136,7 +137,9 @@ beforeEach(() => {
   getDb().prepare("DELETE FROM messages").run();
   getDb().prepare("DELETE FROM threads").run();
   getDb().prepare("DELETE FROM agent_configs").run();
+  getDb().prepare("DELETE FROM scheduled_tasks").run();
   getDb().prepare("DELETE FROM memory_store WHERE namespace='facts'").run();
+  getDb().prepare("DELETE FROM memory_store WHERE namespace='app-settings' AND key='notification_settings'").run();
   setDreamingSettings({ ...DREAMING_SETTINGS_DEFAULTS });
   mocks.compact.mockReset();
   mocks.reembed.mockReset().mockResolvedValue(undefined);
@@ -150,9 +153,14 @@ beforeEach(() => {
   });
   mocks.resolveModel.mockReset().mockReturnValue({ provider: "mock", model_id: "mock", params: "{}" });
   mocks.getProvider.mockReset().mockReturnValue({
-    chat: vi.fn(async () => ({
-      stream: (async function* () { yield "Weekly consolidation note."; })(),
-    })),
+    chat: vi.fn(async (_modelId: string, messages: Array<{ content: unknown }>) => {
+      const system = typeof messages[0]?.content === "string" ? messages[0].content : "";
+      return {
+        stream: (async function* () {
+          yield system.includes("follow-up planner") ? JSON.stringify({ follow_up: false }) : "Weekly consolidation note.";
+        })(),
+      };
+    }),
   });
   mocks.getRun.mockReset().mockReturnValue(null);
   mocks.getActiveRunCount.mockReset().mockReturnValue(0);
@@ -319,13 +327,177 @@ describe("light-dream execution", () => {
       allowEmptySummary: false,
     });
     const run = store.listDreamRuns({ agentId: "agent-a" })[0];
+    const stats = store.parseDreamRunStats(run)!;
+    const followUp = stats.follow_up as {
+      status: string; estimated_input_tokens: number; estimated_output_tokens: number;
+    };
     expect(run.status).toBe("completed");
-    expect(run.estimated_input_tokens).toBe(20);
-    expect(run.estimated_output_tokens).toBe(2);
+    expect(followUp.status).toBe("declined");
+    expect(followUp.estimated_input_tokens).toBeGreaterThan(0);
+    expect(followUp.estimated_output_tokens).toBeGreaterThan(0);
+    expect(run.estimated_input_tokens).toBe(20 + followUp.estimated_input_tokens);
+    expect(run.estimated_output_tokens).toBe(2 + followUp.estimated_output_tokens);
     expect(store.getAgentDreamState("agent-a")).toMatchObject({
       last_light_boundary_seq: 4,
       last_error: null,
     });
+  });
+
+  it("proposes a follow-up after the warm summary commits and charges its tokens to the run", async () => {
+    seedThread("agent-a", true);
+    setNotificationSettings({ quiet_hours: { enabled: false } });
+    mocks.compact.mockResolvedValue({
+      boundary: OLD,
+      boundarySeq: 4,
+      summary: "recap",
+      sourceMessages: 4,
+      sourceChars: 80,
+      topics: [],
+      channels: [],
+    });
+    const fireAt = new Date(Date.now() + 2 * 60 * 60_000);
+    const followUpText = JSON.stringify({
+      follow_up: true,
+      reason: "Check the report status",
+      prompt: "Ask the user whether the quarterly report is ready for review.",
+      when_iso: fireAt.toISOString(),
+    });
+    const chat = vi.fn(async (_modelId: string, messages: Array<{ content: unknown }>) => {
+      const system = typeof messages[0]?.content === "string" ? messages[0].content : "";
+      return {
+        stream: (async function* () {
+          yield system.includes("follow-up planner") ? followUpText : "Weekly consolidation note.";
+        })(),
+      };
+    });
+    mocks.getProvider.mockReturnValue({ chat });
+
+    const started = engine.startDream("agent-a", "light", { force: true });
+    expect(started.started).toBe(true);
+    await engine.waitForDreaming();
+
+    const run = store.listDreamRuns({ agentId: "agent-a" })[0];
+    const stats = store.parseDreamRunStats(run)!;
+    const followUp = stats.follow_up as {
+      status: string;
+      task_id?: string;
+      reason?: string;
+      fire_at?: string;
+      estimated_input_tokens: number;
+      estimated_output_tokens: number;
+    };
+    expect(run.status).toBe("completed");
+    expect(followUp).toMatchObject({
+      status: "created",
+      reason: "Check the report status",
+      fire_at: fireAt.toISOString(),
+    });
+    expect(followUp.task_id).toBeTruthy();
+    expect(run.summary).toContain(`Follow-up scheduled for ${fireAt.toISOString()}.`);
+    expect(run.estimated_input_tokens).toBe(20 + followUp.estimated_input_tokens);
+    expect(run.estimated_output_tokens).toBe(2 + followUp.estimated_output_tokens);
+    expect(run.estimated_input_tokens).toBeGreaterThan(20);
+    expect(run.estimated_output_tokens).toBeGreaterThan(2);
+
+    const rows = listScheduledTasks("agent-a");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: followUp.task_id,
+      kind: "once",
+      silent: 0,
+      description: "Follow-up: Check the report status",
+      prompt: "Ask the user whether the quarterly report is ready for review.",
+      schedule: fireAt.toISOString(),
+      next_run_at: fireAt.toISOString(),
+      reaction_kind: "agent_prompt",
+    });
+
+    const followUpCall = chat.mock.calls.find(([, messages]) =>
+      String(messages[0]?.content).includes("follow-up planner"));
+    expect(followUpCall).toBeTruthy();
+    const userContext = JSON.parse(String(followUpCall![1][1]?.content));
+    expect(userContext.messages).toContain(`[${OLD}] User: user 0`);
+    expect(userContext.messages).toContain("Assistant: assistant 0");
+    expect(userContext.recent_active_hours).toContain(new Date(OLD).getHours());
+  });
+
+  it("records a follow-up provider failure without failing the light dream", async () => {
+    seedThread("agent-a", true);
+    mocks.compact.mockResolvedValue({
+      boundary: OLD,
+      boundarySeq: 4,
+      summary: "recap",
+      sourceMessages: 4,
+      sourceChars: 80,
+      topics: [],
+      channels: [],
+    });
+    mocks.getProvider.mockReturnValue({
+      chat: vi.fn(async (_modelId: string, messages: Array<{ content: unknown }>) => {
+        const system = typeof messages[0]?.content === "string" ? messages[0].content : "";
+        if (system.includes("follow-up planner")) throw new Error("follow-up provider down");
+        return { stream: (async function* () { yield "Weekly consolidation note."; })() };
+      }),
+    });
+
+    const started = engine.startDream("agent-a", "light", { force: true });
+    expect(started.started).toBe(true);
+    await engine.waitForDreaming();
+
+    const run = store.listDreamRuns({ agentId: "agent-a" })[0];
+    const stats = store.parseDreamRunStats(run)!;
+    const followUp = stats.follow_up as {
+      status: string; error?: string; estimated_input_tokens: number; estimated_output_tokens: number;
+    };
+    expect(run.status).toBe("completed");
+    expect(followUp.status).toBe("provider_error");
+    expect(followUp.error).toContain("follow-up provider down");
+    expect(followUp.estimated_input_tokens).toBeGreaterThan(0);
+    expect(followUp.estimated_output_tokens).toBe(0);
+    expect(run.estimated_input_tokens).toBe(20 + followUp.estimated_input_tokens);
+    expect(run.estimated_output_tokens).toBe(2);
+    expect(listScheduledTasks("agent-a")).toEqual([]);
+    expect(store.getAgentDreamState("agent-a")?.last_error).toBeNull();
+  });
+
+  it("records an invalid follow-up response without failing the light dream", async () => {
+    seedThread("agent-a", true);
+    mocks.compact.mockResolvedValue({
+      boundary: OLD,
+      boundarySeq: 4,
+      summary: "recap",
+      sourceMessages: 4,
+      sourceChars: 80,
+      topics: [],
+      channels: [],
+    });
+    mocks.getProvider.mockReturnValue({
+      chat: vi.fn(async (_modelId: string, messages: Array<{ content: unknown }>) => {
+        const system = typeof messages[0]?.content === "string" ? messages[0].content : "";
+        return {
+          stream: (async function* () {
+            yield system.includes("follow-up planner") ? "not json" : "Weekly consolidation note.";
+          })(),
+        };
+      }),
+    });
+
+    const started = engine.startDream("agent-a", "light", { force: true });
+    expect(started.started).toBe(true);
+    await engine.waitForDreaming();
+
+    const run = store.listDreamRuns({ agentId: "agent-a" })[0];
+    const stats = store.parseDreamRunStats(run)!;
+    const followUp = stats.follow_up as {
+      status: string; estimated_input_tokens: number; estimated_output_tokens: number;
+    };
+    expect(run.status).toBe("completed");
+    expect(followUp.status).toBe("invalid");
+    expect(followUp.estimated_input_tokens).toBeGreaterThan(0);
+    expect(followUp.estimated_output_tokens).toBeGreaterThan(0);
+    expect(run.estimated_input_tokens).toBe(20 + followUp.estimated_input_tokens);
+    expect(run.estimated_output_tokens).toBe(2 + followUp.estimated_output_tokens);
+    expect(listScheduledTasks("agent-a")).toEqual([]);
   });
 
   it("serializes dreams globally", async () => {
@@ -364,6 +536,9 @@ describe("light-dream execution", () => {
     const run = store.listDreamRuns({ agentId: "agent-a" })[0];
     expect(run.status).toBe("skipped");
     expect(run.stats).toContain("no_op");
+    expect(store.parseDreamRunStats(run)!.follow_up).toBeUndefined();
+    expect(mocks.getProvider).not.toHaveBeenCalled();
+    expect(listScheduledTasks("agent-a")).toEqual([]);
     expect(store.getAgentDreamState("agent-a")?.last_light_boundary_seq).toBe(latestUser.seq);
   });
 
@@ -484,6 +659,7 @@ describe("deep-dream scheduling", () => {
     expect(run.summary).toContain("Memory:");
     expect(stats.memory).toBeTruthy();
     expect(stats.review).toMatchObject({ text: "Weekly consolidation note." });
+    expect(stats.follow_up).toBeUndefined();
     expect(mocks.reembed).toHaveBeenCalledOnce();
     expect(mocks.rewrite).toHaveBeenCalledOnce();
     expect(mocks.reclaim).toHaveBeenCalledOnce();

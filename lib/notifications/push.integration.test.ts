@@ -9,6 +9,7 @@ const webpush = vi.hoisted(() => ({
 vi.mock("web-push", () => ({ ...webpush }));
 
 const { getDb } = await import("@/lib/db");
+const { setNotificationSettings } = await import("@/lib/stores/app-settings");
 const { GET: getPushConfig } = await import("@/app/api/v1/push/route");
 const { POST: subscribePush } = await import("@/app/api/v1/push/subscriptions/route");
 const { DELETE: unsubscribePush } = await import("@/app/api/v1/push/subscriptions/[id]/route");
@@ -30,6 +31,9 @@ const keys = { p256dh: "p256dh-key", auth: "auth-key" };
 
 beforeEach(() => {
   getDb().prepare("DELETE FROM push_subscriptions").run();
+  // Keep this integration test independent of the wall clock (ADR-0155: quiet
+  // hours default to enabled 22:00-08:00 local).
+  setNotificationSettings({ quiet_hours: { enabled: false } });
   webpush.sendNotification.mockReset();
   webpush.sendNotification.mockResolvedValue(undefined);
 });

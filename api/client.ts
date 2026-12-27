@@ -115,6 +115,10 @@ import type {
   VersionAdoptionAction,
   VersionAdoptionState,
 } from "./types";
+import type {
+  NotificationSettings,
+  NotificationSettingsPatch,
+} from "./notification-settings";
 import { runtimeConfig } from "./runtime-config";
 import { reportServerActivity } from "./health";
 import { apiErrorFromResponse } from "./api-error";
@@ -889,6 +893,11 @@ export const api = {
     updateLocation: (data: { lat: number; lng: number; accuracy_m?: number | null; label?: string | null }) =>
       post<UserProfile>("/profile/location", data),
     clearLocation: () => del<UserProfile>("/profile/location"),
+  },
+
+  notifications: {
+    settings: () => request<NotificationSettings>("/notifications/settings"),
+    updateSettings: (changes: NotificationSettingsPatch) => patch<NotificationSettings>("/notifications/settings", changes),
   },
 
   push: {

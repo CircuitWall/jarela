@@ -6,6 +6,7 @@ export const NORMAL_SETTINGS_SUBS = [
   { id: "credentials", label: "Credentials" },
   { id: "models", label: "Models" },
   { id: "appearance", label: "Appearance" },
+  { id: "notifications", label: "Notifications" },
   { id: "logs", label: "Logs" },
 ] as const;
 

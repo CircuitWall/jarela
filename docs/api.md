@@ -772,6 +772,7 @@ serve the in-app UI and are subject to change without notice:
 - `/api/v1/integrations/...`
 - `/api/v1/mcp-servers/...`
 - `/api/v1/scheduled-tasks/...`
+- `/api/v1/notifications/...`
 - `/api/v1/watchers/...`
 - `/api/v1/memory/...`
 - `/api/v1/dashboard/...`

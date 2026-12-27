@@ -28,6 +28,9 @@ vi.mock("@/components/models/ModelsPanel", () => ({
 vi.mock("./AppearancePanel", () => ({
   AppearancePanel: () => <div data-testid="panel-appearance" />,
 }));
+vi.mock("./NotificationSettingsPanel", () => ({
+  NotificationSettingsPanel: () => <div data-testid="panel-notifications" />,
+}));
 vi.mock("@/components/logs/LogsPanel", () => ({
   LogsPanel: () => <div data-testid="panel-logs" />,
 }));
@@ -64,10 +67,10 @@ beforeEach(() => {
   mockApp.dispatch.mockClear();
 });
 
-it("shows the four everyday sub-tabs with Credentials selected", () => {
+it("shows the five everyday sub-tabs with Credentials selected", () => {
   render(<SettingsPanel />);
 
-  expect(tabLabels()).toEqual(["Credentials", "Models", "Appearance", "Logs"]);
+  expect(tabLabels()).toEqual(["Credentials", "Models", "Appearance", "Notifications", "Logs"]);
   expect(selectedTabLabels()).toEqual(["Credentials"]);
 });
 
@@ -75,7 +78,7 @@ it("keeps the same everyday sub-tabs in Full mode", () => {
   mockApp.state.experienceMode = "full";
   render(<SettingsPanel />);
 
-  expect(tabLabels()).toEqual(["Credentials", "Models", "Appearance", "Logs"]);
+  expect(tabLabels()).toEqual(["Credentials", "Models", "Appearance", "Notifications", "Logs"]);
   expect(screen.queryByRole("tab", { name: "Harnesses" })).toBeNull();
 });
 
@@ -123,6 +126,14 @@ it("keeps Logs as an everyday tab", () => {
 
   expect(selectedTabLabels()).toEqual(["Logs"]);
   expect(screen.getByTestId("panel-logs")).toBeTruthy();
+});
+
+it("opens the Notifications panel from the everyday sub-tabs", () => {
+  mockApp.state.selectedItem = { settings: "notifications" };
+  render(<SettingsPanel />);
+
+  expect(selectedTabLabels()).toEqual(["Notifications"]);
+  expect(screen.getByTestId("panel-notifications")).toBeTruthy();
 });
 
 it("resolves legacy defaults to the Environment variables destination", () => {

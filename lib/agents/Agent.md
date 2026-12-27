@@ -206,6 +206,18 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
   JSON proposal; code validates the survivor key, schema, weakest confidence,
   expiry agreement, and fingerprints, then dry-runs and applies via
   `applyMemoryMaintenance`. Toggle with `deep_merge_enabled`.
+- After a light dream's warm summary commits, one bounded strict-JSON follow-up
+  proposal runs ([dream-follow-up.ts](./dream-follow-up.ts)): the model may
+  propose a self-contained one-off follow-up at an absolute time it chooses
+  from the conversation and recent local activity (15 minutes to 30 days ahead).
+  Code validates the proposal, shifts a fire time inside universal quiet hours
+  to `nextQuietHoursEnd`, skips when the agent already has a pending
+  `Follow-up:` one-off task, and calls `createScheduledTask` (`silent: false`,
+  `reaction_kind: "agent_prompt"`). Its estimated tokens count against the
+  light-dream budget and `stats.follow_up`; provider errors or invalid output
+  are recorded as skips and never fail the dream. Prompt:
+  [prompt-registry.ts](./prompt-registry.ts) (`agent.dream-follow-up`). Tests:
+  [dream-follow-up.test.ts](./dream-follow-up.test.ts).
 - Write outcomes to `agent_dream_state` / `agent_dream_runs`; never write a chat
   row or notification from a dream. Tests: [dreaming.test.ts](./dreaming.test.ts).
 
@@ -234,7 +246,7 @@ Warm summaries use `warmSummaryMessageLimit()`; compaction and summaries live in
 | Models and budgets | [model-router.ts](./model-router.ts), [effective-model.ts](./effective-model.ts), [usage-strategy.ts](./usage-strategy.ts), [usage-profile.ts](./usage-profile.ts), [delegation-budget.ts](./delegation-budget.ts), [tool-limits.ts](./tool-limits.ts) |
 | Prompts and validation | [prompt-registry.ts](./prompt-registry.ts), [prompt-variants.ts](./prompt-variants.ts), [prompt-eval/](./prompt-eval/), [output-validator/](./output-validator/), [citation-checker.ts](./citation-checker.ts), [hallucination-classifier.ts](./hallucination-classifier.ts) |
 | State and streaming | [checkpointer.ts](./checkpointer.ts), [sqlite-checkpoint-saver.ts](./sqlite-checkpoint-saver.ts), [agent-turn.ts](./agent-turn.ts), [transcript-draft.ts](./transcript-draft.ts), [tool-outcomes.ts](./tool-outcomes.ts), [stream-collector.ts](./stream-collector.ts) |
-| Dreaming | [dreaming.ts](./dreaming.ts) (ADR-0135) |
+| Dreaming | [dreaming.ts](./dreaming.ts) (ADR-0135), [dream-follow-up.ts](./dream-follow-up.ts) (ADR-0155 follow-up proposal) |
 
 ## Testing requirements
 

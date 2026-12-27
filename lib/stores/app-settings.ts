@@ -15,6 +15,11 @@ import {
   type DreamingSettings,
   type DreamingSettingsPatch,
 } from "@/api/dreaming";
+import {
+  normalizeNotificationSettings,
+  type NotificationSettings,
+  type NotificationSettingsPatch,
+} from "@/api/notification-settings";
 
 const now = () => new Date().toISOString();
 
@@ -29,6 +34,7 @@ const DOCUMENT_INDEX_LIFECYCLE_KEY = "document_index_lifecycle";
 const DREAMING_KEY = "agent_dreaming";
 const MEMORY_POLICY_KEY = "memory_policy";
 const DOCUMENT_RECALL_POLICY_KEY = "document_recall_policy";
+const NOTIFICATION_SETTINGS_KEY = "notification_settings";
 
 export function getSkillExecutionPolicy(): SkillExecutionPolicy {
   const value = readSettingValue(SKILL_EXECUTION_POLICY_KEY);
@@ -186,6 +192,27 @@ export function getDreamingSettings(): DreamingSettings {
 
 export function setDreamingSettings(input: DreamingSettingsPatch): DreamingSettings {
   return patchNormalized(DREAMING_KEY, normalizeDreamingSettings, input);
+}
+
+/** Universal notification preferences (ADR-0155); tolerant of absent or malformed storage. */
+export function getNotificationSettings(): NotificationSettings {
+  return normalizeNotificationSettings(readJsonSetting<unknown>(NOTIFICATION_SETTINGS_KEY));
+}
+
+export function setNotificationSettings(patch: NotificationSettingsPatch): NotificationSettings {
+  return withDbTransaction(() => {
+    const current = getNotificationSettings();
+    const quietPatch = patch.quiet_hours ?? {};
+    const next = normalizeNotificationSettings({
+      quiet_hours: {
+        enabled: quietPatch.enabled ?? current.quiet_hours.enabled,
+        start: quietPatch.start ?? current.quiet_hours.start,
+        end: quietPatch.end ?? current.quiet_hours.end,
+      },
+    });
+    writeJsonSetting(NOTIFICATION_SETTINGS_KEY, next);
+    return next;
+  });
 }
 
 export function getArtifactLifecycleSettings(): ArtifactLifecycleSettings {

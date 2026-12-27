@@ -21,10 +21,20 @@ this module (ESLint enforces the boundary).
   [api/notification-format.ts](../../api/notification-format.ts), payload
   formatting, and Web Push delivery. It reads subscriptions through
   [lib/stores/push-subscriptions.ts](../stores/push-subscriptions.ts), keys
-  through [lib/stores/push-vapid.ts](../stores/push-vapid.ts), and the agent
+  through [lib/stores/push-vapid.ts](../stores/push-vapid.ts), the agent
   name/icon through [lib/stores/agent-configs.ts](../stores/agent-configs.ts),
-  falling back to `getAppName()` and `/icon-192.png`. It never touches SQLite
-  directly.
+  falling back to `getAppName()` and `/icon-192.png`, and universal quiet hours
+  through `getNotificationSettings()` in
+  [lib/stores/app-settings.ts](../stores/app-settings.ts). It never touches
+  SQLite directly.
+- Universal quiet hours (`notification_settings.quiet_hours`, ADR-0155) are an
+  app-wide contact preference enforced inside `pushEventToSubscribers`: every
+  pushable event (`run_completed`, `task_completed`,
+  `bridge_message_received`) is skipped while quiet, evaluated on host local
+  time by the shared `isQuietHours` helper. Suppression is uniform (no
+  per-event branching) and is not queued. A settings read failure fails open
+  (treats the time as not quiet) so storage errors never silently drop
+  notifications.
 - The page hook and the server sender share
   [formatNotificationEvent](../../api/notification-format.ts); do not duplicate
   titles, bodies, tags or click URLs in either caller.
@@ -73,8 +83,11 @@ throw out of `pushEventToSubscribers` into the bus.
 
 - `lib/notifications/push.test.ts` mocks `web-push` and the store functions; no
   live network. Cover notification-type filtering, formatting/tag/url parity,
-  VAPID key generation/reuse, 404/410 removal, failure tracking, and
-  `startPushNotifications` idempotency/unsubscribe.
+  VAPID key generation/reuse, 404/410 removal, failure tracking,
+  `startPushNotifications` idempotency/unsubscribe, and universal quiet-hours
+  suppression for every pushable event type (including boundaries, disabled
+  state, no queuing, bus listener), plus fail-open behavior when
+  `getNotificationSettings` throws.
 - Run the focused Vitest file with `--pool=vmForks`, `npx tsc --noEmit`, and
   `npm run lint`.
 
@@ -93,5 +106,6 @@ throw out of `pushEventToSubscribers` into the bus.
 - [ ] No endpoint, key, secret, or notification body is logged or exposed in an API response.
 - [ ] Formatting, eligibility, tag and click URL come from the shared formatter.
 - [ ] Push sends are fire-and-forget, bounded, and remove 404/410 subscriptions.
+- [ ] Quiet hours gate every pushable event uniformly inside `pushEventToSubscribers`, and a settings read failure fails open.
 - [ ] VAPID keys are encrypted at rest through the owning store.
 - [ ] Focused push tests, `npx tsc --noEmit`, and `npm run lint` pass.

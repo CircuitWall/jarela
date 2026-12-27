@@ -1,0 +1,314 @@
+{
+  "schemaVersion": 1,
+  "feature": "proactive-checkins",
+  "title": "Proactive check-ins as one-off scheduled tasks: dream-proposed follow-ups, resilient retries, and universal quiet hours",
+  "adrRequired": true,
+  "adr": "docs/adr/0155-proactive-checkins.md",
+  "integration": [
+    "npx vitest run api/notification-settings.test.ts lib/db/versioned-migrations.test.ts lib/stores/scheduled-tasks.test.ts lib/stores/notification-settings.test.ts lib/triggers/handlers/scheduled-task.test.ts lib/agents/dream-follow-up.test.ts lib/agents/dreaming.test.ts lib/agents/prompt-registry.test.ts lib/notifications/push.test.ts lib/notifications/push.integration.test.ts app/api/v1/notifications/settings/route.test.ts app/api/v1/scheduled-tasks/route.test.ts hooks/useEventNotifications.test.ts components/scheduled-tasks/ScheduledTasksPanel.test.tsx components/settings/NotificationSettingsPanel.test.tsx components/settings/useNotificationSettings.test.ts components/settings/SettingsPanel.test.tsx --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "A check-in is an ordinary one-off scheduled_tasks row (kind='once') created through the existing createScheduledTask or schedule_task/schedule_wakeup tools. No checkins table, store, tools, routes, UI section, notification event, sweep state, or settings key is added; one-off rows are deleted after a terminal run, and the Automations panel is the existing management UI.",
+      "evidence": "ADR-0155 section 1; lib/stores/scheduled-tasks.test.ts and lib/triggers/handlers/scheduled-task.test.ts assert one-off creation, deletion after terminal runs, and surviving retryable failures; no check-in modules appear in this contract.",
+      "owner": "lead"
+    },
+    {
+      "decision": "The light dream proposes follow-ups: after its warm summary commits, executeLightDream runs one bounded strict-JSON model step in which the agent picks a sensible absolute time from the conversation, current local time, universal quiet hours, and a recent user-activity-hour hint (follow_up false, or true with reason, self-contained prompt, and when_iso). Code validates when_iso (15 minutes to 30 days ahead), shifts a time inside quiet hours to nextQuietHoursEnd, skips when the agent already has a pending 'Follow-up:' one-off task, and creates the one-off scheduled task via createScheduledTask (silent false, reaction_kind agent_prompt). Its estimated tokens are charged to the light-dream budget and recorded in the dream run stats; provider or invalid responses never fail the dream.",
+      "evidence": "ADR-0155 section 2; lib/agents/dream-follow-up.test.ts covers strict JSON validation, absolute-time bounds, quiet-hours shift, pending-follow-up dedupe, active-hours prompt input, and provider/invalid skip results; lib/agents/dreaming.test.ts covers the post-compaction proposal step, token accounting in run stats, and that a failed proposal does not fail the dream; lib/agents/prompt-registry.test.ts registers the proposal prompt.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Scheduled tasks retry failed runs: migration 3.18.0-scheduled-task-retry adds attempt_count; scheduledTaskHandler.markFired treats error, expired, and system-cancelled outcomes as retryable (keep the row, increment attempt_count, set last_error, next_run_at = now + min(60 min, 2^(attempt-1) min)), while done, skipped, and user-cancelled outcomes are terminal (delete a once row; advance a cron row; reset attempts). A manual Run now failure records last_error/last_run_at only and leaves the schedule, enabled state, and attempt_count untouched. Exhaustion disables a once row with last_error kept, or advances a cron occurrence to its next regular slot; task_completed is published for terminal outcomes, the first failure, and exhaustion only.",
+      "evidence": "ADR-0155 section 3; lib/db/versioned-migrations.test.ts asserts the attempt_count column; lib/stores/scheduled-tasks.test.ts covers markTaskAttemptFailed backoff, exhaustion, once/cron differences, markTaskManualRunFailed, and reset on terminal runs; lib/triggers/handlers/scheduled-task.test.ts covers outcome classification, manual run-now failures, and notification suppression for intermediate retries.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Offline and missed catch-up: getDueTasks already fires overdue tasks on the first tick after the app starts, and cron firings compute expiresAt as the next cron slot after now (not after the stored next_run_at) so a catch-up firing after downtime is not immediately dropped as queue-expired; multiple missed cron slots collapse to one catch-up run.",
+      "evidence": "ADR-0155 section 3; lib/triggers/handlers/scheduled-task.test.ts covers an overdue once firing, an overdue cron firing whose original next slot has already passed, and the recalculated expiresAt.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Quiet hours are a universal app-level contact preference stored under notification_settings.quiet_hours in app-settings (schema and pure helpers in api/notification-settings.ts), enforced at shared boundaries: the Web Push sender skips all pushable events while quiet, the page hook suppresses OS notifications while keeping in-app toasts and thread refreshes, and follow-up creation shifts fire times out of quiet hours. Scheduled tasks and agent runs still execute on time.",
+      "evidence": "api/notification-settings.test.ts covers wrapping windows, midnight boundaries, disabled state, and defaults; lib/notifications/push.test.ts covers quiet suppression for every pushable event; hooks/useEventNotifications.test.ts covers OS-notification suppression with the in-app toast retained; lib/stores/notification-settings.test.ts covers normalization and round-trip; app/api/v1/notifications/settings/route.test.ts covers GET/PATCH; components/settings/NotificationSettingsPanel.test.tsx covers the editor; ADR-0155 section 4.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Settings, API, and UI: universal notification settings live under notification_settings and are edited in a new Settings Notifications panel backed by GET/PATCH /api/v1/notifications/settings (UI-internal, listed under out-of-scope in docs/api.md); the scheduled-task API response and Automations task card gain attempt_count and retry/last-error state. No new check-in routes or settings exist.",
+      "evidence": "ADR-0155 section 5; app/api/v1/notifications/settings/route.test.ts covers GET/PATCH; app/api/v1/scheduled-tasks/route.test.ts covers attempt_count serialization; components/settings/SettingsPanel.test.tsx covers the Notifications sub-tab; components/scheduled-tasks/ScheduledTasksPanel.test.tsx covers the retrying/error state; docs/api.md lists /api/v1/notifications/settings under out-of-scope.",
+      "owner": "lead"
+    },
+    {
+      "decision": "First slice limits: follow-up proposals come only from the light dream (latest thread per agent, idle >= light_idle_minutes, >= light_min_user_turns foreground turns) or from explicit schedule_task/schedule_wakeup calls; no check-in pacing policy, daily cap, or minimum gap; bridge/email delivery, goal tracking, recurring check-ins, and coalescing remain non-goals.",
+      "evidence": "ADR-0155 section 7; no bridge, email, or MCP modules appear in this contract.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "api/notification-settings.ts",
+    "api/notification-settings.test.ts",
+    "api/types.ts",
+    "api/client.ts",
+    "lib/triggers/handlers/scheduled-task.ts",
+    "lib/triggers/handlers/scheduled-task.test.ts",
+    "docs/adr/0155-proactive-checkins.md",
+    "docs/feature-contracts/proactive-checkins.json",
+    "docs/api.md",
+    "docs/ARCHITECTURE.md",
+    "docs/OPERATIONS.md",
+    "docs/FEATURE_CONTRACT.md",
+    "docs/RETRO_AGREEMENTS.md",
+    "tests/e2e/settings-tiers.spec.ts",
+    "tests/e2e/setup-reorg.spec.ts"
+  ],
+  "modules": [
+    {
+      "id": "db",
+      "guide": "lib/db/Agent.md",
+      "owns": [
+        "lib/db/migrations.ts",
+        "lib/db/versioned-migrations.test.ts",
+        "lib/db/deferred-migrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "scheduledTaskRetryMigration",
+          "file": "lib/db/migrations.ts",
+          "symbol": "3.18.0-scheduled-task-retry",
+          "signature": "SCHEMA_MIGRATIONS entry id '3.18.0-scheduled-task-retry'",
+          "semantics": "Idempotent guarded migration adds attempt_count INTEGER NOT NULL DEFAULT 0 to scheduled_tasks (guarded on PRAGMA table_info). Fresh databases and 3.0 fixtures converge; re-running changes no schema. No new tables or indexes."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/scheduled-tasks.ts",
+        "lib/stores/scheduled-tasks.test.ts",
+        "lib/stores/notification-settings.test.ts",
+        "lib/stores/app-settings.ts",
+        "lib/stores/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "createScheduledTask",
+          "file": "lib/stores/scheduled-tasks.ts",
+          "symbol": "createScheduledTask",
+          "signature": "createScheduledTask(input: CreateScheduledTaskInput): ScheduledTaskRow",
+          "semantics": "Inserts an enabled scheduled task with next_run_at computed from kind/schedule and attempt_count initialized to 0; rejects a missing prompt for agent_prompt reactions. Used unchanged for explicit tasks and dream-proposed follow-ups."
+        },
+        {
+          "name": "listScheduledTasks",
+          "file": "lib/stores/scheduled-tasks.ts",
+          "symbol": "listScheduledTasks",
+          "signature": "listScheduledTasks(agentId?: string): ScheduledTaskRow[]",
+          "semantics": "Returns scheduled task rows (optionally for one agent) ordered by next_run_at ascending, including attempt_count and retry state."
+        },
+        {
+          "name": "getDueTasks",
+          "file": "lib/stores/scheduled-tasks.ts",
+          "symbol": "getDueTasks",
+          "signature": "getDueTasks(asOf?: Date): ScheduledTaskRow[]",
+          "semantics": "Returns enabled rows with next_run_at <= asOf ordered by next_run_at ascending; includes retry-scheduled rows and overdue rows missed while the app was not running."
+        },
+        {
+          "name": "markTaskRan",
+          "file": "lib/stores/scheduled-tasks.ts",
+          "symbol": "markTaskRan",
+          "signature": "markTaskRan(id: string, kind: ScheduleKind, schedule: string, error?: string, opts?: { success?: boolean }): void",
+          "semantics": "Terminal transition: a once row is deleted; a cron row advances next_run_at to the next slot after now with attempt_count reset to 0. Clears last_error on success and preserves or records it otherwise."
+        },
+        {
+          "name": "markTaskAttemptFailed",
+          "file": "lib/stores/scheduled-tasks.ts",
+          "symbol": "markTaskAttemptFailed",
+          "signature": "markTaskAttemptFailed(id: string, kind: ScheduleKind, schedule: string, error: string, now?: Date): \"retry_scheduled\" | \"exhausted\"",
+          "semantics": "Retryable transition: increments attempt_count, sets last_error and last_run_at, and sets next_run_at = now + min(60 min, 1 min * 2^(attempt-1)). For once rows, if the next retry would fall more than 24 h after min(scheduled time, now) the row becomes enabled=0 with last_error kept and returns 'exhausted'; otherwise returns 'retry_scheduled' and keeps the row. For cron rows, if the retry would reach or pass the next regular slot the row advances to that slot with attempt_count reset and returns 'exhausted'; otherwise returns 'retry_scheduled' without advancing the schedule."
+        },
+        {
+          "name": "markTaskManualRunFailed",
+          "file": "lib/stores/scheduled-tasks.ts",
+          "symbol": "markTaskManualRunFailed",
+          "signature": "markTaskManualRunFailed(id: string, error: string, at?: Date): boolean",
+          "semantics": "Records a manual Run now failure by setting last_error (bounded) and last_run_at; leaves schedule, next_run_at, enabled, and attempt_count untouched so an interactive failure never pulls a future task forward or starts a retry loop. Returns false when the row is missing."
+        },
+        {
+          "name": "getNotificationSettings",
+          "file": "lib/stores/app-settings.ts",
+          "symbol": "getNotificationSettings",
+          "signature": "getNotificationSettings(): NotificationSettings",
+          "semantics": "Reads notification_settings from app-settings and returns a normalized NotificationSettings { quiet_hours: { enabled, start, end } }: invalid booleans or HH:MM strings fall back to defaults; absent or malformed storage returns the defaults and never throws."
+        },
+        {
+          "name": "setNotificationSettings",
+          "file": "lib/stores/app-settings.ts",
+          "symbol": "setNotificationSettings",
+          "signature": "setNotificationSettings(patch: NotificationSettingsPatch): NotificationSettings",
+          "semantics": "Merges the patch (including partial quiet_hours fields) over current settings, normalizes like getNotificationSettings, persists notification_settings, and returns the stored value."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/stores/scheduled-tasks.test.ts lib/stores/notification-settings.test.ts lib/stores/app-settings-json.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "agents",
+      "guide": "lib/agents/Agent.md",
+      "owns": [
+        "lib/agents/dream-follow-up.ts",
+        "lib/agents/dream-follow-up.test.ts",
+        "lib/agents/dreaming.ts",
+        "lib/agents/dreaming.test.ts",
+        "lib/agents/prompt-registry.ts",
+        "lib/agents/prompt-registry.test.ts",
+        "lib/agents/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "buildDreamFollowUpMessages",
+          "file": "lib/agents/dream-follow-up.ts",
+          "symbol": "buildDreamFollowUpMessages",
+          "signature": "buildDreamFollowUpMessages(input: { now: Date; transcript: string; quietHours: QuietHoursSettings; activeHours?: number[] }): ProviderMessage[]",
+          "semantics": "Builds the registered strict-JSON follow-up proposal prompt: system rules (when to propose, choose a sensible absolute local time from the conversation instead of a fixed daily slot, avoid quiet hours and late night, self-contained prompt requirement because scheduled-task turns are one-shot, when_iso bounds, injection guard) plus a user message with the current ISO/local time and offset, quiet hours, optional recently-active local hours, and the bounded timestamped transcript."
+        },
+        {
+          "name": "proposeDreamFollowUp",
+          "file": "lib/agents/dream-follow-up.ts",
+          "symbol": "proposeDreamFollowUp",
+          "signature": "proposeDreamFollowUp(input: { agentId: string; now: Date; transcript: string; activeHours?: number[]; chat: (system: string, user: string) => Promise<string> }): Promise<DreamFollowUpResult>",
+          "semantics": "Runs one bounded model call via the supplied chat function; parses and validates strict JSON ({follow_up:false} or {follow_up:true, reason, prompt, when_iso} with bounded strings and when_iso between now + 15 minutes and now + 30 days). On follow_up true and no pending one-off task for the agent whose description starts with 'Follow-up:', reads universal quiet hours via getNotificationSettings, shifts when_iso to nextQuietHoursEnd when inside quiet hours (skipping if that passes the 30-day horizon), and calls createScheduledTask({agent_id, kind:'once', schedule: fireAt.toISOString(), prompt, description:'Follow-up: '+reason (bounded), silent:false, reaction_kind:'agent_prompt'}). Returns created {status:'created', task_id, reason, fire_at, estimated_input_tokens, estimated_output_tokens} or a typed skip {status:'declined'|'pending_exists'|'empty'|'invalid'|'out_of_range'|'provider_error', ...}; never throws for model/parse errors."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "createScheduledTask" },
+        { "module": "stores", "name": "listScheduledTasks" },
+        { "module": "stores", "name": "getNotificationSettings" }
+      ],
+      "validation": [
+        "npx vitest run lib/agents/dream-follow-up.test.ts lib/agents/dreaming.test.ts lib/agents/prompt-registry.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "notifications",
+      "guide": "lib/notifications/Agent.md",
+      "owns": [
+        "lib/notifications/push.ts",
+        "lib/notifications/push.test.ts",
+        "lib/notifications/push.integration.test.ts",
+        "lib/notifications/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "pushEventToSubscribers",
+          "file": "lib/notifications/push.ts",
+          "symbol": "pushEventToSubscribers",
+          "signature": "pushEventToSubscribers(event: NotificationEvent): Promise<PushDeliverySummary>",
+          "semantics": "Sends Web Push for pushable, notifiable events. Returns a skipped summary when no subscriptions exist, when the event is not pushable/notifiable, or while universal quiet hours (notification_settings.quiet_hours, host local time) are active; quiet-hours suppression applies uniformly to every pushable event type, is not queued, and a settings read failure falls back to not-quiet."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "getNotificationSettings" }
+      ],
+      "validation": [
+        "npx vitest run lib/notifications/push.test.ts lib/notifications/push.integration.test.ts lib/notifications/bus.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "api-routes",
+      "guide": "app/api/Agent.md",
+      "owns": [
+        "app/api/v1/notifications/settings/route.ts",
+        "app/api/v1/notifications/settings/route.test.ts",
+        "app/api/v1/scheduled-tasks/_response.ts",
+        "app/api/v1/scheduled-tasks/route.test.ts",
+        "app/api/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "notificationSettingsRoute",
+          "file": "app/api/v1/notifications/settings/route.ts",
+          "symbol": "PATCH",
+          "signature": "GET|PATCH /api/v1/notifications/settings",
+          "semantics": "UI-internal. GET returns NotificationSettings ({ quiet_hours: { enabled, start, end } }). PATCH validates a strict partial body (400 on unknown/invalid fields: booleans and HH:MM times), persists via setNotificationSettings, and returns the updated settings."
+        },
+        {
+          "name": "scheduledTaskRowResponse",
+          "file": "app/api/v1/scheduled-tasks/_response.ts",
+          "symbol": "rowResponse",
+          "signature": "rowResponse(r: ScheduledTaskRow)",
+          "semantics": "Serializes a scheduled task for the UI, including attempt_count alongside next_run_at, last_run_at, last_error, silent, and reaction fields."
+        }
+      ],
+      "consumes": [
+        { "module": "stores", "name": "getNotificationSettings" },
+        { "module": "stores", "name": "setNotificationSettings" }
+      ],
+      "validation": [
+        "npx vitest run app/api/v1/notifications/settings/route.test.ts app/api/v1/scheduled-tasks/route.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "hooks",
+      "guide": "hooks/Agent.md",
+      "owns": [
+        "hooks/useEventNotifications.ts",
+        "hooks/useEventNotifications.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "useEventNotifications",
+          "file": "hooks/useEventNotifications.ts",
+          "symbol": "useEventNotifications",
+          "signature": "useEventNotifications(options: Options): UnifiedState",
+          "semantics": "Event stream hook refreshes thread views, loads notification settings through the shared API client, and suppresses OS notifications (showSystemNotification) while universal quiet hours are active while still raising the in-app toast and unread badge; never shows duplicate banners with Web Push (same tag)."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run hooks/useEventNotifications.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "components",
+      "guide": "components/Agent.md",
+      "owns": [
+        "components/settings/NotificationSettingsPanel.tsx",
+        "components/settings/NotificationSettingsPanel.test.tsx",
+        "components/settings/useNotificationSettings.ts",
+        "components/settings/useNotificationSettings.test.ts",
+        "components/settings/SettingsPanel.tsx",
+        "components/settings/SettingsPanel.test.tsx",
+        "components/settings/settings-subs.ts",
+        "components/scheduled-tasks/ScheduledTasksPanel.tsx",
+        "components/scheduled-tasks/ScheduledTasksPanel.test.tsx",
+        "components/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "useNotificationSettings",
+          "file": "components/settings/useNotificationSettings.ts",
+          "symbol": "useNotificationSettings",
+          "signature": "useNotificationSettings(): { settings, loading, busy, error, refresh, clearError, save }",
+          "semantics": "Controller hook for the Notifications settings panel: loads NotificationSettings through the shared API client, saves a strict partial patch through PATCH /api/v1/notifications/settings, adopts the saved response (no redundant reload), exposes settings/loading/busy/error/clearError, and dispatches the settings-changed browser event after success."
+        },
+        {
+          "name": "NotificationSettingsPanel",
+          "file": "components/settings/NotificationSettingsPanel.tsx",
+          "symbol": "NotificationSettingsPanel",
+          "signature": "NotificationSettingsPanel()",
+          "semantics": "Settings → Notifications panel editing universal quiet hours (enabled, start, end) with explicit loading, error, and saved feedback; states that quiet hours apply to system notifications, Web Push, and follow-up scheduling, not scheduled work. The Automations task card separately shows retrying/attempt_count and last_error state."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run components/settings/NotificationSettingsPanel.test.tsx components/settings/useNotificationSettings.test.ts components/settings/SettingsPanel.test.tsx components/scheduled-tasks/ScheduledTasksPanel.test.tsx --pool=vmForks"
+      ]
+    }
+  ]
+}

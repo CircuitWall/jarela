@@ -224,9 +224,9 @@ and review of the owning store's schema.
 | Agents/configs | `agent-configs.ts`, `model-config.ts`, `model-performance.ts` (measured speed samples in `memory_store`), `agent-advertisements.ts`, `agent-dreams.ts`, `builtin-tools.ts`, `task-assignments.ts`, `user-profile.ts`, `access.ts` |
 | Credentials/secrets | `credentials.ts`, `integrations.ts`, `integration_meta.ts`, `integration-health.ts` (observed verified/invalid state in the `integration_health` KV namespace), `tool-secrets.ts`, `tool-config.ts`, `mcp-servers.ts`, `proxy-config.ts`, `allowed-sites.ts` |
 | Shared helpers | `sql.ts` (bound statement + tolerant JSON column helpers), `reaction-shared.ts`, `delegate-sessions.ts` (Claude, Codex and Copilot delegate sessions) |
-| Settings | `app-settings.ts`, `app-settings-json.ts`, `harnesses.ts`, `model-metadata.ts`, `pricing.ts`, `change-tracker.ts` |
+| Settings | `app-settings.ts` (includes universal `notification_settings` quiet hours via `getNotificationSettings` / `setNotificationSettings`, tolerant of malformed storage), `app-settings-json.ts`, `harnesses.ts`, `model-metadata.ts`, `pricing.ts`, `change-tracker.ts` |
 | Documents/memory | `memory.ts`, `document-sources.ts`, `message-embedding-jobs.ts`, `langgraph-store.ts` |
-| Scheduling/triggers | `scheduled-tasks.ts`, `watchers.ts`, `system-signals.ts`, `pending-actions.ts`, `background-results.ts`, `workflow-runs.ts` |
+| Scheduling/triggers | `scheduled-tasks.ts` (retry state `attempt_count`: `markTaskAttemptFailed` backs off without deleting, exhausting a once row after 24 h or at the next cron slot; `markTaskManualRunFailed` records Run now failures without rescheduling; `markTaskRan` is terminal and resets attempts), `watchers.ts`, `system-signals.ts`, `pending-actions.ts`, `background-results.ts`, `workflow-runs.ts` |
 | Conversation | `threads.ts`, `message-usage.ts`, `automation-activity.ts` |
 | Integrations/bridges | `bridges.ts`, `bridge-batches.ts` (persisted per-route inbound batches; rows deleted on flush, cascade on route/bridge delete, seven-day prune), `skill-repos.ts`, delegate-session stores |
 | UI/dashboard | `dashboard-metrics.ts`, `tool-stats.ts`, `browser-command-log.ts`, `workspace-scan-cache.ts` |

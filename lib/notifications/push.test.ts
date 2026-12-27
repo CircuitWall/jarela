@@ -57,6 +57,14 @@ vi.mock("@/lib/stores/agent-configs", () => ({
   getAgentConfig: agentStore.getAgentConfig,
 }));
 
+const settingsStore = vi.hoisted(() => ({
+  getNotificationSettings: vi.fn(),
+}));
+
+vi.mock("@/lib/stores/app-settings", () => ({
+  getNotificationSettings: settingsStore.getNotificationSettings,
+}));
+
 vi.mock("@/lib/env/app-config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/env/app-config")>();
   return { ...actual, getAppName: () => "Jarela" };
@@ -177,11 +185,17 @@ beforeEach(() => {
 
   agentStore.getAgentConfig.mockReset();
   agentStore.getAgentConfig.mockImplementation((id: string) => agentConfigs.get(id) ?? null);
+
+  settingsStore.getNotificationSettings.mockReset();
+  settingsStore.getNotificationSettings.mockReturnValue({
+    quiet_hours: { enabled: false, start: "22:00", end: "08:00" },
+  });
 });
 
 afterEach(() => {
   activeCleanup?.();
   activeCleanup = null;
+  vi.useRealTimers();
   vi.restoreAllMocks();
   delete (globalThis as Record<string, unknown>)["__jarela_push_notifications"];
 });
@@ -352,6 +366,149 @@ describe("pushEventToSubscribers eligibility", () => {
     expect(summary).toEqual({ sent: 0, removed: 0, failed: 0, skipped: true });
     expect(stores.listPushSubscriptions).toHaveBeenCalledTimes(1);
     expect(webpush.sendNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("pushEventToSubscribers quiet hours", () => {
+  beforeEach(() => {
+    subscriptions.push(makeSubscription("sub-1"));
+    agentConfigs.set("agent-1", { id: "agent-1", name: "Postman", icon: null });
+  });
+
+  function pinLocalTime(hours: number, minutes: number): void {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 27, hours, minutes, 0, 0));
+  }
+
+  function enableQuietHours(): void {
+    settingsStore.getNotificationSettings.mockReturnValue({
+      quiet_hours: { enabled: true, start: "22:00", end: "08:00" },
+    });
+  }
+
+  const pushableCases: Array<[string, NotificationEvent]> = [
+    ["run_completed", runCompleted()],
+    ["task_completed", taskCompleted()],
+    ["bridge_message_received", bridgeMessage],
+  ];
+
+  it.each(pushableCases)(
+    "skips %s while universal quiet hours are active",
+    async (_label, event) => {
+      enableQuietHours();
+      pinLocalTime(23, 30);
+
+      const summary = await pushEventToSubscribers(event);
+
+      expect(summary).toEqual({ sent: 0, removed: 0, failed: 0, skipped: true });
+      expect(webpush.sendNotification).not.toHaveBeenCalled();
+      expect(stores.listPushSubscriptions).not.toHaveBeenCalled();
+    },
+  );
+
+  it("suppresses inside a quiet window that wraps past midnight", async () => {
+    enableQuietHours();
+    pinLocalTime(6, 15);
+
+    const summary = await pushEventToSubscribers(runCompleted());
+
+    expect(summary).toEqual({ sent: 0, removed: 0, failed: 0, skipped: true });
+    expect(webpush.sendNotification).not.toHaveBeenCalled();
+  });
+
+  it("sends while quiet hours are disabled even inside the window", async () => {
+    settingsStore.getNotificationSettings.mockReturnValue({
+      quiet_hours: { enabled: false, start: "22:00", end: "08:00" },
+    });
+    pinLocalTime(23, 30);
+
+    const summary = await pushEventToSubscribers(runCompleted());
+
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    expect(webpush.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends outside the enabled quiet-hours window", async () => {
+    enableQuietHours();
+    pinLocalTime(12, 0);
+
+    const summary = await pushEventToSubscribers(runCompleted());
+
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    expect(webpush.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats the quiet-hours boundaries as start-inclusive and end-exclusive", async () => {
+    enableQuietHours();
+
+    pinLocalTime(22, 0);
+    expect(await pushEventToSubscribers(runCompleted())).toEqual({
+      sent: 0,
+      removed: 0,
+      failed: 0,
+      skipped: true,
+    });
+
+    vi.setSystemTime(new Date(2026, 11, 27, 8, 0, 0, 0));
+    expect(await pushEventToSubscribers(runCompleted())).toEqual({
+      sent: 1,
+      removed: 0,
+      failed: 0,
+    });
+  });
+
+  it("does not queue pushes suppressed during quiet hours", async () => {
+    enableQuietHours();
+    pinLocalTime(23, 30);
+
+    expect(await pushEventToSubscribers(runCompleted())).toEqual({
+      sent: 0,
+      removed: 0,
+      failed: 0,
+      skipped: true,
+    });
+
+    vi.setSystemTime(new Date(2026, 11, 28, 9, 0, 0, 0));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(webpush.sendNotification).not.toHaveBeenCalled();
+
+    const summary = await pushEventToSubscribers(runCompleted({ preview: "fresh" }));
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    expect(webpush.sendNotification).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(webpush.sendNotification.mock.calls[0][1] as string) as { body?: string };
+    expect(payload.body).toContain("fresh");
+  });
+
+  it("fails open and sends when notification settings cannot be read", async () => {
+    enableQuietHours();
+    pinLocalTime(23, 30);
+    settingsStore.getNotificationSettings.mockImplementation(() => {
+      throw new Error("settings storage unavailable");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const summary = await pushEventToSubscribers(
+      runCompleted({ preview: "payload-secret-preview" }),
+    );
+
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    expect(webpush.sendNotification).toHaveBeenCalledTimes(1);
+    const logged = warn.mock.calls.flat().map(String).join("\n");
+    expect(logged).toContain("notification settings unavailable");
+    expect(logged).not.toContain("settings storage unavailable");
+    expect(logged).not.toContain("payload-secret-preview");
+  });
+
+  it("applies the quiet-hours gate to bus listener deliveries", async () => {
+    enableQuietHours();
+    pinLocalTime(23, 30);
+    activeCleanup = startPushNotifications();
+
+    publish(runCompleted());
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(webpush.sendNotification).not.toHaveBeenCalled();
+    expect(stores.listPushSubscriptions).not.toHaveBeenCalled();
   });
 });
 
