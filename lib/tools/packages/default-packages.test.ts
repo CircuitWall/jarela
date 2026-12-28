@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,7 @@ const {
   findDefaultPackage,
   setDefaultPackageEnabled,
   registerDefaultPackages,
+  reloadDefaultPackages,
   _resetDefaultPackages,
 } = await import("./default-packages");
 const { registeredTools, registeredCategory, registeredCapability } = await import("../runtime/registry");
@@ -122,6 +123,64 @@ describe("default LangChain packages", () => {
     for (const p of listDefaultPackages()) {
       const total = p.toolCounts.read + p.toolCounts.write + p.toolCounts.execute;
       if (p.installed) expect(total).toBeGreaterThan(0);
+    }
+  });
+
+  it("reloadDefaultPackages picks up a managed package installed after an uninstalled check", () => {
+    const packagesDir = process.env.JARELA_PACKAGES_DIR!;
+    const packageDir = join(packagesDir, "node_modules", "@circuitwall", "github-langchain");
+    const writeGithubPackage = (toolName: string) => {
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(
+        join(packageDir, "package.json"),
+        JSON.stringify({
+          name: "@circuitwall/github-langchain",
+          version: "1.0.0",
+          main: "index.cjs",
+        }),
+      );
+      writeFileSync(
+        join(packageDir, "index.cjs"),
+        [
+          "function makeTool(name) {",
+          "  return {",
+          "    name,",
+          '    description: "fake github tool",',
+          '    schema: { type: "object", properties: {}, additionalProperties: true },',
+          '    invoke: async () => "ok",',
+          "  };",
+          "}",
+          "module.exports = {",
+          `  githubReadTools: [makeTool(${JSON.stringify(toolName)})],`,
+          "  githubWriteTools: [],",
+          "  githubExecuteTools: [],",
+          "  setAuthResolver: () => {},",
+          '  resolveGithubAuthFromEnv: () => ({ token: "test-token" }),',
+          "};",
+        ].join("\n"),
+      );
+    };
+
+    try {
+      expect(listDefaultPackages().find((p) => p.id === "github")?.installed).toBe(false);
+
+      writeGithubPackage("github_fake_read");
+      reloadDefaultPackages();
+
+      expect(listDefaultPackages().find((p) => p.id === "github")?.installed).toBe(true);
+      expect(registeredTools().some((t) => t.name === "github_fake_read")).toBe(true);
+
+      writeGithubPackage("github_fake_read_v2");
+      reloadDefaultPackages();
+
+      expect(registeredTools().some((t) => t.name === "github_fake_read_v2")).toBe(true);
+      expect(registeredTools().some((t) => t.name === "github_fake_read")).toBe(false);
+    } finally {
+      _resetDefaultPackages();
+      rmSync(packageDir, { recursive: true, force: true });
+      reloadDefaultPackages();
+      _resetDefaultPackages();
+      setPackageDisabled("github", false);
     }
   });
 });

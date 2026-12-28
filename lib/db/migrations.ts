@@ -258,6 +258,20 @@ const SCHEMA_MIGRATIONS: readonly Migration[] = [{
       db.exec("ALTER TABLE scheduled_tasks ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0");
     }
   },
+}, {
+  // ADR-0156. Partial indexes for the message hot paths: the dreaming
+  // eligibility check (hasInProgressUserMessage), the latest-foreground and
+  // foreground-window reads, and the latest foreground-user/count-after
+  // queries. The predicates are literal because SQLite matches a partial
+  // index only when the query predicate implies the index predicate; the
+  // store's foreground category guard must stay aligned with these literals.
+  // CREATE INDEX IF NOT EXISTS keeps a marker-deleted re-run a no-op.
+  id: "3.18.1-message-hot-path-indexes",
+  apply(db) {
+    db.exec("CREATE INDEX IF NOT EXISTS idx_messages_in_progress_user ON messages(thread_id) WHERE role='user' AND transcript_status='in_progress'");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_messages_foreground_thread ON messages(thread_id) WHERE transcript_status != 'in_progress' AND (category IS NULL OR category != 'run_error') AND (category IS NULL OR category NOT IN ('scheduled_task','watcher','bridge'))");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_messages_foreground_user_thread ON messages(thread_id) WHERE role='user' AND transcript_status != 'in_progress' AND (category IS NULL OR category NOT IN ('scheduled_task','watcher','bridge'))");
+  },
 }];
 // Encryption commits as its own migration, separate from credential
 // reshaping below. Reshaping reads already-encrypted `memory_store` rows

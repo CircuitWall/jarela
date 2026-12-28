@@ -125,6 +125,14 @@ lists) may be interpolated. Caller values are always bound. The single
 identifier path is schema-derived and quote-escaped in
 [agent-configs.ts](./agent-configs.ts); treat it as a reviewed exception.
 
+Reviewed structural-SQL exception: a constant `NOT IN` list required by a
+partial-index predicate is emitted as quote-escaped SQL literals instead of
+bound parameters, because SQLite only selects a partial index when the query's
+literal predicate is implied by the index `WHERE` clause. See
+`foregroundCategoryGuardSql()` in [threads.ts](./threads.ts) and
+[ADR-0156](../../docs/adr/0156-message-hot-path-indexes.md). Keep the list a
+code constant with a drift test, and never inline caller-supplied values.
+
 ### 6. Bound growth and preserve invalidation
 
 Every unbounded collection needs a cap, TTL, or retention rule. Existing
@@ -190,7 +198,7 @@ and review of the owning store's schema.
 - [ ] The store owns its tables; cross-store access is listed in the exception table.
 - [ ] Row interfaces mirror SQL columns; domain conversion lives in named helpers.
 - [ ] Multi-statement writes use `withDbTransaction`; no network or filesystem IO inside.
-- [ ] Every value is bound; new filters and sorts are indexed.
+- [ ] Every caller value is bound (the constant partial-index `NOT IN` list in `threads.ts` is the reviewed structural-SQL exception, ADR-0156); new filters and sorts are indexed.
 - [ ] Secrets are encrypted before binding and never logged, and no general list, search, or embed path returns or sends a sensitive namespace.
 - [ ] Growth is bounded and invalidation hooks fire on derived-data writes.
 - [ ] Deleting a row clears references to it stored in other rows' JSON columns

@@ -1,4 +1,4 @@
-import { isOptionalPackageInstalled } from "./optional-package";
+import { clearOptionalPackageCache, isOptionalPackageInstalled } from "./optional-package";
 import type { RegisteredPackage } from "./langchain-package";
 import { setPackageAuthResolver } from "../runtime/auth-registry";
 import { setToolDependencies } from "../runtime/registry";
@@ -74,6 +74,7 @@ export function setDefaultPackageEnabled(id: string, enabled: boolean): boolean 
 }
 
 export function reloadDefaultPackages(): void {
+  clearOptionalPackageCache();
   _resetDefaultPackages();
   registerDefaultPackages();
 }

@@ -364,11 +364,52 @@ $OptionalPackages = @(
   (Join-Path $RepoRoot 'packages\ms-todo-langchain')
 )
 
-# ── 1. Stop existing instance so we can overwrite files ────────────────────
-Step "Stopping any existing Jarela instance"
+# ── 1. Stop existing supervisor + server before building ───────────────────
+# Stop-ScheduledTask only stops *new* triggers; it does not kill the
+# powershell/wscript/node processes the running task already spawned. The
+# stop must happen before the build phase, not after: while `npm ci` rewrites
+# the workspace node_modules the still-running supervisor respawns the
+# installed node server.js, which then loads packages from a half-written
+# tree and fails (imapflow/zod optional-package load errors). Stopping first
+# also prevents a reinstall racing the running supervisor: two launchers each
+# spawn a node, one collides on port 4312, rapid-respawns 5x, and the rate
+# limiter trips. The dir wipe below also fails partially because node has
+# handles open in the install tree.
+Step "Stopping existing supervisor + server (if any)"
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
   try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
 }
+$installDirEsc = [Regex]::Escape($InstallDir)
+$victims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object {
+    $_.CommandLine -and (
+      # Our VBS shim + the PowerShell launcher it spawns.
+      ($_.CommandLine -match "$installDirEsc.*launcher\.(vbs|ps1)") -or
+      # The node server running out of the install dir.
+      ($_.Name -eq 'node.exe' -and $_.CommandLine -match "$installDirEsc.*server\.js")
+    )
+  }
+foreach ($v in $victims) {
+  Info ("  killing PID " + $v.ProcessId + " (" + $v.Name + ")")
+  try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+}
+# Belt-and-suspenders: kill any process still running from the install dir,
+# excluding this installer and the detached child it re-executed (which
+# carries -InstallDir in its command line and must survive this step).
+$selfPid = $PID
+$extraVictims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object {
+    $_.ProcessId -ne $selfPid -and
+    $_.CommandLine -and
+    $_.CommandLine -match $installDirEsc -and
+    $_.CommandLine -notmatch 'install-to-system\.ps1'
+  }
+foreach ($v in $extraVictims) {
+  Info ("  killing stray PID " + $v.ProcessId + " (" + $v.Name + ")")
+  try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+}
+# Also free the port in case some unrelated squatter is on it (our own node
+# was already killed above).
 $busy = Get-NetTCPConnection -LocalPort 4312 -State Listen -ErrorAction SilentlyContinue
 foreach ($c in $busy) {
   try {
@@ -376,7 +417,7 @@ foreach ($c in $busy) {
     Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
   } catch {}
 }
-Start-Sleep -Milliseconds 500
+Start-Sleep -Seconds 1
 
 # ── 2. Build (standalone) ──────────────────────────────────────────────────
 if (-not $SkipBuild) {
@@ -438,53 +479,7 @@ if (-not $SkipOptionalPackages) {
   if ($LASTEXITCODE -ne 0) { throw "optional integration package install failed" }
 }
 
-# -- 2.5. Stop any existing supervisor + server cleanly ---------------------
-# Stop-ScheduledTask only stops *new* triggers; it does not kill the
-# powershell/wscript/node processes the running task already spawned. Without
-# this step a reinstall would race against the still-running supervisor: the
-# new launcher and the old one each spawn a node, one collides on port 4312,
-# rapid-respawns 5x, and the rate limiter trips. The dir wipe below also
-# fails partially because node has handles open in the install tree.
-Step "Stopping existing supervisor + server (if any)"
-Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-$installDirEsc = [Regex]::Escape($InstallDir)
-$victims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-  Where-Object {
-    $_.CommandLine -and (
-      # Our VBS shim + the PowerShell launcher it spawns.
-      ($_.CommandLine -match "$installDirEsc.*launcher\.(vbs|ps1)") -or
-      # The node server running out of the install dir.
-      ($_.Name -eq 'node.exe' -and $_.CommandLine -match "$installDirEsc.*server\.js")
-    )
-  }
-foreach ($v in $victims) {
-  Info ("  killing PID " + $v.ProcessId + " (" + $v.Name + ")")
-  try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
-}
-# Belt-and-suspenders: kill any process still running from the install dir,
-# excluding this installer and the detached child it re-executed (which
-# carries -InstallDir in its command line and must survive this step).
-$selfPid = $PID
-$extraVictims = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-  Where-Object {
-    $_.ProcessId -ne $selfPid -and
-    $_.CommandLine -and
-    $_.CommandLine -match $installDirEsc -and
-    $_.CommandLine -notmatch 'install-to-system\.ps1'
-  }
-foreach ($v in $extraVictims) {
-  Info ("  killing stray PID " + $v.ProcessId + " (" + $v.Name + ")")
-  try { Stop-Process -Id $v.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
-}
-# Also free the port in case some unrelated squatter is on it. Skip our own
-# node � that was just killed above.
-$busy = Get-NetTCPConnection -LocalPort 4312 -State Listen -ErrorAction SilentlyContinue
-foreach ($c in $busy) {
-  try { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue } catch {}
-}
-Start-Sleep -Seconds 1
-
-# ── 2.6. Snapshot the current install for restoration ──────────────────────
+# ── 2.5. Snapshot the current install for restoration ──────────────────────
 Step "Saving previous install for rollback"
 if ((Invoke-BundleScript @('snapshot','--install-dir',$InstallDir,'--backup-dir',$PreviousBackupDir)) -ne 0) {
   try { Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}

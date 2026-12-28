@@ -43,6 +43,12 @@ const {
   getThreadChannelSummary,
   commitThreadChannelSummary,
   listLatestAssistantRepliesByAgent,
+  countForegroundThreadMessages,
+  getLatestForegroundMessage,
+  getLatestForegroundUserMessage,
+  countForegroundUserMessagesAfterSeq,
+  countMessagesBetweenSeq,
+  hasInProgressUserMessage,
 } = await import("./threads");
 
 describe("thread statement reuse", () => {
@@ -282,6 +288,71 @@ describe("thread context pin (ADR-0042)", () => {
     });
     expect(staleSummary).toBeNull();
     expect(getThread(t.thread_id)?.warm_summary).toBe("newer recap");
+  });
+
+  it("leaves channel summaries untouched on a stale pin or summary, and rolls back on write failure", () => {
+    const t = createThread("agent-warm-context-rollback");
+    commitThreadWarmContext(t.thread_id, {
+      hotSince: "2026-06-01T10:00:00.000Z",
+      hotSinceSeq: 1,
+      summary: "initial recap",
+      sourceMessages: 1,
+      sourceChars: 10,
+      channelSummaries: [{ channel: "watcher", summary: "watcher initial" }],
+    });
+
+    const stalePin = commitThreadWarmContext(t.thread_id, {
+      hotSince: "2026-06-01T11:00:00.000Z",
+      hotSinceSeq: 2,
+      summary: "stale pin recap",
+      sourceMessages: 2,
+      sourceChars: 20,
+      expectedHotSinceSeq: 99,
+      channelSummaries: [
+        { channel: "watcher", summary: "watcher stale" },
+        { channel: "bridge", summary: "bridge stale" },
+      ],
+    });
+    expect(stalePin).toBeNull();
+    expect(getThread(t.thread_id)).toMatchObject({
+      hot_since: "2026-06-01T10:00:00.000Z",
+      hot_since_seq: 1,
+      warm_summary: "initial recap",
+    });
+    expect(getThreadChannelSummary(t.thread_id, "watcher")).toMatchObject({
+      summary: "watcher initial",
+      summary_before_seq: 1,
+    });
+    expect(getThreadChannelSummary(t.thread_id, "bridge")).toBeNull();
+
+    const staleSummary = commitThreadWarmContext(t.thread_id, {
+      hotSince: "2026-06-01T12:00:00.000Z",
+      hotSinceSeq: 3,
+      summary: "stale summary recap",
+      sourceMessages: 3,
+      sourceChars: 30,
+      expectedHotSinceSeq: 1,
+      expectedWarmSummary: "wrong summary",
+      channelSummaries: [{ channel: "watcher", summary: "watcher stale 2" }],
+    });
+    expect(staleSummary).toBeNull();
+    expect(getThread(t.thread_id)?.hot_since_seq).toBe(1);
+    expect(getThreadChannelSummary(t.thread_id, "watcher")?.summary).toBe("watcher initial");
+
+    expect(() => commitThreadWarmContext(t.thread_id, {
+      hotSince: "2026-06-01T13:00:00.000Z",
+      hotSinceSeq: 4,
+      summary: "must roll back",
+      sourceMessages: 4,
+      sourceChars: 40,
+      channelSummaries: [{ channel: "watcher", summary: null as unknown as string }],
+    })).toThrow();
+    expect(getThread(t.thread_id)).toMatchObject({
+      hot_since: "2026-06-01T10:00:00.000Z",
+      hot_since_seq: 1,
+      warm_summary: "initial recap",
+    });
+    expect(getThreadChannelSummary(t.thread_id, "watcher")?.summary).toBe("watcher initial");
   });
 });
 
@@ -707,6 +778,96 @@ describe("getRecentMessagesWindow (ADR-0069)", () => {
 
     expect(getMessages(t.thread_id)).toHaveLength(2);
     expect(getRecentMessagesWindow(t.thread_id, 100).map((message) => message.content)).toEqual(["question"]);
+  });
+});
+
+describe("foreground and in-progress queries (ADR-0156)", () => {
+  beforeEach(() => {
+    for (const t of listThreads(1000, 0)) deleteThread(t.thread_id);
+  });
+
+  it("excludes automation categories from foreground latest, window, and count queries", () => {
+    const t = createThread("agent-foreground-queries");
+    const first = addMessage(t.thread_id, "user", "chat question 1");
+    addMessage(t.thread_id, "assistant", "chat answer 1");
+    for (const category of FOREGROUND_EXCLUDED_CATEGORIES) {
+      addMessage(t.thread_id, "user", `${category} user noise`, undefined, category);
+      addMessage(t.thread_id, "assistant", `${category} assistant noise`, undefined, category);
+    }
+    addMessage(t.thread_id, "assistant", "run error marker", undefined, "run_error");
+    const latestUser = addMessage(t.thread_id, "user", "chat question 2");
+    addMessage(t.thread_id, "assistant", "chat answer 2");
+    addMessage(t.thread_id, "assistant", "drafting answer", undefined, null, undefined, "in_progress");
+
+    expect(getLatestForegroundMessage(t.thread_id)?.content).toBe("chat answer 2");
+    expect(getLatestForegroundUserMessage(t.thread_id)?.content).toBe("chat question 2");
+    expect(getRecentMessagesWindow(t.thread_id, 0, undefined, "foreground").map((row) => row.content))
+      .toEqual(["chat question 1", "chat answer 1", "chat question 2", "chat answer 2"]);
+    expect(countForegroundUserMessagesAfterSeq(t.thread_id, 0)).toBe(2);
+    expect(countForegroundUserMessagesAfterSeq(t.thread_id, first.seq)).toBe(1);
+    expect(countForegroundThreadMessages(t.thread_id)).toBe(6);
+    expect(countForegroundThreadMessages(t.thread_id, latestUser.seq)).toBe(3);
+    expect(countMessagesBetweenSeq(t.thread_id, 0, 1_000_000, "foreground", 100)).toBe(4);
+    expect(countMessagesBetweenSeq(t.thread_id, 0, 1_000_000, "bridge", 100)).toBe(2);
+  });
+
+  it("detects only in-progress user turns", () => {
+    const t = createThread("agent-in-progress-user");
+    addMessage(t.thread_id, "user", "completed");
+    addMessage(t.thread_id, "assistant", "assistant drafting", undefined, null, undefined, "in_progress");
+    expect(hasInProgressUserMessage(t.thread_id)).toBe(false);
+
+    addMessage(t.thread_id, "user", "user drafting", undefined, null, undefined, "in_progress");
+    expect(hasInProgressUserMessage(t.thread_id)).toBe(true);
+
+    const other = createThread("agent-in-progress-user-other");
+    addMessage(other.thread_id, "user", "completed elsewhere");
+    expect(hasInProgressUserMessage(other.thread_id)).toBe(false);
+  });
+
+  it("inlines the category guard as SQL literals and keeps caller values bound", () => {
+    const t = createThread("agent-literal-guard");
+    addMessage(t.thread_id, "user", "old chat 1");
+    addMessage(t.thread_id, "user", "old chat 2");
+    const cursor = addMessage(t.thread_id, "user", "new chat");
+    const guardSql = `(category IS NULL OR category NOT IN (${FOREGROUND_EXCLUDED_CATEGORIES.map((c) => `'${c}'`).join(",")}))`;
+
+    const runAndCapture = (run: () => void): string[] => {
+      const db = getDb();
+      clearStatementCache(db);
+      const prepare = vi.spyOn(db, "prepare");
+      try {
+        run();
+        return prepare.mock.calls.map(([sql]) => String(sql));
+      } finally {
+        prepare.mockRestore();
+      }
+    };
+
+    const cases: Array<[string, () => void]> = [
+      ["countForegroundThreadMessages", () => { countForegroundThreadMessages(t.thread_id); }],
+      ["countForegroundThreadMessages fromSeq", () => { countForegroundThreadMessages(t.thread_id, cursor.seq); }],
+      ["foreground window", () => { getRecentMessagesWindow(t.thread_id, 10, undefined, "foreground"); }],
+      ["getLatestForegroundMessage", () => { getLatestForegroundMessage(t.thread_id); }],
+      ["getLatestForegroundUserMessage", () => { getLatestForegroundUserMessage(t.thread_id); }],
+      ["countForegroundUserMessagesAfterSeq", () => { countForegroundUserMessagesAfterSeq(t.thread_id, 0); }],
+      ["countMessagesBetweenSeq", () => { countMessagesBetweenSeq(t.thread_id, 0, 1_000_000, "foreground", 100); }],
+    ];
+    for (const [label, run] of cases) {
+      const guarded = runAndCapture(run).filter((sql) => sql.includes("category NOT IN"));
+      expect(guarded, label).toHaveLength(1);
+      expect(guarded[0], label).toContain(guardSql);
+      expect(guarded[0], label).not.toContain("category NOT IN (?");
+    }
+
+    const pruneSqls = runAndCapture(() => { pruneThreadMessages(t.thread_id, 1, cursor.seq); });
+    const guardedPrune = pruneSqls.filter((sql) => sql.includes("category NOT IN"));
+    expect(guardedPrune).toHaveLength(3);
+    for (const sql of guardedPrune) {
+      expect(sql).toContain(guardSql);
+      expect(sql).not.toContain("category NOT IN (?");
+    }
+    expect(pruneSqls.some((sql) => sql.includes("DELETE FROM messages"))).toBe(true);
   });
 });
 

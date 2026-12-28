@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "feature": "runtime-hot-path-hardening",
+  "title": "Message hot-path indexes, optional-package load caching, and installer stop ordering",
+  "adrRequired": true,
+  "adr": "docs/adr/0156-message-hot-path-indexes.md",
+  "integration": [
+    "npx vitest run lib/stores/message-hot-path.integration.test.ts --pool=vmForks"
+  ],
+  "decisions": [
+    {
+      "decision": "Add migration 3.18.1-message-hot-path-indexes with three partial indexes on messages(thread_id): an in-progress user index, a foreground-thread index matching the latest-foreground/recent-window predicates, and a foreground-user index matching the latest-user/count-after predicates. Inline FOREGROUND_EXCLUDED_CATEGORIES as quoted SQL literals in foregroundCategoryGuardSql() and stop binding that list, because SQLite only matches a partial index when the query predicate is literal and implied; all caller values remain bound and the existing drift test keeps the guard aligned with pruneThreadMessages.",
+      "evidence": "ADR-0156; logged slow statements 403-3283ms for hasInProgressUserMessage and 285-375ms for the latest-foreground read; scratch EXPLAIN QUERY PLAN showed literal predicates select idx_messages_foreground_thread/idx_messages_foreground_user_thread while parameterized NOT IN stays on idx_messages_thread_seq; lib/db/versioned-migrations.test.ts and lib/stores/message-hot-path.integration.test.ts assert the new indexes and query plans.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Keep the metadata automation_activity filter out of the partial-index predicate as a residual filter; the foreground partial indexes stay minimal and the index lookup returns only the few foreground candidates for the table check.",
+      "evidence": "Scratch EXPLAIN QUERY PLAN with the metadata condition kept in the query still selected idx_messages_foreground_thread; ADR-0156 decision section.",
+      "owner": "lead"
+    },
+    {
+      "decision": "Memoize optional-package resolution per (package name, packages dir, workspace-fallback flag, cwd) in lib/tools/packages/optional-package.ts: success, missing, and load failure results are cached; a load failure logs once instead of on every proxy access/auth call; clearOptionalPackageCache() invalidates the cache and reloadDefaultPackages() calls it so runtime package installs and uninstalls take effect.",
+      "evidence": "server.err.log showed 12 identical [optional-package] failed-to-load lines per registration burst; optional-package.test.ts asserts single logging, cached failure, and recovery after clearOptionalPackageCache(); default-packages.test.ts asserts reloadDefaultPackages() picks up a newly installed managed package.",
+      "owner": "tools"
+    },
+    {
+      "decision": "Stop the Windows scheduled-task supervisor, server, and stray install-dir processes before the build phase in scripts/install-to-system.ps1 (merging the current post-build step 2.5 into step 1), so the supervisor cannot respawn the server while npm ci is rewriting workspace node_modules. The POSIX install-to-system.sh already stops the LaunchAgent supervisor with launchctl bootout before build and stays unchanged.",
+      "evidence": "server.err.log timestamps match the installed server PID 39956 respawning at 09:14:00 while install.log shows npm ci 09:13:54-09:15:00; scripts/install-to-system.test.mjs asserts the supervisor/server stop section precedes the build section and appears once.",
+      "owner": "scripts"
+    },
+    {
+      "decision": "Resolve the mechanical module-review finding now that lib/stores/threads.ts is a changed file: commitThreadWarmContext replaces its pre-existing manual BEGIN IMMEDIATE/ROLLBACK/COMMIT with withDbTransaction() plus a private conflict sentinel thrown on an expected pin/summary mismatch and caught to preserve the existing null return; the update and channel summaries roll back together and callers still see the same contract.",
+      "evidence": "npm run review:module reported store-manual-tx on lib/stores/threads.ts commitThreadWarmContext; lib/stores/threads.test.ts asserts stale expectedHotSinceSeq/expectedWarmSummary commits return null and leave the thread and channel summary untouched, and npm run review:module reports no findings.",
+      "owner": "stores"
+    },
+    {
+      "decision": "Scope limits: no change to message columns, embedding storage, tool-event payloads, thread pruning rules, dreaming cadence, scheduler tick interval, or optional-package resolution precedence. The feature does not rerun the interrupted install as part of code changes.",
+      "evidence": "Contract modules own only the index migration, threads query-guard change, optional-package loader/default-package reload hook, and Windows installer script; no pruning/dreaming/scheduler/embedding files are owned or changed.",
+      "owner": "lead"
+    }
+  ],
+  "shared": [
+    "docs/adr/0156-message-hot-path-indexes.md",
+    "docs/feature-contracts/runtime-hot-path-hardening.json",
+    "docs/FEATURE_CONTRACT.md",
+    "docs/RETRO_AGREEMENTS.md",
+    "lib/stores/message-hot-path.integration.test.ts"
+  ],
+  "modules": [
+    {
+      "id": "db",
+      "guide": "lib/db/Agent.md",
+      "owns": [
+        "lib/db/migrations.ts",
+        "lib/db/migrations.test.ts",
+        "lib/db/versioned-migrations.test.ts",
+        "lib/db/deferred-migrations.test.ts"
+      ],
+      "provides": [
+        {
+          "name": "messageHotPathIndexes",
+          "file": "lib/db/migrations.ts",
+          "symbol": "idx_messages_foreground_thread",
+          "signature": "SCHEMA_MIGRATIONS entry id '3.18.1-message-hot-path-indexes'",
+          "semantics": "Idempotent guarded migration creates idx_messages_in_progress_user, idx_messages_foreground_thread, and idx_messages_foreground_user_thread with CREATE INDEX IF NOT EXISTS on messages(thread_id) and the literal partial predicates in ADR-0156. Fresh databases and 3.0 fixtures converge through the normal migration path; the frozen 3.0 baseline is not edited; re-running is a no-op; the new index names are asserted in the migration tests."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/db/migrations.test.ts lib/db/versioned-migrations.test.ts lib/db/deferred-migrations.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "stores",
+      "guide": "lib/stores/Agent.md",
+      "owns": [
+        "lib/stores/threads.ts",
+        "lib/stores/threads.test.ts",
+        "lib/stores/Agent.md"
+      ],
+      "provides": [],
+      "consumes": [
+        {
+          "module": "db",
+          "name": "messageHotPathIndexes"
+        }
+      ],
+      "validation": [
+        "npx vitest run lib/stores/threads.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "tools",
+      "guide": "lib/tools/Agent.md",
+      "owns": [
+        "lib/tools/packages/optional-package.ts",
+        "lib/tools/packages/optional-package.test.ts",
+        "lib/tools/packages/default-packages.ts",
+        "lib/tools/packages/default-packages.test.ts",
+        "lib/tools/Agent.md"
+      ],
+      "provides": [
+        {
+          "name": "clearOptionalPackageCache",
+          "file": "lib/tools/packages/optional-package.ts",
+          "symbol": "clearOptionalPackageCache",
+          "signature": "clearOptionalPackageCache(): void",
+          "semantics": "Clears cached optional-package load results for every package so the next load re-resolves and re-requires from disk. loadOptionalPackage and isOptionalPackageInstalled share the cached result, log a load failure once per cache entry, and keep test overrides ahead of the cache; reloadDefaultPackages() calls clearOptionalPackageCache() so managed package installs/uninstalls take effect."
+        }
+      ],
+      "consumes": [],
+      "validation": [
+        "npx vitest run lib/tools/packages/optional-package.test.ts lib/tools/packages/default-packages.test.ts --pool=vmForks"
+      ]
+    },
+    {
+      "id": "scripts",
+      "guide": "scripts/Agent.md",
+      "owns": [
+        "scripts/install-to-system.ps1",
+        "scripts/install-to-system.test.mjs",
+        "scripts/Agent.md"
+      ],
+      "provides": [],
+      "consumes": [],
+      "validation": [
+        "npx vitest run scripts/install-to-system.test.mjs --pool=vmForks",
+        "powershell -NoProfile -Command \"$e=$null; [System.Management.Automation.Language.Parser]::ParseFile('scripts/install-to-system.ps1',[ref]$null,[ref]$e) | Out-Null; if($e.Count){$e | ForEach-Object { Write-Error $_.Message }; exit 1}\""
+      ]
+    }
+  ]
+}
