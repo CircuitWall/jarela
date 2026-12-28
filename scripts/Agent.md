@@ -161,7 +161,7 @@ exit path directly with representative arguments.
   performing it.
 - Every new gate needs at least one positive and one negative fixture. Tests do
   not exist for several older gates; add coverage when changing them.
-- Run the focused test, `npx eslint scripts`, `npx tsc --noEmit`, and
+- Run the focused test, `npx eslint scripts`, `npm run typecheck`, and
   `npm run lint`.
 - `check-change-impact.test.mjs` covers `--worktree` parsing and rule mapping;
   `check-feature-contract.test.mjs` covers integration commands, interface

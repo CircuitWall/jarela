@@ -1,10 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { build } from "esbuild";
-
-const require = createRequire(import.meta.url);
+import { resolveTscBin } from "./tsc.mjs";
 
 const packageDir = process.cwd();
 const srcFile = path.join(packageDir, "src/index.ts");
@@ -38,6 +36,6 @@ await build({
   packages: "external",
 });
 
-execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "--project", path.join(packageDir, "tsconfig.json"), "--declaration", "--emitDeclarationOnly", "--outDir", distDir], {
+execFileSync(process.execPath, [resolveTscBin(), "--project", path.join(packageDir, "tsconfig.json"), "--declaration", "--emitDeclarationOnly", "--outDir", distDir], {
   stdio: "inherit",
 });

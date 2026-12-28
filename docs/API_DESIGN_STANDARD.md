@@ -162,7 +162,7 @@ Preserve existing statuses during maintenance. In particular:
 2. Cover malformed input, schema rejection, missing resources, conflicts, and
    relevant failure paths. Assert existing error fields/messages and headers.
 3. Check both list and item callers when changing a shared serializer.
-4. Run focused route/client tests, `npx tsc --noEmit`, and `npm run lint`;
+4. Run focused route/client tests, `npm run typecheck`, and `npm run lint`;
    use the production build for cross-cutting changes.
 5. Inspect the diff for authorization, secret redaction, ordering, caching,
    and lifecycle changes. Mechanical helper migration must not change them.

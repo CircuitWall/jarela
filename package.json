@@ -112,6 +112,7 @@
     "postinstall": "node scripts/postinstall-hint.mjs",
     "dev": "next dev --webpack -p 4312",
     "model:prepare": "node scripts/prepare-local-embedding-model.mjs",
+    "typecheck": "node scripts/tsc.mjs --noEmit",
     "build": "npm run packages:build && next build --webpack && node scripts/postbuild.mjs",
     "build:extension": "node scripts/build-extension.mjs",
     "start": "node scripts/start-prod.mjs",
@@ -258,12 +259,14 @@
     "@playwright/test": "1.64.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitest/coverage-v8": "^5.0.5",
     "c8": "^12.0.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.11.0",
     "eslint-config-next": "^16.4.2",
     "jsdom": "^31.0.0",
+    "typescript-eslint": "^8.56.0",
     "vite": "^8.3.5",
     "vitest": "^5.0.5"
   }
