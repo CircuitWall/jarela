@@ -111,6 +111,16 @@ resolver without `await`, and a Promise there becomes `Bearer undefined`
 loads it (`require`, the CJS build). Declare binaries/packages with `DependencySpec` so the
 catalog marks the tool unavailable instead of failing mid-call (ADR-0121).
 
+Optional-package lookups in [optional-package.ts](./packages/optional-package.ts)
+are memoized per package name, packages dir, workspace-fallback flag, and cwd,
+covering loaded, missing, and failed loads. A failed load logs
+`[optional-package] failed to load ...` once per cache entry instead of on every
+`optionalTools` proxy access or `optionalFunction` call; missing packages stay
+silent, and `testOverrides` bypass the cache. Call `clearOptionalPackageCache()`
+after installing, removing, or changing a package on disk;
+`reloadDefaultPackages()` calls it before re-registering so runtime package
+installs and uninstalls take effect.
+
 Deleting a manifest through
 [package-manifests.ts](./packages/package-manifests.ts) reloads the loader and,
 when that reload reports no errors, prunes tool names that were registered

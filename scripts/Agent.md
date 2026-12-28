@@ -183,6 +183,11 @@ exit path directly with representative arguments.
   `install-to-system.ps1` and `install-to-system.sh` run this preflight after
   the start record and before stopping the running app; a non-zero exit aborts
   the install without touching app files or the database.
+- `install-to-system.test.mjs` covers the Windows installer's stop ordering:
+  the supervisor/server stop section runs before `npm ci` and the production
+  build and appears once (no duplicate post-build kill block), so the
+  supervisor cannot respawn the installed server while workspace
+  `node_modules` is rewritten.
 - `install-bundle.test.mjs` covers writing/reading the migration manifest,
   previous-bundle snapshots, restore compatibility checks (missing manifest,
   unknown migrations, missing database/table, corrupt database), restoring the

@@ -179,6 +179,16 @@ counter-metric for any structural score. See
   `shared` up front. Observed in the proactive-checkins run (2026-12-27):
   `lib/db/deferred-migrations.test.ts` cost a hand-back round trip and the
   settings e2e/doc tab lists were only found during module review.
+- **Pre-flight mechanical findings on planned paths.** Before dispatch, run the
+  module-review mechanical rules against the files each packet will touch
+  (`node scripts/check-module-review.mjs --name-status-file <file>` with
+  NUL-delimited `M\0<path>` entries for the planned `owns`). A pre-existing
+  rule hit in a file that becomes changed (for example `store-manual-tx` in
+  `lib/stores/threads.ts`) becomes a contract decision and an owned cleanup
+  instead of a mid-run hand-back. Observed in runtime-hot-path-hardening
+  (2026-12-28): the first module review after implementation flagged the
+  pre-existing manual transaction in the changed file and cost one stores
+  hand-back round trip.
 - **Interface-first.** Land shared types, schemas, and route contracts before
   module implementations.
 - **Contract changes are explicit.** A module agent requests a change with

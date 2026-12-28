@@ -30,12 +30,18 @@ const MSG_COLS_SQL = "SELECT rowid AS seq, msg_id, thread_id, role, content, cre
 // versa). Exported so tests can assert both call sites stay in lockstep.
 export const FOREGROUND_EXCLUDED_CATEGORIES = ["scheduled_task", "watcher", "bridge"] as const;
 
-// `category IS NULL OR category NOT IN (...)`, built from
-// FOREGROUND_EXCLUDED_CATEGORIES with `?` placeholders so callers append the
-// values to their own params array in the same position the clause lands.
+// `category IS NULL OR category NOT IN (...)`, built from the constant
+// FOREGROUND_EXCLUDED_CATEGORIES as quoted SQL literals (single quotes
+// escaped). Reviewed structural-SQL exception: SQLite only matches a partial
+// index when the query's literal predicate is implied by the index WHERE
+// clause, so binding this fixed list as `?` placeholders defeats the
+// foreground partial indexes (ADR-0156). Callers do NOT bind this list; every
+// caller-supplied value stays bound.
 function foregroundCategoryGuardSql(): string {
-  const placeholders = FOREGROUND_EXCLUDED_CATEGORIES.map(() => "?").join(",");
-  return `(category IS NULL OR category NOT IN (${placeholders}))`;
+  const literals = FOREGROUND_EXCLUDED_CATEGORIES
+    .map((category) => `'${category.replace(/'/g, "''")}'`)
+    .join(",");
+  return `(category IS NULL OR category NOT IN (${literals}))`;
 }
 
 export interface ThreadRow {
@@ -187,7 +193,7 @@ export function getThreadMessageBySeq(thread_id: string, seq: number): MessageRo
 export function countForegroundThreadMessages(thread_id: string, fromSeq = 0): number {
   const row = cachedRead(getDb(),
     "SELECT COUNT(*) AS n FROM messages WHERE thread_id=? AND rowid>=? AND " + foregroundCategoryGuardSql())
-    .get(thread_id, fromSeq, ...FOREGROUND_EXCLUDED_CATEGORIES) as { n: number } | undefined;
+    .get(thread_id, fromSeq) as { n: number } | undefined;
   return row?.n ?? 0;
 }
 export function isValidThreadContextCursor(thread_id: string, seq: number): boolean {
@@ -291,7 +297,6 @@ function buildRecentMessagesWindowQuery(
     + ` AND (metadata IS NULL OR instr(metadata, '"automation_activity"') = 0)`;
   if (scope === "foreground") {
     sql += " AND " + foregroundCategoryGuardSql();
-    params.push(...FOREGROUND_EXCLUDED_CATEGORIES);
   } else if (scope === "bridge") {
     if (!bridgeKey) return null;
     sql += " AND category='bridge' AND json_extract(metadata, '$.bridge_conversation.key')=?";
@@ -335,7 +340,7 @@ export function getLatestForegroundMessage(thread_id: string): MessageRow | null
       + " AND (metadata IS NULL OR instr(metadata, '\"automation_activity\"') = 0)"
       + " AND " + foregroundCategoryGuardSql()
       + " ORDER BY rowid DESC LIMIT 1",
-  ).get(thread_id, ...FOREGROUND_EXCLUDED_CATEGORIES) as unknown as MessageRow | undefined;
+  ).get(thread_id) as unknown as MessageRow | undefined;
   return row ?? null;
 }
 
@@ -350,7 +355,7 @@ export function getLatestForegroundUserMessage(thread_id: string): MessageRow | 
       + " AND transcript_status != 'in_progress'"
       + " AND " + foregroundCategoryGuardSql()
       + " ORDER BY rowid DESC LIMIT 1",
-  ).get(thread_id, ...FOREGROUND_EXCLUDED_CATEGORIES) as unknown as MessageRow | undefined;
+  ).get(thread_id) as unknown as MessageRow | undefined;
   return row ?? null;
 }
 
@@ -377,7 +382,7 @@ export function countForegroundUserMessagesAfterSeq(thread_id: string, seq: numb
     "SELECT COUNT(*) AS n FROM messages WHERE thread_id=? AND rowid > ? AND role='user'"
       + " AND transcript_status != 'in_progress'"
       + " AND " + foregroundCategoryGuardSql(),
-  ).get(thread_id, seq, ...FOREGROUND_EXCLUDED_CATEGORIES) as { n: number } | undefined;
+  ).get(thread_id, seq) as { n: number } | undefined;
   return row?.n ?? 0;
 }
 
@@ -435,7 +440,6 @@ export function countMessagesBetweenSeq(
     + ` AND (metadata IS NULL OR instr(metadata, '"automation_activity"') = 0)`;
   if (scope === "foreground") {
     sql += " AND " + foregroundCategoryGuardSql();
-    params.push(...FOREGROUND_EXCLUDED_CATEGORIES);
   } else if (scope === "bridge") {
     sql += " AND category='bridge'";
   }
@@ -800,7 +804,7 @@ export function pruneThreadMessages(threadId: string, keepLast: number, preserve
     : "SELECT COUNT(*) AS n FROM messages WHERE thread_id=?";
   const total = (db
     .prepare(totalQuery)
-    .get(...(preserveFromSeq !== undefined ? [threadId, preserveFromSeq, ...FOREGROUND_EXCLUDED_CATEGORIES] : [threadId])) as { n: number } | undefined)?.n ?? 0;
+    .get(...(preserveFromSeq !== undefined ? [threadId, preserveFromSeq] : [threadId])) as { n: number } | undefined)?.n ?? 0;
   if (total <= keepLast) return 0;
   const removeCount = preserveFromSeq !== undefined ? total : total - keepLast;
   const deleteSql = preserveFromSeq !== undefined
@@ -820,7 +824,7 @@ export function pruneThreadMessages(threadId: string, keepLast: number, preserve
     : "SELECT msg_id, role, content, embedding, created_at FROM messages WHERE thread_id=? ORDER BY rowid ASC LIMIT ?";
   const victims = db.prepare(victimSelectSql).all(
     ...(preserveFromSeq !== undefined
-      ? [threadId, preserveFromSeq, ...FOREGROUND_EXCLUDED_CATEGORIES, removeCount]
+      ? [threadId, preserveFromSeq, removeCount]
       : [threadId, removeCount]),
   ) as Array<{ msg_id: string; role: string; content: string; embedding: string | null; created_at: string }>;
   const nowIso = new Date().toISOString();
@@ -848,7 +852,7 @@ export function pruneThreadMessages(threadId: string, keepLast: number, preserve
   const r = db
     .prepare(deleteSql)
     .run(...(preserveFromSeq !== undefined
-      ? [threadId, preserveFromSeq, ...FOREGROUND_EXCLUDED_CATEGORIES, removeCount]
+      ? [threadId, preserveFromSeq, removeCount]
       : [threadId, removeCount]));
   const removed = Number(r.changes);
   const remaining = (db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id=?").get(threadId) as { n: number }).n;
@@ -968,61 +972,69 @@ export interface ThreadWarmContextCommit {
   channelSummaries?: Array<{ channel: string; summary: string; topics?: string | null }>;
 }
 
+// Internal sentinel: the expected boundary no longer matches (or the thread is
+// gone). Thrown inside withDbTransaction so the savepoint rolls back, then
+// translated to `null` by commitThreadWarmContext.
+class WarmContextCommitConflict extends Error {
+  constructor() {
+    super("thread warm context commit conflict");
+  }
+}
+
 // A warm recap is only valid for the exact boundary it replaced. Commit both
-// fields in one SQLite transaction so a model call can never leave the thread
-// between a new hot pin and its corresponding warm context.
+// fields in one savepoint transaction so a model call can never leave the
+// thread between a new hot pin and its corresponding warm context.
 export function commitThreadWarmContext(
   thread_id: string,
   input: ThreadWarmContextCommit,
 ): ThreadRow | null {
-  const db = getDb();
   const checkExpectedPinSeq = Object.hasOwn(input, "expectedHotSinceSeq");
   const checkExpectedSummary = Object.hasOwn(input, "expectedWarmSummary");
   const hotSinceSeq = input.hotSinceSeq;
   if (!Number.isSafeInteger(hotSinceSeq) || hotSinceSeq <= 0) {
     throw new Error("hotSinceSeq must be a positive source cursor");
   }
-  db.exec("BEGIN IMMEDIATE");
   try {
-    const current = getThread(thread_id);
-    if (
-      !current
-      || (checkExpectedPinSeq && (current.hot_since_seq ?? null) !== input.expectedHotSinceSeq)
-      || (checkExpectedSummary && (current.warm_summary ?? null) !== input.expectedWarmSummary)
-    ) {
-      db.exec("ROLLBACK");
-      return null;
-    }
-    db.prepare(
-      "UPDATE threads SET hot_since=?, hot_since_seq=?, warm_summary=?, warm_summary_before=?, warm_summary_before_seq=?, warm_summary_computed_at=?, warm_summary_source_messages=?, warm_summary_source_chars=?, warm_summary_topics=?, auto_boundary_locked_until_msg_count=? WHERE thread_id=?",
-    ).run(
-      input.hotSince,
-      hotSinceSeq,
-      input.summary,
-      input.hotSince,
-      hotSinceSeq,
-      now(),
-      input.sourceMessages,
-      input.sourceChars,
-      input.topics ?? null,
-      input.autoBoundaryLockedUntilMessageCount ?? current.auto_boundary_locked_until_msg_count ?? 0,
-      thread_id,
-    );
-    const upsertChannel = db.prepare(
-      `INSERT INTO thread_channel_summaries (thread_id, channel, summary, summary_before, summary_before_seq, computed_at, topics)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(thread_id, channel) DO UPDATE SET
-         summary=excluded.summary, summary_before=excluded.summary_before,
-         summary_before_seq=excluded.summary_before_seq, computed_at=excluded.computed_at,
-         topics=excluded.topics`,
-    );
-    for (const channelSummary of input.channelSummaries ?? []) {
-      upsertChannel.run(thread_id, channelSummary.channel, channelSummary.summary, input.hotSince, hotSinceSeq, now(), channelSummary.topics ?? null);
-    }
-    db.exec("COMMIT");
-    return getThread(thread_id);
+    return withDbTransaction(() => {
+      const current = getThread(thread_id);
+      if (
+        !current
+        || (checkExpectedPinSeq && (current.hot_since_seq ?? null) !== input.expectedHotSinceSeq)
+        || (checkExpectedSummary && (current.warm_summary ?? null) !== input.expectedWarmSummary)
+      ) {
+        throw new WarmContextCommitConflict();
+      }
+      const db = getDb();
+      db.prepare(
+        "UPDATE threads SET hot_since=?, hot_since_seq=?, warm_summary=?, warm_summary_before=?, warm_summary_before_seq=?, warm_summary_computed_at=?, warm_summary_source_messages=?, warm_summary_source_chars=?, warm_summary_topics=?, auto_boundary_locked_until_msg_count=? WHERE thread_id=?",
+      ).run(
+        input.hotSince,
+        hotSinceSeq,
+        input.summary,
+        input.hotSince,
+        hotSinceSeq,
+        now(),
+        input.sourceMessages,
+        input.sourceChars,
+        input.topics ?? null,
+        input.autoBoundaryLockedUntilMessageCount ?? current.auto_boundary_locked_until_msg_count ?? 0,
+        thread_id,
+      );
+      const upsertChannel = db.prepare(
+        `INSERT INTO thread_channel_summaries (thread_id, channel, summary, summary_before, summary_before_seq, computed_at, topics)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id, channel) DO UPDATE SET
+           summary=excluded.summary, summary_before=excluded.summary_before,
+           summary_before_seq=excluded.summary_before_seq, computed_at=excluded.computed_at,
+           topics=excluded.topics`,
+      );
+      for (const channelSummary of input.channelSummaries ?? []) {
+        upsertChannel.run(thread_id, channelSummary.channel, channelSummary.summary, input.hotSince, hotSinceSeq, now(), channelSummary.topics ?? null);
+      }
+      return getThread(thread_id);
+    });
   } catch (err) {
-    try { db.exec("ROLLBACK"); } catch { /* transaction already closed */ }
+    if (err instanceof WarmContextCommitConflict) return null;
     throw err;
   }
 }

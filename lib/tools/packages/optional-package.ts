@@ -31,6 +31,25 @@ interface ResolveOptions {
   appRootFallback?: boolean;
 }
 
+type CachedOptionalPackage =
+  | { status: "loaded"; module: AnyModule; resolved: ResolvedOptionalPackage }
+  | { status: "missing" }
+  | { status: "failed"; resolved: ResolvedOptionalPackage };
+
+const loadCache = new Map<string, CachedOptionalPackage>();
+
+function optionalPackageCacheKey(packageName: string, options: ResolveOptions): string {
+  return JSON.stringify([
+    packageName,
+    getPackagesDir(),
+    options.appRootFallback === true,
+    // A non-empty JARELA_PACKAGES_DIR blocks the workspace fallback even when
+    // it resolves to the same directory as the default data-dir packages path.
+    Boolean(process.env.JARELA_PACKAGES_DIR?.trim()),
+    process.cwd(),
+  ]);
+}
+
 function resolveOptionalPackage(packageName: string, options: ResolveOptions = {}): ResolvedOptionalPackage | null {
   const managedReq = createRuntimeRequire(join(getPackagesDir(), "_anchor"));
   try {
@@ -51,17 +70,36 @@ function resolveOptionalPackage(packageName: string, options: ResolveOptions = {
   }
 }
 
+function getOrLoadOptionalPackage(packageName: string, options: ResolveOptions): CachedOptionalPackage {
+  const key = optionalPackageCacheKey(packageName, options);
+  const cached = loadCache.get(key);
+  if (cached) return cached;
+
+  const resolved = resolveOptionalPackage(packageName, options);
+  if (!resolved) {
+    const entry: CachedOptionalPackage = { status: "missing" };
+    loadCache.set(key, entry);
+    return entry;
+  }
+
+  try {
+    const loadedModule = resolved.req(resolved.path) as AnyModule;
+    const entry: CachedOptionalPackage = { status: "loaded", module: loadedModule, resolved };
+    loadCache.set(key, entry);
+    return entry;
+  } catch (err) {
+    console.error(`[optional-package] failed to load ${packageName}: ${err instanceof Error ? err.message : String(err)}`);
+    const entry: CachedOptionalPackage = { status: "failed", resolved };
+    loadCache.set(key, entry);
+    return entry;
+  }
+}
+
 export function loadOptionalPackage<T extends AnyModule>(packageName: string, options: ResolveOptions = {}): T | null {
   const override = testOverrides.get(packageName);
   if (override) return override as T;
-  const resolved = resolveOptionalPackage(packageName, options);
-  if (!resolved) return null;
-  try {
-    return resolved.req(resolved.path) as T;
-  } catch (err) {
-    console.error(`[optional-package] failed to load ${packageName}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  return null;
+  const entry = getOrLoadOptionalPackage(packageName, options);
+  return entry.status === "loaded" ? (entry.module as T) : null;
 }
 
 export function optionalExport<T>(packageName: string, exportName: string, fallback: T): T {
@@ -92,14 +130,22 @@ export function optionalFunction<T extends (...args: any[]) => any>(
 }
 
 export function isOptionalPackageInstalled(packageName: string, options: ResolveOptions = {}): boolean {
-  const resolved = resolveOptionalPackage(packageName, options);
-  if (!resolved) return false;
-  try {
-    resolved.req(resolved.path);
-    return true;
-  } catch (err) {
-    console.error(`[optional-package] failed to load ${packageName}: ${err instanceof Error ? err.message : String(err)}`);
-    return false;
+  const override = testOverrides.get(packageName);
+  if (override) return true;
+  return getOrLoadOptionalPackage(packageName, options).status === "loaded";
+}
+
+export function clearOptionalPackageCache(): void {
+  const resolvedEntries: ResolvedOptionalPackage[] = [];
+  for (const entry of loadCache.values()) {
+    if (entry.status === "missing") continue;
+    resolvedEntries.push(entry.resolved);
+  }
+  loadCache.clear();
+  for (const { req, path } of resolvedEntries) {
+    // Remove only the resolved package entry so a reload re-executes it while
+    // its transitive dependencies stay cached.
+    delete req.cache[path];
   }
 }
 
@@ -109,4 +155,5 @@ export function _setOptionalPackageForTests(packageName: string, module: AnyModu
 
 export function _clearOptionalPackageTestOverrides(): void {
   testOverrides.clear();
+  clearOptionalPackageCache();
 }
