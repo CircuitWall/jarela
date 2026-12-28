@@ -196,7 +196,7 @@ Run the narrowest checks first, then widen only after they pass:
 npm run typecheck -w packages/<integration-package>
 npm test -w packages/<integration-package>
 npx vitest run <focused-root-tests>
-npx tsc --noEmit
+npm run typecheck
 npm run lint
 npm run build
 npm run security:secrets

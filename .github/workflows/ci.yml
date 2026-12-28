@@ -306,7 +306,7 @@ jobs:
         run: npm run lint
 
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Unit tests for automated release validation
         if: github.event_name == 'workflow_dispatch' && inputs.release_validation
