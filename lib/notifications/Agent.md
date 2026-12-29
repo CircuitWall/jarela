@@ -26,7 +26,16 @@ this module (ESLint enforces the boundary).
   falling back to `getAppName()` and `/icon-192.png`, and universal quiet hours
   through `getNotificationSettings()` in
   [lib/stores/app-settings.ts](../stores/app-settings.ts). It never touches
-  SQLite directly.
+  SQLite directly. Uploaded agent icons are multi-megabyte data URLs; the
+  payload only carries a same-origin path (absolute or relative, normalized to
+  `/…`, max 512 chars, resolved with the WHATWG URL parser) and falls back to
+  `/icon-192.png` for data URLs, external origins, and malformed or overlong
+  values. Payload field clamps mirror `readPushPayload` in `app/sw.ts` (trim
+  then UTF-16 code units: title 160, body 600, tag 200, url 512, agentId and
+  threadId 200) plus a 3800-byte JSON budget (push services reject payloads
+  over 4096 encrypted bytes with HTTP 413). Over-budget payloads shorten the
+  body first and only then fall back to `/icon-192.png`; if a payload still
+  cannot fit it is logged and counted as failed instead of silently skipped.
 - Universal quiet hours (`notification_settings.quiet_hours`, ADR-0155) are an
   app-wide contact preference enforced inside `pushEventToSubscribers`: every
   pushable event (`run_completed`, `task_completed`,
@@ -87,7 +96,12 @@ throw out of `pushEventToSubscribers` into the bus.
   `startPushNotifications` idempotency/unsubscribe, and universal quiet-hours
   suppression for every pushable event type (including boundaries, disabled
   state, no queuing, bus listener), plus fail-open behavior when
-  `getNotificationSettings` throws.
+  `getNotificationSettings` throws. Cover payload size bounds too: data-URL,
+  cross-origin, and malformed icons fall back to `/icon-192.png` while
+  same-origin absolute/relative paths are normalized and preserved, title/body/
+  tag/url/ids are clamped exactly like `app/sw.ts` (trim + UTF-16 units,
+  surrogate-safe), and oversized multi-byte fields stay under the 3800-byte
+  budget (HTTP 413 regression).
 - Run the focused Vitest file with `--pool=vmForks`, `npx tsc --noEmit`, and
   `npm run lint`.
 
@@ -106,6 +120,7 @@ throw out of `pushEventToSubscribers` into the bus.
 - [ ] No endpoint, key, secret, or notification body is logged or exposed in an API response.
 - [ ] Formatting, eligibility, tag and click URL come from the shared formatter.
 - [ ] Push sends are fire-and-forget, bounded, and remove 404/410 subscriptions.
+- [ ] The payload never embeds data-URL agent icons or exceeds the Web Push byte budget.
 - [ ] Quiet hours gate every pushable event uniformly inside `pushEventToSubscribers`, and a settings read failure fails open.
 - [ ] VAPID keys are encrypted at rest through the owning store.
 - [ ] Focused push tests, `npx tsc --noEmit`, and `npm run lint` pass.

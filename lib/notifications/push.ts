@@ -27,6 +27,20 @@ const MAX_PUSH_CONCURRENCY = 4;
 const MAX_LOG_TOKEN_LENGTH = 64;
 const PUSH_PROVIDER = "web-push";
 const PUSH_LISTENER_GLOBAL_KEY = "__jarela_push_notifications";
+// Push services reject encrypted payloads above 4096 bytes with HTTP 413. The
+// AES128GCM framing adds ~103 bytes, so budget the JSON below that ceiling.
+// Field limits mirror readPushPayload in app/sw.ts: trimmed UTF-16 code-unit
+// slices (title 160, body 600, tag 200, url 512, icon 512, agentId/threadId
+// 200), plus the byte budget below.
+const MAX_PUSH_PAYLOAD_BYTES = 3800;
+const MAX_PUSH_ICON_LENGTH = 512;
+const MAX_PUSH_TITLE_CHARS = 160;
+const MAX_PUSH_BODY_CHARS = 600;
+const MAX_PUSH_TAG_CHARS = 200;
+const MAX_PUSH_URL_CHARS = 512;
+const MAX_PUSH_ID_CHARS = 200;
+const PUSH_ICON_BASE_URL = "https://jarela.invalid/";
+const PUSH_ICON_ORIGIN = new URL(PUSH_ICON_BASE_URL).origin;
 
 export interface PushDeliverySummary {
   sent: number;
@@ -122,6 +136,100 @@ function safeGetAgentConfig(id: string | null): AgentConfigRow | null {
   }
 }
 
+function clampUtf16(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  // Do not leave a lone high surrogate at the cut; the service worker's
+  // boundedText would otherwise keep a replacement/partial glyph.
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return value.slice(0, end);
+}
+
+// Mirrors boundedText in app/sw.ts: trim, then clamp UTF-16 code units.
+function clampPushText(value: string, maxUnits: number): string {
+  return clampUtf16(value.trim(), maxUnits);
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+// Uploaded agent icons are stored as multi-megabyte data URLs. Embedding one in
+// a push payload exceeds the push-service size limit (HTTP 413), so only
+// same-origin paths (absolute or relative, normalized to `/…`) bounded to 512
+// chars are forwarded; data URLs, external origins, and malformed values fall
+// back to the default app icon.
+function safePushIcon(icon: string | null | undefined): string {
+  if (typeof icon !== "string") return DEFAULT_PUSH_ICON;
+  const trimmed = icon.trim();
+  if (!trimmed || trimmed.length > MAX_PUSH_ICON_LENGTH) return DEFAULT_PUSH_ICON;
+  try {
+    const parsed = new URL(trimmed, PUSH_ICON_BASE_URL);
+    if (parsed.origin !== PUSH_ICON_ORIGIN) return DEFAULT_PUSH_ICON;
+    const path = `${parsed.pathname}${parsed.search}`;
+    return path.length <= MAX_PUSH_ICON_LENGTH ? path : DEFAULT_PUSH_ICON;
+  } catch {
+    return DEFAULT_PUSH_ICON;
+  }
+}
+
+interface PushPayloadFields {
+  title: string;
+  body: string;
+  tag: string;
+  icon: string;
+  url: string;
+  agentId: string | null;
+  threadId: string | null;
+}
+
+function fitBody(fields: PushPayloadFields): string | null {
+  // Multi-byte text can still exceed the budget after character clamping;
+  // binary-search the longest body prefix that fits.
+  const bodyChars = Array.from(fields.body);
+  let low = 0;
+  let high = bodyChars.length;
+  let best: string | null = null;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = JSON.stringify({ ...fields, body: bodyChars.slice(0, mid).join("") });
+    if (utf8ByteLength(candidate) <= MAX_PUSH_PAYLOAD_BYTES) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return best;
+}
+
+function serializeWithIcon(fields: PushPayloadFields): string | null {
+  const direct = JSON.stringify(fields);
+  if (utf8ByteLength(direct) <= MAX_PUSH_PAYLOAD_BYTES) return direct;
+  return fitBody(fields);
+}
+
+function serializePushPayload(fields: PushPayloadFields): string | null {
+  const clamped: PushPayloadFields = {
+    ...fields,
+    title: clampPushText(fields.title, MAX_PUSH_TITLE_CHARS),
+    body: clampPushText(fields.body, MAX_PUSH_BODY_CHARS),
+    tag: clampPushText(fields.tag, MAX_PUSH_TAG_CHARS),
+    url: clampUtf16(fields.url, MAX_PUSH_URL_CHARS),
+    agentId: fields.agentId === null ? null : clampPushText(fields.agentId, MAX_PUSH_ID_CHARS),
+    threadId: fields.threadId === null ? null : clampPushText(fields.threadId, MAX_PUSH_ID_CHARS),
+  };
+  // Keep the agent icon while shortening the body; only fall back to the
+  // default icon when no body prefix fits with the original icon.
+  const fitted = serializeWithIcon(clamped);
+  if (fitted) return fitted;
+  if (clamped.icon !== DEFAULT_PUSH_ICON) {
+    return serializeWithIcon({ ...clamped, icon: DEFAULT_PUSH_ICON });
+  }
+  return null;
+}
+
 function buildPushPayload(event: PushableEvent): string | null {
   const agentId = event.agent_id ?? null;
   const agent = safeGetAgentConfig(agentId);
@@ -130,13 +238,13 @@ function buildPushPayload(event: PushableEvent): string | null {
     return agent?.name ?? getAppName();
   });
   if (!formatted) return null;
-  const icon = agent?.icon?.trim() || DEFAULT_PUSH_ICON;
-  // Top-level fields match the service worker's readPushPayload contract in app/sw.ts.
-  return JSON.stringify({
+  // Top-level fields match the service worker's readPushPayload contract in
+  // app/sw.ts; serializePushPayload applies the same clamps as that reader.
+  return serializePushPayload({
     title: formatted.title,
     body: formatted.body,
     tag: formatted.tag,
-    icon,
+    icon: safePushIcon(agent?.icon),
     url: formatted.url,
     agentId: formatted.agentId,
     threadId: formatted.threadId,
@@ -226,7 +334,10 @@ export async function pushEventToSubscribers(event: NotificationEvent): Promise<
     if (subscriptions.length === 0) return skippedSummary();
 
     const payload = buildPushPayload(event);
-    if (!payload) return skippedSummary();
+    if (!payload) {
+      console.warn(`[push] payload exceeds ${MAX_PUSH_PAYLOAD_BYTES}-byte budget; delivery skipped`);
+      return { sent: 0, removed: 0, failed: subscriptions.length };
+    }
 
     let loadedKeys = loadVapidKeysForSend();
     if (!loadedKeys) {

@@ -326,6 +326,119 @@ describe("pushEventToSubscribers formatting", () => {
     expect(payload.title).toBe("Jarela replied");
     expect(payload.agentId).toBeNull();
   });
+
+  it("replaces uploaded data-URL agent icons so the push payload stays under the size limit", async () => {
+    subscriptions.push(makeSubscription("sub-1"));
+    agentConfigs.set("agent-1", {
+      id: "agent-1",
+      name: "Bridge Listener",
+      icon: `data:image/png;base64,${"A".repeat(2_000_000)}`,
+    });
+
+    const summary = await pushEventToSubscribers(runCompleted());
+
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    const payloadText = webpush.sendNotification.mock.calls[0][1] as string;
+    const payload = JSON.parse(payloadText);
+    expect(payload.icon).toBe("/icon-192.png");
+    expect(new TextEncoder().encode(payloadText).byteLength).toBeLessThanOrEqual(3800);
+  });
+
+  it("keeps same-origin icon paths and rejects data-URL, cross-origin, and malformed icons", async () => {
+    subscriptions.push(makeSubscription("sub-1"));
+    const cases: Array<[string, string]> = [
+      ["data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>", "/icon-192.png"],
+      ["/postman.png", "/postman.png"],
+      ["icons/postman.png", "/icons/postman.png"],
+      ["/\\evil.example/x.png", "/icon-192.png"],
+      ["//evil.example/x.png", "/icon-192.png"],
+      ["https://evil.example/x.png", "/icon-192.png"],
+      ["https://", "/icon-192.png"],
+    ];
+
+    for (const [icon, expected] of cases) {
+      webpush.sendNotification.mockClear();
+      agentConfigs.set("agent-1", { id: "agent-1", name: "Postman", icon });
+      await pushEventToSubscribers(runCompleted());
+      expect(JSON.parse(webpush.sendNotification.mock.calls[0][1] as string).icon).toBe(expected);
+    }
+  });
+
+  it("mirrors the service worker's trim-then-UTF-16 clamping", async () => {
+    subscriptions.push(makeSubscription("sub-1"));
+    agentConfigs.set("agent-1", {
+      id: "agent-1",
+      name: "A".repeat(159) + "😀 extra",
+      icon: null,
+    });
+
+    await pushEventToSubscribers(runCompleted());
+    let payload = JSON.parse(webpush.sendNotification.mock.calls[0][1] as string);
+    expect(payload.title).toBe("A".repeat(159));
+    expect(payload.title.length).toBeLessThanOrEqual(160);
+
+    webpush.sendNotification.mockClear();
+    agentConfigs.set("agent-1", { id: "agent-1", name: "Postman", icon: null });
+    const event: NotificationEvent = {
+      type: "bridge_message_received",
+      bridge_id: "b1",
+      remote_jid: "j1",
+      push_name: " ".repeat(200) + "Alice",
+      is_group: false,
+      thread_id: "t1",
+      agent_id: "agent-1",
+      preview: "hi",
+      ts: 5,
+    };
+    await pushEventToSubscribers(event);
+    payload = JSON.parse(webpush.sendNotification.mock.calls[0][1] as string);
+    expect(payload.title.startsWith("Alice")).toBe(true);
+  });
+
+  it("clamps oversized fixed fields instead of dropping the notification", async () => {
+    subscriptions.push(makeSubscription("sub-1"));
+    const longId = "a".repeat(1840);
+    const summary = await pushEventToSubscribers(
+      taskCompleted({ agent_id: longId, thread_id: "t".repeat(600), status: "error", error: "boom", silent: true }),
+    );
+
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    const payloadText = webpush.sendNotification.mock.calls[0][1] as string;
+    expect(new TextEncoder().encode(payloadText).byteLength).toBeLessThanOrEqual(3800);
+    const payload = JSON.parse(payloadText);
+    expect(payload.agentId).toBe("a".repeat(200));
+    expect(payload.threadId).toBe("t".repeat(200));
+    expect(payload.url.length).toBeLessThanOrEqual(512);
+  });
+
+  it("truncates oversized notification fields to the Web Push payload budget", async () => {
+    subscriptions.push(makeSubscription("sub-1"));
+    const agentId = "漢".repeat(220);
+    const threadId = "文".repeat(250);
+    agentConfigs.set(agentId, { id: agentId, name: "名".repeat(200), icon: null });
+    const event: NotificationEvent = {
+      type: "bridge_message_received",
+      bridge_id: "桥".repeat(400),
+      remote_jid: "链".repeat(400),
+      push_name: "发".repeat(400),
+      is_group: true,
+      thread_id: threadId,
+      agent_id: agentId,
+      preview: "预".repeat(2000),
+      ts: 4,
+    };
+
+    const summary = await pushEventToSubscribers(event);
+
+    expect(summary).toEqual({ sent: 1, removed: 0, failed: 0 });
+    const payloadText = webpush.sendNotification.mock.calls[0][1] as string;
+    expect(new TextEncoder().encode(payloadText).byteLength).toBeLessThanOrEqual(3800);
+    const payload = JSON.parse(payloadText);
+    expect(payload.title.length).toBeLessThanOrEqual(160);
+    expect(payload.body.length).toBeLessThanOrEqual(600);
+    expect(payload.tag.length).toBeLessThanOrEqual(200);
+    expect(payload.body.length).toBeLessThan(600);
+  });
 });
 
 describe("pushEventToSubscribers eligibility", () => {
